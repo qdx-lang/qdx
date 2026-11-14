@@ -1,5 +1,6 @@
 type token =
   | INT of int64
+  | BYTES of string
   | IDENT of string
   | KW of string
   | SYM of string
@@ -21,15 +22,33 @@ let is_ident_start c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c = '
 
 let is_ident_char c = is_ident_start c || is_digit c
 
-let tokenize (src : string) : t array =
+let escaped c =
+  match c with
+  | 'n' -> Some '\n'
+  | 't' -> Some '\t'
+  | '\\' -> Some '\\'
+  | '"' -> Some '"'
+  | _ -> None
+
+let tokenize (file : string) (src : string) : t array =
   let n = String.length src in
   let rec scan_while i pred = if i < n && pred src.[i] then scan_while (i + 1) pred else i in
+  let rec scan_bytes at j rev_chars =
+    if j >= n || src.[j] = '\n' then
+      Diag.fail at "a bytes literal must end on the line it starts on"
+    else if src.[j] = '"' then (j + 1, rev_chars)
+    else if src.[j] = '\\' && j + 1 < n then
+      match escaped src.[j + 1] with
+      | Some c -> scan_bytes at (j + 2) (c :: rev_chars)
+      | None -> Diag.fail at ("unknown escape '\\" ^ String.make 1 src.[j + 1] ^ "'")
+    else scan_bytes at (j + 1) (src.[j] :: rev_chars)
+  in
   let rec go i line col acc =
-    let at = { Ast.line; col } in
+    let at = { Ast.file; line; col } in
     if i >= n then List.rev ({ tok = EOF; at } :: acc)
     else
       let c = src.[i] in
-      if c = '\n' then go (i + 1) (line + 1) Ast.start_of_file.Ast.col acc
+      if c = '\n' then go (i + 1) (line + 1) Ast.first_col acc
       else if c = ' ' || c = '\t' || c = '\r' then go (i + 1) line (col + 1) acc
       else if is_digit c then begin
         let j = scan_while i is_digit in
@@ -39,6 +58,11 @@ let tokenize (src : string) : t array =
         match Int64.of_string_opt text with
         | Some v -> go j line (col + (j - i)) ({ tok = INT v; at } :: acc)
         | None -> Diag.fail at ("number " ^ text ^ " does not fit in 64 bits")
+      end
+      else if c = '"' then begin
+        let j, rev_chars = scan_bytes at (i + 1) [] in
+        let text = String.of_seq (List.to_seq (List.rev rev_chars)) in
+        go j line (col + (j - i)) ({ tok = BYTES text; at } :: acc)
       end
       else if is_ident_start c then begin
         let j = scan_while i is_ident_char in
@@ -52,4 +76,4 @@ let tokenize (src : string) : t array =
         go (i + 1) line (col + 1) ({ tok = SYM (String.make 1 c); at } :: acc)
       else Diag.fail at ("unexpected character '" ^ String.make 1 c ^ "'")
   in
-  Array.of_list (go 0 Ast.start_of_file.Ast.line Ast.start_of_file.Ast.col [])
+  Array.of_list (go 0 Ast.first_line Ast.first_col [])

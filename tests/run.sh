@@ -25,11 +25,11 @@ require_complete_listing tests/seed/reject tests/seed/reject.expect
 
 while read -r name want_exit want_out; do
   bin=$out_dir/$name
-  if ! "$qdx0" "tests/seed/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if ! "$qdx0" std/*.qdx "tests/seed/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "did not compile: $(cat "$bin.err")"
     continue
   fi
-  got_out=$("$bin")
+  got_out=$("$bin" 2>"$bin.stderr")
   got_exit=$?
   if [ "$got_exit" != "$want_exit" ]; then
     failed "$name" "exit status $got_exit, expected $want_exit"
@@ -42,7 +42,7 @@ done < tests/seed/accept.expect
 
 while read -r name want_message; do
   bin=$out_dir/$name
-  if "$qdx0" "tests/seed/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if "$qdx0" std/*.qdx "tests/seed/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "compiled, but should have been rejected"
   elif ! grep -qF -- "$want_message" "$bin.err"; then
     failed "$name" "wrong message: $(cat "$bin.err")"

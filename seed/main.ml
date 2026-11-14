@@ -10,11 +10,17 @@ let read_file path =
     close_in ic;
     text
 
+let rec split_args args inputs =
+  match args with
+  | [ "-o"; output ] -> if inputs = [] then None else Some (List.rev inputs, output)
+  | [] | "-o" :: _ -> None
+  | input :: rest -> split_args rest (input :: inputs)
+
 let () =
-  match Array.to_list Sys.argv with
-  | [ _; input; "-o"; output ] ->
-    Diag.file := input;
-    let prog = Parser.parse_program (Lexer.tokenize (read_file input)) in
+  match split_args (List.tl (Array.to_list Sys.argv)) [] with
+  | Some (inputs, output) ->
+    let files = List.map (fun path -> Lexer.tokenize path (read_file path)) inputs in
+    let prog = Parser.parse_program files in
     let ctx = Check.check_program prog in
     Elf.write output (Codegen.gen_program ctx prog)
-  | _ -> stop "usage: qdx0 <input.qdx> -o <output>"
+  | None -> stop "usage: qdx0 <input.qdx>... -o <output>"
