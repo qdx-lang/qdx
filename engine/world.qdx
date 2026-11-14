@@ -1,255 +1,411 @@
-union value {
-  value_int(number: int),
-  value_fixed(raw: int),
-  value_bool(truth: bool),
-  value_text(text: bytes),
-  value_entity(id: int)
+union field_kind { kind_int(), kind_fixed(), kind_bool(), kind_entity() }
+
+record field_decl { name: bytes, kind: field_kind }
+
+union field_decl_list { field_decl_nil(), field_decl_cons(head: field_decl, tail: field_decl_list) }
+
+record component_decl { name: bytes, fields: field_decl_list }
+
+union component_decl_list {
+  component_decl_nil(),
+  component_decl_cons(head: component_decl, tail: component_decl_list)
 }
 
-record field { name: bytes, value: value }
+record schema { components: component_decl_list }
 
-union field_list { field_nil(), field_cons(head: field, tail: field_list) }
+union words { words_end(), word(value: int, next: words) }
 
-record component { name: bytes, fields: field_list }
+record world { layout: schema, cell: int }
 
-union component_list { component_nil(), component_cons(head: component, tail: component_list) }
+fn root_tick() -> int { 0 }
 
-record entity { id: int, components: component_list }
+fn root_slots() -> int { 1 }
 
-union maybe_value { no_value(), some_value(found: value) }
+fn root_live() -> int { 2 }
 
-union maybe_component { no_component(), some_component(found: component) }
+fn root_free_head() -> int { 3 }
 
-union maybe_entity { no_entity(), some_entity(found: entity) }
+fn root_free_tail() -> int { 4 }
 
-union entity_slots {
-  slots_empty(),
-  slots_node(here: maybe_entity, first: entity_slots, second: entity_slots)
+fn root_first_pool() -> int { 5 }
+
+fn entity_pool() -> int { 0 }
+
+fn component_pool(component: int) -> int { 1 + component }
+
+fn entity_slot_words() -> int { 3 }
+
+fn slot_mask_offset() -> int { word_size() }
+
+fn slot_next_offset() -> int { 2 * word_size() }
+
+fn levels_below_pool_root() -> int { 2 }
+
+fn mask_bits() -> int { 63 }
+
+fn handle_indexes() -> int { 4294967296 }
+
+fn last_generation() -> int { 2147483647 }
+
+fn component_decl_of(name: bytes) -> component_decl {
+  component_decl(name: name, fields: field_decl_nil())
 }
 
-record world { tick: int, next_id: int, entities: entity_slots }
-
-fn slot_branches() -> int { 2 }
-
-fn is_no_entity(e: maybe_entity) -> bool {
-  match e {
-    no_entity() => true,
-    some_entity(found) => false
-  }
+fn with_field_decl(decl: component_decl, name: bytes, kind: field_kind) -> component_decl {
+  component_decl(name: decl.name,
+    fields: field_decls_with(decl.fields, field_decl(name: name, kind: kind)))
 }
 
-fn is_slots_empty(slots: entity_slots) -> bool {
-  match slots {
-    slots_empty() => true,
-    slots_node(here, first, second) => false
-  }
-}
-
-fn slots_made(here: maybe_entity, first: entity_slots, second: entity_slots) -> entity_slots {
-  if is_no_entity(here) and is_slots_empty(first) and is_slots_empty(second) { slots_empty() }
-  else { slots_node(here: here, first: first, second: second) }
-}
-
-fn slots_get(slots: entity_slots, index: int) -> maybe_entity {
-  match slots {
-    slots_empty() => no_entity(),
-    slots_node(here, first, second) =>
-      if index == 0 { here }
-      else if (index - 1) % slot_branches() == 0 {
-        slots_get(first, (index - 1) / slot_branches())
+fn field_decls_with(fields: field_decl_list, added: field_decl) -> field_decl_list {
+  match fields {
+    field_decl_nil() => field_decl_cons(head: added, tail: field_decl_nil()),
+    field_decl_cons(head, tail) =>
+      if bytes_equal(head.name, added.name) {
+        panic(concat("a component declares a field twice: ", added.name))
+      } else {
+        field_decl_cons(head: head, tail: field_decls_with(tail, added))
       }
-      else { slots_get(second, (index - 1) / slot_branches()) }
   }
 }
 
-fn slots_put(slots: entity_slots, index: int, e: maybe_entity) -> entity_slots {
-  match slots {
-    slots_empty() => slots_put(
-      slots_node(here: no_entity(), first: slots_empty(), second: slots_empty()), index, e),
-    slots_node(here, first, second) =>
-      if index == 0 { slots_made(e, first, second) }
-      else if (index - 1) % slot_branches() == 0 {
-        slots_made(here, slots_put(first, (index - 1) / slot_branches(), e), second)
+fn schema_of(first: component_decl) -> schema {
+  schema(components: component_decl_cons(head: first, tail: component_decl_nil()))
+}
+
+fn with_component_decl(layout: schema, added: component_decl) -> schema {
+  schema(components: component_decls_with(layout.components, added))
+}
+
+fn component_decls_with(decls: component_decl_list, added: component_decl)
+  -> component_decl_list {
+  match decls {
+    component_decl_nil() => component_decl_cons(head: added, tail: component_decl_nil()),
+    component_decl_cons(head, tail) =>
+      if bytes_equal(head.name, added.name) {
+        panic(concat("a schema declares a component twice: ", added.name))
+      } else {
+        component_decl_cons(head: head, tail: component_decls_with(tail, added))
       }
-      else { slots_made(here, first, slots_put(second, (index - 1) / slot_branches(), e)) }
   }
 }
 
-fn component_of(name: bytes) -> component { component(name: name, fields: field_nil()) }
+fn component_count(layout: schema) -> int { count_component_decls(layout.components) }
 
-fn with_field(part: component, name: bytes, v: value) -> component {
-  component(name: part.name, fields: fields_with(part.fields, field(name: name, value: v)))
+fn count_component_decls(decls: component_decl_list) -> int {
+  match decls {
+    component_decl_nil() => 0,
+    component_decl_cons(head, tail) => 1 + count_component_decls(tail)
+  }
 }
 
-fn one_component(part: component) -> component_list {
-  component_cons(head: part, tail: component_nil())
+fn component_at(decls: component_decl_list, index: int) -> component_decl {
+  match decls {
+    component_decl_nil() => panic("a component number is outside the schema"),
+    component_decl_cons(head, tail) =>
+      if index == 0 { head } else { component_at(tail, index - 1) }
+  }
 }
 
-fn fields_with(fields: field_list, added: field) -> field_list {
+fn component_index(layout: schema, name: bytes) -> int {
+  component_index_from(layout.components, name, 0)
+}
+
+fn component_index_from(decls: component_decl_list, name: bytes, index: int) -> int {
+  match decls {
+    component_decl_nil() => panic(concat("the schema has no component named ", name)),
+    component_decl_cons(head, tail) =>
+      if bytes_equal(head.name, name) { index }
+      else { component_index_from(tail, name, index + 1) }
+  }
+}
+
+fn field_count(fields: field_decl_list) -> int {
   match fields {
-    field_nil() => field_cons(head: added, tail: field_nil()),
-    field_cons(head, tail) =>
-      if bytes_equal(head.name, added.name) { field_cons(head: added, tail: tail) }
-      else if bytes_less(added.name, head.name) { field_cons(head: added, tail: fields) }
-      else { field_cons(head: head, tail: fields_with(tail, added)) }
+    field_decl_nil() => 0,
+    field_decl_cons(head, tail) => 1 + field_count(tail)
   }
 }
 
-fn components_with(parts: component_list, added: component) -> component_list {
-  match parts {
-    component_nil() => one_component(added),
-    component_cons(head, tail) =>
-      if bytes_equal(head.name, added.name) { component_cons(head: added, tail: tail) }
-      else if bytes_less(added.name, head.name) { component_cons(head: added, tail: parts) }
-      else { component_cons(head: head, tail: components_with(tail, added)) }
+fn words_count(data: words) -> int {
+  match data {
+    words_end() => 0,
+    word(value, next) => 1 + words_count(next)
   }
 }
 
-fn components_without(parts: component_list, name: bytes) -> component_list {
-  match parts {
-    component_nil() => component_nil(),
-    component_cons(head, tail) =>
-      if bytes_equal(head.name, name) { tail }
-      else { component_cons(head: head, tail: components_without(tail, name)) }
+fn power_of_two(exponent: int) -> int {
+  if exponent == 0 { 1 } else { 2 * power_of_two(exponent - 1) }
+}
+
+fn mask_has(mask: int, component: int) -> bool { mask / power_of_two(component) % 2 == 1 }
+
+fn handle_of(index: int, generation: int) -> int { generation * handle_indexes() + index }
+
+fn handle_index(handle: int) -> int { handle % handle_indexes() }
+
+fn handle_generation(handle: int) -> int { handle / handle_indexes() }
+
+fn handle_text(handle: int) -> bytes {
+  concat4("@", int_to_text(handle_index(handle)), "#", int_to_text(handle_generation(handle)))
+}
+
+fn pool_count(w: world) -> int { 1 + component_count(w.layout) }
+
+fn world_root(w: world) -> int { raw_word(w.cell) }
+
+fn root_value(w: world, entry: int) -> int { raw_word(block_entry(world_root(w), entry)) }
+
+fn root_for_write(w: world) -> int {
+  let root = world_root(w);
+  if block_shares(root) == 1 { root } else {
+    let copy = block_copy(root);
+    share_entries(copy, root_first_pool(), root_first_pool() + pool_count(w));
+    block_unshare(root);
+    raw_store(w.cell, copy);
+    copy
   }
 }
 
-fn components_in_name_order(parts: component_list, ordered: component_list) -> component_list {
-  match parts {
-    component_nil() => ordered,
-    component_cons(head, tail) => components_in_name_order(tail, components_with(ordered, head))
+fn set_root_value(w: world, entry: int, value: int) -> int {
+  raw_store(block_entry(root_for_write(w), entry), value)
+}
+
+fn root_release(root: int, pools: int) -> int {
+  if block_shares(root) > 1 { block_unshare(root) } else {
+    release_pool_roots(root, root_first_pool(), root_first_pool() + pools);
+    block_free(root)
   }
 }
 
-fn component_named(parts: component_list, name: bytes) -> maybe_component {
-  match parts {
-    component_nil() => no_component(),
-    component_cons(head, tail) =>
-      if bytes_equal(head.name, name) { some_component(found: head) }
-      else { component_named(tail, name) }
+fn release_pool_roots(root: int, entry: int, limit: int) -> int {
+  if entry == limit { 0 } else {
+    tree_release(raw_word(block_entry(root, entry)), levels_below_pool_root());
+    release_pool_roots(root, entry + 1, limit)
   }
 }
 
-fn field_named(fields: field_list, name: bytes) -> maybe_value {
+fn slots_per_block(slot_words: int) -> int { block_payload_words() / slot_words }
+
+fn slot_for_write(w: world, pool: int, slot_words: int, index: int) -> int {
+  let block_number = index / slots_per_block(slot_words);
+  if block_number / block_payload_words() >= block_payload_words() {
+    panic("a pool has no room for another block")
+  } else {
+    let top = owned_child(block_entry(root_for_write(w), root_first_pool() + pool),
+      levels_below_pool_root());
+    let table = owned_child(block_entry(top, block_number / block_payload_words()),
+      levels_below_pool_root() - 1);
+    let data = owned_child(block_entry(table, block_number % block_payload_words()),
+      levels_below_pool_root() - 2);
+    block_entry(data, index % slots_per_block(slot_words) * slot_words)
+  }
+}
+
+fn slot_for_read(w: world, pool: int, slot_words: int, index: int) -> int {
+  let block_number = index / slots_per_block(slot_words);
+  let top = raw_word(block_entry(world_root(w), root_first_pool() + pool));
+  if top == 0 { 0 } else {
+    let table = raw_word(block_entry(top, block_number / block_payload_words()));
+    if table == 0 { 0 } else {
+      let data = raw_word(block_entry(table, block_number % block_payload_words()));
+      if data == 0 { 0 }
+      else { block_entry(data, index % slots_per_block(slot_words) * slot_words) }
+    }
+  }
+}
+
+fn entity_slot(w: world, index: int) -> int {
+  slot_for_read(w, entity_pool(), entity_slot_words(), index)
+}
+
+fn entity_slot_for_write(w: world, index: int) -> int {
+  slot_for_write(w, entity_pool(), entity_slot_words(), index)
+}
+
+fn world_new(layout: schema) -> world {
+  if component_count(layout) > mask_bits() {
+    panic("a schema has more components than one entity can mark as present")
+  } else {
+    let cell = raw_addr(raw_alloc(word_size()));
+    raw_store(cell, block_new());
+    world(layout: layout, cell: cell)
+  }
+}
+
+fn world_tick(w: world) -> int { root_value(w, root_tick()) }
+
+fn world_count(w: world) -> int { root_value(w, root_live()) }
+
+fn world_at_next_tick(w: world) -> int { set_root_value(w, root_tick(), world_tick(w) + 1) }
+
+fn world_is_alive(w: world, handle: int) -> bool {
+  handle >= 0 and handle_index(handle) < root_value(w, root_slots())
+    and handle_generation(handle) % 2 == 1
+    and raw_word(entity_slot(w, handle_index(handle))) == handle_generation(handle)
+}
+
+fn taken_slot(w: world) -> int {
+  let head = root_value(w, root_free_head());
+  if head == 0 {
+    let index = root_value(w, root_slots());
+    set_root_value(w, root_slots(), index + 1);
+    index
+  } else {
+    let next = raw_word(entity_slot(w, head - 1) + slot_next_offset());
+    set_root_value(w, root_free_head(), next);
+    if next == 0 { set_root_value(w, root_free_tail(), 0) } else { 0 };
+    head - 1
+  }
+}
+
+fn released_slot(w: world, index: int) -> int {
+  let tail = root_value(w, root_free_tail());
+  if tail == 0 { set_root_value(w, root_free_head(), index + 1) }
+  else { raw_store(entity_slot_for_write(w, tail - 1) + slot_next_offset(), index + 1) };
+  set_root_value(w, root_free_tail(), index + 1)
+}
+
+fn world_spawn(w: world) -> int {
+  let index = taken_slot(w);
+  let slot = entity_slot_for_write(w, index);
+  let generation = raw_word(slot) + 1;
+  raw_store(slot, generation);
+  raw_store(slot + slot_mask_offset(), 0);
+  raw_store(slot + slot_next_offset(), 0);
+  set_root_value(w, root_live(), world_count(w) + 1);
+  handle_of(index, generation)
+}
+
+fn world_destroy(w: world, handle: int) -> bool {
+  if not world_is_alive(w, handle) { false } else {
+    let slot = entity_slot_for_write(w, handle_index(handle));
+    let generation = raw_word(slot) + 1;
+    raw_store(slot, generation);
+    raw_store(slot + slot_mask_offset(), 0);
+    set_root_value(w, root_live(), world_count(w) - 1);
+    if generation + 1 < last_generation() { released_slot(w, handle_index(handle)) } else { 0 };
+    true
+  }
+}
+
+fn entity_mask(w: world, handle: int) -> int {
+  raw_word(entity_slot(w, handle_index(handle)) + slot_mask_offset())
+}
+
+fn world_has(w: world, handle: int, component: int) -> bool {
+  world_is_alive(w, handle) and component >= 0 and component < component_count(w.layout)
+    and mask_has(entity_mask(w, handle), component)
+}
+
+fn store_words(to: int, data: words) -> int {
+  match data {
+    words_end() => 0,
+    word(value, next) => {
+      raw_store(to, value);
+      store_words(to + word_size(), next)
+    }
+  }
+}
+
+fn world_set(w: world, handle: int, component: int, data: words) -> bool {
+  if not world_is_alive(w, handle) or component < 0 or component >= component_count(w.layout) {
+    false
+  } else {
+    let fields = field_count(component_at(w.layout.components, component).fields);
+    if words_count(data) != fields { false } else {
+      if fields > 0 {
+        store_words(slot_for_write(w, component_pool(component), fields, handle_index(handle)),
+          data)
+      } else { 0 };
+      if mask_has(entity_mask(w, handle), component) { 0 } else {
+        raw_store(entity_slot_for_write(w, handle_index(handle)) + slot_mask_offset(),
+          entity_mask(w, handle) + power_of_two(component))
+      };
+      true
+    }
+  }
+}
+
+fn world_remove(w: world, handle: int, component: int) -> bool {
+  if not world_has(w, handle, component) { false } else {
+    raw_store(entity_slot_for_write(w, handle_index(handle)) + slot_mask_offset(),
+      entity_mask(w, handle) - power_of_two(component));
+    true
+  }
+}
+
+fn world_field(w: world, handle: int, component: int, field: int) -> int {
+  if not world_has(w, handle, component) {
+    panic(concat("world_field: the entity does not have that component: ", handle_text(handle)))
+  } else {
+    let fields = field_count(component_at(w.layout.components, component).fields);
+    if field < 0 or field >= fields { panic("world_field: the component has no such field") }
+    else {
+      raw_word(slot_for_read(w, component_pool(component), fields, handle_index(handle))
+        + word_size() * field)
+    }
+  }
+}
+
+fn world_snapshot(w: world) -> int {
+  block_share(world_root(w));
+  world_root(w)
+}
+
+fn snapshot_release(w: world, snapshot: int) -> int { root_release(snapshot, pool_count(w)) }
+
+fn world_restore(w: world, snapshot: int) -> int {
+  block_share(snapshot);
+  root_release(world_root(w), pool_count(w));
+  raw_store(w.cell, snapshot)
+}
+
+fn field_value_text(kind: field_kind, value: int) -> bytes {
+  match kind {
+    kind_int() => int_to_text(value),
+    kind_fixed() => fixed_to_text(value),
+    kind_bool() => if value == 0 { "false" } else { "true" },
+    kind_entity() => handle_text(value)
+  }
+}
+
+fn fields_text(fields: field_decl_list, from: int, done: bytes) -> bytes {
   match fields {
-    field_nil() => no_value(),
-    field_cons(head, tail) =>
-      if bytes_equal(head.name, name) { some_value(found: head.value) }
-      else { field_named(tail, name) }
+    field_decl_nil() => done,
+    field_decl_cons(head, tail) => fields_text(tail, from + word_size(),
+      concat5(done, " ", head.name, "=", field_value_text(head.kind, raw_word(from))))
   }
 }
 
-fn world_new() -> world { world(tick: 0, next_id: 0, entities: slots_empty()) }
-
-fn world_entity(w: world, id: int) -> maybe_entity {
-  if id < 0 or id >= w.next_id { no_entity() } else { slots_get(w.entities, id) }
-}
-
-fn world_has(w: world, id: int) -> bool { not is_no_entity(world_entity(w, id)) }
-
-fn world_component(w: world, id: int, name: bytes) -> maybe_component {
-  match world_entity(w, id) {
-    no_entity() => no_component(),
-    some_entity(found) => component_named(found.components, name)
+fn components_text(w: world, handle: int, decls: component_decl_list, component: int,
+  done: bytes) -> bytes {
+  match decls {
+    component_decl_nil() => done,
+    component_decl_cons(head, tail) =>
+      if not mask_has(entity_mask(w, handle), component) {
+        components_text(w, handle, tail, component + 1, done)
+      } else {
+        let fields = field_count(head.fields);
+        let from = if fields == 0 { 0 } else {
+          slot_for_read(w, component_pool(component), fields, handle_index(handle))
+        };
+        components_text(w, handle, tail, component + 1,
+          concat4(done, "  ", fields_text(head.fields, from, head.name), "\n"))
+      }
   }
 }
 
-fn world_value(w: world, id: int, component_name: bytes, field_name: bytes) -> maybe_value {
-  match world_component(w, id, component_name) {
-    no_component() => no_value(),
-    some_component(found) => field_named(found.fields, field_name)
-  }
-}
-
-fn world_with_entity(w: world, id: int, e: maybe_entity) -> world {
-  world(tick: w.tick, next_id: w.next_id, entities: slots_put(w.entities, id, e))
-}
-
-fn world_spawn(w: world, parts: component_list) -> world {
-  let made = entity(id: w.next_id, components: components_in_name_order(parts, component_nil()));
-  world(tick: w.tick, next_id: w.next_id + 1,
-    entities: slots_put(w.entities, w.next_id, some_entity(found: made)))
-}
-
-fn world_destroy(w: world, id: int) -> world {
-  if world_has(w, id) { world_with_entity(w, id, no_entity()) } else { w }
-}
-
-fn world_set(w: world, id: int, part: component) -> world {
-  match world_entity(w, id) {
-    no_entity() => w,
-    some_entity(found) => world_with_entity(w, id, some_entity(
-      found: entity(id: id, components: components_with(found.components, part))))
-  }
-}
-
-fn world_remove(w: world, id: int, name: bytes) -> world {
-  match world_entity(w, id) {
-    no_entity() => w,
-    some_entity(found) => world_with_entity(w, id, some_entity(
-      found: entity(id: id, components: components_without(found.components, name))))
-  }
-}
-
-fn world_at_next_tick(w: world) -> world {
-  world(tick: w.tick + 1, next_id: w.next_id, entities: w.entities)
-}
-
-fn world_count(w: world) -> int { count_entities(w, 0, 0) }
-
-fn count_entities(w: world, id: int, counted: int) -> int {
-  if id == w.next_id { counted }
-  else if world_has(w, id) { count_entities(w, id + 1, counted + 1) }
-  else { count_entities(w, id + 1, counted) }
-}
-
-fn quoted(text: bytes) -> bytes { concat3("\"", escaped_text(text, 0, ""), "\"") }
-
-fn escaped_text(text: bytes, index: int, done: bytes) -> bytes {
-  if index == len(text) { done }
-  else if byte_at(text, index) == 34 { escaped_text(text, index + 1, concat(done, "\\\"")) }
-  else if byte_at(text, index) == 92 { escaped_text(text, index + 1, concat(done, "\\\\")) }
-  else if byte_at(text, index) == 10 { escaped_text(text, index + 1, concat(done, "\\n")) }
-  else { escaped_text(text, index + 1, concat(done, slice(text, index, index + 1))) }
-}
-
-fn value_as_text(v: value) -> bytes {
-  match v {
-    value_int(number) => int_to_text(number),
-    value_fixed(raw) => fixed_to_text(raw),
-    value_bool(truth) => if truth { "true" } else { "false" },
-    value_text(text) => quoted(text),
-    value_entity(id) => concat("@", int_to_text(id))
-  }
-}
-
-fn fields_text(fields: field_list, done: bytes) -> bytes {
-  match fields {
-    field_nil() => done,
-    field_cons(head, tail) =>
-      fields_text(tail, concat5(done, " ", head.name, "=", value_as_text(head.value)))
-  }
-}
-
-fn components_text(parts: component_list, done: bytes) -> bytes {
-  match parts {
-    component_nil() => done,
-    component_cons(head, tail) =>
-      components_text(tail, concat4(done, "  ", fields_text(head.fields, head.name), "\n"))
-  }
-}
-
-fn entities_text(w: world, id: int, done: bytes) -> bytes {
-  if id == w.next_id { done } else {
-    match world_entity(w, id) {
-      no_entity() => entities_text(w, id + 1, done),
-      some_entity(found) => entities_text(w, id + 1, components_text(found.components,
-        concat4(done, "entity ", int_to_text(id), "\n")))
+fn entities_text(w: world, index: int, done: bytes) -> bytes {
+  if index == root_value(w, root_slots()) { done } else {
+    let handle = handle_of(index, raw_word(entity_slot(w, index)));
+    if not world_is_alive(w, handle) { entities_text(w, index + 1, done) } else {
+      entities_text(w, index + 1, components_text(w, handle, w.layout.components, 0,
+        concat4(done, "entity ", handle_text(handle), "\n")))
     }
   }
 }
 
 fn world_text(w: world) -> bytes {
-  entities_text(w, 0,
-    concat5("tick ", int_to_text(w.tick), "\nnext ", int_to_text(w.next_id), "\n"))
+  entities_text(w, 0, concat5("tick ", int_to_text(world_tick(w)), "\nslots ",
+    int_to_text(root_value(w, root_slots())), "\n"))
 }
