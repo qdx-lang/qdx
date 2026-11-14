@@ -13,4 +13,5 @@ This section is for working on qdx itself: the compiler, the code it produces, a
   {{< card link="bootstrapping" title="Bootstrapping" subtitle="How a compiler written in its own language gets built, and how to change it safely." >}}
   {{< card link="tests" title="Tests" subtitle="What the suite checks, how it is laid out, and how to add to it." >}}
   {{< card link="decisions" title="Decisions" subtitle="Why the language has the rules it has." >}}
+  {{< card link="this-site" title="This site" subtitle="How the documentation is built and published." >}}
 {{< /cards >}}
