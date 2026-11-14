@@ -1,6 +1,6 @@
 ---
 title: Library
-weight: 3
+weight: 5
 ---
 
 The standard library is the qdx source in `std/`. It is not built into the compiler: a program gets it by naming the files on the command line, as in `std/*.qdx`.

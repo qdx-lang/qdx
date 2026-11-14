@@ -1,6 +1,6 @@
 ---
 title: Command line
-weight: 5
+weight: 7
 ---
 
 The compiler is the file `bootstrap/qdx` in the repository. It has two forms.
