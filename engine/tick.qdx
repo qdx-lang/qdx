@@ -1,65 +1,85 @@
+record part { component: int, data: words }
+
+union part_list { part_nil(), part_cons(head: part, tail: part_list) }
+
 union command {
-  command_spawn(parts: component_list),
-  command_destroy(id: int),
-  command_set(id: int, part: component),
-  command_remove(id: int, name: bytes)
+  command_spawn(parts: part_list),
+  command_destroy(target: int),
+  command_set(target: int, component: int, data: words),
+  command_remove(target: int, component: int)
 }
 
 union command_list { command_nil(), command_cons(head: command, tail: command_list) }
 
 union journal { journal_end(), journal_tick(commands: command_list, later: journal) }
 
-record stepped { now: world, rejected: bytes_list }
-
-fn accepted(s: stepped, now: world) -> stepped { stepped(now: now, rejected: s.rejected) }
-
-fn rejection(s: stepped, reason: bytes) -> stepped {
-  stepped(now: s.now, rejected: bytes_cons(
-    head: concat4("tick ", int_to_text(s.now.tick), ": ", reason), tail: s.rejected))
+fn rejection(w: world, rejected: bytes_list, reason: bytes) -> bytes_list {
+  bytes_cons(head: concat4("tick ", int_to_text(world_tick(w)), ": ", reason), tail: rejected)
 }
 
-fn no_entity_reason(action: bytes, id: int) -> bytes {
-  concat3(action, ": there is no entity ", int_to_text(id))
+fn component_number_text(component: int) -> bytes {
+  concat("component ", int_to_text(component))
 }
 
-fn applied(s: stepped, c: command) -> stepped {
+fn set_parts(w: world, handle: int, parts: part_list, rejected: bytes_list) -> bytes_list {
+  match parts {
+    part_nil() => rejected,
+    part_cons(head, tail) =>
+      if world_set(w, handle, head.component, head.data) {
+        set_parts(w, handle, tail, rejected)
+      } else {
+        set_parts(w, handle, tail, rejection(w, rejected, concat3("spawn: ",
+          component_number_text(head.component), " does not take that data")))
+      }
+  }
+}
+
+fn applied(w: world, c: command, rejected: bytes_list) -> bytes_list {
   match c {
-    command_spawn(parts) => accepted(s, world_spawn(s.now, parts)),
-    command_destroy(id) =>
-      if world_has(s.now, id) { accepted(s, world_destroy(s.now, id)) }
-      else { rejection(s, no_entity_reason("destroy", id)) },
-    command_set(id, part) =>
-      if world_has(s.now, id) { accepted(s, world_set(s.now, id, part)) }
-      else { rejection(s, no_entity_reason("set", id)) },
-    command_remove(id, name) =>
-      if not world_has(s.now, id) { rejection(s, no_entity_reason("remove", id)) }
-      else { removed(s, id, name) }
+    command_spawn(parts) => set_parts(w, world_spawn(w), parts, rejected),
+    command_destroy(target) =>
+      if world_destroy(w, target) { rejected }
+      else { rejection(w, rejected, concat("destroy: there is no entity ", handle_text(target))) },
+    command_set(target, component, data) =>
+      if not world_is_alive(w, target) {
+        rejection(w, rejected, concat("set: there is no entity ", handle_text(target)))
+      }
+      else if world_set(w, target, component, data) { rejected }
+      else {
+        rejection(w, rejected, concat3("set: ", component_number_text(component),
+          " does not take that data"))
+      },
+    command_remove(target, component) =>
+      if not world_is_alive(w, target) {
+        rejection(w, rejected, concat("remove: there is no entity ", handle_text(target)))
+      }
+      else if world_remove(w, target, component) { rejected }
+      else {
+        rejection(w, rejected, concat4("remove: entity ", handle_text(target), " has no ",
+          component_number_text(component)))
+      }
   }
 }
 
-fn removed(s: stepped, id: int, name: bytes) -> stepped {
-  match world_component(s.now, id, name) {
-    some_component(found) => accepted(s, world_remove(s.now, id, name)),
-    no_component() => rejection(s,
-      concat5("remove: entity ", int_to_text(id), " has no component '", name, "'"))
-  }
-}
-
-fn applied_all(s: stepped, commands: command_list) -> stepped {
+fn applied_all(w: world, commands: command_list, rejected: bytes_list) -> bytes_list {
   match commands {
-    command_nil() => s,
-    command_cons(head, tail) => applied_all(applied(s, head), tail)
+    command_nil() => rejected,
+    command_cons(head, tail) => applied_all(w, tail, applied(w, head, rejected))
   }
 }
 
-fn step(w: world, commands: command_list) -> stepped {
-  let done = applied_all(stepped(now: w, rejected: bytes_nil()), commands);
-  stepped(now: world_at_next_tick(done.now), rejected: reversed(done.rejected))
+fn step(w: world, commands: command_list) -> bytes_list {
+  let rejected = reversed(applied_all(w, commands, bytes_nil()));
+  world_at_next_tick(w);
+  rejected
 }
 
-fn replay(w: world, j: journal) -> world {
-  match j {
-    journal_end() => w,
-    journal_tick(commands, later) => replay(step(w, commands).now, later)
+fn replay(w: world, recorded: journal) -> int {
+  match recorded {
+    journal_end() => 0,
+    journal_tick(commands, later) => {
+      step(w, commands);
+      replay(w, later)
+    }
   }
 }
