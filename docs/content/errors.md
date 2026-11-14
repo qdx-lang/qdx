@@ -1,0 +1,618 @@
+---
+title: Errors
+weight: 6
+---
+
+Every message the compiler can produce, each with a program that causes it and the way to fix it. Search this page for the words of the message you got.
+
+The compiler stops at the first error, writes one line to standard error, writes no executable, and exits with status 1. The line has this shape, where the numbers are the line and the column, counted from 1:
+
+```text
+file.qdx:2:7: error: right operand must be int but is bool
+```
+
+On this page the file name is left out of each message.
+
+## Reading the source
+
+### unexpected character
+
+```qdx
+fn main() -> int { 1 @ 2 }
+```
+
+```error
+unexpected character '@'
+```
+
+The character is not part of the language. Common causes are `&&`, `||`, `!`, `#`, `[`, `]` and single quotes. See [coming from other languages]({{< relref "differences" >}}).
+
+### a number cannot be followed directly by a letter
+
+```qdx
+fn main() -> int { 12abc }
+```
+
+```error
+a number cannot be followed directly by a letter
+```
+
+Put a space or an operator between them. Names cannot start with a digit, and there are no number suffixes or hexadecimal literals.
+
+### number does not fit in 64 bits
+
+```qdx
+fn main() -> int { 9223372036854775808 }
+```
+
+```error
+number 9223372036854775808 does not fit in 64 bits
+```
+
+The largest literal is 9223372036854775807. The smallest `int` is written `0 - 9223372036854775807 - 1`.
+
+### a bytes literal must end on the line it starts on
+
+```qdx
+fn main() -> int { len("abc
+") }
+```
+
+```error
+a bytes literal must end on the line it starts on
+```
+
+Close the quote on the same line. For a line end inside the text, write `\n`.
+
+### unknown escape
+
+```qdx
+fn main() -> int { len("a\qb") }
+```
+
+```error
+unknown escape '\q'
+```
+
+After a backslash only `n`, `t`, `\`, `"` and `x` are accepted. For a backslash itself, write `\\`.
+
+### \x must be followed by two hexadecimal digits
+
+```qdx
+fn main() -> int { len("\x4") }
+```
+
+```error
+\x must be followed by two hexadecimal digits (0-9, A-F)
+```
+
+Write exactly two digits, with letters in upper case: `\x04`, `\xFF`.
+
+### expected ... but found ...
+
+The compiler needed one thing and met another. The first part is what it needed.
+
+```qdx
+fn main() -> int { 1 + }
+```
+
+```error
+expected an expression but found '}'
+```
+
+Common forms and their causes:
+
+| Message | Usual cause |
+| --- | --- |
+| `expected an expression but found '}'` | An operator with nothing after it. |
+| `expected a name but found ')'` | A comma after the last item of a list. |
+| `expected a name but found number 3` | An arm or a declaration where a name is required. |
+| `expected ')' but found ...` | A missing comma or closing parenthesis. |
+| `expected '->' but found '{'` | A function without a result type. |
+| `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
+| `expected 'fn', 'record' or 'union' but found ...` | Something other than a declaration at the top level of a file. |
+
+### 'if' needs an 'else' branch
+
+```qdx
+fn main() -> int { if true { 1 } }
+```
+
+```error
+'if' needs an 'else' branch, because it produces a value
+```
+
+Add the `else`. If there is nothing to do there, produce a value such as 0.
+
+### a block must end with a result expression
+
+```qdx
+fn main() -> int { let n = 1; }
+```
+
+```error
+a block must end with a result expression
+```
+
+The last line of a block is its value and has no semicolon. Remove the semicolon after the last expression, or add the value the block should produce.
+
+### unknown type
+
+```qdx
+fn main() -> float { 1 }
+```
+
+```error
+unknown type 'float' (known types: int, bool, bytes, never and declared records and unions)
+```
+
+Use one of the four built-in types or declare a record or union with that name.
+
+## Names
+
+### is already ...
+
+```qdx
+record point { x: int }
+
+fn point(x: int) -> int { x }
+
+fn main() -> int { 0 }
+```
+
+```error
+'point' is already a record
+```
+
+Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a built-in function or a built-in type. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
+
+### field ... is declared more than once
+
+```qdx
+record point { x: int, x: int }
+
+fn main() -> int { 0 }
+```
+
+```error
+field 'x' of 'point' is declared more than once
+```
+
+Give each field of a record or union case its own name.
+
+### parameter ... is declared more than once
+
+```qdx
+fn add(a: int, a: int) -> int { a }
+
+fn main() -> int { add(1, 2) }
+```
+
+```error
+parameter 'a' of 'add' is declared more than once
+```
+
+### unknown name
+
+```qdx
+fn main() -> int { 1 + y }
+```
+
+```error
+unknown name 'y'
+```
+
+No `let`, parameter or `match` pattern has introduced that name at this point. A name from a `let` exists only until the end of its block.
+
+### unknown function
+
+```qdx
+fn main() -> int { missing(1) }
+```
+
+```error
+unknown function 'missing'
+```
+
+Nothing with that name is declared in the files given to the compiler. If it is a library function, check that `std/*.qdx` is on the command line.
+
+### unknown record or union case
+
+```qdx
+fn main() -> int {
+  let n = nothing(value: 1);
+  0
+}
+```
+
+```error
+unknown record or union case 'nothing'
+```
+
+A value is being made with named fields, but no record or union case has that name.
+
+### no 'main' function
+
+```qdx
+fn helper() -> int { 1 }
+```
+
+```error
+no 'main' function (expected: fn main() -> int)
+```
+
+This message has no position. Declare `main`, and check that the file holding it was given to the compiler.
+
+### 'main' must take no parameters and return int
+
+```qdx
+fn main(n: int) -> int { n }
+```
+
+```error
+'main' must take no parameters and return int
+```
+
+Read command-line arguments with `arg_count()` and `arg(index)`.
+
+## Types
+
+### operand must be ...
+
+```qdx
+fn main() -> int { 1 + true }
+```
+
+```error
+right operand must be int but is bool
+```
+
+An operator was given the wrong type, on its left or right side. Arithmetic and ordering take `int`. `and` and `or` take `bool`.
+
+### operand of 'not' or '-' must be ...
+
+```qdx
+fn main() -> int { if not 1 { 1 } else { 0 } }
+```
+
+```error
+operand of 'not' must be bool but is int
+```
+
+`not` takes a `bool`, and `-` before a value takes an `int`.
+
+### values of type ... cannot be compared
+
+```qdx
+fn main() -> int { if "a" == "a" { 1 } else { 0 } }
+```
+
+```error
+values of type 'bytes' cannot be compared with '==' or '!='
+```
+
+`==` and `!=` work on `int` and `bool`. Compare bytes with `bytes_equal`. Compare records and unions by their fields, or with a function you write.
+
+### condition of 'if' must be bool
+
+```qdx
+fn main() -> int { if 1 { 1 } else { 0 } }
+```
+
+```error
+condition of 'if' must be bool but is int
+```
+
+Numbers are not truth values. Write the comparison: `if n != 0`.
+
+### 'else' branch must be ...
+
+```qdx
+fn main() -> int { if true { 1 } else { false } }
+```
+
+```error
+'else' branch must be int but is bool
+```
+
+All branches of an `if` produce the same type. The type named first is what the first branch produced.
+
+### value of ... must be ...
+
+```qdx
+fn main() -> int {
+  let n: int = true;
+  0
+}
+```
+
+```error
+value of 'n' must be int but is bool
+```
+
+A `let` with a written type was given a value of another type.
+
+### result of ... must be ...
+
+```qdx
+fn main() -> int { true }
+```
+
+```error
+result of 'main' must be int but is bool
+```
+
+The last line of the function body does not have the declared result type.
+
+### takes ... argument(s) but was given ...
+
+```qdx
+fn add(a: int, b: int) -> int { a + b }
+
+fn main() -> int { add(1) }
+```
+
+```error
+'add' takes 2 argument(s) but was given 1
+```
+
+### argument of ... must be ...
+
+```qdx
+fn twice(n: int) -> int { n * 2 }
+
+fn main() -> int { twice(true) }
+```
+
+```error
+argument of 'twice' must be int but is bool
+```
+
+## Records and unions
+
+### fields of ... must be named
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(3, 4).x }
+```
+
+```error
+fields of 'point' must be named, as in point(field: value)
+```
+
+Write `point(x: 3, y: 4)`.
+
+### takes fields (...) in that order
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(y: 4, x: 3).x }
+```
+
+```error
+'point' takes fields (x, y) in that order
+```
+
+Name every field, once, in the order the declaration lists them.
+
+### field ... of ... must be ...
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(x: true, y: 1).y }
+```
+
+```error
+field 'x' of 'point' must be int but is bool
+```
+
+### record ... has no field ...
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(x: 1, y: 2).z }
+```
+
+```error
+record 'point' has no field 'z'
+```
+
+### only records have fields
+
+```qdx
+fn main() -> int {
+  let n = 1;
+  n.x
+}
+```
+
+```error
+only records have fields, but this is int
+```
+
+A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of bytes, use `len`.
+
+### only unions can be matched
+
+```qdx
+fn main() -> int {
+  match 1 {
+    one() => 1
+  }
+}
+```
+
+```error
+only unions can be matched, but this is int
+```
+
+`match` works on union values. To choose by a number or a truth value, use `if`.
+
+### is not a case of ...
+
+```qdx
+union light { red(), green() }
+
+union shape { circle(radius: int) }
+
+fn main() -> int {
+  match red() {
+    red() => 1,
+    circle(radius) => radius
+  }
+}
+```
+
+```error
+'circle' is not a case of 'light'
+```
+
+An arm names a case of another union, or a name that is no case at all. There is no catch-all arm.
+
+### case ... is matched more than once
+
+```qdx
+union light { red(), green() }
+
+fn main() -> int {
+  match red() {
+    red() => 1,
+    red() => 2,
+    green() => 3
+  }
+}
+```
+
+```error
+case 'red' is matched more than once
+```
+
+### match on ... is missing
+
+```qdx
+union light { red(), green(), blue() }
+
+fn main() -> int {
+  match red() {
+    red() => 1,
+    green() => 2
+  }
+}
+```
+
+```error
+match on 'light' is missing: blue
+```
+
+Add an arm for every case listed. This is the error you get at each `match` after adding a case to a union.
+
+### has ... field(s) but the pattern names ...
+
+```qdx
+union maybe_pair { pair(first: int, second: int), none() }
+
+fn main() -> int {
+  match none() {
+    pair(a) => a,
+    none() => 0
+  }
+}
+```
+
+```error
+'pair' has 2 field(s) but the pattern names 1
+```
+
+A pattern gives one name for each field of the case, including fields the arm does not use.
+
+### pattern names ... more than once
+
+```qdx
+union maybe_pair { pair(first: int, second: int), none() }
+
+fn main() -> int {
+  match none() {
+    pair(a, a) => a,
+    none() => 0
+  }
+}
+```
+
+```error
+pattern names 'a' more than once
+```
+
+### arm must be ...
+
+```qdx
+union light { red(), green() }
+
+fn main() -> int {
+  match red() {
+    red() => 1,
+    green() => true
+  }
+}
+```
+
+```error
+'green' arm must be int but is bool
+```
+
+All arms of a `match` produce the same type.
+
+## From a running program
+
+A program that stops because of an error writes one line to standard error and exits with status 1.
+
+### division by zero
+
+```qdx
+fn average(sum: int, rounds: int) -> int { sum / rounds }
+
+fn main() -> int { average(17, 0) }
+```
+
+```stops
+1:48: error: division by zero
+```
+
+Raised by `/` and `%` when the right side is zero. The position is the operator in the source. Check the divisor before dividing.
+
+### Messages from the library
+
+A library function that cannot do what it was asked calls `panic`. These messages have no position.
+
+| Message | From |
+| --- | --- |
+| `byte_at: index is outside the bytes` | `byte_at` |
+| `slice: range is outside the bytes` | `slice` |
+| `text_to_int: not a decimal number: ...` | `text_to_int` |
+| `arg: index is outside the arguments` | `arg` |
+| `cannot open ...` | `read_file` |
+| `cannot measure ...` | `read_file`, on something that is not an ordinary file |
+| `cannot create ...` | `write_file` |
+| `cannot list ...` | `file_names` |
+| `cannot start a new process` | `run_program` |
+| `cannot run ...` | `run_program`, written by the new process when the program cannot be started |
+| `write failed`, `read failed` | Any output or input |
+
+```qdx
+fn main() -> int { byte_at("abc", 3) }
+```
+
+```stops
+byte_at: index is outside the bytes
+```
+
+### Stopping with no message
+
+Two mistakes end a program without a line of explanation, because the operating system stops it first.
+
+- **A call chain too deep for the stack.** A function that calls itself other than in last position, a very large number of times. Carry the result in a parameter so the call is last. See [repetition]({{< relref "language#repetition" >}}).
+- **A wrong address given to a `raw_` function.**

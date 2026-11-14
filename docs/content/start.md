@@ -1,0 +1,100 @@
+---
+title: Start
+weight: 1
+---
+
+## What you need
+
+A checkout of the repository, on Linux with an x86-64 processor. There is nothing to install. The compiler is the file `bootstrap/qdx`, and the standard library is the source in `std/`. Run every command below from the root of the checkout.
+
+## Compile and run
+
+Put this in `hello.qdx`.
+
+```qdx
+fn main() -> int {
+  print("hello\n")
+}
+```
+
+```output
+hello
+```
+
+Compile it to an executable, then run that:
+
+```sh
+bootstrap/qdx std/*.qdx hello.qdx -o hello
+./hello
+```
+
+Or compile and run in one step, leaving no file behind:
+
+```sh
+bootstrap/qdx run std/*.qdx hello.qdx
+```
+
+A program is all the files named on the command line. `std/*.qdx` is the standard library, which is where `print` comes from. There is no import statement.
+
+## The exit status
+
+`main` returns an `int`, and that number is the program's exit status. `print` returns 0, so the program above exits with 0.
+
+```qdx
+fn main() -> int { 6 * 7 }
+```
+
+```status
+42
+```
+
+```sh
+bootstrap/qdx run std/*.qdx answer.qdx
+echo $?
+```
+
+## When the compiler says no
+
+The compiler stops at the first mistake and reports it as a file, a line, a column and a sentence.
+
+```qdx
+fn main() -> int {
+  1 + true
+}
+```
+
+```error
+2:7: error: right operand must be int but is bool
+```
+
+[Errors]({{< relref "errors" >}}) lists every message with a program that causes it and the fix.
+
+## Passing arguments
+
+With `run`, everything after `--` goes to the program. The repository has a complete example that reads a file of scores and prints a total for each player.
+
+```sh
+bootstrap/qdx run std/*.qdx examples/scores/scores.qdx -- examples/scores/scores.txt
+```
+
+```
+ines 14
+mira 17
+tomas 16
+```
+
+## Check the checkout
+
+This rebuilds the compiler from its own source, confirms it reproduces itself, and runs every test, including every example on these pages.
+
+```sh
+bootstrap/qdx run std/*.qdx build.qdx
+```
+
+The last line counts the tests that passed and failed.
+
+## What to read next
+
+[The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is the faster way in.
+
+To see how real programs are written, read the source in the repository. `std/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parser.qdx` is the largest piece of qdx there is.

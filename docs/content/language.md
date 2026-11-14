@@ -1,0 +1,325 @@
+---
+title: The language
+weight: 2
+---
+
+Everything qdx has, on one page. Each rule comes with a program, and the status or output shown under it is what that program produced when the project was last built.
+
+## Programs
+
+- A program is every source file given to the compiler, taken together.
+- A file contains only declarations: functions, records and unions. They can appear in any order, in any file.
+- Execution starts at `main`, declared exactly as `fn main() -> int`. Its result is the exit status. The operating system keeps the lowest eight bits.
+- There are no comments.
+
+```qdx
+fn main() -> int { 42 }
+```
+
+```status
+42
+```
+
+## Types
+
+| Type | Values |
+| --- | --- |
+| `int` | Whole numbers of 64 bits, from -9223372036854775808 to 9223372036854775807. |
+| `bool` | `true` and `false`. |
+| `bytes` | A fixed run of bytes, usually text. |
+| `never` | No values. The type of an expression that does not finish. |
+| a record | One value for each declared field. |
+| a union | One of its declared cases, with that case's fields. |
+
+Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
+
+## Literals
+
+An `int` literal is decimal digits. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two digits from `0`-`9` and `A`-`F`.
+
+```qdx
+fn main() -> int { len("a\tb\n\\\"\x41") }
+```
+
+```status
+7
+```
+
+## Names
+
+A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`.
+
+Every top-level name is unique across the whole program: functions, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one.
+
+## Functions
+
+A function names each parameter with its type, and its result type after `->`. The body is a block, and the block's value is the result. There is no `return`. Arguments are passed by position.
+
+```qdx
+fn area(width: int, height: int) -> int { width * height }
+
+fn main() -> int { area(6, 7) }
+```
+
+```status
+42
+```
+
+## Blocks and let
+
+A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block cannot be empty.
+
+`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: int = 0;`.
+
+```qdx
+fn main() -> int {
+  let sum = 2 + 3;
+  let sum = sum * 2;
+  let inner = { let sum = 100; sum + 1 };
+  sum + inner
+}
+```
+
+```status
+111
+```
+
+## Operators
+
+From loosest to tightest:
+
+| Operators | Operands | Result |
+| --- | --- | --- |
+| `or` | `bool` | `bool` |
+| `and` | `bool` | `bool` |
+| `not` | `bool` | `bool` |
+| `==` `!=` | two `int` or two `bool` | `bool` |
+| `<` `<=` `>` `>=` | `int` | `bool` |
+| `+` `-` | `int` | `int` |
+| `*` `/` `%` | `int` | `int` |
+| `-` before a value | `int` | `int` |
+| `.field` | a record | the field's type |
+
+The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
+
+`==` and `!=` are not available for `bytes`, records or unions.
+
+```qdx
+fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
+```
+
+```status
+9
+```
+
+```qdx
+fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+
+fn main() -> int {
+  count(1 < 2 and not (2 < 1)) + count(false or 3 >= 3) + count(true != false)
+}
+```
+
+```status
+3
+```
+
+## if
+
+`if` chooses between blocks and produces the value of the one it runs. The condition is a `bool`, the `else` is required, and every branch produces the same type.
+
+```qdx
+fn digits(points: int) -> int {
+  if points < 10 { 1 } else if points < 100 { 2 } else { 3 }
+}
+
+fn main() -> int { digits(5) * 100 + digits(50) * 10 + digits(500) }
+```
+
+```status
+123
+```
+
+## Records
+
+A record groups named fields. It is made by writing its name with every field named, in declared order. A field is read with a dot. A record cannot be changed after it is made.
+
+```qdx
+record point { x: int, y: int }
+
+fn moved_right(p: point, by: int) -> point { point(x: p.x + by, y: p.y) }
+
+fn main() -> int { moved_right(point(x: 3, y: 4), 10).x }
+```
+
+```status
+13
+```
+
+## Unions and match
+
+A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
+
+`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type.
+
+```qdx
+union shape { circle(radius: int), rectangle(width: int, height: int), nothing() }
+
+fn area(s: shape) -> int {
+  match s {
+    circle(radius) => radius * radius * 3,
+    rectangle(width, height) => width * height,
+    nothing() => 0
+  }
+}
+
+fn main() -> int { area(rectangle(width: 6, height: 7)) + area(nothing()) }
+```
+
+```status
+42
+```
+
+A union may refer to itself, which is how a list is built.
+
+```qdx
+union numbers { no_numbers(), number_then(first: int, rest: numbers) }
+
+fn total(items: numbers, sum: int) -> int {
+  match items {
+    no_numbers() => sum,
+    number_then(first, rest) => total(rest, sum + first)
+  }
+}
+
+fn main() -> int {
+  total(number_then(first: 1, rest: number_then(first: 2, rest: no_numbers())), 0)
+}
+```
+
+```status
+3
+```
+
+## never
+
+A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
+
+```qdx
+fn checked(points: int) -> int {
+  if points < 0 { halt(9) } else { points }
+}
+
+fn main() -> int { checked(0 - 1) }
+```
+
+```status
+9
+```
+
+## Repetition
+
+There are no loops. Repetition is a function that calls itself, with whatever changes passed as a parameter.
+
+A function that calls itself as the last thing it does reuses its stack frame, so it can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm or the final line of a block in that position.
+
+```qdx
+fn count_down(remaining: int) -> int {
+  if remaining == 0 { 7 } else { count_down(remaining - 1) }
+}
+
+fn main() -> int { count_down(10000000) }
+```
+
+```status
+7
+```
+
+Any other call uses stack until it returns, and a chain deep enough to fill the stack ends the program without a message.
+
+## Built-in functions
+
+Two functions are provided by the compiler and safe to call anywhere.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `halt(status: int)` | `never` | Ends the program with that exit status. |
+| `len(b: bytes)` | `int` | The number of bytes in `b`. |
+
+The compiler also provides the `raw_` functions, which work on memory and the operating system directly. They are listed in the [library]({{< relref "library" >}}).
+
+## How a program runs
+
+**Order.** Evaluation is strict and left to right: operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
+
+**Numbers.** `+`, `-` and `*` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero stops the program with an error. The smallest `int` divided by -1 gives the smallest `int`.
+
+```qdx
+fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+
+fn main() -> int {
+  count(-7 / 2 == -3) + count(-7 % 2 == -1) + count(9223372036854775807 + 1 < 0)
+}
+```
+
+```status
+3
+```
+
+**Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
+
+**Memory.** Blocks come from a heap that only grows. Nothing is freed while a program runs, except through `raw_heap_reset`. Bytes literals are stored in the executable and cannot be written to.
+
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero and `panic` end it with status 1 after writing a message to standard error.
+
+**The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library.
+
+## Grammar
+
+Square brackets mean optional, braces mean repeated zero or more times, a bar separates alternatives, and text in quotes is written as shown.
+
+```text
+letter  = "a" ... "z" | "A" ... "Z" | "_" ;
+digit   = "0" ... "9" ;
+name    = letter { letter | digit } ;
+integer = digit { digit } ;
+bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
+escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
+hex     = digit | "A" ... "F" ;
+
+program     = { function | record | union } ;
+function    = "fn" name "(" [ typed-names ] ")" "->" type block ;
+record      = "record" name "{" [ typed-names ] "}" ;
+union       = "union" name "{" case { "," case } "}" ;
+case        = name "(" [ typed-names ] ")" ;
+typed-names = name ":" type { "," name ":" type } ;
+type        = "int" | "bool" | "bytes" | "never" | name ;
+
+block     = "{" { statement } expression "}" ;
+statement = "let" name [ ":" type ] "=" expression ";"
+          | expression ";" ;
+
+expression     = or ;
+or             = and { "or" and } ;
+and            = not { "and" not } ;
+not            = "not" not | comparison ;
+comparison     = additive [ compare additive ] ;
+compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
+unary          = "-" unary | access ;
+access         = primary { "." name } ;
+primary        = integer | bytes | "true" | "false" | name
+               | call | make | if | match | block
+               | "(" expression ")" ;
+call           = name "(" [ expression { "," expression } ] ")" ;
+make           = name "(" name ":" expression { "," name ":" expression } ")" ;
+if             = "if" expression block "else" ( if | block ) ;
+match          = "match" expression "{" arm { "," arm } "}" ;
+arm            = name "(" [ name { "," name } ] ")" "=>" expression ;
+```
+
+- Spaces, tabs and line ends separate tokens and otherwise mean nothing.
+- Lists never end with a comma.
+- With nothing between the parentheses, `point()` makes a record or union case if `point` is one, and calls a function otherwise.
+- A type name can be used before, or in a different file from, its declaration.

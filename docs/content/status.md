@@ -1,0 +1,108 @@
+---
+title: Status
+weight: 10
+---
+
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 14 November 2026. The language has no version numbers yet.
+
+If something is not listed under "Works today", assume it does not exist, even if another language has it.
+
+## Works today
+
+**The language**
+
+- Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
+- The types `int`, `bool`, `bytes` and `never`.
+- Records, unions, and `match` that must cover every case.
+- Programs spread over several files.
+- Errors reported with file, line and column. The compiler stops at the first.
+- A defined runtime error for division by zero.
+
+**The toolchain**
+
+- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly.
+- Compile-and-run from memory, with arguments.
+- A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
+
+**The standard library**
+
+- Bytes: slicing, joining, comparing, searching, numbers to and from text.
+- Lists of bytes: sorting, joining, splitting into lines.
+- Files, directories, command-line arguments, and running other programs.
+
+**The engine**
+
+- Fixed-point arithmetic.
+- A world of entities and components, with handles that detect stale references.
+- Snapshots that share memory with the live world.
+- A tick step that applies commands, a journal, and replay.
+
+## Not there yet
+
+These are intended, and nothing below works today.
+
+**The language**
+
+- A way to reclaim memory in ordinary programs. Today nothing is freed during a run.
+- A way to group names. Today every top-level name is shared by the whole program.
+- Loops are not planned. Repetition stays a function that calls itself.
+
+**The toolchain**
+
+- A compiler that reports more than one error at a time.
+- Commands that describe the language from the tool itself: its grammar, its built-ins, and why a given program was rejected.
+- A debugger.
+- Any target other than Linux on x86-64.
+
+**The standard library**
+
+- Reading from standard input.
+- Lists of anything but bytes. Other lists are declared by hand.
+- Text handling beyond bytes: there is no notion of characters or encodings.
+
+**The engine**
+
+- The game language: a declarative layer in which a game's rules are written, and which produces the commands a tick applies. Today the caller writes that part in qdx.
+- Text values in components.
+- Seeded random numbers.
+- A loop paced against a real clock.
+- Drawing, input and sound.
+- Saving and loading a world.
+
+## Undecided
+
+- **Generic types.** Without them, each list and each "maybe" type is written out per item type. Whether to add them, and in what form, is open.
+- **Function values.** The same question.
+- **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
+- **How many fraction bits fixed-point numbers have.** It is 16 today.
+- **Enforcing that only the tick step changes the world.** Today it is a convention.
+
+## Known sharp edges
+
+- A function that calls itself other than in last position, deeply enough, ends the program with no message.
+- A `raw_` function given a wrong address does the same, or corrupts the program.
+- Joining many small pieces of text, or sorting a long list, takes time that grows with the square of the size.
+- `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
+- Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
+
+## Changes
+
+Newest first. A change that can break an existing program is marked.
+
+**14 November 2026**
+
+- The engine's world is stored in typed pools addressed by handles, and changed in place. **Breaking:** the earlier world, which returned a new world from every change, is gone, and components can no longer hold text.
+- Added `raw_store`, `raw_copy`, `raw_heap_mark` and `raw_heap_reset`.
+- Added the engine: fixed-point numbers, the world, and ticks.
+- Division by zero stops the program with a message naming the place. Before, the processor ended the program. Dividing the smallest `int` by -1 now wraps around.
+- The build is a qdx program, `build.qdx`. `make` and the shell test runner are gone.
+- Added `run` to the compiler.
+- Added `raw_kernel_call`, a system call with six arguments. **Breaking:** `raw_syscall`, with three, is removed. Use `kernel_call` from the library.
+- Added running other programs, listing directories, and list helpers to the library.
+- The compiler builds from `bootstrap/qdx`. OCaml is no longer needed.
+- The compiler is written in qdx and compiles itself.
+- Added the `never` type, `halt`, and hexadecimal escapes in bytes literals.
+- Added `bytes`, the `raw_` functions, programs of several files, and the standard library. **Breaking:** `put` is a library function, no longer built in.
+- Added unions and `match`. **Breaking:** every top-level name must now be unique across types, cases and functions.
+- Added records.
+- First compiler: functions, `int`, `bool`, `let`, `if`, and arithmetic.

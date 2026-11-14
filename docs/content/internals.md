@@ -1,0 +1,109 @@
+---
+title: Internals
+weight: 9
+---
+
+For working on qdx itself: how the compiler is put together, what code it produces, how the repository builds itself, and why the language has the rules it has.
+
+## The compiler
+
+The compiler is a qdx program in `compiler/`. It reads source files and writes one executable, in five stages. Each stage is one file and takes the output of the one before.
+
+| Stage | File | Takes | Gives |
+| --- | --- | --- | --- |
+| Lexer | `lexer.qdx` | The bytes of a file. | A list of tokens, each with its file, line and column. |
+| Parser | `parser.qdx` | The tokens of every file. | One syntax tree for the program. |
+| Checker | `check.qdx` | The syntax tree. | A context of every declaration, or an error. |
+| Code generator | `codegen.qdx` | The tree and the context. | Machine code as bytes. |
+| Writer | `elf.qdx` | The machine code. | The bytes of an executable file. |
+
+`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages.
+
+**Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.
+
+**The lexer** walks the bytes with an index and builds the token list backwards, reversing it once at the end. Its main function therefore calls itself in last position, and the length of a file costs no stack.
+
+**The parser** is recursive descent, with one function per rule of the [grammar]({{< relref "language#grammar" >}}). Nothing is mutated: each function takes the remaining tokens and returns a record of what it read and the tokens after it. Before parsing, it scans every file for `record` and `union` followed by a name, which gives it the full set of type names in advance.
+
+**The checker** first claims every top-level name in one table, so a second declaration of any name is an error that says what already holds it. Then it checks each function body, computing a type for every expression. It keeps no annotations on the tree: when the code generator needs a type, it asks the checker again for that expression.
+
+**The code generator** returns machine code as a value: a tree whose leaves are bytes and whose nodes know their total size. A jump over a block is computed from the block's size, so nothing is patched afterwards. Two things are left as placeholders, the address of another function and the start of the current one, and a last pass fills them in while writing the tree into a buffer of exactly the right size. That write is the only place in the compiler where memory is changed after it is made.
+
+## Generated code
+
+The code generator does not allocate registers or optimise. Every expression leaves its value in `rax`, and everything else goes on the stack.
+
+**Operators.** A binary operator evaluates its left side, pushes it, evaluates its right side, moves it to `rcx`, pops the left side back into `rax`, and applies the operation.
+
+**Calls.** The calling convention is the compiler's own and is not compatible with C. The caller pushes the arguments left to right, calls, and removes them afterwards. The result comes back in `rax`. Argument number `i` of `n`, counted from 0, is at `rbp + 16 + 8 * (n - 1 - i)`.
+
+**Locals.** A `let` evaluates its value and pushes it. The name then refers to a fixed position below `rbp`, known from how many values are already on the stack at that point. At the end of a block its locals are popped in one step.
+
+**if and match.** An `if` tests `rax` and jumps over the first branch when it is zero. A `match` pushes the value it is matching on. Each arm but the last compares the case number at the start of the value's block with its own and jumps to the next arm if they differ.
+
+**Self tail calls.** The new arguments are evaluated and stored over the old ones, the stack is reset to the frame, and control jumps to the start of the function body.
+
+**Reserved registers.** Three are set at program start and used for nothing else.
+
+| Register | Holds |
+| --- | --- |
+| `r13` | The stack pointer as the kernel left it, which points at the argument count. |
+| `r14` | The end of the memory the heap has been given. |
+| `r15` | The next free address on the heap. |
+
+**Allocation.** Making a record, a union value or new bytes calls one shared routine with a size. It returns `r15` and moves `r15` up. If that passes `r14`, it first asks the kernel to extend the heap to the next page boundary.
+
+**Runtime errors.** A division first tests the divisor. If it is zero, the code loads the address and length of a message stored right after the call and calls a shared routine that writes it to standard error and exits with status 1. A divisor of -1 is handled without the processor's divide instruction, which would fault on the smallest `int`.
+
+**Layout.** The file is a 64-byte file header, a 56-byte program header, then the code: a start routine, the allocation routine, the runtime error routine, and every function in the order the compiler read them. A bytes literal sits inside the function that uses it, with a jump around it. All jumps and calls are relative, so the kernel can load the program at any address.
+
+## Bootstrapping
+
+The compiler is written in qdx, so compiling it needs a compiler. The repository carries one, already built, as `bootstrap/qdx`. It is the only file in the repository that is not source.
+
+The build makes three compilers from the same source in `std/` and `compiler/`:
+
+| Built | By | Meaning |
+| --- | --- | --- |
+| `build/qdx1` | `bootstrap/qdx` | The new source, compiled by the old compiler. |
+| `build/qdx2` | `build/qdx1` | The new source, compiled by the new compiler. |
+| `build/qdx3` | `build/qdx2` | The same again. |
+
+`qdx2` and `qdx3` must be identical. If the new compiler cannot reproduce itself, the build stops. `qdx1` may differ, because the old compiler may generate code differently from the new one.
+
+**Changing the language takes two steps.** The bootstrap compiler has to be able to compile the compiler's own source, so the compiler cannot start using a feature in the same change that adds it. To add something the compiler or the library will use:
+
+1. Teach the compiler the feature, without using it anywhere in `compiler/` or `std/`. Build, reseed, commit.
+2. Use it. Build, reseed, commit.
+
+Removing a feature goes the other way: stop using it and reseed, then remove it and reseed. A feature that only other programs will use needs one step.
+
+**If the binary is lost.** The git tag `ocaml-seed` marks the last commit at which the compiler could be built without itself, from an earlier version written in OCaml. Building from there and walking forward through the commits, reseeding at each, is the way back. That path has not been exercised.
+
+## What earns a test
+
+A test exists to protect one rule of the language, the library or the engine, and its name states the rule: `subtraction_groups_left_to_right`, `match_must_cover_every_case`.
+
+Before adding one, name the change to the project's own code that would make it fail. If there is no such change, the test is checking the processor or the kernel and does not belong.
+
+Output has to fit on one line of a listing, so a test whose natural output has several lines replaces the line ends before printing. A test that needs to see a program stop runs itself as a second process with `run_program`. A test that writes a file writes it under `build/tests/`, named after itself with an ending.
+
+[Tools]({{< relref "tools#the-tests" >}}) describes the layout of the tests and how to add one.
+
+## Why the rules are what they are
+
+**Nothing is changed after it is made.** The engine must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple when values cannot change. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
+
+**No loops.** A loop is only useful with something that changes. A function calling itself in last position costs the same, and the compiler guarantees it.
+
+**One form for each construct.** The language is meant to be written by programs as well as people. A writer that has never seen qdx does better when there is exactly one accepted form and the error for any other says what was wanted.
+
+**Every match is complete.** A `match` that could skip a case would let a new case be added without anyone revisiting the code that handles the union. Requiring every case turns that into a list of compile errors.
+
+**No comments.** A comment can drift from the code it describes, and nothing checks it. Names are checked.
+
+**No automatic conversions.** Mixing a number with text or a truth value is almost always a mistake, so each conversion is a visible function call.
+
+**Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
+
+These choices have costs today: code is longer than it would be with loops, generics and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.
