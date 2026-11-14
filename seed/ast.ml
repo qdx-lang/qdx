@@ -2,7 +2,7 @@ type pos = { line : int; col : int }
 
 let start_of_file = { line = 1; col = 1 }
 
-type ty = TInt | TBool | TRecord of string
+type ty = TInt | TBool | TRecord of string | TUnion of string
 
 type binop =
   | Add | Sub | Mul | Div | Mod
@@ -23,6 +23,7 @@ and expr_kind =
   | Call of string * expr list
   | Make of string * (string * expr) list
   | Field of expr * string
+  | Match of expr * arm * arm list
   | Block of block
 
 and stmt =
@@ -31,9 +32,15 @@ and stmt =
 
 and block = { stmts : stmt list; result : expr }
 
+and arm = { apos : pos; case : string; binders : string list; body : expr }
+
 type param = { pname : string; pty : ty }
 
 type record = { rpos : pos; rname : string; fields : param list }
+
+type case = { cpos : pos; cname : string; cfields : param list }
+
+type union = { upos : pos; uname : string; cases : case list }
 
 type func = {
   fpos : pos;
@@ -43,4 +50,4 @@ type func = {
   body : block;
 }
 
-type program = { records : record list; funcs : func list }
+type program = { records : record list; unions : union list; funcs : func list }

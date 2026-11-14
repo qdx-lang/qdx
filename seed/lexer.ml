@@ -8,9 +8,10 @@ type token =
 type t = { tok : token; at : Ast.pos }
 
 let keywords =
-  [ "fn"; "record"; "let"; "if"; "else"; "true"; "false"; "and"; "or"; "not" ]
+  [ "fn"; "record"; "union"; "let"; "if"; "else"; "match"; "true"; "false"; "and"; "or";
+    "not" ]
 
-let two_char_symbols = [ "->"; "=="; "!="; "<="; ">=" ]
+let two_char_symbols = [ "->"; "=>"; "=="; "!="; "<="; ">=" ]
 
 let one_char_symbols = "(){},.:;+-*/%<>="
 

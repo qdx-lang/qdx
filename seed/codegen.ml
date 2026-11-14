@@ -5,6 +5,8 @@ let bits_per_byte = 8
 let imm32_size = 4
 let saved_words_above_frame_base = 2
 let put_length = 1
+let union_tag_words = 1
+let record_tag_words = 0
 
 let rev_code : int list ref = ref []
 let length = ref 0
@@ -53,6 +55,7 @@ let mov_rax_imm64 v = bytes [ 0x48; 0xB8 ]; i64 v
 let mov_eax_imm32 v = byte 0xB8; i32 v
 let mov_edi_imm32 v = byte 0xBF; i32 v
 let mov_edx_imm32 v = byte 0xBA; i32 v
+let mov_ecx_imm32 v = byte 0xB9; i32 v
 let xor_edi_edi () = bytes [ 0x31; 0xFF ]
 
 let mov_rbp_rsp () = bytes [ 0x48; 0x89; 0xE5 ]
@@ -84,6 +87,7 @@ let and_rdi_imm32 v = bytes [ 0x48; 0x81; 0xE7 ]; i32 v
 
 let test_rax_rax () = bytes [ 0x48; 0x85; 0xC0 ]
 let cmp_rax_rcx () = bytes [ 0x48; 0x39; 0xC8 ]
+let cmp_rax_imm32 v = bytes [ 0x48; 0x3D ]; i32 v
 let cmp_r15_r14 () = bytes [ 0x4D; 0x39; 0xF7 ]
 let movzx_rax_al () = bytes [ 0x48; 0x0F; 0xB6; 0xC0 ]
 let set_al condition = bytes [ 0x0F; condition; 0xC0 ]
@@ -120,12 +124,16 @@ let compare condition =
 
 let types env = List.map (fun (name, (_, t)) -> (name, t)) env
 
-let rec store_fields index =
+let rec store_fields tag_words index =
   if index >= 0 then begin
     pop_rcx ();
-    mov_rax_plus_from_rcx (word * index);
-    store_fields (index - 1)
+    mov_rax_plus_from_rcx (word * (tag_words + index));
+    store_fields tag_words (index - 1)
   end
+
+let new_slot slots =
+  slots := !slots + 1;
+  -word * !slots
 
 let rec gen_expr ctx env slots e =
   match e.kind with
@@ -139,8 +147,14 @@ let rec gen_expr ctx env slots e =
   | Binary (op, a, b) -> gen_binary ctx env slots op a b
   | If (c, t, f) -> gen_if ctx env slots c t f
   | Call ("put", [ a ]) -> gen_put ctx env slots a
-  | Call (name, args) -> gen_call ctx env slots name args
-  | Make (_, inits) -> gen_make ctx env slots inits
+  | Call (name, args) -> (
+    match Check.constructor ctx name with
+    | Some (_, tag, _) -> gen_make ctx env slots tag []
+    | None -> gen_call ctx env slots name args)
+  | Make (name, inits) ->
+    let _, tag, _ = Check.make_target ctx e.pos name in
+    gen_make ctx env slots tag inits
+  | Match (scrutinee, first, rest) -> gen_match ctx env slots scrutinee (first :: rest)
   | Field (target, name) ->
     let index, _ = Check.resolve_field ctx (types env) e.pos target name in
     gen_expr ctx env slots target;
@@ -202,12 +216,59 @@ and gen_call ctx env slots name args =
   call_rel32 name;
   if args <> [] then add_rsp_imm32 (word * List.length args)
 
-and gen_make ctx env slots inits =
+and gen_make ctx env slots tag inits =
   List.iter (fun (_, value) -> gen_expr ctx env slots value; push_rax ()) inits;
   let count = List.length inits in
-  mov_eax_imm32 (word * count);
-  call_addr !alloc_addr;
-  store_fields (count - 1)
+  match tag with
+  | None ->
+    mov_eax_imm32 (word * (record_tag_words + count));
+    call_addr !alloc_addr;
+    store_fields record_tag_words (count - 1)
+  | Some case_index ->
+    mov_eax_imm32 (word * (union_tag_words + count));
+    call_addr !alloc_addr;
+    store_fields union_tag_words (count - 1);
+    mov_ecx_imm32 case_index;
+    mov_rax_plus_from_rcx 0
+
+and gen_match ctx env slots scrutinee arms =
+  let union_name, cases = Check.matched_union ctx (types env) scrutinee in
+  gen_expr ctx env slots scrutinee;
+  let subject = new_slot slots in
+  mov_frame_from_rax subject;
+  gen_arms ctx env slots union_name cases subject arms
+
+and gen_arms ctx env slots union_name cases subject arms =
+  match arms with
+  | [] -> ()
+  | [ last ] -> gen_arm ctx env slots union_name cases subject last
+  | arm :: later ->
+    let case_index, _ = Check.arm_case union_name cases arm in
+    mov_rax_from_frame subject;
+    mov_rax_from_rax_plus 0;
+    cmp_rax_imm32 case_index;
+    let to_next_arm = jnz_rel32 () in
+    gen_arm ctx env slots union_name cases subject arm;
+    let to_end = jmp_rel32 () in
+    patch_jump to_next_arm (here ());
+    gen_arms ctx env slots union_name cases subject later;
+    patch_jump to_end (here ())
+
+and gen_arm ctx env slots union_name cases subject arm =
+  let _, fields = Check.arm_case union_name cases arm in
+  let bind env index binder =
+    let f = List.nth fields index in
+    mov_rax_from_frame subject;
+    mov_rax_from_rax_plus (word * (union_tag_words + index));
+    let disp = new_slot slots in
+    mov_frame_from_rax disp;
+    (binder, (disp, f.pty)) :: env
+  in
+  let env, _ =
+    List.fold_left (fun (env, index) binder -> (bind env index binder, index + 1)) (env, 0)
+      arm.binders
+  in
+  gen_expr ctx env slots arm.body
 
 and gen_block ctx env slots b =
   let env = List.fold_left (gen_stmt ctx slots) env b.stmts in
@@ -218,8 +279,7 @@ and gen_stmt ctx slots env s =
   | Let (_, name, _, e) ->
     let t = Check.check_expr ctx (types env) e in
     gen_expr ctx env slots e;
-    slots := !slots + 1;
-    let disp = -word * !slots in
+    let disp = new_slot slots in
     mov_frame_from_rax disp;
     (name, (disp, t)) :: env
   | Expr e ->
