@@ -18,6 +18,7 @@ let advance st = if st.i < Array.length st.toks - 1 then st.i <- st.i + 1
 let describe t =
   match t with
   | Lexer.INT n -> "number " ^ Int64.to_string n
+  | Lexer.BYTES _ -> "a bytes literal"
   | Lexer.IDENT s -> "name '" ^ s ^ "'"
   | Lexer.KW s -> "keyword '" ^ s ^ "'"
   | Lexer.SYM s -> "'" ^ s ^ "'"
@@ -44,13 +45,14 @@ let parse_type st =
   match expect_ident st with
   | "int" -> TInt
   | "bool" -> TBool
+  | "bytes" -> TBytes
   | other ->
     if List.mem other st.record_names then TRecord other
     else if List.mem other st.union_names then TUnion other
     else
       Diag.fail p
         ("unknown type '" ^ other
-         ^ "' (known types: int, bool and declared records and unions)")
+         ^ "' (known types: int, bool, bytes and declared records and unions)")
 
 let comparison_op t =
   match t with
@@ -169,6 +171,7 @@ and parse_primary st =
   let p = at st in
   match tok st with
   | Lexer.INT n -> advance st; { pos = p; kind = Int n }
+  | Lexer.BYTES s -> advance st; { pos = p; kind = Bytes s }
   | Lexer.KW "true" -> advance st; { pos = p; kind = Bool true }
   | Lexer.KW "false" -> advance st; { pos = p; kind = Bool false }
   | Lexer.KW "if" -> parse_if st
@@ -362,18 +365,10 @@ let names_declared_with keyword (toks : Lexer.t array) =
   in
   scan 0 []
 
-let parse_program (toks : Lexer.t array) : program =
-  let st =
-    {
-      toks;
-      record_names = names_declared_with "record" toks;
-      union_names = names_declared_with "union" toks;
-      i = 0;
-    }
-  in
+let parse_file record_names union_names (records, unions, funcs) toks =
+  let st = { toks; record_names; union_names; i = 0 } in
   let rec loop records unions funcs =
-    if tok st = Lexer.EOF then
-      { records = List.rev records; unions = List.rev unions; funcs = List.rev funcs }
+    if tok st = Lexer.EOF then (records, unions, funcs)
     else if is_kw st "fn" then
       let f = parse_func st in
       loop records unions (f :: funcs)
@@ -385,4 +380,12 @@ let parse_program (toks : Lexer.t array) : program =
       loop records (u :: unions) funcs
     else expected st "'fn', 'record' or 'union'"
   in
-  loop [] [] []
+  loop records unions funcs
+
+let parse_program (files : Lexer.t array list) : program =
+  let record_names = List.concat_map (names_declared_with "record") files in
+  let union_names = List.concat_map (names_declared_with "union") files in
+  let records, unions, funcs =
+    List.fold_left (parse_file record_names union_names) ([], [], []) files
+  in
+  { records = List.rev records; unions = List.rev unions; funcs = List.rev funcs }

@@ -1,8 +1,9 @@
-type pos = { line : int; col : int }
+type pos = { file : string; line : int; col : int }
 
-let start_of_file = { line = 1; col = 1 }
+let first_line = 1
+let first_col = 1
 
-type ty = TInt | TBool | TRecord of string | TUnion of string
+type ty = TInt | TBool | TBytes | TRecord of string | TUnion of string
 
 type binop =
   | Add | Sub | Mul | Div | Mod
@@ -16,6 +17,7 @@ type expr = { pos : pos; kind : expr_kind }
 and expr_kind =
   | Int of int64
   | Bool of bool
+  | Bytes of string
   | Var of string
   | Unary of unop * expr
   | Binary of binop * expr * expr

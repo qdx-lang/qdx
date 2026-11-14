@@ -10,16 +10,37 @@ let type_name t =
   match t with
   | TInt -> "int"
   | TBool -> "bool"
+  | TBytes -> "bytes"
   | TRecord name | TUnion name -> name
 
-let builtin_signatures = [ ("put", ([ TInt ], TInt)) ]
+type builtin =
+  | Len
+  | RawAlloc
+  | RawAddr
+  | RawPeek
+  | RawPoke
+  | RawWord
+  | RawSyscall
+  | RawArgs
+
+let builtins =
+  [
+    ("len", (Len, [ TBytes ], TInt));
+    ("raw_alloc", (RawAlloc, [ TInt ], TBytes));
+    ("raw_addr", (RawAddr, [ TBytes ], TInt));
+    ("raw_peek", (RawPeek, [ TInt ], TInt));
+    ("raw_poke", (RawPoke, [ TInt; TInt ], TInt));
+    ("raw_word", (RawWord, [ TInt ], TInt));
+    ("raw_syscall", (RawSyscall, [ TInt; TInt; TInt; TInt ], TInt));
+    ("raw_args", (RawArgs, [], TInt));
+  ]
+
+let builtin_signatures =
+  List.map (fun (name, (_, param_types, ret)) -> (name, (param_types, ret))) builtins
 
 let builtin_names =
-  [
-    ("int", "a built-in type");
-    ("bool", "a built-in type");
-    ("put", "a built-in function");
-  ]
+  [ ("int", "a built-in type"); ("bool", "a built-in type"); ("bytes", "a built-in type") ]
+  @ List.map (fun (name, _) -> (name, "a built-in function")) builtins
 
 let expect_type pos what want got =
   if want <> got then
@@ -65,6 +86,7 @@ let rec check_expr ctx env e =
   match e.kind with
   | Int _ -> TInt
   | Bool _ -> TBool
+  | Bytes _ -> TBytes
   | Var x -> (
     match List.assoc_opt x env with
     | Some t -> t
@@ -104,7 +126,7 @@ and check_binary ctx env op a b =
     TBool
   | Eq | Ne ->
     (match left with
-     | TRecord _ | TUnion _ ->
+     | TBytes | TRecord _ | TUnion _ ->
        Diag.fail a.pos
          ("values of type '" ^ type_name left ^ "' cannot be compared with '==' or '!='")
      | TInt | TBool -> ());
@@ -159,13 +181,13 @@ and resolve_field ctx env pos target name =
     match field_position (List.assoc record ctx.record_fields) name 0 with
     | Some found -> found
     | None -> Diag.fail pos ("record '" ^ record ^ "' has no field '" ^ name ^ "'"))
-  | (TInt | TBool | TUnion _) as other ->
+  | (TInt | TBool | TBytes | TUnion _) as other ->
     Diag.fail target.pos ("only records have fields, but this is " ^ type_name other)
 
 and matched_union ctx env scrutinee =
   match check_expr ctx env scrutinee with
   | TUnion name -> (name, List.assoc name ctx.union_cases)
-  | (TInt | TBool | TRecord _) as other ->
+  | (TInt | TBool | TBytes | TRecord _) as other ->
     Diag.fail scrutinee.pos ("only unions can be matched, but this is " ^ type_name other)
 
 and check_match ctx env pos scrutinee first rest =
@@ -258,7 +280,7 @@ let check_func ctx f =
 
 let check_main funcs =
   match List.find_opt (fun f -> f.name = "main") funcs with
-  | None -> Diag.fail start_of_file "no 'main' function (expected: fn main() -> int)"
+  | None -> Diag.fail_program "no 'main' function (expected: fn main() -> int)"
   | Some f ->
     if f.params <> [] || f.ret <> TInt then
       Diag.fail f.fpos "'main' must take no parameters and return int"
