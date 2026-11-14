@@ -1,8 +1,15 @@
 open Ast
 
-type state = { toks : Lexer.t array; record_names : string list; mutable i : int }
+type state = {
+  toks : Lexer.t array;
+  record_names : string list;
+  union_names : string list;
+  mutable i : int;
+}
 
 let tok st = st.toks.(st.i).Lexer.tok
+
+let tok_after st = st.toks.(min (st.i + 1) (Array.length st.toks - 1)).Lexer.tok
 
 let at st = st.toks.(st.i).Lexer.at
 
@@ -39,9 +46,11 @@ let parse_type st =
   | "bool" -> TBool
   | other ->
     if List.mem other st.record_names then TRecord other
+    else if List.mem other st.union_names then TUnion other
     else
       Diag.fail p
-        ("unknown type '" ^ other ^ "' (known types: int, bool and declared records)")
+        ("unknown type '" ^ other
+         ^ "' (known types: int, bool and declared records and unions)")
 
 let comparison_op t =
   match t with
@@ -163,12 +172,13 @@ and parse_primary st =
   | Lexer.KW "true" -> advance st; { pos = p; kind = Bool true }
   | Lexer.KW "false" -> advance st; { pos = p; kind = Bool false }
   | Lexer.KW "if" -> parse_if st
+  | Lexer.KW "match" -> parse_match st
   | Lexer.IDENT name ->
     advance st;
     if not (is_sym st "(") then { pos = p; kind = Var name }
     else begin
       advance st;
-      if List.mem name st.record_names then
+      if starts_named_value st then
         let inits = parse_inits st in
         { pos = p; kind = Make (name, inits) }
       else
@@ -192,6 +202,47 @@ and parse_args st =
       let e = parse_expr st in
       if is_sym st "," then begin advance st; loop (e :: acc) end
       else begin expect_sym st ")"; List.rev (e :: acc) end
+    in
+    loop []
+
+and starts_named_value st =
+  match (tok st, tok_after st) with
+  | Lexer.IDENT _, Lexer.SYM ":" -> true
+  | _ -> false
+
+and parse_match st =
+  let p = at st in
+  expect_kw st "match";
+  let scrutinee = parse_expr st in
+  expect_sym st "{";
+  let first = parse_arm st in
+  let rec loop acc =
+    if is_sym st "," then begin
+      advance st;
+      let arm = parse_arm st in
+      loop (arm :: acc)
+    end
+    else begin expect_sym st "}"; List.rev acc end
+  in
+  let rest = loop [] in
+  { pos = p; kind = Match (scrutinee, first, rest) }
+
+and parse_arm st =
+  let apos = at st in
+  let case = expect_ident st in
+  expect_sym st "(";
+  let binders = parse_binders st in
+  expect_sym st "=>";
+  let body = parse_expr st in
+  { apos; case; binders; body }
+
+and parse_binders st =
+  if is_sym st ")" then begin advance st; [] end
+  else
+    let rec loop acc =
+      let binder = expect_ident st in
+      if is_sym st "," then begin advance st; loop (binder :: acc) end
+      else begin expect_sym st ")"; List.rev (binder :: acc) end
     in
     loop []
 
@@ -281,26 +332,57 @@ let parse_func st =
   let body = parse_block st in
   { fpos; name; params; ret; body }
 
-let declared_record_names (toks : Lexer.t array) =
+let parse_case st =
+  let cpos = at st in
+  let cname = expect_ident st in
+  expect_sym st "(";
+  let cfields = parse_typed_names st ")" in
+  { cpos; cname; cfields }
+
+let parse_union st =
+  let upos = at st in
+  expect_kw st "union";
+  let uname = expect_ident st in
+  expect_sym st "{";
+  let rec loop acc =
+    let c = parse_case st in
+    if is_sym st "," then begin advance st; loop (c :: acc) end
+    else begin expect_sym st "}"; List.rev (c :: acc) end
+  in
+  let cases = loop [] in
+  { upos; uname; cases }
+
+let names_declared_with keyword (toks : Lexer.t array) =
   let rec scan i names =
     if i + 1 >= Array.length toks then names
     else
       match (toks.(i).Lexer.tok, toks.(i + 1).Lexer.tok) with
-      | Lexer.KW "record", Lexer.IDENT name -> scan (i + 1) (name :: names)
+      | Lexer.KW found, Lexer.IDENT name when found = keyword -> scan (i + 1) (name :: names)
       | _ -> scan (i + 1) names
   in
   scan 0 []
 
 let parse_program (toks : Lexer.t array) : program =
-  let st = { toks; record_names = declared_record_names toks; i = 0 } in
-  let rec loop records funcs =
-    if tok st = Lexer.EOF then { records = List.rev records; funcs = List.rev funcs }
+  let st =
+    {
+      toks;
+      record_names = names_declared_with "record" toks;
+      union_names = names_declared_with "union" toks;
+      i = 0;
+    }
+  in
+  let rec loop records unions funcs =
+    if tok st = Lexer.EOF then
+      { records = List.rev records; unions = List.rev unions; funcs = List.rev funcs }
     else if is_kw st "fn" then
       let f = parse_func st in
-      loop records (f :: funcs)
+      loop records unions (f :: funcs)
     else if is_kw st "record" then
       let r = parse_record st in
-      loop (r :: records) funcs
-    else expected st "'fn' or 'record'"
+      loop (r :: records) unions funcs
+    else if is_kw st "union" then
+      let u = parse_union st in
+      loop records (u :: unions) funcs
+    else expected st "'fn', 'record' or 'union'"
   in
-  loop [] []
+  loop [] [] []
