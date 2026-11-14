@@ -2,7 +2,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-qdx0=build/qdx0
+compiler=${1:?usage: run.sh <compiler>}
 out_dir=build/tests
 mkdir -p "$out_dir"
 pass=0
@@ -25,7 +25,7 @@ require_complete_listing tests/seed/reject tests/seed/reject.expect
 
 while read -r name want_exit want_out; do
   bin=$out_dir/$name
-  if ! "$qdx0" std/*.qdx "tests/seed/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if ! "$compiler" std/*.qdx "tests/seed/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "did not compile: $(cat "$bin.err")"
     continue
   fi
@@ -42,7 +42,7 @@ done < tests/seed/accept.expect
 
 while read -r name want_message; do
   bin=$out_dir/$name
-  if "$qdx0" std/*.qdx "tests/seed/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if "$compiler" std/*.qdx "tests/seed/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "compiled, but should have been rejected"
   elif ! grep -qF -- "$want_message" "$bin.err"; then
     failed "$name" "wrong message: $(cat "$bin.err")"
@@ -51,5 +51,5 @@ while read -r name want_message; do
   fi
 done < tests/seed/reject.expect
 
-echo "$pass passed, $fail failed"
+echo "$compiler: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -30,6 +30,11 @@ let escaped c =
   | '"' -> Some '"'
   | _ -> None
 
+let hex_value c =
+  if c >= '0' && c <= '9' then Char.code c - Char.code '0'
+  else if c >= 'A' && c <= 'F' then Char.code c - Char.code 'A' + 10
+  else -1
+
 let tokenize (file : string) (src : string) : t array =
   let n = String.length src in
   let rec scan_while i pred = if i < n && pred src.[i] then scan_while (i + 1) pred else i in
@@ -38,9 +43,15 @@ let tokenize (file : string) (src : string) : t array =
       Diag.fail at "a bytes literal must end on the line it starts on"
     else if src.[j] = '"' then (j + 1, rev_chars)
     else if src.[j] = '\\' && j + 1 < n then
-      match escaped src.[j + 1] with
-      | Some c -> scan_bytes at (j + 2) (c :: rev_chars)
-      | None -> Diag.fail at ("unknown escape '\\" ^ String.make 1 src.[j + 1] ^ "'")
+      if src.[j + 1] = 'x' then
+        if j + 3 < n && hex_value src.[j + 2] >= 0 && hex_value src.[j + 3] >= 0 then
+          let value = (hex_value src.[j + 2] * 16) + hex_value src.[j + 3] in
+          scan_bytes at (j + 4) (Char.chr value :: rev_chars)
+        else Diag.fail at "\\x must be followed by two hexadecimal digits (0-9, A-F)"
+      else
+        match escaped src.[j + 1] with
+        | Some c -> scan_bytes at (j + 2) (c :: rev_chars)
+        | None -> Diag.fail at ("unknown escape '\\" ^ String.make 1 src.[j + 1] ^ "'")
     else scan_bytes at (j + 1) (src.[j] :: rev_chars)
   in
   let rec go i line col acc =

@@ -1,0 +1,186 @@
+union token_kind {
+  tk_int(value: int),
+  tk_bytes(text: bytes),
+  tk_ident(name: bytes),
+  tk_keyword(word: bytes),
+  tk_symbol(text: bytes),
+  tk_end()
+}
+
+record token { kind: token_kind, at: pos }
+
+union token_list { token_nil(), token_cons(head: token, tail: token_list) }
+
+record lexed { kind: token_kind, next: int }
+
+fn fail(at: pos, message: bytes) -> never {
+  panic(concat(
+    concat4(at.file, ":", int_to_text(at.line), ":"),
+    concat3(int_to_text(at.col), ": error: ", message)))
+}
+
+fn fail_program(message: bytes) -> never { panic(concat("error: ", message)) }
+
+fn first_line() -> int { 1 }
+
+fn first_col() -> int { 1 }
+
+fn max_int() -> int { 9223372036854775807 }
+
+fn is_digit(c: int) -> bool { c >= 48 and c <= 57 }
+
+fn is_ident_start(c: int) -> bool {
+  (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+}
+
+fn is_ident_char(c: int) -> bool { is_ident_start(c) or is_digit(c) }
+
+fn is_keyword(text: bytes) -> bool {
+  bytes_equal(text, "fn") or bytes_equal(text, "record") or bytes_equal(text, "union")
+    or bytes_equal(text, "let") or bytes_equal(text, "if") or bytes_equal(text, "else")
+    or bytes_equal(text, "match") or bytes_equal(text, "true") or bytes_equal(text, "false")
+    or bytes_equal(text, "and") or bytes_equal(text, "or") or bytes_equal(text, "not")
+}
+
+fn is_two_char_symbol(text: bytes) -> bool {
+  bytes_equal(text, "->") or bytes_equal(text, "=>") or bytes_equal(text, "==")
+    or bytes_equal(text, "!=") or bytes_equal(text, "<=") or bytes_equal(text, ">=")
+}
+
+fn is_one_char_symbol(c: int) -> bool { has_byte("(){},.:;+-*/%<>=", c, 0) }
+
+fn has_byte(set: bytes, c: int, index: int) -> bool {
+  if index == len(set) { false }
+  else if byte_at(set, index) == c { true }
+  else { has_byte(set, c, index + 1) }
+}
+
+fn digits_end(src: bytes, i: int) -> int {
+  if i < len(src) and is_digit(byte_at(src, i)) { digits_end(src, i + 1) } else { i }
+}
+
+fn ident_end(src: bytes, i: int) -> int {
+  if i < len(src) and is_ident_char(byte_at(src, i)) { ident_end(src, i + 1) } else { i }
+}
+
+fn digits_value(at: pos, text: bytes, index: int, value: int) -> int {
+  if index == len(text) { value } else {
+    let digit = byte_at(text, index) - 48;
+    if value > (max_int() - digit) / 10 {
+      fail(at, concat3("number ", text, " does not fit in 64 bits"))
+    } else {
+      digits_value(at, text, index + 1, value * 10 + digit)
+    }
+  }
+}
+
+fn hex_value(c: int) -> int {
+  if c >= 48 and c <= 57 { c - 48 }
+  else if c >= 65 and c <= 70 { c - 55 }
+  else { 0 - 1 }
+}
+
+fn escaped(c: int) -> int {
+  if c == 110 { 10 }
+  else if c == 116 { 9 }
+  else if c == 92 { 92 }
+  else if c == 34 { 34 }
+  else { 0 - 1 }
+}
+
+fn escape_length(at: pos, src: bytes, j: int) -> int {
+  if byte_at(src, j + 1) == 120 {
+    if j + 3 < len(src) and hex_value(byte_at(src, j + 2)) >= 0
+      and hex_value(byte_at(src, j + 3)) >= 0 { 4 }
+    else { fail(at, "\\x must be followed by two hexadecimal digits (0-9, A-F)") }
+  }
+  else if escaped(byte_at(src, j + 1)) >= 0 { 2 }
+  else { fail(at, concat3("unknown escape '\\", slice(src, j + 1, j + 2), "'")) }
+}
+
+fn bytes_literal_end(at: pos, src: bytes, j: int) -> int {
+  if j >= len(src) or byte_at(src, j) == 10 {
+    fail(at, "a bytes literal must end on the line it starts on")
+  }
+  else if byte_at(src, j) == 34 { j + 1 }
+  else if byte_at(src, j) == 92 and j + 1 < len(src) {
+    bytes_literal_end(at, src, j + escape_length(at, src, j))
+  }
+  else { bytes_literal_end(at, src, j + 1) }
+}
+
+fn fill_unescaped(src: bytes, i: int, end: int, to: int, written: int) -> int {
+  if i >= end { written }
+  else if byte_at(src, i) == 92 and i + 1 < end {
+    if byte_at(src, i + 1) == 120 {
+      raw_poke(to + written, hex_value(byte_at(src, i + 2)) * 16 + hex_value(byte_at(src, i + 3)));
+      fill_unescaped(src, i + 4, end, to, written + 1)
+    } else {
+      raw_poke(to + written, escaped(byte_at(src, i + 1)));
+      fill_unescaped(src, i + 2, end, to, written + 1)
+    }
+  }
+  else {
+    raw_poke(to + written, byte_at(src, i));
+    fill_unescaped(src, i + 1, end, to, written + 1)
+  }
+}
+
+fn unescaped(src: bytes, start: int, end: int) -> bytes {
+  let out = raw_alloc(end - start);
+  let written = fill_unescaped(src, start, end, raw_addr(out), 0);
+  slice(out, 0, written)
+}
+
+fn lex_token(at: pos, src: bytes, i: int, c: int) -> lexed {
+  if is_digit(c) {
+    let j = digits_end(src, i);
+    if j < len(src) and is_ident_start(byte_at(src, j)) {
+      fail(at, "a number cannot be followed directly by a letter")
+    } else {
+      lexed(kind: tk_int(value: digits_value(at, slice(src, i, j), 0, 0)), next: j)
+    }
+  }
+  else if c == 34 {
+    let j = bytes_literal_end(at, src, i + 1);
+    lexed(kind: tk_bytes(text: unescaped(src, i + 1, j - 1)), next: j)
+  }
+  else if is_ident_start(c) {
+    let j = ident_end(src, i);
+    let text = slice(src, i, j);
+    if is_keyword(text) { lexed(kind: tk_keyword(word: text), next: j) }
+    else { lexed(kind: tk_ident(name: text), next: j) }
+  }
+  else if i + 1 < len(src) and is_two_char_symbol(slice(src, i, i + 2)) {
+    lexed(kind: tk_symbol(text: slice(src, i, i + 2)), next: i + 2)
+  }
+  else if is_one_char_symbol(c) {
+    lexed(kind: tk_symbol(text: slice(src, i, i + 1)), next: i + 1)
+  }
+  else { fail(at, concat3("unexpected character '", slice(src, i, i + 1), "'")) }
+}
+
+fn lex(file: bytes, src: bytes, i: int, line: int, col: int, acc: token_list) -> token_list {
+  let at = pos(file: file, line: line, col: col);
+  if i >= len(src) { token_cons(head: token(kind: tk_end(), at: at), tail: acc) } else {
+    let c = byte_at(src, i);
+    if c == 10 { lex(file, src, i + 1, line + 1, first_col(), acc) }
+    else if c == 32 or c == 9 or c == 13 { lex(file, src, i + 1, line, col + 1, acc) }
+    else {
+      let t = lex_token(at, src, i, c);
+      lex(file, src, t.next, line, col + (t.next - i),
+        token_cons(head: token(kind: t.kind, at: at), tail: acc))
+    }
+  }
+}
+
+fn reversed_tokens(tokens: token_list, acc: token_list) -> token_list {
+  match tokens {
+    token_nil() => acc,
+    token_cons(head, tail) => reversed_tokens(tail, token_cons(head: head, tail: acc))
+  }
+}
+
+fn tokenize(file: bytes, src: bytes) -> token_list {
+  reversed_tokens(lex(file, src, 0, first_line(), first_col(), token_nil()), token_nil())
+}

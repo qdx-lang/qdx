@@ -1,0 +1,638 @@
+union type_env { env_nil(), env_cons(name: bytes, type: ty, tail: type_env) }
+
+union builtin {
+  b_halt(), b_len(), b_raw_alloc(), b_raw_addr(), b_raw_peek(), b_raw_poke(), b_raw_word(),
+  b_raw_syscall(), b_raw_args()
+}
+
+union maybe_builtin { no_builtin(), some_builtin(which: builtin) }
+
+record signature { name: bytes, params: ty_list, ret: ty, builtin: maybe_builtin }
+
+union signature_list { signature_nil(), signature_cons(head: signature, tail: signature_list) }
+
+union maybe_signature { no_signature(), some_signature(value: signature) }
+
+record context { records: record_list, unions: union_list, signatures: signature_list }
+
+record made { type: ty, tagged: bool, case_index: int, fields: param_list }
+
+union maybe_made { not_made(), is_made(target: made) }
+
+record found_field { index: int, type: ty }
+
+union maybe_field { no_field(), some_field(found: found_field) }
+
+record found_case { index: int, fields: param_list }
+
+union maybe_case { no_case(), some_case(found: found_case) }
+
+union maybe_params { no_params(), some_params(fields: param_list) }
+
+record matched { name: bytes, cases: case_list }
+
+record arms_checked { seen: name_list, result: ty }
+
+union claims { claim_nil(), claim_cons(name: bytes, what: bytes, tail: claims) }
+
+fn type_name(t: ty) -> bytes {
+  match t {
+    t_int() => "int",
+    t_bool() => "bool",
+    t_bytes() => "bytes",
+    t_never() => "never",
+    t_record(name) => name,
+    t_union(name) => name
+  }
+}
+
+fn same_type(a: ty, b: ty) -> bool { bytes_equal(type_name(a), type_name(b)) }
+
+fn is_never(t: ty) -> bool { same_type(t, t_never()) }
+
+fn one_type(a: ty) -> ty_list { ty_cons(head: a, tail: ty_nil()) }
+
+fn builtin_signature(name: bytes, which: builtin, params: ty_list, ret: ty) -> signature {
+  signature(name: name, params: params, ret: ret, builtin: some_builtin(which: which))
+}
+
+fn builtin_signatures(later: signature_list) -> signature_list {
+  let two_ints = ty_cons(head: t_int(), tail: one_type(t_int()));
+  let four_ints = ty_cons(head: t_int(), tail: ty_cons(head: t_int(), tail: two_ints));
+  signature_cons(head: builtin_signature("halt", b_halt(), one_type(t_int()), t_never()),
+  tail: signature_cons(head: builtin_signature("len", b_len(), one_type(t_bytes()), t_int()),
+  tail: signature_cons(
+    head: builtin_signature("raw_alloc", b_raw_alloc(), one_type(t_int()), t_bytes()),
+  tail: signature_cons(
+    head: builtin_signature("raw_addr", b_raw_addr(), one_type(t_bytes()), t_int()),
+  tail: signature_cons(
+    head: builtin_signature("raw_peek", b_raw_peek(), one_type(t_int()), t_int()),
+  tail: signature_cons(head: builtin_signature("raw_poke", b_raw_poke(), two_ints, t_int()),
+  tail: signature_cons(
+    head: builtin_signature("raw_word", b_raw_word(), one_type(t_int()), t_int()),
+  tail: signature_cons(
+    head: builtin_signature("raw_syscall", b_raw_syscall(), four_ints, t_int()),
+  tail: signature_cons(head: builtin_signature("raw_args", b_raw_args(), ty_nil(), t_int()),
+  tail: later)))))))))
+}
+
+fn expect_type(at: pos, what: bytes, want: ty, got: ty) -> int {
+  if not is_never(got) and not same_type(want, got) {
+    fail(at, concat5(what, " must be ", type_name(want), " but is ", type_name(got)))
+  } else { 0 }
+}
+
+fn env_type(env: type_env, name: bytes) -> maybe_ty {
+  match env {
+    env_nil() => no_ty(),
+    env_cons(bound, type, tail) =>
+      if bytes_equal(bound, name) { some_ty(value: type) } else { env_type(tail, name) }
+  }
+}
+
+fn field_position(fields: param_list, name: bytes, index: int) -> maybe_field {
+  match fields {
+    param_nil() => no_field(),
+    param_cons(head, tail) =>
+      if bytes_equal(head.name, name) {
+        some_field(found: found_field(index: index, type: head.type))
+      } else {
+        field_position(tail, name, index + 1)
+      }
+  }
+}
+
+fn case_position(cases: case_list, name: bytes, index: int) -> maybe_case {
+  match cases {
+    case_nil() => no_case(),
+    case_cons(head, tail) =>
+      if bytes_equal(head.name, name) {
+        some_case(found: found_case(index: index, fields: head.fields))
+      } else {
+        case_position(tail, name, index + 1)
+      }
+  }
+}
+
+fn record_fields(records: record_list, name: bytes) -> maybe_params {
+  match records {
+    record_nil() => no_params(),
+    record_cons(head, tail) =>
+      if bytes_equal(head.name, name) { some_params(fields: head.fields) }
+      else { record_fields(tail, name) }
+  }
+}
+
+fn union_cases(unions: union_list, name: bytes) -> case_list {
+  match unions {
+    union_nil() => panic("a union type names no declared union"),
+    union_cons(head, tail) =>
+      if bytes_equal(head.name, name) { head.cases } else { union_cases(tail, name) }
+  }
+}
+
+fn find_case(unions: union_list, name: bytes) -> maybe_made {
+  match unions {
+    union_nil() => not_made(),
+    union_cons(head, tail) => match case_position(head.cases, name, 0) {
+      some_case(found) => is_made(target: made(type: t_union(name: head.name), tagged: true,
+        case_index: found.index, fields: found.fields)),
+      no_case() => find_case(tail, name)
+    }
+  }
+}
+
+fn constructor(ctx: context, name: bytes) -> maybe_made {
+  match record_fields(ctx.records, name) {
+    some_params(fields) => is_made(target: made(type: t_record(name: name), tagged: false,
+      case_index: 0, fields: fields)),
+    no_params() => find_case(ctx.unions, name)
+  }
+}
+
+fn make_target(ctx: context, at: pos, name: bytes) -> made {
+  match constructor(ctx, name) {
+    is_made(target) => target,
+    not_made() => fail(at, concat3("unknown record or union case '", name, "'"))
+  }
+}
+
+fn arm_case(union_name: bytes, cases: case_list, a: arm) -> found_case {
+  match case_position(cases, a.case_name, 0) {
+    some_case(found) => found,
+    no_case() => fail(a.at, concat5("'", a.case_name, "' is not a case of '", union_name, "'"))
+  }
+}
+
+fn find_signature(signatures: signature_list, name: bytes) -> maybe_signature {
+  match signatures {
+    signature_nil() => no_signature(),
+    signature_cons(head, tail) =>
+      if bytes_equal(head.name, name) { some_signature(value: head) }
+      else { find_signature(tail, name) }
+  }
+}
+
+fn check_expr(ctx: context, env: type_env, e: expr) -> ty {
+  match e.kind {
+    e_int(value) => t_int(),
+    e_bool(value) => t_bool(),
+    e_bytes(text) => t_bytes(),
+    e_var(name) => match env_type(env, name) {
+      some_ty(value) => value,
+      no_ty() => fail(e.at, concat3("unknown name '", name, "'"))
+    },
+    e_neg(operand) => {
+      expect_type(operand.at, "operand of '-'", t_int(), check_expr(ctx, env, operand));
+      t_int()
+    },
+    e_not(operand) => {
+      expect_type(operand.at, "operand of 'not'", t_bool(), check_expr(ctx, env, operand));
+      t_bool()
+    },
+    e_binary(op, left, right) => check_binary(ctx, env, op, left, right),
+    e_if(cond, then_block, else_block) => check_if(ctx, env, cond, then_block, else_block),
+    e_call(name, args) => check_call(ctx, env, e.at, name, args),
+    e_make(name, inits) => check_make(ctx, env, e.at, name, inits),
+    e_field(target, name) => resolve_field(ctx, env, e.at, target, name).type,
+    e_match(scrutinee, arms) => check_match(ctx, env, e.at, scrutinee, arms),
+    e_block(body) => check_block(ctx, env, body)
+  }
+}
+
+fn check_if(ctx: context, env: type_env, cond: expr, then_block: block, else_block: block)
+  -> ty {
+  expect_type(cond.at, "condition of 'if'", t_bool(), check_expr(ctx, env, cond));
+  let then_type = check_block(ctx, env, then_block);
+  let else_type = check_block(ctx, env, else_block);
+  if is_never(then_type) { else_type } else {
+    expect_type(else_block.result.at, "'else' branch", then_type, else_type);
+    then_type
+  }
+}
+
+fn check_binary(ctx: context, env: type_env, op: binop, left: expr, right: expr) -> ty {
+  let left_type = check_expr(ctx, env, left);
+  let right_type = check_expr(ctx, env, right);
+  match op {
+    op_add() => check_arithmetic(left, right, left_type, right_type),
+    op_sub() => check_arithmetic(left, right, left_type, right_type),
+    op_mul() => check_arithmetic(left, right, left_type, right_type),
+    op_div() => check_arithmetic(left, right, left_type, right_type),
+    op_mod() => check_arithmetic(left, right, left_type, right_type),
+    op_lt() => check_ordering(left, right, left_type, right_type),
+    op_le() => check_ordering(left, right, left_type, right_type),
+    op_gt() => check_ordering(left, right, left_type, right_type),
+    op_ge() => check_ordering(left, right, left_type, right_type),
+    op_eq() => check_equality(left, right, left_type, right_type),
+    op_ne() => check_equality(left, right, left_type, right_type),
+    op_and() => check_logic(left, right, left_type, right_type),
+    op_or() => check_logic(left, right, left_type, right_type)
+  }
+}
+
+fn check_arithmetic(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
+  expect_type(left.at, "left operand", t_int(), left_type);
+  expect_type(right.at, "right operand", t_int(), right_type);
+  t_int()
+}
+
+fn check_ordering(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
+  expect_type(left.at, "left operand", t_int(), left_type);
+  expect_type(right.at, "right operand", t_int(), right_type);
+  t_bool()
+}
+
+fn check_logic(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
+  expect_type(left.at, "left operand", t_bool(), left_type);
+  expect_type(right.at, "right operand", t_bool(), right_type);
+  t_bool()
+}
+
+fn is_compared_by_content(t: ty) -> bool {
+  match t {
+    t_int() => true,
+    t_bool() => true,
+    t_never() => true,
+    t_bytes() => false,
+    t_record(name) => false,
+    t_union(name) => false
+  }
+}
+
+fn check_equality(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
+  if not is_compared_by_content(left_type) {
+    fail(left.at, concat3("values of type '", type_name(left_type),
+      "' cannot be compared with '==' or '!='"))
+  } else {
+    expect_type(right.at, "right operand", left_type, right_type);
+    t_bool()
+  }
+}
+
+fn check_call(ctx: context, env: type_env, at: pos, name: bytes, args: expr_list) -> ty {
+  match constructor(ctx, name) {
+    is_made(target) =>
+      if expr_count(args) != 0 {
+        fail(at, concat5("fields of '", name, "' must be named, as in ", name, "(field: value)"))
+      } else {
+        check_make(ctx, env, at, name, init_nil())
+      },
+    not_made() => check_function_call(ctx, env, at, name, args)
+  }
+}
+
+fn check_function_call(ctx: context, env: type_env, at: pos, name: bytes, args: expr_list)
+  -> ty {
+  match find_signature(ctx.signatures, name) {
+    no_signature() => fail(at, concat3("unknown function '", name, "'")),
+    some_signature(value) =>
+      if expr_count(args) != ty_count(value.params) {
+        fail(at, concat(
+          concat4("'", name, "' takes ", int_to_text(ty_count(value.params))),
+          concat(" argument(s) but was given ", int_to_text(expr_count(args)))))
+      } else {
+        check_args(ctx, env, name, args, value.params);
+        value.ret
+      }
+  }
+}
+
+fn check_args(ctx: context, env: type_env, name: bytes, args: expr_list, params: ty_list)
+  -> int {
+  match args {
+    expr_nil() => 0,
+    expr_cons(head, tail) => match params {
+      ty_nil() => 0,
+      ty_cons(want, later) => {
+        expect_type(head.at, concat3("argument of '", name, "'"), want,
+          check_expr(ctx, env, head));
+        check_args(ctx, env, name, tail, later)
+      }
+    }
+  }
+}
+
+fn init_names(inits: init_list) -> name_list {
+  match inits {
+    init_nil() => name_nil(),
+    init_cons(head, tail) => name_cons(head: head.name, tail: init_names(tail))
+  }
+}
+
+fn same_names(a: name_list, b: name_list) -> bool {
+  match a {
+    name_nil() => name_count(b) == 0,
+    name_cons(head, tail) => match b {
+      name_nil() => false,
+      name_cons(other, later) => bytes_equal(head, other) and same_names(tail, later)
+    }
+  }
+}
+
+fn check_make(ctx: context, env: type_env, at: pos, name: bytes, inits: init_list) -> ty {
+  let target = make_target(ctx, at, name);
+  if not same_names(init_names(inits), param_names(target.fields)) {
+    fail(at, concat5("'", name, "' takes fields (", join_names(param_names(target.fields)),
+      ") in that order"))
+  } else {
+    check_inits(ctx, env, name, inits, target.fields);
+    target.type
+  }
+}
+
+fn check_inits(ctx: context, env: type_env, name: bytes, inits: init_list, fields: param_list)
+  -> int {
+  match inits {
+    init_nil() => 0,
+    init_cons(head, tail) => match fields {
+      param_nil() => 0,
+      param_cons(field, later) => {
+        expect_type(head.value.at, concat5("field '", head.name, "' of '", name, "'"),
+          field.type, check_expr(ctx, env, head.value));
+        check_inits(ctx, env, name, tail, later)
+      }
+    }
+  }
+}
+
+fn no_fields_in(target: expr, t: ty) -> never {
+  fail(target.at, concat("only records have fields, but this is ", type_name(t)))
+}
+
+fn resolve_field(ctx: context, env: type_env, at: pos, target: expr, name: bytes)
+  -> found_field {
+  let t = check_expr(ctx, env, target);
+  match t {
+    t_record(record_name) => match record_fields(ctx.records, record_name) {
+      no_params() => panic("a record type names no declared record"),
+      some_params(fields) => match field_position(fields, name, 0) {
+        some_field(found) => found,
+        no_field() => fail(at, concat5("record '", record_name, "' has no field '", name, "'"))
+      }
+    },
+    t_int() => no_fields_in(target, t),
+    t_bool() => no_fields_in(target, t),
+    t_bytes() => no_fields_in(target, t),
+    t_never() => no_fields_in(target, t),
+    t_union(union_name) => no_fields_in(target, t)
+  }
+}
+
+fn not_a_union(scrutinee: expr, t: ty) -> never {
+  fail(scrutinee.at, concat("only unions can be matched, but this is ", type_name(t)))
+}
+
+fn matched_union(ctx: context, env: type_env, scrutinee: expr) -> matched {
+  let t = check_expr(ctx, env, scrutinee);
+  match t {
+    t_union(name) => matched(name: name, cases: union_cases(ctx.unions, name)),
+    t_int() => not_a_union(scrutinee, t),
+    t_bool() => not_a_union(scrutinee, t),
+    t_bytes() => not_a_union(scrutinee, t),
+    t_never() => not_a_union(scrutinee, t),
+    t_record(name) => not_a_union(scrutinee, t)
+  }
+}
+
+fn missing_cases(cases: case_list, seen: name_list) -> name_list {
+  match cases {
+    case_nil() => name_nil(),
+    case_cons(head, tail) =>
+      if name_in(seen, head.name) { missing_cases(tail, seen) }
+      else { name_cons(head: head.name, tail: missing_cases(tail, seen)) }
+  }
+}
+
+fn check_match(ctx: context, env: type_env, at: pos, scrutinee: expr, arms: arm_list) -> ty {
+  let m = matched_union(ctx, env, scrutinee);
+  match arms {
+    arm_nil() => panic("a match has no arms"),
+    arm_cons(head, tail) => {
+      let first_type = check_arm(ctx, env, m, head);
+      let checked = check_later_arms(ctx, env, m, tail,
+        name_cons(head: head.case_name, tail: name_nil()), first_type);
+      let missing = missing_cases(m.cases, checked.seen);
+      if name_count(missing) != 0 {
+        fail(at, concat4("match on '", m.name, "' is missing: ", join_names(missing)))
+      } else {
+        checked.result
+      }
+    }
+  }
+}
+
+fn check_later_arms(ctx: context, env: type_env, m: matched, arms: arm_list, seen: name_list,
+  result: ty) -> arms_checked {
+  match arms {
+    arm_nil() => arms_checked(seen: seen, result: result),
+    arm_cons(head, tail) =>
+      if name_in(seen, head.case_name) {
+        fail(head.at, concat3("case '", head.case_name, "' is matched more than once"))
+      } else {
+        let arm_type = check_arm(ctx, env, m, head);
+        let seen_now = name_cons(head: head.case_name, tail: seen);
+        if is_never(result) { check_later_arms(ctx, env, m, tail, seen_now, arm_type) } else {
+          expect_type(head.body.at, concat3("'", head.case_name, "' arm"), result, arm_type);
+          check_later_arms(ctx, env, m, tail, seen_now, result)
+        }
+      }
+  }
+}
+
+fn check_arm(ctx: context, env: type_env, m: matched, a: arm) -> ty {
+  let found = arm_case(m.name, m.cases, a);
+  if name_count(a.binders) != param_count(found.fields) {
+    fail(a.at, concat(
+      concat4("'", a.case_name, "' has ", int_to_text(param_count(found.fields))),
+      concat(" field(s) but the pattern names ", int_to_text(name_count(a.binders)))))
+  } else {
+    check_expr(ctx, bind_pattern(a, env, a.binders, found.fields, name_nil()), a.body)
+  }
+}
+
+fn bind_pattern(a: arm, env: type_env, binders: name_list, fields: param_list,
+  seen: name_list) -> type_env {
+  match binders {
+    name_nil() => env,
+    name_cons(head, tail) => match fields {
+      param_nil() => env,
+      param_cons(field, later) =>
+        if name_in(seen, head) {
+          fail(a.at, concat3("pattern names '", head, "' more than once"))
+        } else {
+          bind_pattern(a, env_cons(name: head, type: field.type, tail: env), tail, later,
+            name_cons(head: head, tail: seen))
+        }
+    }
+  }
+}
+
+fn check_block(ctx: context, env: type_env, b: block) -> ty {
+  check_expr(ctx, check_stmts(ctx, env, b.stmts), b.result)
+}
+
+fn check_stmts(ctx: context, env: type_env, stmts: stmt_list) -> type_env {
+  match stmts {
+    stmt_nil() => env,
+    stmt_cons(head, tail) => check_stmts(ctx, check_stmt(ctx, env, head), tail)
+  }
+}
+
+fn check_stmt(ctx: context, env: type_env, s: stmt) -> type_env {
+  match s {
+    s_let(at, name, annotation, value) => {
+      let t = check_expr(ctx, env, value);
+      check_annotation(value.at, name, annotation, t);
+      env_cons(name: name, type: t, tail: env)
+    },
+    s_expr(value) => {
+      check_expr(ctx, env, value);
+      env
+    }
+  }
+}
+
+fn check_annotation(at: pos, name: bytes, annotation: maybe_ty, t: ty) -> int {
+  match annotation {
+    no_ty() => 0,
+    some_ty(value) => expect_type(at, concat3("value of '", name, "'"), value, t)
+  }
+}
+
+fn claimed_as(names: claims, name: bytes) -> bytes {
+  match names {
+    claim_nil() => "",
+    claim_cons(claimed, what, tail) =>
+      if bytes_equal(claimed, name) { what } else { claimed_as(tail, name) }
+  }
+}
+
+fn claim(names: claims, at: pos, name: bytes, what: bytes) -> claims {
+  if len(claimed_as(names, name)) > 0 {
+    fail(at, concat4("'", name, "' is already ", claimed_as(names, name)))
+  } else {
+    claim_cons(name: name, what: what, tail: names)
+  }
+}
+
+fn builtin_claims(signatures: signature_list, names: claims) -> claims {
+  match signatures {
+    signature_nil() => names,
+    signature_cons(head, tail) => builtin_claims(tail,
+      claim_cons(name: head.name, what: "a built-in function", tail: names))
+  }
+}
+
+fn builtin_type_claims() -> claims {
+  claim_cons(name: "int", what: "a built-in type",
+  tail: claim_cons(name: "bool", what: "a built-in type",
+  tail: claim_cons(name: "bytes", what: "a built-in type",
+  tail: claim_cons(name: "never", what: "a built-in type", tail: claim_nil()))))
+}
+
+fn check_fields(at: pos, owner: bytes, fields: param_list, seen: name_list) -> int {
+  match fields {
+    param_nil() => 0,
+    param_cons(head, tail) =>
+      if name_in(seen, head.name) {
+        fail(at, concat5("field '", head.name, "' of '", owner, "' is declared more than once"))
+      } else {
+        check_fields(at, owner, tail, name_cons(head: head.name, tail: seen))
+      }
+  }
+}
+
+fn claim_records(names: claims, records: record_list) -> claims {
+  match records {
+    record_nil() => names,
+    record_cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, name_nil());
+      claim_records(claim(names, head.at, head.name, "a record"), tail)
+    }
+  }
+}
+
+fn claim_cases(names: claims, cases: case_list) -> claims {
+  match cases {
+    case_nil() => names,
+    case_cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, name_nil());
+      claim_cases(claim(names, head.at, head.name, "a union case"), tail)
+    }
+  }
+}
+
+fn claim_unions(names: claims, unions: union_list) -> claims {
+  match unions {
+    union_nil() => names,
+    union_cons(head, tail) =>
+      claim_unions(claim_cases(claim(names, head.at, head.name, "a union"), head.cases), tail)
+  }
+}
+
+fn claim_funcs(names: claims, funcs: func_list) -> claims {
+  match funcs {
+    func_nil() => names,
+    func_cons(head, tail) => claim_funcs(claim(names, head.at, head.name, "a function"), tail)
+  }
+}
+
+fn param_env(f: func, params: param_list, env: type_env) -> type_env {
+  match params {
+    param_nil() => env,
+    param_cons(head, tail) => match env_type(env, head.name) {
+      some_ty(value) => fail(f.at, concat5("parameter '", head.name, "' of '", f.name,
+        "' is declared more than once")),
+      no_ty() => param_env(f, tail, env_cons(name: head.name, type: head.type, tail: env))
+    }
+  }
+}
+
+fn check_func(ctx: context, f: func) -> int {
+  let got = check_block(ctx, param_env(f, f.params, env_nil()), f.body);
+  expect_type(f.body.result.at, concat3("result of '", f.name, "'"), f.ret, got)
+}
+
+fn check_funcs(ctx: context, funcs: func_list) -> int {
+  match funcs {
+    func_nil() => 0,
+    func_cons(head, tail) => {
+      check_func(ctx, head);
+      check_funcs(ctx, tail)
+    }
+  }
+}
+
+fn check_main(funcs: func_list) -> int {
+  match funcs {
+    func_nil() => fail_program("no 'main' function (expected: fn main() -> int)"),
+    func_cons(head, tail) =>
+      if not bytes_equal(head.name, "main") { check_main(tail) }
+      else if param_count(head.params) != 0 or not same_type(head.ret, t_int()) {
+        fail(head.at, "'main' must take no parameters and return int")
+      }
+      else { 0 }
+  }
+}
+
+fn func_signatures(funcs: func_list) -> signature_list {
+  match funcs {
+    func_nil() => signature_nil(),
+    func_cons(head, tail) => signature_cons(
+      head: signature(name: head.name, params: param_types(head.params), ret: head.ret,
+        builtin: no_builtin()),
+      tail: func_signatures(tail))
+  }
+}
+
+fn check_program(prog: program) -> context {
+  let builtins = builtin_signatures(signature_nil());
+  let names = claim_records(builtin_claims(builtins, builtin_type_claims()), prog.records);
+  claim_funcs(claim_unions(names, prog.unions), prog.funcs);
+  let ctx = context(records: prog.records, unions: prog.unions,
+    signatures: builtin_signatures(func_signatures(prog.funcs)));
+  check_funcs(ctx, prog.funcs);
+  check_main(prog.funcs);
+  ctx
+}
