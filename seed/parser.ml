@@ -46,13 +46,14 @@ let parse_type st =
   | "int" -> TInt
   | "bool" -> TBool
   | "bytes" -> TBytes
+  | "never" -> TNever
   | other ->
     if List.mem other st.record_names then TRecord other
     else if List.mem other st.union_names then TUnion other
     else
       Diag.fail p
         ("unknown type '" ^ other
-         ^ "' (known types: int, bool, bytes and declared records and unions)")
+         ^ "' (known types: int, bool, bytes, never and declared records and unions)")
 
 let comparison_op t =
   match t with

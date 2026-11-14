@@ -11,9 +11,11 @@ let type_name t =
   | TInt -> "int"
   | TBool -> "bool"
   | TBytes -> "bytes"
+  | TNever -> "never"
   | TRecord name | TUnion name -> name
 
 type builtin =
+  | Halt
   | Len
   | RawAlloc
   | RawAddr
@@ -25,6 +27,7 @@ type builtin =
 
 let builtins =
   [
+    ("halt", (Halt, [ TInt ], TNever));
     ("len", (Len, [ TBytes ], TInt));
     ("raw_alloc", (RawAlloc, [ TInt ], TBytes));
     ("raw_addr", (RawAddr, [ TBytes ], TInt));
@@ -39,11 +42,16 @@ let builtin_signatures =
   List.map (fun (name, (_, param_types, ret)) -> (name, (param_types, ret))) builtins
 
 let builtin_names =
-  [ ("int", "a built-in type"); ("bool", "a built-in type"); ("bytes", "a built-in type") ]
+  [
+    ("int", "a built-in type");
+    ("bool", "a built-in type");
+    ("bytes", "a built-in type");
+    ("never", "a built-in type");
+  ]
   @ List.map (fun (name, _) -> (name, "a built-in function")) builtins
 
 let expect_type pos what want got =
-  if want <> got then
+  if got <> TNever && want <> got then
     Diag.fail pos (what ^ " must be " ^ type_name want ^ " but is " ^ type_name got)
 
 let rec field_position fields name index =
@@ -102,8 +110,11 @@ let rec check_expr ctx env e =
     expect_type c.pos "condition of 'if'" TBool (check_expr ctx env c);
     let then_type = check_block ctx env t in
     let else_type = check_block ctx env f in
-    expect_type f.result.pos "'else' branch" then_type else_type;
-    then_type
+    if then_type = TNever then else_type
+    else begin
+      expect_type f.result.pos "'else' branch" then_type else_type;
+      then_type
+    end
   | Call (name, args) -> check_call ctx env e.pos name args
   | Make (name, inits) -> check_make ctx env e.pos name inits
   | Field (target, name) ->
@@ -129,7 +140,7 @@ and check_binary ctx env op a b =
      | TBytes | TRecord _ | TUnion _ ->
        Diag.fail a.pos
          ("values of type '" ^ type_name left ^ "' cannot be compared with '==' or '!='")
-     | TInt | TBool -> ());
+     | TInt | TBool | TNever -> ());
     expect_type b.pos "right operand" left right;
     TBool
   | And | Or ->
@@ -181,26 +192,29 @@ and resolve_field ctx env pos target name =
     match field_position (List.assoc record ctx.record_fields) name 0 with
     | Some found -> found
     | None -> Diag.fail pos ("record '" ^ record ^ "' has no field '" ^ name ^ "'"))
-  | (TInt | TBool | TBytes | TUnion _) as other ->
+  | (TInt | TBool | TBytes | TNever | TUnion _) as other ->
     Diag.fail target.pos ("only records have fields, but this is " ^ type_name other)
 
 and matched_union ctx env scrutinee =
   match check_expr ctx env scrutinee with
   | TUnion name -> (name, List.assoc name ctx.union_cases)
-  | (TInt | TBool | TBytes | TRecord _) as other ->
+  | (TInt | TBool | TBytes | TNever | TRecord _) as other ->
     Diag.fail scrutinee.pos ("only unions can be matched, but this is " ^ type_name other)
 
 and check_match ctx env pos scrutinee first rest =
   let union_name, cases = matched_union ctx env scrutinee in
-  let result = check_arm ctx env union_name cases first in
-  let check_later seen arm =
+  let first_type = check_arm ctx env union_name cases first in
+  let check_later (seen, result) arm =
     if List.mem arm.case seen then
       Diag.fail arm.apos ("case '" ^ arm.case ^ "' is matched more than once");
     let arm_type = check_arm ctx env union_name cases arm in
-    expect_type arm.body.pos ("'" ^ arm.case ^ "' arm") result arm_type;
-    arm.case :: seen
+    if result = TNever then (arm.case :: seen, arm_type)
+    else begin
+      expect_type arm.body.pos ("'" ^ arm.case ^ "' arm") result arm_type;
+      (arm.case :: seen, result)
+    end
   in
-  let seen = List.fold_left check_later [ first.case ] rest in
+  let seen, result = List.fold_left check_later ([ first.case ], first_type) rest in
   let missing =
     List.filter (fun name -> not (List.mem name seen)) (List.map (fun c -> c.cname) cases)
   in
