@@ -181,6 +181,187 @@ fn check_scores_example(t: tally) -> tally {
   }
 }
 
+record doc_block { kind: bytes, body: bytes }
+
+union doc_blocks { no_doc_blocks(), doc_block_then(first: doc_block, rest: doc_blocks) }
+
+record fenced { block: doc_block, after: bytes_list }
+
+fn fence() -> bytes { "```" }
+
+fn pages_directory() -> bytes { "docs/content" }
+
+fn page_ending() -> bytes { ".md" }
+
+fn is_fence(line: bytes) -> bool { starts_at(line, fence(), 0) }
+
+fn no_doc_block() -> doc_block { doc_block(kind: "", body: "") }
+
+fn doc_blocks_in(remaining: bytes_list) -> doc_blocks {
+  match remaining {
+    bytes_nil() => no_doc_blocks(),
+    bytes_cons(head, tail) =>
+      if is_fence(head) {
+        let read = fenced_block(slice(head, len(fence()), len(head)), tail, "");
+        doc_block_then(first: read.block, rest: doc_blocks_in(read.after))
+      } else {
+        doc_blocks_in(tail)
+      }
+  }
+}
+
+fn fenced_block(kind: bytes, remaining: bytes_list, body: bytes) -> fenced {
+  match remaining {
+    bytes_nil() => panic(concat("a documentation page has an unclosed code block of kind ", kind)),
+    bytes_cons(head, tail) =>
+      if is_fence(head) { fenced(block: doc_block(kind: kind, body: body), after: tail) }
+      else { fenced_block(kind, tail, concat3(body, head, "\n")) }
+  }
+}
+
+fn is_doc_program(kind: bytes) -> bool {
+  bytes_equal(kind, "qdx") or bytes_equal(kind, "qdx-engine")
+}
+
+fn is_doc_expectation(kind: bytes) -> bool {
+  bytes_equal(kind, "output") or bytes_equal(kind, "status") or bytes_equal(kind, "error")
+    or bytes_equal(kind, "stops")
+}
+
+fn expectation_after(rest: doc_blocks) -> doc_block {
+  match rest {
+    no_doc_blocks() => no_doc_block(),
+    doc_block_then(first, later) =>
+      if is_doc_expectation(first.kind) { first } else { no_doc_block() }
+  }
+}
+
+fn has_every_line(text: bytes, wanted: bytes_list) -> bool {
+  match wanted {
+    bytes_nil() => true,
+    bytes_cons(head, tail) => contains(text, head) and has_every_line(text, tail)
+  }
+}
+
+fn first_line(text: bytes) -> bytes { slice(text, 0, index_of_byte(text, 10, 0)) }
+
+fn check_doc_run(label: bytes, program: bytes, expected: doc_block, t: tally) -> tally {
+  if len(expected.kind) == 0 { passed(t) } else {
+    let status = run_program(program, bytes_nil(), concat(program, ".out"),
+      concat(program, ".stderr"));
+    let output = read_file(concat(program, ".out"));
+    let errors = read_file(concat(program, ".stderr"));
+    let seen = concat5("status ", int_to_text(status), ", printed: ", output, errors);
+    if bytes_equal(expected.kind, "output") {
+      if status == 0 and bytes_equal(output, expected.body) { passed(t) }
+      else { failed(t, label, seen) }
+    }
+    else if bytes_equal(expected.kind, "status") {
+      if status == text_to_int(first_line(expected.body)) { passed(t) }
+      else { failed(t, label, seen) }
+    }
+    else if status == status_failure() and has_every_line(errors, lines(expected.body)) {
+      passed(t)
+    }
+    else { failed(t, label, seen) }
+  }
+}
+
+fn check_doc_program(page: bytes, number: int, written: doc_block, expected: doc_block,
+  t: tally) -> tally {
+  let stem = slice(page, 0, len(page) - len(page_ending()));
+  let program = test_output(concat4("doc_", stem, "_", int_to_text(number)));
+  let source = concat(program, source_ending());
+  let label = concat3(page, " program ", int_to_text(number));
+  let linked = if bytes_equal(written.kind, "qdx-engine") { engine_sources() }
+    else { library_sources() };
+  write_file(source, written.body, mode_plain());
+  if bytes_equal(expected.kind, "error") {
+    if compile_test(linked, source, program) == 0 {
+      failed(t, label, "compiled, but the page says the compiler rejects it")
+    }
+    else if not has_every_line(read_file(concat(program, ".err")), lines(expected.body)) {
+      failed(t, label, concat("wrong message: ", read_file(concat(program, ".err"))))
+    }
+    else { passed(t) }
+  }
+  else if compile_test(linked, source, program) != 0 {
+    failed(t, label, concat("did not compile: ", read_file(concat(program, ".err"))))
+  }
+  else { check_doc_run(label, program, expected, t) }
+}
+
+fn check_doc_blocks(page: bytes, blocks: doc_blocks, number: int, t: tally) -> tally {
+  match blocks {
+    no_doc_blocks() => t,
+    doc_block_then(first, rest) =>
+      if is_doc_program(first.kind) {
+        check_doc_blocks(page, rest, number + 1,
+          check_doc_program(page, number, first, expectation_after(rest), t))
+      } else {
+        check_doc_blocks(page, rest, number, t)
+      }
+  }
+}
+
+fn check_doc_pages(pages: bytes_list, t: tally) -> tally {
+  match pages {
+    bytes_nil() => t,
+    bytes_cons(head, tail) =>
+      if not ends_with(head, page_ending()) { check_doc_pages(tail, t) } else {
+        let text = read_file(concat3(pages_directory(), "/", head));
+        check_doc_pages(tail, check_doc_blocks(head, doc_blocks_in(lines(text)), 1, t))
+      }
+  }
+}
+
+fn open_parenthesis() -> int { 40 }
+
+fn double_quote() -> int { 34 }
+
+fn functions_missing_from(page: bytes, source: bytes_list, missing: bytes_list) -> bytes_list {
+  match source {
+    bytes_nil() => missing,
+    bytes_cons(head, tail) =>
+      if not starts_at(head, "fn ", 0) { functions_missing_from(page, tail, missing) } else {
+        let name = slice(head, len("fn "), index_of_byte(head, open_parenthesis(), 0));
+        if contains(page, concat3("`", name, "(")) { functions_missing_from(page, tail, missing) }
+        else { functions_missing_from(page, tail, bytes_cons(head: name, tail: missing)) }
+      }
+  }
+}
+
+fn builtins_missing_from(page: bytes, source: bytes_list, missing: bytes_list) -> bytes_list {
+  match source {
+    bytes_nil() => missing,
+    bytes_cons(head, tail) =>
+      if not contains(head, "builtin_signature(\"") {
+        builtins_missing_from(page, tail, missing)
+      } else {
+        let name_start = index_of_byte(head, double_quote(), 0) + 1;
+        let name = slice(head, name_start, index_of_byte(head, double_quote(), name_start));
+        if contains(page, concat3("`", name, "(")) { builtins_missing_from(page, tail, missing) }
+        else { builtins_missing_from(page, tail, bytes_cons(head: name, tail: missing)) }
+      }
+  }
+}
+
+fn library_functions_missing(page: bytes, files: bytes_list, missing: bytes_list) -> bytes_list {
+  match files {
+    bytes_nil() => missing,
+    bytes_cons(head, tail) => library_functions_missing(page, tail,
+      functions_missing_from(page, lines(read_file(head)), missing))
+  }
+}
+
+fn check_names_are_documented(t: tally) -> tally {
+  let page = read_file(concat(pages_directory(), "/library.md"));
+  let missing = builtins_missing_from(page, lines(read_file("compiler/check.qdx")),
+    library_functions_missing(page, library_sources(), bytes_nil()));
+  if bytes_count(missing) == 0 { passed(t) }
+  else { failed(t, "library.md", concat("does not name: ", joined(sorted(missing), ", "))) }
+}
+
 fn run_tests() -> tally {
   make_directory("build/tests");
   let reject = lines(read_file("tests/reject.expect"));
@@ -188,8 +369,9 @@ fn run_tests() -> tally {
     tally(passed: 0, failed: 0));
   let rejected = check_reject_lines(reject,
     check_listing("tests/reject", "tests/reject.expect", reject, language));
-  check_scores_example(
-    check_accept_group("tests/engine", engine_sources(), check_run_command(rejected)))
+  let examples = check_scores_example(
+    check_accept_group("tests/engine", engine_sources(), check_run_command(rejected)));
+  check_names_are_documented(check_doc_pages(file_names(pages_directory()), examples))
 }
 
 fn build_and_test() -> int {

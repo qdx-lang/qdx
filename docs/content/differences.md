@@ -1,0 +1,308 @@
+---
+title: Coming from other languages
+weight: 3
+---
+
+qdx leaves out many things you may reach for by habit. This page lists them, each with what to write instead. If you write qdx the way you would write another language, these are the mistakes you will make.
+
+## A loop
+
+There is no `for` or `while`. Write a function that calls itself, with everything that would change in the loop as a parameter and one branch that stops.
+
+```qdx
+fn sum_to(limit: int, next: int, total: int) -> int {
+  if next > limit { total } else { sum_to(limit, next + 1, total + next) }
+}
+
+fn main() -> int { sum_to(10, 1, 0) }
+```
+
+```status
+55
+```
+
+A function that calls itself last, as this one does, runs in constant stack. See [repetition]({{< relref "language#repetition" >}}).
+
+## Changing a variable
+
+There is no assignment: no `x = x + 1`, no `x += 1`, no `x++`. Give the new value a name with another `let`. The same name may be reused.
+
+```qdx
+fn main() -> int {
+  let total = 10;
+  let total = total + 5;
+  total
+}
+```
+
+```status
+15
+```
+
+## Changing a field
+
+A record cannot be modified. Make a new record from the old one.
+
+```qdx
+record player { points: int, rounds: int }
+
+fn after_round(p: player, scored: int) -> player {
+  player(points: p.points + scored, rounds: p.rounds + 1)
+}
+
+fn main() -> int { after_round(player(points: 10, rounds: 1), 7).points }
+```
+
+```status
+17
+```
+
+## A comment
+
+There are none: no `//`, no `#`, no `/* */`. Say it with a name. A number that needs explaining goes behind a function that names it.
+
+```qdx
+fn points_for_a_double() -> int { 2 }
+
+fn main() -> int { 6 * points_for_a_double() }
+```
+
+```status
+12
+```
+
+## Comparing text with ==
+
+`==` works on `int` and `bool` only. Compare bytes with `bytes_equal`.
+
+```qdx
+fn main() -> int {
+  if bytes_equal("mira", "mira") { 1 } else { 0 }
+}
+```
+
+```status
+1
+```
+
+## Joining text with +, and numbers inside text
+
+`+` is for numbers. Join bytes with `concat`, or `concat3` to `concat5` for more pieces. A number never turns into text by itself: use `int_to_text`. There is no string formatting or interpolation.
+
+```qdx
+fn main() -> int {
+  print(concat3("round ", int_to_text(3), " is over\n"))
+}
+```
+
+```output
+round 3 is over
+```
+
+## Printing a number
+
+`print` takes bytes.
+
+```qdx
+fn main() -> int { print(5) }
+```
+
+```error
+argument of 'print' must be bytes but is int
+```
+
+Write `print(int_to_text(5))`.
+
+## An if without else
+
+Every `if` produces a value, so it needs both branches. When there is nothing to do in one of them, produce a value that says so.
+
+```qdx
+fn warned(points: int) -> int {
+  if points < 0 { print("negative points\n") } else { 0 }
+}
+
+fn main() -> int { warned(0 - 1) }
+```
+
+```output
+negative points
+```
+
+## An early return
+
+There is no `return`. The result of a function is the value of its body, so the early case becomes the first branch and the rest goes in the `else`.
+
+```qdx
+fn share(total: int, players: int) -> int {
+  if players == 0 { 0 } else {
+    let each = total / players;
+    each
+  }
+}
+
+fn main() -> int { share(12, 0) + share(12, 4) }
+```
+
+```status
+3
+```
+
+## A default case in match
+
+There is no `_` or `default` arm. A `match` names every case. When several cases share an answer, each still gets an arm.
+
+```qdx
+union light { red(), amber(), green() }
+
+fn may_go(l: light) -> bool {
+  match l {
+    red() => false,
+    amber() => false,
+    green() => true
+  }
+}
+
+fn main() -> int { if may_go(green()) { 1 } else { 0 } }
+```
+
+```status
+1
+```
+
+## An enum
+
+Write a union whose cases have no fields, as `light` above. Each case still takes parentheses.
+
+## null, None or nil
+
+There is no value that means "nothing". A function that may have nothing to return says so with a union. See [a value that may be missing]({{< relref "patterns#a-value-that-may-be-missing" >}}).
+
+## Exceptions
+
+There is no `try`, `catch` or `throw`. For a failure the caller should handle, return a union. For one that means the program cannot go on, call `panic`, which writes a message and stops.
+
+```qdx
+fn main() -> int { panic("the score sheet is empty") }
+```
+
+```stops
+the score sheet is empty
+```
+
+## A generic list, array or map
+
+There are no generic types and no arrays. The library has a list of bytes, `bytes_list`. For any other item type you declare a list as a union. See [a list of your own]({{< relref "patterns#a-list-of-your-own" >}}). There is no map type: use a list of records and search it.
+
+## Passing a function
+
+Functions are not values: there are no lambdas, closures or function pointers. Name the choices with a union and decide with a `match`.
+
+```qdx
+union operation { adding(), multiplying() }
+
+fn applied(how: operation, a: int, b: int) -> int {
+  match how {
+    adding() => a + b,
+    multiplying() => a * b
+  }
+}
+
+fn main() -> int { applied(adding(), 6, 7) + applied(multiplying(), 6, 7) }
+```
+
+```status
+55
+```
+
+## Returning several values
+
+There are no tuples. Declare a record and return that. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).
+
+## A constant or a global
+
+There are no global variables and no constant declarations. Write a function that takes nothing.
+
+```qdx
+fn dice_sides() -> int { 6 }
+
+fn main() -> int { dice_sides() * 2 }
+```
+
+```status
+12
+```
+
+## Characters, and indexing text
+
+There is no character literal such as `'a'`, no `text[i]`, and no `.length`. A byte is an `int`. Use `byte_at` and `len`.
+
+```qdx
+fn main() -> int { byte_at("abc", 1) - byte_at("a", 0) + len("abc") }
+```
+
+```status
+4
+```
+
+## && || !
+
+The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `a < b and b < c`.
+
+## Hexadecimal, fractions and digit separators
+
+Numbers are decimal whole numbers. There is no `0xFF`, no `1.5` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
+
+## import, modules and private
+
+A program is all the files on the command line. Every top-level name is shared, and nothing is private. Avoid clashes by starting the names in a file with the same word. See [several files]({{< relref "patterns#several-files" >}}).
+
+## Positional fields
+
+A record or union case is made with every field named, in declared order.
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(3, 4).x }
+```
+
+```error
+fields of 'point' must be named, as in point(field: value)
+```
+
+Write `point(x: 3, y: 4)`.
+
+## A comma after the last item
+
+Not accepted anywhere: not in parameters, arguments, fields, cases or arms.
+
+```qdx
+fn add(a: int, b: int,) -> int { a + b }
+
+fn main() -> int { add(1, 2) }
+```
+
+```error
+expected a name but found ')'
+```
+
+## A semicolon after the last line
+
+The last line of a block is its value and takes no semicolon. With one, the block has no value.
+
+```qdx
+fn main() -> int { 42; }
+```
+
+```error
+a block must end with a result expression
+```
+
+## A function that returns nothing
+
+Every function returns a value. There is no `void`. A function called only for what it does usually returns `int`, with 0 for "done", as `print` does.
+
+## main with parameters
+
+`main` is always `fn main() -> int`. Command-line arguments come from `arg_count()` and `arg(index)`.

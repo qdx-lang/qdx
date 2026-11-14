@@ -1,10 +1,11 @@
 # quadx
 
-A deterministic game engine driven entirely from the command line, and qdx, the language it is written in. The compiler, the standard library and the build program are all qdx, and the repository builds itself from one committed binary.
+A deterministic game engine driven entirely from the command line, and qdx, the programming language it is written in. The compiler, the standard library and the build program are all qdx, and the repository builds itself from one committed binary.
 
-- [Install](docs/content/install.md)
-- [Guide](docs/content/guide/_index.md), the language told as one story
-- [Recipes](docs/content/recipes/_index.md), the usual way to do common things
-- [Reference](docs/content/reference/_index.md), every rule and every function
-- [Engine](docs/content/engine/_index.md), the world, ticks and fixed-point numbers
-- [Internals](docs/content/internals/_index.md), the compiler, the build and the tests
+The documentation is at <https://qdx.recregt.com> and, as source, in [docs/content](docs/content). Begin with [Start](docs/content/start.md). [Status](docs/content/status.md) says what exists today.
+
+```sh
+bootstrap/qdx run std/*.qdx build.qdx
+```
+
+builds the compiler from its own source and runs every test.

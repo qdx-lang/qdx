@@ -28,6 +28,20 @@
           }
         ];
 
+      docsPagesInReadingOrder = [
+        "_index"
+        "start"
+        "language"
+        "differences"
+        "patterns"
+        "library"
+        "errors"
+        "tools"
+        "engine"
+        "internals"
+        "status"
+      ];
+
       docsSite =
         pkgs:
         pkgs.runCommand "qdx-docs" { nativeBuildInputs = [ pkgs.hugo ]; } ''
@@ -35,6 +49,16 @@
           chmod -R u+w $TMPDIR/docs
           hugo --source $TMPDIR/docs --themesDir ${docsThemes pkgs} \
             --cacheDir $TMPDIR/hugo-cache --destination $out --minify --panicOnWarning
+          for page in ${toString docsPagesInReadingOrder}; do
+            test -f $TMPDIR/docs/content/$page.md
+            awk 'NR == 1 && $0 == "---" { front = 1; next }
+                 front && /^title: / { print "# " substr($0, 8); print ""; next }
+                 front && $0 == "---" { front = 0; next }
+                 !front' $TMPDIR/docs/content/$page.md \
+              | sed -E 's/\(\{\{< relref "([^"]*)" >\}\}\)/(\1)/g'
+            echo
+          done > $out/qdx.md
+          test "$(ls $TMPDIR/docs/content | wc -l)" = "${toString (builtins.length docsPagesInReadingOrder)}"
         '';
     in
     {

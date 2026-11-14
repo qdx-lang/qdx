@@ -1,49 +1,31 @@
 ---
 title: qdx
-layout: hextra-home
+cascade:
+  type: docs
 ---
 
-<div class="hx:mt-6 hx:mb-6">
-{{< hextra/hero-headline >}}
-  A small language&nbsp;<br class="hx:sm:block hx:hidden" />that builds itself
-{{< /hextra/hero-headline >}}
-</div>
+qdx is the programming language of the quadx game engine. The engine is written in it, and so are its own compiler, standard library and build program.
 
-<div class="hx:mb-12">
-{{< hextra/hero-subtitle >}}
-  qdx is the language the quadx engine is written in.&nbsp;<br class="hx:sm:block hx:hidden" />One file compiles your program straight to a Linux executable.
-{{< /hextra/hero-subtitle >}}
-</div>
+It is a strict, compiled language. Values never change after they are made, every construct has exactly one accepted form, and the compiler turns source files directly into a Linux executable with nothing else involved.
 
-<div class="hx:mb-6">
-{{< hextra/hero-button text="Read the guide" link="guide" >}}
-</div>
+The language is at an early stage. [Status]({{< relref "status" >}}) says exactly what exists today and what does not.
 
-<div class="hx:mt-6"></div>
+## Where to look
 
-{{< hextra/feature-grid >}}
-  {{< hextra/feature-card
-    title="One way to write it"
-    subtitle="Every construct has a single form. Fields are always named, every match covers every case, and an if always has an else."
-  >}}
-  {{< hextra/feature-card
-    title="Errors that point"
-    subtitle="Every mistake is reported with a file, a line and a column, in words that say what was expected and what was found."
-  >}}
-  {{< hextra/feature-card
-    title="Nothing underneath"
-    subtitle="The compiler writes the executable itself. There is no assembler, no linker and no C library between your code and the kernel."
-  >}}
-  {{< hextra/feature-card
-    title="Written in itself"
-    subtitle="The compiler, the standard library and the build program are all qdx. The repository carries one binary and builds everything else from it."
-  >}}
-  {{< hextra/feature-card
-    title="Values, not variables"
-    subtitle="Nothing changes after it is made. There are no loops to get wrong, no null to forget and no state hiding between calls."
-  >}}
-  {{< hextra/feature-card
-    title="Small on purpose"
-    subtitle="Four types, records, unions and functions. The whole language fits in one reference page."
-  >}}
-{{< /hextra/feature-grid >}}
+| If you want to | Read |
+| --- | --- |
+| Compile and run a first program | [Start]({{< relref "start" >}}) |
+| Know every rule of the language | [The language]({{< relref "language" >}}) |
+| Write something you know from another language | [Coming from other languages]({{< relref "differences" >}}) |
+| See the usual way to build a list, a lookup or a test | [Patterns]({{< relref "patterns" >}}) |
+| Find a function | [Library]({{< relref "library" >}}) |
+| Understand a message from the compiler | [Errors]({{< relref "errors" >}}) |
+| Use the compiler, the build and the tests | [Tools]({{< relref "tools" >}}) |
+| Use the engine | [Engine]({{< relref "engine" >}}) |
+| Work on the compiler itself | [Internals]({{< relref "internals" >}}) |
+
+## How far to trust these pages
+
+Every complete program on these pages is compiled and run each time the project is built, and the result shown next to it is compared with what it actually produced. A page that disagrees with the compiler fails the build.
+
+The whole documentation is also available as [one plain file](/qdx.md), for reading in one piece or handing to a program.
