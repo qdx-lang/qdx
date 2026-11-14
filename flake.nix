@@ -9,7 +9,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ pkgs.ocaml pkgs.gnumake ];
+        packages = [ pkgs.gnumake ];
       };
     };
 }
