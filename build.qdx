@@ -1,0 +1,184 @@
+record tally { passed: int, failed: int }
+
+fn built_compiler() -> bytes { "build/qdx3" }
+
+fn test_output(name: bytes) -> bytes { concat("build/tests/", name) }
+
+fn source_ending() -> bytes { ".qdx" }
+
+fn sources_in(directory: bytes) -> bytes_list {
+  source_paths(directory, file_names(directory))
+}
+
+fn source_paths(directory: bytes, names: bytes_list) -> bytes_list {
+  match names {
+    bytes_nil() => bytes_nil(),
+    bytes_cons(head, tail) =>
+      if ends_with(head, source_ending()) {
+        bytes_cons(head: concat3(directory, "/", head), tail: source_paths(directory, tail))
+      } else {
+        source_paths(directory, tail)
+      }
+  }
+}
+
+fn library_sources() -> bytes_list { sources_in("std") }
+
+fn compiler_sources() -> bytes_list { appended(library_sources(), sources_in("compiler")) }
+
+fn output_arguments(output: bytes) -> bytes_list {
+  bytes_cons(head: "-o", tail: one_bytes(output))
+}
+
+fn build_stage(compiler: bytes, output: bytes) -> int {
+  let arguments = appended(compiler_sources(), output_arguments(output));
+  if run_program(compiler, arguments, "", "") != 0 { panic(concat("could not build ", output)) }
+  else { 0 }
+}
+
+fn build_compiler() -> int {
+  make_directory("build");
+  build_stage("bootstrap/qdx", "build/qdx1");
+  build_stage("build/qdx1", "build/qdx2");
+  build_stage("build/qdx2", "build/qdx3");
+  if files_equal("build/qdx2", "build/qdx3") { 0 } else {
+    panic("the compiler does not reproduce itself: build/qdx2 and build/qdx3 differ")
+  }
+}
+
+fn passed(t: tally) -> tally { tally(passed: t.passed + 1, failed: t.failed) }
+
+fn failed(t: tally, name: bytes, reason: bytes) -> tally {
+  print(concat5("FAIL ", name, ": ", reason, "\n"));
+  tally(passed: t.passed, failed: t.failed + 1)
+}
+
+fn first_word(line: bytes) -> bytes { slice(line, 0, index_of_byte(line, 32, 0)) }
+
+fn after_word(line: bytes, word_start: int) -> bytes {
+  let word_end = index_of_byte(line, 32, word_start);
+  if word_end == len(line) { "" } else { slice(line, word_end + 1, len(line)) }
+}
+
+fn compile_test(source: bytes, program: bytes) -> int {
+  let arguments = appended(library_sources(),
+    bytes_cons(head: source, tail: output_arguments(program)));
+  run_program(built_compiler(), arguments, "", concat(program, ".err"))
+}
+
+fn check_accept(line: bytes, t: tally) -> tally {
+  let name = first_word(line);
+  let expectation = after_word(line, 0);
+  let want_exit = text_to_int(first_word(expectation));
+  let want_out = after_word(expectation, 0);
+  let program = test_output(name);
+  if compile_test(concat3("tests/accept/", name, source_ending()), program) != 0 {
+    failed(t, name, concat("did not compile: ", read_file(concat(program, ".err"))))
+  } else {
+    let got_exit = run_program(program, bytes_nil(), concat(program, ".out"),
+      concat(program, ".stderr"));
+    let got_out = read_file(concat(program, ".out"));
+    if got_exit != want_exit {
+      failed(t, name, concat4("exit status ", int_to_text(got_exit), ", expected ",
+        int_to_text(want_exit)))
+    }
+    else if not bytes_equal(got_out, want_out) {
+      failed(t, name, concat5("output '", got_out, "', expected '", want_out, "'"))
+    }
+    else { passed(t) }
+  }
+}
+
+fn check_reject(line: bytes, t: tally) -> tally {
+  let name = first_word(line);
+  let want_message = after_word(line, 0);
+  let program = test_output(name);
+  if compile_test(concat3("tests/reject/", name, source_ending()), program) == 0 {
+    failed(t, name, "compiled, but should have been rejected")
+  }
+  else if not contains(read_file(concat(program, ".err")), want_message) {
+    failed(t, name, concat("wrong message: ", read_file(concat(program, ".err"))))
+  }
+  else { passed(t) }
+}
+
+fn check_accept_lines(listing: bytes_list, t: tally) -> tally {
+  match listing {
+    bytes_nil() => t,
+    bytes_cons(head, tail) => check_accept_lines(tail, check_accept(head, t))
+  }
+}
+
+fn check_reject_lines(listing: bytes_list, t: tally) -> tally {
+  match listing {
+    bytes_nil() => t,
+    bytes_cons(head, tail) => check_reject_lines(tail, check_reject(head, t))
+  }
+}
+
+fn listed_names(listing: bytes_list) -> bytes_list {
+  match listing {
+    bytes_nil() => bytes_nil(),
+    bytes_cons(head, tail) => bytes_cons(head: first_word(head), tail: listed_names(tail))
+  }
+}
+
+fn program_names(names: bytes_list) -> bytes_list {
+  match names {
+    bytes_nil() => bytes_nil(),
+    bytes_cons(head, tail) =>
+      if ends_with(head, source_ending()) {
+        bytes_cons(head: slice(head, 0, len(head) - len(source_ending())),
+          tail: program_names(tail))
+      } else {
+        program_names(tail)
+      }
+  }
+}
+
+fn check_listing(directory: bytes, listing_path: bytes, listing: bytes_list, t: tally) -> tally {
+  if same_bytes_lists(sorted(listed_names(listing)), program_names(file_names(directory))) { t }
+  else { failed(t, listing_path, concat("does not list exactly the programs in ", directory)) }
+}
+
+fn check_run_command(t: tally) -> tally {
+  let name = "run_passes_arguments_after_the_separator";
+  let program_arguments = bytes_cons(head: "--",
+    tail: bytes_cons(head: "first", tail: one_bytes("second")));
+  let arguments = bytes_cons(head: "run", tail: appended(library_sources(),
+    bytes_cons(head: "tests/run/prints_its_arguments.qdx", tail: program_arguments)));
+  let argument_count = 2;
+  let status = run_program(built_compiler(), arguments, test_output(name), "");
+  if status == argument_count and bytes_equal(read_file(test_output(name)), "first second") {
+    passed(t)
+  } else {
+    failed(t, name, concat("exit status ", int_to_text(status)))
+  }
+}
+
+fn run_tests() -> tally {
+  make_directory("build/tests");
+  let accept = lines(read_file("tests/accept.expect"));
+  let reject = lines(read_file("tests/reject.expect"));
+  let listed = check_listing("tests/reject", "tests/reject.expect", reject,
+    check_listing("tests/accept", "tests/accept.expect", accept, tally(passed: 0, failed: 0)));
+  check_run_command(check_reject_lines(reject, check_accept_lines(accept, listed)))
+}
+
+fn build_and_test() -> int {
+  build_compiler();
+  let t = run_tests();
+  print(concat4(int_to_text(t.passed), " passed, ", int_to_text(t.failed), " failed\n"));
+  if t.failed == 0 { 0 } else { status_failure() }
+}
+
+fn main() -> int {
+  let command = if arg_count() > 1 { arg(1) } else { "test" };
+  if bytes_equal(command, "test") { build_and_test() }
+  else if bytes_equal(command, "seed") {
+    if build_and_test() != 0 { status_failure() } else {
+      write_file("bootstrap/qdx", read_file(built_compiler()), mode_executable())
+    }
+  }
+  else { panic("usage: build.qdx [-- test | seed]") }
+}
