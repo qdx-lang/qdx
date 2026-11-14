@@ -1,4 +1,4 @@
-union target { to_entry(), to_alloc(), to_function(name: bytes) }
+union target { to_entry(), to_alloc(), to_runtime_error(), to_function(name: bytes) }
 
 union code {
   c_empty(),
@@ -108,7 +108,19 @@ fn mov_eax_imm32(value: int) -> code { raw(concat("\xB8", imm32(value))) }
 
 fn mov_ecx_imm32(value: int) -> code { raw(concat("\xB9", imm32(value))) }
 
+fn mov_edx_imm32(value: int) -> code { raw(concat("\xBA", imm32(value))) }
+
+fn mov_edi_imm32(value: int) -> code { raw(concat("\xBF", imm32(value))) }
+
 fn xor_edi_edi() -> code { raw("\x31\xFF") }
+
+fn xor_eax_eax() -> code { raw("\x31\xC0") }
+
+fn lea_rsi_rip_plus(disp: int) -> code { raw(concat("\x48\x8D\x35", imm32(disp))) }
+
+fn test_rcx_rcx() -> code { raw("\x48\x85\xC9") }
+
+fn cmp_rcx_imm8(value: int) -> code { raw(concat("\x48\x83\xF9", imm8(value))) }
 
 fn mov_rbp_rsp() -> code { raw("\x48\x89\xE5") }
 
@@ -325,7 +337,7 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
     e_var(name) => mov_rax_from_frame(disp_of(env, name)),
     e_neg(operand) => seq(gen_expr(f, env, depth, false, operand), neg_rax()),
     e_not(operand) => seq(gen_expr(f, env, depth, false, operand), xor_rax_1()),
-    e_binary(op, left, right) => gen_binary(f, env, depth, op, left, right),
+    e_binary(op, left, right) => gen_binary(f, env, depth, e.at, op, left, right),
     e_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
     e_call(name, args) => gen_named_call(f, env, depth, tail, name, args),
     e_make(name, inits) =>
@@ -338,16 +350,32 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
   }
 }
 
-fn gen_binary(f: fn_info, env: local_env, depth: int, op: binop, left: expr, right: expr)
-  -> code {
+fn gen_division(f: fn_info, env: local_env, depth: int, at: pos, left: expr, right: expr,
+  wants_remainder: bool) -> code {
+  let message = concat(position_text(at), ": error: division by zero\n");
+  let report = seq4(lea_rsi_rip_plus(size(mov_edx_imm32(0)) + call_size()),
+    mov_edx_imm32(len(message)), c_call(to: to_runtime_error()), raw(message));
+  let divide = if wants_remainder { seq3(cqo(), idiv_rcx(), mov_rax_rdx()) }
+    else { seq(cqo(), idiv_rcx()) };
+  let wrapped_result = if wants_remainder { xor_eax_eax() } else { neg_rax() };
+  let by_minus_one = seq(wrapped_result, jmp_over(size(divide)));
+  let minus_one = 0 - 1;
+  seq3(gen_operands(f, env, depth, left, right),
+    seq3(test_rcx_rcx(), jump_over(if_not_zero(), size(report)), report),
+    seq4(cmp_rcx_imm8(minus_one), jump_over(if_not_zero(), size(by_minus_one)), by_minus_one,
+      divide))
+}
+
+fn gen_binary(f: fn_info, env: local_env, depth: int, at: pos, op: binop, left: expr,
+  right: expr) -> code {
   match op {
     op_and() => gen_short_circuit(f, env, depth, if_zero(), left, right),
     op_or() => gen_short_circuit(f, env, depth, if_not_zero(), left, right),
     op_add() => seq(gen_operands(f, env, depth, left, right), add_rax_rcx()),
     op_sub() => seq(gen_operands(f, env, depth, left, right), sub_rax_rcx()),
     op_mul() => seq(gen_operands(f, env, depth, left, right), imul_rax_rcx()),
-    op_div() => seq3(gen_operands(f, env, depth, left, right), cqo(), idiv_rcx()),
-    op_mod() => seq4(gen_operands(f, env, depth, left, right), cqo(), idiv_rcx(), mov_rax_rdx()),
+    op_div() => gen_division(f, env, depth, at, left, right, false),
+    op_mod() => gen_division(f, env, depth, at, left, right, true),
     op_eq() => seq(gen_operands(f, env, depth, left, right), compare(if_equal())),
     op_ne() => seq(gen_operands(f, env, depth, left, right), compare(if_not_equal())),
     op_lt() => seq(gen_operands(f, env, depth, left, right), compare(if_less())),
@@ -528,10 +556,16 @@ fn alloc_code() -> code {
     jump_over(if_below_or_equal(), size(grow)), grow, mov_rax_rcx(), ret())
 }
 
+fn runtime_error_code() -> code {
+  seq6(mov_edi_imm32(fd_stderr()), mov_eax_imm32(sys_write()), syscall(),
+    mov_edi_imm32(status_failure()), mov_eax_imm32(sys_exit()), syscall())
+}
+
 fn target_key(to: target) -> bytes {
   match to {
     to_entry() => "@entry",
     to_alloc() => "@alloc",
+    to_runtime_error() => "@runtime_error",
     to_function(name) => name
   }
 }
@@ -590,7 +624,9 @@ fn write_parts(buffer: int, table: address_list, parts: part_list, addr: int) ->
 
 fn gen_program(ctx: context, prog: program) -> bytes {
   let parts = part_cons(to: to_entry(), body: entry_code(),
-    tail: part_cons(to: to_alloc(), body: alloc_code(), tail: gen_funcs(ctx, prog.funcs)));
+    tail: part_cons(to: to_alloc(), body: alloc_code(),
+      tail: part_cons(to: to_runtime_error(), body: runtime_error_code(),
+        tail: gen_funcs(ctx, prog.funcs))));
   let buffer = raw_alloc(total_size(parts));
   write_parts(raw_addr(buffer), addresses(parts, 0), parts, 0);
   buffer
