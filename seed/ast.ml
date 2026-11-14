@@ -3,7 +3,7 @@ type pos = { file : string; line : int; col : int }
 let first_line = 1
 let first_col = 1
 
-type ty = TInt | TBool | TBytes | TRecord of string | TUnion of string
+type ty = TInt | TBool | TBytes | TNever | TRecord of string | TUnion of string
 
 type binop =
   | Add | Sub | Mul | Div | Mod

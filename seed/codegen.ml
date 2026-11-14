@@ -189,6 +189,7 @@ let gen_raw_alloc =
 
 let gen_builtin_body builtin =
   match builtin with
+  | Check.Halt -> seq3 pop_rdi (mov_eax_imm32 Linux.sys_exit) syscall
   | Check.Len -> seq pop_rax (mov_rax_from_rax_plus 0)
   | Check.RawAlloc -> gen_raw_alloc
   | Check.RawAddr -> seq pop_rax (add_rax_imm8 bytes_length_size)
