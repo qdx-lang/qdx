@@ -20,12 +20,12 @@ require_complete_listing() {
   fi
 }
 
-require_complete_listing tests/seed/accept tests/seed/accept.expect
-require_complete_listing tests/seed/reject tests/seed/reject.expect
+require_complete_listing tests/accept tests/accept.expect
+require_complete_listing tests/reject tests/reject.expect
 
 while read -r name want_exit want_out; do
   bin=$out_dir/$name
-  if ! "$compiler" std/*.qdx "tests/seed/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if ! "$compiler" std/*.qdx "tests/accept/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "did not compile: $(cat "$bin.err")"
     continue
   fi
@@ -38,18 +38,18 @@ while read -r name want_exit want_out; do
   else
     pass=$((pass + 1))
   fi
-done < tests/seed/accept.expect
+done < tests/accept.expect
 
 while read -r name want_message; do
   bin=$out_dir/$name
-  if "$compiler" std/*.qdx "tests/seed/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
+  if "$compiler" std/*.qdx "tests/reject/$name.qdx" -o "$bin" 2>"$bin.err"; then
     failed "$name" "compiled, but should have been rejected"
   elif ! grep -qF -- "$want_message" "$bin.err"; then
     failed "$name" "wrong message: $(cat "$bin.err")"
   else
     pass=$((pass + 1))
   fi
-done < tests/seed/reject.expect
+done < tests/reject.expect
 
 echo "$compiler: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
