@@ -1,0 +1,65 @@
+union command {
+  command_spawn(parts: component_list),
+  command_destroy(id: int),
+  command_set(id: int, part: component),
+  command_remove(id: int, name: bytes)
+}
+
+union command_list { command_nil(), command_cons(head: command, tail: command_list) }
+
+union journal { journal_end(), journal_tick(commands: command_list, later: journal) }
+
+record stepped { now: world, rejected: bytes_list }
+
+fn accepted(s: stepped, now: world) -> stepped { stepped(now: now, rejected: s.rejected) }
+
+fn rejection(s: stepped, reason: bytes) -> stepped {
+  stepped(now: s.now, rejected: bytes_cons(
+    head: concat4("tick ", int_to_text(s.now.tick), ": ", reason), tail: s.rejected))
+}
+
+fn no_entity_reason(action: bytes, id: int) -> bytes {
+  concat3(action, ": there is no entity ", int_to_text(id))
+}
+
+fn applied(s: stepped, c: command) -> stepped {
+  match c {
+    command_spawn(parts) => accepted(s, world_spawn(s.now, parts)),
+    command_destroy(id) =>
+      if world_has(s.now, id) { accepted(s, world_destroy(s.now, id)) }
+      else { rejection(s, no_entity_reason("destroy", id)) },
+    command_set(id, part) =>
+      if world_has(s.now, id) { accepted(s, world_set(s.now, id, part)) }
+      else { rejection(s, no_entity_reason("set", id)) },
+    command_remove(id, name) =>
+      if not world_has(s.now, id) { rejection(s, no_entity_reason("remove", id)) }
+      else { removed(s, id, name) }
+  }
+}
+
+fn removed(s: stepped, id: int, name: bytes) -> stepped {
+  match world_component(s.now, id, name) {
+    some_component(found) => accepted(s, world_remove(s.now, id, name)),
+    no_component() => rejection(s,
+      concat5("remove: entity ", int_to_text(id), " has no component '", name, "'"))
+  }
+}
+
+fn applied_all(s: stepped, commands: command_list) -> stepped {
+  match commands {
+    command_nil() => s,
+    command_cons(head, tail) => applied_all(applied(s, head), tail)
+  }
+}
+
+fn step(w: world, commands: command_list) -> stepped {
+  let done = applied_all(stepped(now: w, rejected: bytes_nil()), commands);
+  stepped(now: world_at_next_tick(done.now), rejected: reversed(done.rejected))
+}
+
+fn replay(w: world, j: journal) -> world {
+  match j {
+    journal_end() => w,
+    journal_tick(commands, later) => replay(step(w, commands).now, later)
+  }
+}

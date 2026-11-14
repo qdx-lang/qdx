@@ -26,6 +26,8 @@ fn library_sources() -> bytes_list { sources_in("std") }
 
 fn compiler_sources() -> bytes_list { appended(library_sources(), sources_in("compiler")) }
 
+fn engine_sources() -> bytes_list { appended(library_sources(), sources_in("engine")) }
+
 fn output_arguments(output: bytes) -> bytes_list {
   bytes_cons(head: "-o", tail: one_bytes(output))
 }
@@ -60,19 +62,18 @@ fn after_word(line: bytes, word_start: int) -> bytes {
   if word_end == len(line) { "" } else { slice(line, word_end + 1, len(line)) }
 }
 
-fn compile_test(source: bytes, program: bytes) -> int {
-  let arguments = appended(library_sources(),
-    bytes_cons(head: source, tail: output_arguments(program)));
+fn compile_test(linked: bytes_list, source: bytes, program: bytes) -> int {
+  let arguments = appended(linked, bytes_cons(head: source, tail: output_arguments(program)));
   run_program(built_compiler(), arguments, "", concat(program, ".err"))
 }
 
-fn check_accept(line: bytes, t: tally) -> tally {
+fn check_accept(directory: bytes, linked: bytes_list, line: bytes, t: tally) -> tally {
   let name = first_word(line);
   let expectation = after_word(line, 0);
   let want_exit = text_to_int(first_word(expectation));
   let want_out = after_word(expectation, 0);
   let program = test_output(name);
-  if compile_test(concat3("tests/accept/", name, source_ending()), program) != 0 {
+  if compile_test(linked, concat4(directory, "/", name, source_ending()), program) != 0 {
     failed(t, name, concat("did not compile: ", read_file(concat(program, ".err"))))
   } else {
     let got_exit = run_program(program, bytes_nil(), concat(program, ".out"),
@@ -93,7 +94,8 @@ fn check_reject(line: bytes, t: tally) -> tally {
   let name = first_word(line);
   let want_message = after_word(line, 0);
   let program = test_output(name);
-  if compile_test(concat3("tests/reject/", name, source_ending()), program) == 0 {
+  let source = concat3("tests/reject/", name, source_ending());
+  if compile_test(library_sources(), source, program) == 0 {
     failed(t, name, "compiled, but should have been rejected")
   }
   else if not contains(read_file(concat(program, ".err")), want_message) {
@@ -102,11 +104,20 @@ fn check_reject(line: bytes, t: tally) -> tally {
   else { passed(t) }
 }
 
-fn check_accept_lines(listing: bytes_list, t: tally) -> tally {
+fn check_accept_lines(directory: bytes, linked: bytes_list, listing: bytes_list, t: tally)
+  -> tally {
   match listing {
     bytes_nil() => t,
-    bytes_cons(head, tail) => check_accept_lines(tail, check_accept(head, t))
+    bytes_cons(head, tail) =>
+      check_accept_lines(directory, linked, tail, check_accept(directory, linked, head, t))
   }
+}
+
+fn check_accept_group(directory: bytes, linked: bytes_list, t: tally) -> tally {
+  let listing_path = concat(directory, ".expect");
+  let listing = lines(read_file(listing_path));
+  check_accept_lines(directory, linked, listing,
+    check_listing(directory, listing_path, listing, t))
 }
 
 fn check_reject_lines(listing: bytes_list, t: tally) -> tally {
@@ -158,11 +169,12 @@ fn check_run_command(t: tally) -> tally {
 
 fn run_tests() -> tally {
   make_directory("build/tests");
-  let accept = lines(read_file("tests/accept.expect"));
   let reject = lines(read_file("tests/reject.expect"));
-  let listed = check_listing("tests/reject", "tests/reject.expect", reject,
-    check_listing("tests/accept", "tests/accept.expect", accept, tally(passed: 0, failed: 0)));
-  check_run_command(check_reject_lines(reject, check_accept_lines(accept, listed)))
+  let language = check_accept_group("tests/accept", library_sources(),
+    tally(passed: 0, failed: 0));
+  let rejected = check_reject_lines(reject,
+    check_listing("tests/reject", "tests/reject.expect", reject, language));
+  check_accept_group("tests/engine", engine_sources(), check_run_command(rejected))
 }
 
 fn build_and_test() -> int {

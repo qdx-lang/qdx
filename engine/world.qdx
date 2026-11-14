@@ -1,0 +1,255 @@
+union value {
+  value_int(number: int),
+  value_fixed(raw: int),
+  value_bool(truth: bool),
+  value_text(text: bytes),
+  value_entity(id: int)
+}
+
+record field { name: bytes, value: value }
+
+union field_list { field_nil(), field_cons(head: field, tail: field_list) }
+
+record component { name: bytes, fields: field_list }
+
+union component_list { component_nil(), component_cons(head: component, tail: component_list) }
+
+record entity { id: int, components: component_list }
+
+union maybe_value { no_value(), some_value(found: value) }
+
+union maybe_component { no_component(), some_component(found: component) }
+
+union maybe_entity { no_entity(), some_entity(found: entity) }
+
+union entity_slots {
+  slots_empty(),
+  slots_node(here: maybe_entity, first: entity_slots, second: entity_slots)
+}
+
+record world { tick: int, next_id: int, entities: entity_slots }
+
+fn slot_branches() -> int { 2 }
+
+fn is_no_entity(e: maybe_entity) -> bool {
+  match e {
+    no_entity() => true,
+    some_entity(found) => false
+  }
+}
+
+fn is_slots_empty(slots: entity_slots) -> bool {
+  match slots {
+    slots_empty() => true,
+    slots_node(here, first, second) => false
+  }
+}
+
+fn slots_made(here: maybe_entity, first: entity_slots, second: entity_slots) -> entity_slots {
+  if is_no_entity(here) and is_slots_empty(first) and is_slots_empty(second) { slots_empty() }
+  else { slots_node(here: here, first: first, second: second) }
+}
+
+fn slots_get(slots: entity_slots, index: int) -> maybe_entity {
+  match slots {
+    slots_empty() => no_entity(),
+    slots_node(here, first, second) =>
+      if index == 0 { here }
+      else if (index - 1) % slot_branches() == 0 {
+        slots_get(first, (index - 1) / slot_branches())
+      }
+      else { slots_get(second, (index - 1) / slot_branches()) }
+  }
+}
+
+fn slots_put(slots: entity_slots, index: int, e: maybe_entity) -> entity_slots {
+  match slots {
+    slots_empty() => slots_put(
+      slots_node(here: no_entity(), first: slots_empty(), second: slots_empty()), index, e),
+    slots_node(here, first, second) =>
+      if index == 0 { slots_made(e, first, second) }
+      else if (index - 1) % slot_branches() == 0 {
+        slots_made(here, slots_put(first, (index - 1) / slot_branches(), e), second)
+      }
+      else { slots_made(here, first, slots_put(second, (index - 1) / slot_branches(), e)) }
+  }
+}
+
+fn component_of(name: bytes) -> component { component(name: name, fields: field_nil()) }
+
+fn with_field(part: component, name: bytes, v: value) -> component {
+  component(name: part.name, fields: fields_with(part.fields, field(name: name, value: v)))
+}
+
+fn one_component(part: component) -> component_list {
+  component_cons(head: part, tail: component_nil())
+}
+
+fn fields_with(fields: field_list, added: field) -> field_list {
+  match fields {
+    field_nil() => field_cons(head: added, tail: field_nil()),
+    field_cons(head, tail) =>
+      if bytes_equal(head.name, added.name) { field_cons(head: added, tail: tail) }
+      else if bytes_less(added.name, head.name) { field_cons(head: added, tail: fields) }
+      else { field_cons(head: head, tail: fields_with(tail, added)) }
+  }
+}
+
+fn components_with(parts: component_list, added: component) -> component_list {
+  match parts {
+    component_nil() => one_component(added),
+    component_cons(head, tail) =>
+      if bytes_equal(head.name, added.name) { component_cons(head: added, tail: tail) }
+      else if bytes_less(added.name, head.name) { component_cons(head: added, tail: parts) }
+      else { component_cons(head: head, tail: components_with(tail, added)) }
+  }
+}
+
+fn components_without(parts: component_list, name: bytes) -> component_list {
+  match parts {
+    component_nil() => component_nil(),
+    component_cons(head, tail) =>
+      if bytes_equal(head.name, name) { tail }
+      else { component_cons(head: head, tail: components_without(tail, name)) }
+  }
+}
+
+fn components_in_name_order(parts: component_list, ordered: component_list) -> component_list {
+  match parts {
+    component_nil() => ordered,
+    component_cons(head, tail) => components_in_name_order(tail, components_with(ordered, head))
+  }
+}
+
+fn component_named(parts: component_list, name: bytes) -> maybe_component {
+  match parts {
+    component_nil() => no_component(),
+    component_cons(head, tail) =>
+      if bytes_equal(head.name, name) { some_component(found: head) }
+      else { component_named(tail, name) }
+  }
+}
+
+fn field_named(fields: field_list, name: bytes) -> maybe_value {
+  match fields {
+    field_nil() => no_value(),
+    field_cons(head, tail) =>
+      if bytes_equal(head.name, name) { some_value(found: head.value) }
+      else { field_named(tail, name) }
+  }
+}
+
+fn world_new() -> world { world(tick: 0, next_id: 0, entities: slots_empty()) }
+
+fn world_entity(w: world, id: int) -> maybe_entity {
+  if id < 0 or id >= w.next_id { no_entity() } else { slots_get(w.entities, id) }
+}
+
+fn world_has(w: world, id: int) -> bool { not is_no_entity(world_entity(w, id)) }
+
+fn world_component(w: world, id: int, name: bytes) -> maybe_component {
+  match world_entity(w, id) {
+    no_entity() => no_component(),
+    some_entity(found) => component_named(found.components, name)
+  }
+}
+
+fn world_value(w: world, id: int, component_name: bytes, field_name: bytes) -> maybe_value {
+  match world_component(w, id, component_name) {
+    no_component() => no_value(),
+    some_component(found) => field_named(found.fields, field_name)
+  }
+}
+
+fn world_with_entity(w: world, id: int, e: maybe_entity) -> world {
+  world(tick: w.tick, next_id: w.next_id, entities: slots_put(w.entities, id, e))
+}
+
+fn world_spawn(w: world, parts: component_list) -> world {
+  let made = entity(id: w.next_id, components: components_in_name_order(parts, component_nil()));
+  world(tick: w.tick, next_id: w.next_id + 1,
+    entities: slots_put(w.entities, w.next_id, some_entity(found: made)))
+}
+
+fn world_destroy(w: world, id: int) -> world {
+  if world_has(w, id) { world_with_entity(w, id, no_entity()) } else { w }
+}
+
+fn world_set(w: world, id: int, part: component) -> world {
+  match world_entity(w, id) {
+    no_entity() => w,
+    some_entity(found) => world_with_entity(w, id, some_entity(
+      found: entity(id: id, components: components_with(found.components, part))))
+  }
+}
+
+fn world_remove(w: world, id: int, name: bytes) -> world {
+  match world_entity(w, id) {
+    no_entity() => w,
+    some_entity(found) => world_with_entity(w, id, some_entity(
+      found: entity(id: id, components: components_without(found.components, name))))
+  }
+}
+
+fn world_at_next_tick(w: world) -> world {
+  world(tick: w.tick + 1, next_id: w.next_id, entities: w.entities)
+}
+
+fn world_count(w: world) -> int { count_entities(w, 0, 0) }
+
+fn count_entities(w: world, id: int, counted: int) -> int {
+  if id == w.next_id { counted }
+  else if world_has(w, id) { count_entities(w, id + 1, counted + 1) }
+  else { count_entities(w, id + 1, counted) }
+}
+
+fn quoted(text: bytes) -> bytes { concat3("\"", escaped_text(text, 0, ""), "\"") }
+
+fn escaped_text(text: bytes, index: int, done: bytes) -> bytes {
+  if index == len(text) { done }
+  else if byte_at(text, index) == 34 { escaped_text(text, index + 1, concat(done, "\\\"")) }
+  else if byte_at(text, index) == 92 { escaped_text(text, index + 1, concat(done, "\\\\")) }
+  else if byte_at(text, index) == 10 { escaped_text(text, index + 1, concat(done, "\\n")) }
+  else { escaped_text(text, index + 1, concat(done, slice(text, index, index + 1))) }
+}
+
+fn value_as_text(v: value) -> bytes {
+  match v {
+    value_int(number) => int_to_text(number),
+    value_fixed(raw) => fixed_to_text(raw),
+    value_bool(truth) => if truth { "true" } else { "false" },
+    value_text(text) => quoted(text),
+    value_entity(id) => concat("@", int_to_text(id))
+  }
+}
+
+fn fields_text(fields: field_list, done: bytes) -> bytes {
+  match fields {
+    field_nil() => done,
+    field_cons(head, tail) =>
+      fields_text(tail, concat5(done, " ", head.name, "=", value_as_text(head.value)))
+  }
+}
+
+fn components_text(parts: component_list, done: bytes) -> bytes {
+  match parts {
+    component_nil() => done,
+    component_cons(head, tail) =>
+      components_text(tail, concat4(done, "  ", fields_text(head.fields, head.name), "\n"))
+  }
+}
+
+fn entities_text(w: world, id: int, done: bytes) -> bytes {
+  if id == w.next_id { done } else {
+    match world_entity(w, id) {
+      no_entity() => entities_text(w, id + 1, done),
+      some_entity(found) => entities_text(w, id + 1, components_text(found.components,
+        concat4(done, "entity ", int_to_text(id), "\n")))
+    }
+  }
+}
+
+fn world_text(w: world) -> bytes {
+  entities_text(w, 0,
+    concat5("tick ", int_to_text(w.tick), "\nnext ", int_to_text(w.next_id), "\n"))
+}
