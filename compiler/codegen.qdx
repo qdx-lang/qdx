@@ -1,0 +1,608 @@
+union target { to_entry(), to_alloc(), to_function(name: bytes) }
+
+union code {
+  c_empty(),
+  c_raw(data: bytes),
+  c_seq(total: int, first: code, second: code),
+  c_call(to: target),
+  c_jump_to_body_start()
+}
+
+union int_list { int_nil(), int_cons(head: int, tail: int_list) }
+
+union local_env { local_nil(), local_cons(name: bytes, disp: int, type: ty, tail: local_env) }
+
+union part_list { part_nil(), part_cons(to: target, body: code, tail: part_list) }
+
+union address_list { address_nil(), address_cons(to: target, addr: int, tail: address_list) }
+
+record fn_info { ctx: context, self_name: bytes, self_param_disps: int_list }
+
+fn word() -> int { 8 }
+
+fn byte_values() -> int { 256 }
+
+fn imm32_size() -> int { 4 }
+
+fn call_size() -> int { 1 + imm32_size() }
+
+fn jump_size() -> int { 1 + imm32_size() }
+
+fn saved_words_above_frame_base() -> int { 2 }
+
+fn union_tag_words() -> int { 1 }
+
+fn record_tag_words() -> int { 0 }
+
+fn bytes_length_size() -> int { word() }
+
+fn bytes_terminator_size() -> int { 1 }
+
+fn page_size() -> int { 4096 }
+
+fn sys_brk() -> int { 12 }
+
+fn sys_exit() -> int { 60 }
+
+fn size(c: code) -> int {
+  match c {
+    c_empty() => 0,
+    c_raw(data) => len(data),
+    c_seq(total, first, second) => total,
+    c_call(to) => call_size(),
+    c_jump_to_body_start() => jump_size()
+  }
+}
+
+fn seq(a: code, b: code) -> code { c_seq(total: size(a) + size(b), first: a, second: b) }
+
+fn seq3(a: code, b: code, c: code) -> code { seq(a, seq(b, c)) }
+
+fn seq4(a: code, b: code, c: code, d: code) -> code { seq(a, seq3(b, c, d)) }
+
+fn seq5(a: code, b: code, c: code, d: code, e: code) -> code { seq(a, seq4(b, c, d, e)) }
+
+fn seq6(a: code, b: code, c: code, d: code, e: code, f: code) -> code {
+  seq(a, seq5(b, c, d, e, f))
+}
+
+fn seq7(a: code, b: code, c: code, d: code, e: code, f: code, g: code) -> code {
+  seq(a, seq6(b, c, d, e, f, g))
+}
+
+fn fill_little_endian(to: int, count: int, value: int) -> int {
+  if count == 0 { 0 } else {
+    let low = (value % byte_values() + byte_values()) % byte_values();
+    raw_poke(to, low);
+    fill_little_endian(to + 1, count - 1, (value - low) / byte_values())
+  }
+}
+
+fn little_endian(count: int, value: int) -> bytes {
+  let out = raw_alloc(count);
+  fill_little_endian(raw_addr(out), count, value);
+  out
+}
+
+fn imm8(value: int) -> bytes { little_endian(1, value) }
+
+fn imm32(value: int) -> bytes { little_endian(imm32_size(), value) }
+
+fn imm64(value: int) -> bytes { little_endian(word(), value) }
+
+fn raw(data: bytes) -> code { c_raw(data: data) }
+
+fn push_rax() -> code { raw("\x50") }
+
+fn pop_rax() -> code { raw("\x58") }
+
+fn push_rcx() -> code { raw("\x51") }
+
+fn pop_rcx() -> code { raw("\x59") }
+
+fn pop_rdx() -> code { raw("\x5A") }
+
+fn pop_rsi() -> code { raw("\x5E") }
+
+fn pop_rdi() -> code { raw("\x5F") }
+
+fn push_rbp() -> code { raw("\x55") }
+
+fn pop_rbp() -> code { raw("\x5D") }
+
+fn ret() -> code { raw("\xC3") }
+
+fn syscall() -> code { raw("\x0F\x05") }
+
+fn mov_rax_imm64(value: int) -> code { raw(concat("\x48\xB8", imm64(value))) }
+
+fn mov_eax_imm32(value: int) -> code { raw(concat("\xB8", imm32(value))) }
+
+fn mov_ecx_imm32(value: int) -> code { raw(concat("\xB9", imm32(value))) }
+
+fn xor_edi_edi() -> code { raw("\x31\xFF") }
+
+fn mov_rbp_rsp() -> code { raw("\x48\x89\xE5") }
+
+fn mov_rsp_rbp() -> code { raw("\x48\x89\xEC") }
+
+fn mov_rcx_rax() -> code { raw("\x48\x89\xC1") }
+
+fn mov_rax_rcx() -> code { raw("\x48\x89\xC8") }
+
+fn mov_rax_rdx() -> code { raw("\x48\x89\xD0") }
+
+fn mov_rdi_rax() -> code { raw("\x48\x89\xC7") }
+
+fn mov_rcx_r15() -> code { raw("\x4C\x89\xF9") }
+
+fn mov_r15_rax() -> code { raw("\x49\x89\xC7") }
+
+fn mov_r14_rax() -> code { raw("\x49\x89\xC6") }
+
+fn mov_r13_rsp() -> code { raw("\x49\x89\xE5") }
+
+fn mov_rax_r13() -> code { raw("\x4C\x89\xE8") }
+
+fn mov_rax_from_frame(disp: int) -> code { raw(concat("\x48\x8B\x85", imm32(disp))) }
+
+fn mov_frame_from_rax(disp: int) -> code { raw(concat("\x48\x89\x85", imm32(disp))) }
+
+fn mov_rax_from_rax_plus(disp: int) -> code { raw(concat("\x48\x8B\x80", imm32(disp))) }
+
+fn mov_rax_plus_from_rcx(disp: int) -> code { raw(concat("\x48\x89\x88", imm32(disp))) }
+
+fn movzx_eax_byte_at_rax() -> code { raw("\x0F\xB6\x00") }
+
+fn mov_byte_at_rcx_al() -> code { raw("\x88\x01") }
+
+fn lea_rax_rip_plus(disp: int) -> code { raw(concat("\x48\x8D\x05", imm32(disp))) }
+
+fn add_rax_rcx() -> code { raw("\x48\x01\xC8") }
+
+fn sub_rax_rcx() -> code { raw("\x48\x29\xC8") }
+
+fn imul_rax_rcx() -> code { raw("\x48\x0F\xAF\xC1") }
+
+fn cqo() -> code { raw("\x48\x99") }
+
+fn idiv_rcx() -> code { raw("\x48\xF7\xF9") }
+
+fn neg_rax() -> code { raw("\x48\xF7\xD8") }
+
+fn xor_rax_1() -> code { raw("\x48\x83\xF0\x01") }
+
+fn add_rax_imm8(value: int) -> code { raw(concat("\x48\x83\xC0", imm8(value))) }
+
+fn and_rax_imm8(value: int) -> code { raw(concat("\x48\x83\xE0", imm8(value))) }
+
+fn add_rsp_imm32(value: int) -> code { raw(concat("\x48\x81\xC4", imm32(value))) }
+
+fn add_r15_rax() -> code { raw("\x49\x01\xC7") }
+
+fn lea_rdi_r15_plus(disp: int) -> code { raw(concat("\x49\x8D\xBF", imm32(disp))) }
+
+fn and_rdi_imm32(value: int) -> code { raw(concat("\x48\x81\xE7", imm32(value))) }
+
+fn test_rax_rax() -> code { raw("\x48\x85\xC0") }
+
+fn cmp_rax_rcx() -> code { raw("\x48\x39\xC8") }
+
+fn cmp_rax_imm32(value: int) -> code { raw(concat("\x48\x3D", imm32(value))) }
+
+fn cmp_r15_r14() -> code { raw("\x4D\x39\xF7") }
+
+fn movzx_rax_al() -> code { raw("\x48\x0F\xB6\xC0") }
+
+fn set_al(condition: bytes) -> code { raw(concat3("\x0F", condition, "\xC0")) }
+
+fn if_equal() -> bytes { "\x94" }
+
+fn if_not_equal() -> bytes { "\x95" }
+
+fn if_less() -> bytes { "\x9C" }
+
+fn if_less_or_equal() -> bytes { "\x9E" }
+
+fn if_greater() -> bytes { "\x9F" }
+
+fn if_greater_or_equal() -> bytes { "\x9D" }
+
+fn if_zero() -> bytes { "\x0F\x84" }
+
+fn if_not_zero() -> bytes { "\x0F\x85" }
+
+fn if_below_or_equal() -> bytes { "\x0F\x86" }
+
+fn jump_over(condition: bytes, distance: int) -> code { raw(concat(condition, imm32(distance))) }
+
+fn jmp_over(distance: int) -> code { raw(concat("\xE9", imm32(distance))) }
+
+fn compare(condition: bytes) -> code { seq3(cmp_rax_rcx(), set_al(condition), movzx_rax_al()) }
+
+fn local_disp(depth: int) -> int { 0 - word() * (depth + 1) }
+
+fn pop_words(count: int) -> code {
+  if count == 0 { c_empty() } else { add_rsp_imm32(word() * count) }
+}
+
+fn types(env: local_env) -> type_env {
+  match env {
+    local_nil() => env_nil(),
+    local_cons(name, disp, type, tail) => env_cons(name: name, type: type, tail: types(tail))
+  }
+}
+
+fn disp_of(env: local_env, wanted: bytes) -> int {
+  match env {
+    local_nil() => panic("a name reached code generation without a place"),
+    local_cons(name, disp, type, tail) =>
+      if bytes_equal(name, wanted) { disp } else { disp_of(tail, wanted) }
+  }
+}
+
+fn gen_bytes_literal(text: bytes) -> code {
+  let data = raw(concat3(imm64(len(text)), text, "\x00"));
+  let load_size = size(lea_rax_rip_plus(0));
+  seq3(jmp_over(size(data)), data, lea_rax_rip_plus(0 - (size(data) + load_size)))
+}
+
+fn store_fields(tag_words: int, index: int) -> code {
+  if index < 0 { c_empty() } else {
+    seq3(pop_rcx(), mov_rax_plus_from_rcx(word() * (tag_words + index)),
+      store_fields(tag_words, index - 1))
+  }
+}
+
+fn tag_words(target: made) -> int {
+  if target.tagged { union_tag_words() } else { record_tag_words() }
+}
+
+fn store_tag(target: made) -> code {
+  if target.tagged { seq(mov_ecx_imm32(target.case_index), mov_rax_plus_from_rcx(0)) }
+  else { c_empty() }
+}
+
+fn reversed_ints(values: int_list, acc: int_list) -> int_list {
+  match values {
+    int_nil() => acc,
+    int_cons(head, tail) => reversed_ints(tail, int_cons(head: head, tail: acc))
+  }
+}
+
+fn pop_into(disps: int_list) -> code {
+  match disps {
+    int_nil() => c_empty(),
+    int_cons(head, tail) => seq3(pop_rax(), mov_frame_from_rax(head), pop_into(tail))
+  }
+}
+
+fn load_fields(subject: int, index: int, count: int) -> code {
+  if index == count { c_empty() } else {
+    seq4(mov_rax_from_frame(subject),
+      mov_rax_from_rax_plus(word() * (union_tag_words() + index)),
+      push_rax(),
+      load_fields(subject, index + 1, count))
+  }
+}
+
+fn bind_fields(env: local_env, depth: int, binders: name_list, fields: param_list)
+  -> local_env {
+  match binders {
+    name_nil() => env,
+    name_cons(head, tail) => match fields {
+      param_nil() => env,
+      param_cons(field, later) => bind_fields(
+        local_cons(name: head, disp: local_disp(depth), type: field.type, tail: env),
+        depth + 1, tail, later)
+    }
+  }
+}
+
+fn init_values(inits: init_list) -> expr_list {
+  match inits {
+    init_nil() => expr_nil(),
+    init_cons(head, tail) => expr_cons(head: head.value, tail: init_values(tail))
+  }
+}
+
+fn gen_raw_alloc() -> code {
+  let rounded_up = bytes_length_size() + bytes_terminator_size() + (word() - 1);
+  seq7(pop_rax(), push_rax(), add_rax_imm8(rounded_up), and_rax_imm8(0 - word()),
+    c_call(to: to_alloc()), pop_rcx(), mov_rax_plus_from_rcx(0))
+}
+
+fn gen_builtin_body(which: builtin) -> code {
+  match which {
+    b_halt() => seq3(pop_rdi(), mov_eax_imm32(sys_exit()), syscall()),
+    b_len() => seq(pop_rax(), mov_rax_from_rax_plus(0)),
+    b_raw_alloc() => gen_raw_alloc(),
+    b_raw_addr() => seq(pop_rax(), add_rax_imm8(bytes_length_size())),
+    b_raw_peek() => seq(pop_rax(), movzx_eax_byte_at_rax()),
+    b_raw_poke() => seq3(pop_rax(), pop_rcx(), mov_byte_at_rcx_al()),
+    b_raw_word() => seq(pop_rax(), mov_rax_from_rax_plus(0)),
+    b_raw_syscall() => seq5(pop_rdx(), pop_rsi(), pop_rdi(), pop_rax(), syscall()),
+    b_raw_args() => mov_rax_r13()
+  }
+}
+
+fn bool_value(value: bool) -> int { if value { 1 } else { 0 } }
+
+fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code {
+  match e.kind {
+    e_int(value) => mov_rax_imm64(value),
+    e_bool(value) => mov_rax_imm64(bool_value(value)),
+    e_bytes(text) => gen_bytes_literal(text),
+    e_var(name) => mov_rax_from_frame(disp_of(env, name)),
+    e_neg(operand) => seq(gen_expr(f, env, depth, false, operand), neg_rax()),
+    e_not(operand) => seq(gen_expr(f, env, depth, false, operand), xor_rax_1()),
+    e_binary(op, left, right) => gen_binary(f, env, depth, op, left, right),
+    e_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
+    e_call(name, args) => gen_named_call(f, env, depth, tail, name, args),
+    e_make(name, inits) =>
+      gen_make(f, env, depth, make_target(f.ctx, e.at, name), init_values(inits)),
+    e_field(target, name) => seq(
+      gen_expr(f, env, depth, false, target),
+      mov_rax_from_rax_plus(word() * resolve_field(f.ctx, types(env), e.at, target, name).index)),
+    e_match(scrutinee, arms) => gen_match(f, env, depth, tail, scrutinee, arms),
+    e_block(body) => gen_block(f, env, depth, tail, body)
+  }
+}
+
+fn gen_binary(f: fn_info, env: local_env, depth: int, op: binop, left: expr, right: expr)
+  -> code {
+  match op {
+    op_and() => gen_short_circuit(f, env, depth, if_zero(), left, right),
+    op_or() => gen_short_circuit(f, env, depth, if_not_zero(), left, right),
+    op_add() => seq(gen_operands(f, env, depth, left, right), add_rax_rcx()),
+    op_sub() => seq(gen_operands(f, env, depth, left, right), sub_rax_rcx()),
+    op_mul() => seq(gen_operands(f, env, depth, left, right), imul_rax_rcx()),
+    op_div() => seq3(gen_operands(f, env, depth, left, right), cqo(), idiv_rcx()),
+    op_mod() => seq4(gen_operands(f, env, depth, left, right), cqo(), idiv_rcx(), mov_rax_rdx()),
+    op_eq() => seq(gen_operands(f, env, depth, left, right), compare(if_equal())),
+    op_ne() => seq(gen_operands(f, env, depth, left, right), compare(if_not_equal())),
+    op_lt() => seq(gen_operands(f, env, depth, left, right), compare(if_less())),
+    op_le() => seq(gen_operands(f, env, depth, left, right), compare(if_less_or_equal())),
+    op_gt() => seq(gen_operands(f, env, depth, left, right), compare(if_greater())),
+    op_ge() => seq(gen_operands(f, env, depth, left, right), compare(if_greater_or_equal()))
+  }
+}
+
+fn gen_operands(f: fn_info, env: local_env, depth: int, left: expr, right: expr) -> code {
+  seq5(gen_expr(f, env, depth, false, left), push_rax(),
+    gen_expr(f, env, depth + 1, false, right), mov_rcx_rax(), pop_rax())
+}
+
+fn gen_short_circuit(f: fn_info, env: local_env, depth: int, when_decided: bytes, left: expr,
+  right: expr) -> code {
+  let right_code = gen_expr(f, env, depth, false, right);
+  seq4(gen_expr(f, env, depth, false, left), test_rax_rax(),
+    jump_over(when_decided, size(right_code)), right_code)
+}
+
+fn gen_if(f: fn_info, env: local_env, depth: int, tail: bool, cond: expr, then_block: block,
+  else_block: block) -> code {
+  let else_code = gen_block(f, env, depth, tail, else_block);
+  let then_code = seq(gen_block(f, env, depth, tail, then_block), jmp_over(size(else_code)));
+  seq5(gen_expr(f, env, depth, false, cond), test_rax_rax(),
+    jump_over(if_zero(), size(then_code)), then_code, else_code)
+}
+
+fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, name: bytes,
+  args: expr_list) -> code {
+  match constructor(f.ctx, name) {
+    is_made(target) => gen_make(f, env, depth, target, expr_nil()),
+    not_made() => match find_signature(f.ctx.signatures, name) {
+      no_signature() => panic("an unknown function reached code generation"),
+      some_signature(value) => match value.builtin {
+        some_builtin(which) => seq(gen_pushed(f, env, depth, args), gen_builtin_body(which)),
+        no_builtin() =>
+          if tail and bytes_equal(name, f.self_name) { gen_self_tail_call(f, env, depth, args) }
+          else { gen_call(f, env, depth, name, args) }
+      }
+    }
+  }
+}
+
+fn gen_pushed(f: fn_info, env: local_env, depth: int, values: expr_list) -> code {
+  match values {
+    expr_nil() => c_empty(),
+    expr_cons(head, tail) => seq3(gen_expr(f, env, depth, false, head), push_rax(),
+      gen_pushed(f, env, depth + 1, tail))
+  }
+}
+
+fn gen_call(f: fn_info, env: local_env, depth: int, name: bytes, args: expr_list) -> code {
+  seq3(gen_pushed(f, env, depth, args), c_call(to: to_function(name: name)),
+    pop_words(expr_count(args)))
+}
+
+fn gen_self_tail_call(f: fn_info, env: local_env, depth: int, args: expr_list) -> code {
+  seq4(gen_pushed(f, env, depth, args),
+    pop_into(reversed_ints(f.self_param_disps, int_nil())),
+    mov_rsp_rbp(), c_jump_to_body_start())
+}
+
+fn gen_make(f: fn_info, env: local_env, depth: int, target: made, values: expr_list) -> code {
+  let count = expr_count(values);
+  seq5(gen_pushed(f, env, depth, values),
+    mov_eax_imm32(word() * (tag_words(target) + count)),
+    c_call(to: to_alloc()),
+    store_fields(tag_words(target), count - 1),
+    store_tag(target))
+}
+
+fn gen_match(f: fn_info, env: local_env, depth: int, tail: bool, scrutinee: expr,
+  arms: arm_list) -> code {
+  let m = matched_union(f.ctx, types(env), scrutinee);
+  seq4(gen_expr(f, env, depth, false, scrutinee), push_rax(),
+    gen_arms(f, env, depth + 1, tail, m, local_disp(depth), arms),
+    pop_words(1))
+}
+
+fn gen_arms(f: fn_info, env: local_env, depth: int, tail: bool, m: matched, subject: int,
+  arms: arm_list) -> code {
+  match arms {
+    arm_nil() => c_empty(),
+    arm_cons(head, later) => match later {
+      arm_nil() => gen_arm(f, env, depth, tail, m, subject, head),
+      arm_cons(next, rest) => {
+        let later_code = gen_arms(f, env, depth, tail, m, subject, later);
+        let arm_code = seq(gen_arm(f, env, depth, tail, m, subject, head),
+          jmp_over(size(later_code)));
+        seq6(mov_rax_from_frame(subject), mov_rax_from_rax_plus(0),
+          cmp_rax_imm32(arm_case(m.name, m.cases, head).index),
+          jump_over(if_not_zero(), size(arm_code)),
+          arm_code, later_code)
+      }
+    }
+  }
+}
+
+fn gen_arm(f: fn_info, env: local_env, depth: int, tail: bool, m: matched, subject: int,
+  a: arm) -> code {
+  let found = arm_case(m.name, m.cases, a);
+  let count = name_count(a.binders);
+  seq3(load_fields(subject, 0, count),
+    gen_expr(f, bind_fields(env, depth, a.binders, found.fields), depth + count, tail, a.body),
+    pop_words(count))
+}
+
+fn gen_block(f: fn_info, env: local_env, depth: int, tail: bool, b: block) -> code {
+  gen_stmts(f, env, depth, depth, tail, b.stmts, b.result)
+}
+
+fn gen_stmts(f: fn_info, env: local_env, block_depth: int, depth: int, tail: bool,
+  stmts: stmt_list, result: expr) -> code {
+  match stmts {
+    stmt_nil() => seq(gen_expr(f, env, depth, tail, result), pop_words(depth - block_depth)),
+    stmt_cons(head, later) => match head {
+      s_let(at, name, annotation, value) => {
+        let t = check_expr(f.ctx, types(env), value);
+        let env_with_local = local_cons(name: name, disp: local_disp(depth), type: t, tail: env);
+        seq3(gen_expr(f, env, depth, false, value), push_rax(),
+          gen_stmts(f, env_with_local, block_depth, depth + 1, tail, later, result))
+      },
+      s_expr(value) => seq(gen_expr(f, env, depth, false, value),
+        gen_stmts(f, env, block_depth, depth, tail, later, result))
+    }
+  }
+}
+
+fn prologue() -> code { seq(push_rbp(), mov_rbp_rsp()) }
+
+fn epilogue() -> code { seq3(mov_rsp_rbp(), pop_rbp(), ret()) }
+
+fn param_disps(count: int, index: int) -> int_list {
+  if index == count { int_nil() } else {
+    int_cons(head: word() * (saved_words_above_frame_base() + (count - 1 - index)),
+      tail: param_disps(count, index + 1))
+  }
+}
+
+fn param_locals(params: param_list, disps: int_list) -> local_env {
+  match params {
+    param_nil() => local_nil(),
+    param_cons(head, tail) => match disps {
+      int_nil() => local_nil(),
+      int_cons(disp, later) => local_cons(name: head.name, disp: disp, type: head.type,
+        tail: param_locals(tail, later))
+    }
+  }
+}
+
+fn gen_func(ctx: context, f: func) -> code {
+  let disps = param_disps(param_count(f.params), 0);
+  let info = fn_info(ctx: ctx, self_name: f.name, self_param_disps: disps);
+  seq3(prologue(), gen_block(info, param_locals(f.params, disps), 0, true, f.body), epilogue())
+}
+
+fn gen_funcs(ctx: context, funcs: func_list) -> part_list {
+  match funcs {
+    func_nil() => part_nil(),
+    func_cons(head, tail) => part_cons(to: to_function(name: head.name),
+      body: gen_func(ctx, head), tail: gen_funcs(ctx, tail))
+  }
+}
+
+fn entry_code() -> code {
+  seq4(mov_r13_rsp(),
+    seq5(xor_edi_edi(), mov_eax_imm32(sys_brk()), syscall(), mov_r15_rax(), mov_r14_rax()),
+    c_call(to: to_function(name: "main")),
+    seq3(mov_rdi_rax(), mov_eax_imm32(sys_exit()), syscall()))
+}
+
+fn alloc_code() -> code {
+  let grow = seq7(lea_rdi_r15_plus(page_size() - 1), and_rdi_imm32(0 - page_size()),
+    mov_eax_imm32(sys_brk()), push_rcx(), syscall(), pop_rcx(), mov_r14_rax());
+  seq7(mov_rcx_r15(), add_r15_rax(), cmp_r15_r14(),
+    jump_over(if_below_or_equal(), size(grow)), grow, mov_rax_rcx(), ret())
+}
+
+fn target_key(to: target) -> bytes {
+  match to {
+    to_entry() => "@entry",
+    to_alloc() => "@alloc",
+    to_function(name) => name
+  }
+}
+
+fn addresses(parts: part_list, addr: int) -> address_list {
+  match parts {
+    part_nil() => address_nil(),
+    part_cons(to, body, tail) =>
+      address_cons(to: to, addr: addr, tail: addresses(tail, addr + size(body)))
+  }
+}
+
+fn address_of(table: address_list, wanted: target) -> int {
+  match table {
+    address_nil() => panic("a call reached layout without a target"),
+    address_cons(to, addr, tail) =>
+      if bytes_equal(target_key(to), target_key(wanted)) { addr } else { address_of(tail, wanted) }
+  }
+}
+
+fn total_size(parts: part_list) -> int {
+  match parts {
+    part_nil() => 0,
+    part_cons(to, body, tail) => size(body) + total_size(tail)
+  }
+}
+
+fn write_bytes(buffer: int, addr: int, data: bytes) -> int {
+  copy_raw(raw_addr(data), buffer + addr, len(data))
+}
+
+fn write_code(buffer: int, table: address_list, body_start: int, addr: int, c: code) -> int {
+  match c {
+    c_empty() => 0,
+    c_raw(data) => write_bytes(buffer, addr, data),
+    c_seq(total, first, second) => {
+      write_code(buffer, table, body_start, addr, first);
+      write_code(buffer, table, body_start, addr + size(first), second)
+    },
+    c_call(to) => write_bytes(buffer, addr,
+      concat("\xE8", imm32(address_of(table, to) - (addr + call_size())))),
+    c_jump_to_body_start() => write_bytes(buffer, addr,
+      concat("\xE9", imm32(body_start - (addr + jump_size()))))
+  }
+}
+
+fn write_parts(buffer: int, table: address_list, parts: part_list, addr: int) -> int {
+  match parts {
+    part_nil() => 0,
+    part_cons(to, body, tail) => {
+      write_code(buffer, table, addr + size(prologue()), addr, body);
+      write_parts(buffer, table, tail, addr + size(body))
+    }
+  }
+}
+
+fn gen_program(ctx: context, prog: program) -> bytes {
+  let parts = part_cons(to: to_entry(), body: entry_code(),
+    tail: part_cons(to: to_alloc(), body: alloc_code(), tail: gen_funcs(ctx, prog.funcs)));
+  let buffer = raw_alloc(total_size(parts));
+  write_parts(raw_addr(buffer), addresses(parts, 0), parts, 0);
+  buffer
+}
