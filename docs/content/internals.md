@@ -53,9 +53,16 @@ The code generator does not allocate registers or optimise. Every expression lea
 
 **Allocation.** Making a record, a union value or new bytes calls one shared routine with a size. It returns `r15` and moves `r15` up. If that passes `r14`, it first asks the kernel to extend the heap to the next page boundary.
 
-**Regions.** A region pushes `r15`, runs its block, and calls `region_evacuate` from `std/region.qdx` with that mark, the block's value, a table of types and the value's type. The table is a bytes literal built for that region: one entry for each record and union the value can reach, giving each case's fields and whether each field points to a block. Records and unions carry no type in memory, so this table is how the library knows what it is copying.
+**Regions.** A region pushes `r15` as its mark and runs its block. If the value is an `int`, a `bool`, `never` or a record with no fields, the heap is zeroed back to the mark and nothing is copied. Otherwise the region loads the address of the copy routine for the value's type and calls the evacuation routine.
 
-`region_evacuate` copies the blocks reachable from the value, breadth first, into scratch space above the heap, keeping a forwarding address for each block it copied so that a shared block is copied once. Blocks below the mark are left where they are. It then moves the copy down to the mark in one step and resets the heap to its end. Each pointer is written with its final address while the copy is made, so nothing is patched afterwards. The copy keeps the value first, so inside a moved value a block can point to a later one. What holds is that nothing made before a region points into it.
+Records and unions carry no type in memory, so the compiler writes two routines for each type a region's value can reach, and for `bytes`:
+
+- **Copy** takes an address. One outside the region comes back unchanged. One already copied comes back as its forwarding address. Otherwise the block is copied to the end of the scratch copy, its scan routine is recorded beside it, and its final address is recorded as its forwarding address and returned. A union's size is found from its case number.
+- **Scan** takes a copied block, calls the copy routine of each field that holds a block, writes back the address it gets, and returns the block's size.
+
+The evacuation routine keeps the region's bounds in `rbx` and `r12`, and the scratch areas in `r8` to `r11`: the forwarding addresses, the scan routine of each copied block, the copies, and the end of the copies. No other code runs while it works, so nothing else needs them kept. It takes scratch memory of three times the region from the heap, copies the value, then scans the copies in order until it reaches their end. That is a breadth-first copy with no recursion, so a value of any depth needs no stack. Each pointer is written with its final address while the copy is made. Last, the copies move down to the mark in one step and the rest of the heap above them is zeroed.
+
+A shared block is copied once, and blocks below the mark are never touched. The copy puts the value first, so inside a moved value a block can point to a later one. What holds is that nothing made before a region points into it.
 
 **Runtime errors.** A division first tests the divisor. If it is zero, the code loads the address and length of a message stored right after the call and calls a shared routine that writes it to standard error and exits with status 1. A divisor of -1 is handled without the processor's divide instruction, which would fault on the smallest `int`.
 

@@ -255,18 +255,6 @@ fn main(n: int) -> int { n }
 
 Read command-line arguments with `arg_count()` and `arg(index)`.
 
-### 'region' needs std/region.qdx in the program
-
-```text
-fn main() -> int { region { 1 } }
-```
-
-```error
-'region' needs std/region.qdx in the program
-```
-
-The program uses `region` but was compiled without the standard library, which holds the code that runs when a region ends. Give the compiler `std/*.qdx` together with your own files. This program is not run when the pages are built, because the pages always compile with the library.
-
 ## Types
 
 ### operand must be ...
