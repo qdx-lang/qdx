@@ -23,6 +23,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 - A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly.
 - Compile-and-run from memory, with arguments.
+- A profile of every region's memory use, with `--profile-regions`.
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -94,6 +95,7 @@ Newest first. A change that can break an existing program is marked.
 
 **15 November 2026**
 
+- Added `--profile-regions`, which reports how much memory each region used and kept.
 - A world keeps all of its storage outside the ordinary heap, so a world made inside a region survives it.
 - Leaving a region runs copy routines the compiler writes for each type, not code from the library. `std/region.qdx` and its `region_` functions are gone.
 - Added regions: `region { ... }` keeps the block's value and gives back the rest of the memory it used. **Breaking:** `region` is a reserved word and can no longer be a name.

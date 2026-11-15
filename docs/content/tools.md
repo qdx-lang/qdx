@@ -23,6 +23,24 @@ bootstrap/qdx run <input.qdx>... [-- <argument>...]
 
 Compiles the inputs and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees the last input file's path as its own name, `arg(0)`. The exit status is the program's own.
 
+### Profile regions
+
+```sh
+bootstrap/qdx --profile-regions <input.qdx>... -o <output>
+bootstrap/qdx run --profile-regions <input.qdx>... [-- <argument>...]
+```
+
+`--profile-regions` comes right after `qdx` or `qdx run`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+
+```text
+game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
+game.qdx:16:14: region runs 1, bytes used 2464, most at once 2464, kept 56
+```
+
+The position is the `region` keyword. A region inside another counts toward the outer one's use, including what it keeps. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
+
+A region whose "kept" is close to its "bytes used" is copying most of what it makes, and may not be worth having. One whose values are kept outside every region, run after run, is where memory grows.
+
 ### Exit status
 
 | Status | Meaning |
@@ -69,6 +87,8 @@ Tests are small qdx programs in three directories, each with a listing file besi
 | `tests/accept/` | `tests/accept.expect` | The program compiles with the standard library, and running it gives the listed exit status and output. |
 | `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
 | `tests/engine/` | `tests/engine.expect` | The same as accept, compiled with the standard library and the engine. |
+
+`tests/run/` has no listing. Its programs are used by checks written in `build.qdx` itself: one runs a program through `qdx run` with arguments, and one compiles a program with `--profile-regions` and compares its report line for line.
 
 A listing has one line per test: the test's name, which is its file name without `.qdx`, then what is expected.
 

@@ -272,7 +272,7 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 - The value can have any type. A value of type `int`, `bool` or `never` keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
 - Leaving a region takes time in proportion to the part of its value made inside it, not to how much it used. While it works, it reserves scratch memory of three times what the region used. The third that holds the copies is touched only as far as the copies reach.
-- Removing a region never changes what a program computes, only how much memory it holds.
+- Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "tools#profile-regions" >}}).
 - Nothing made before a region and still in use is freed. A value that a loop replaces on every round, and passes from one round to the next outside any region, stays on the heap for the rest of the run. Keep such state in the [engine's world]({{< relref "engine" >}}).
 - An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
 
