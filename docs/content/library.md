@@ -9,24 +9,34 @@ Since every top-level name is shared, every name on this page is also a name you
 
 ## Built in
 
-Provided by the compiler. No file is needed.
-
-| Function | Result | Meaning |
-| --- | --- | --- |
-| `halt(status: int)` | `never` | Ends the program with that exit status. |
-| `len(b: bytes)` | `int` | The number of bytes in `b`. |
-| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. |
-
-## Bytes
-
-In `std/bytes.qdx`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+Provided by the compiler. No file is needed. Positions count from zero. A built-in that "stops the program" writes the file, line and column of the call and the message to standard error, and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `byte(value: int)` | `bytes` | One byte with that value. | |
+| `halt(status: int)` | `never` | Ends the program with that exit status. | |
+| `len(b: bytes)` | `int` | The number of bytes in `b`. | |
+| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
+| `byte(value: int)` | `bytes` | One byte with that value. Stops the program unless `value` is from 0 to 255. | |
 | `byte_at(b: bytes, index: int)` | `int` | The byte at `index`. Stops the program if `index` is outside `b`. | |
 | `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `concat(a: bytes, b: bytes)` | `bytes` | `a` followed by `b`. | Copies both. |
+| `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
+| `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
+
+```qdx
+fn main() -> int { byte_at("abc", 3) }
+```
+
+```stops
+1:20: error: byte_at: index is outside the bytes
+```
+
+## Bytes
+
+In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at`, `slice` and `concat`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
 | `concat3(a, b, c)` `concat4(a, b, c, d)` `concat5(a, b, c, d, e)` | `bytes` | The same for more pieces. | Copies all. |
 | `bytes_equal(a: bytes, b: bytes)` | `bool` | Same length and content. | |
 | `bytes_less(a: bytes, b: bytes)` | `bool` | Whether `a` sorts before `b`, byte by byte. | |
@@ -89,7 +99,8 @@ union bytes_list { bytes_nil(), bytes_cons(head: bytes, tail: bytes_list) }
 | `appended(items: bytes_list, more: bytes_list)` | `bytes_list` | `items` followed by `more`. | Stack grows with the length of `items`. |
 | `reversed(items: bytes_list)` | `bytes_list` | The items in opposite order. | |
 | `sorted(items: bytes_list)` | `bytes_list` | The items ordered by `bytes_less`. | Grows with the square of the length. |
-| `joined(items: bytes_list, separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. | Grows with the square of the total length. |
+| `joined(items: bytes_list, separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. | Copies the total length once for each doubling of the item count. |
+| `concat_all(items: bytes_list)` | `bytes` | The items in one run, in order. | The same as `joined`. |
 | `same_bytes_lists(a: bytes_list, b: bytes_list)` | `bool` | Equal items in the same order. | |
 | `lines(text: bytes)` | `bytes_list` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
 
@@ -160,8 +171,6 @@ In `std/process.qdx`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
-| `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. |
 | `run_program(path: bytes, arguments: bytes_list, output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
 
 `run_program` sends the other program's standard output to the file `output_path` and its standard error to `error_path`. An empty path leaves that stream where it is.
@@ -182,7 +191,7 @@ fn main() -> int {
 
 Provided by the compiler. These work on memory addresses and the operating system directly, and nothing checks their arguments. A wrong address or length ends the program without a message, or corrupts it.
 
-The standard library is built on them in one careful pattern: allocate, fill in, hand the value out, never touch it again. Use them only to add something the library cannot express, and keep them behind a function with an ordinary name.
+The standard library uses them only to talk to the kernel: to pass a buffer or a path to a system call, and to read what the kernel filled in. Text, lists and everything else are built on the safe built-ins. Use the raw functions only to reach something the kernel offers that the library does not, and keep them behind a function with an ordinary name.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -232,4 +241,4 @@ In `std/sys.qdx`. Each is a function that takes nothing and returns the number L
 
 The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
 
-`less_from()`, `contains_from()`, `fill_replaced()`, `digits_of_negative()`, `digits_to_int()`, `fill_little_endian()`, `store_word()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `copy_raw()`, `same_raw()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+`less_from()`, `same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.

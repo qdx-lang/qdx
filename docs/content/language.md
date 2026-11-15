@@ -278,13 +278,21 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 
 ## Built-in functions
 
-Three functions are provided by the compiler and safe to call anywhere.
+These functions are provided by the compiler and safe to call anywhere. The ones that take a position check it, and stop the program with the place of the call if it is outside.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
 | `len(b: bytes)` | `int` | The number of bytes in `b`. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
+| `byte(value: int)` | `bytes` | One byte with that value, from 0 to 255. |
+| `byte_at(b: bytes, index: int)` | `int` | The byte at `index`, counting from 0. |
+| `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
+| `concat(a: bytes, b: bytes)` | `bytes` | `a` followed by `b`. |
+| `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
+| `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
+
+Everything else that works on bytes, lists, files and processes is the [standard library]({{< relref "library" >}}), written in qdx on top of these.
 
 The compiler also provides the `raw_` functions, which work on memory and the operating system directly. They are listed in the [library]({{< relref "library" >}}).
 
