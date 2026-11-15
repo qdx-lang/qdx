@@ -274,7 +274,6 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 - Leaving a region takes time in proportion to the part of its value made inside it, not to how much it used. While it works, it needs scratch memory of up to three times what the region used.
 - Removing a region never changes what a program computes, only how much memory it holds.
 - Nothing made before a region and still in use is freed. A value that a loop replaces on every round, and passes from one round to the next outside any region, stays on the heap for the rest of the run. Keep such state in the [engine's world]({{< relref "engine" >}}).
-- A region needs `std/region.qdx` in the program. The compiler calls `region_evacuate` from it when the block ends.
 - An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
 
 ## Built-in functions

@@ -94,6 +94,7 @@ Newest first. A change that can break an existing program is marked.
 
 **15 November 2026**
 
+- Leaving a region runs copy routines the compiler writes for each type, not code from the library. `std/region.qdx` and its `region_` functions are gone.
 - Added regions: `region { ... }` keeps the block's value and gives back the rest of the memory it used. **Breaking:** `region` is a reserved word and can no longer be a name.
 
 **14 November 2026**
