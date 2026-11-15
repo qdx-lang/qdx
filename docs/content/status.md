@@ -85,7 +85,7 @@ These are intended, and nothing below works today.
 - Joining many small pieces of text, or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
-- Leaving a region needs scratch memory of up to three times what the region used.
+- Leaving a region reserves scratch memory of three times what the region used, and zeroes two of those three parts in full, even where it wrote little.
 - An address held as an `int` is not moved when a region ends. If it points into the region, it is wrong afterwards.
 
 ## Changes
