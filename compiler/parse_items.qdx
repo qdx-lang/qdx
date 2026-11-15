@@ -1,0 +1,144 @@
+record type_names { records: name_list, unions: name_list }
+
+union token_lists { files_nil(), files_cons(head: token_list, tail: token_lists) }
+
+record got_params { values: param_list, rest: token_list }
+
+record got_record { value: record_decl, rest: token_list }
+
+record got_case { value: case_decl, rest: token_list }
+
+record got_cases { values: case_list, rest: token_list }
+
+record got_union { value: union_decl, rest: token_list }
+
+record got_func { value: func, rest: token_list }
+
+fn parse_typed_names(ctx: type_names, tokens: token_list, closer: bytes) -> got_params {
+  if is_sym(tokens, closer) { got_params(values: param_nil(), rest: after(tokens)) }
+  else { typed_names_loop(ctx, tokens, closer) }
+}
+
+fn typed_names_loop(ctx: type_names, tokens: token_list, closer: bytes) -> got_params {
+  let name = expect_ident(tokens);
+  let type = parse_type(ctx, expect_sym(name.rest, ":"));
+  let made = param(name: name.value, type: type.value);
+  if is_sym(type.rest, ",") {
+    let more = typed_names_loop(ctx, after(type.rest), closer);
+    got_params(values: param_cons(head: made, tail: more.values), rest: more.rest)
+  } else {
+    got_params(
+      values: param_cons(head: made, tail: param_nil()),
+      rest: expect_sym(type.rest, closer))
+  }
+}
+
+fn parse_record(ctx: type_names, tokens: token_list) -> got_record {
+  let name = expect_ident(expect_kw(tokens, "record"));
+  let fields = parse_typed_names(ctx, expect_sym(name.rest, "{"), "}");
+  got_record(
+    value: record_decl(at: first(tokens).at, name: name.value, fields: fields.values),
+    rest: fields.rest)
+}
+
+fn parse_case(ctx: type_names, tokens: token_list) -> got_case {
+  let name = expect_ident(tokens);
+  let fields = parse_typed_names(ctx, expect_sym(name.rest, "("), ")");
+  got_case(
+    value: case_decl(at: first(tokens).at, name: name.value, fields: fields.values),
+    rest: fields.rest)
+}
+
+fn cases_loop(ctx: type_names, tokens: token_list) -> got_cases {
+  let one = parse_case(ctx, tokens);
+  if is_sym(one.rest, ",") {
+    let more = cases_loop(ctx, after(one.rest));
+    got_cases(values: case_cons(head: one.value, tail: more.values), rest: more.rest)
+  } else {
+    got_cases(values: case_cons(head: one.value, tail: case_nil()), rest: expect_sym(one.rest, "}"))
+  }
+}
+
+fn parse_union(ctx: type_names, tokens: token_list) -> got_union {
+  let name = expect_ident(expect_kw(tokens, "union"));
+  let cases = cases_loop(ctx, expect_sym(name.rest, "{"));
+  got_union(
+    value: union_decl(at: first(tokens).at, name: name.value, cases: cases.values),
+    rest: cases.rest)
+}
+
+fn parse_func(ctx: type_names, tokens: token_list) -> got_func {
+  let name = expect_ident(expect_kw(tokens, "fn"));
+  let params = parse_typed_names(ctx, expect_sym(name.rest, "("), ")");
+  let ret = parse_type(ctx, expect_sym(params.rest, "->"));
+  let body = parse_block(ctx, ret.rest);
+  got_func(
+    value: func(at: first(tokens).at, name: name.value, params: params.values,
+      ret: ret.value, body: body.value),
+    rest: body.rest)
+}
+
+fn names_declared_with(keyword: bytes, tokens: token_list, names: name_list) -> name_list {
+  match tokens {
+    token_nil() => names,
+    token_cons(head, tail) =>
+      if bytes_equal(keyword_of(head), keyword) and len(declared_name(tail)) > 0 {
+        names_declared_with(keyword, tail, name_cons(head: declared_name(tail), tail: names))
+      } else {
+        names_declared_with(keyword, tail, names)
+      }
+  }
+}
+
+fn declared_name(tokens: token_list) -> bytes {
+  match tokens {
+    token_nil() => "",
+    token_cons(head, tail) => ident_of(head)
+  }
+}
+
+fn names_in_files(keyword: bytes, files: token_lists, names: name_list) -> name_list {
+  match files {
+    files_nil() => names,
+    files_cons(head, tail) =>
+      names_in_files(keyword, tail, names_declared_with(keyword, head, names))
+  }
+}
+
+fn parse_items(ctx: type_names, tokens: token_list, later: token_lists) -> program {
+  if is_end(tokens) {
+    match later {
+      files_nil() => program(records: record_nil(), unions: union_nil(), funcs: func_nil()),
+      files_cons(head, tail) => parse_items(ctx, head, tail)
+    }
+  }
+  else if is_kw(tokens, "fn") {
+    let one = parse_func(ctx, tokens);
+    let more = parse_items(ctx, one.rest, later);
+    program(records: more.records, unions: more.unions,
+      funcs: func_cons(head: one.value, tail: more.funcs))
+  }
+  else if is_kw(tokens, "record") {
+    let one = parse_record(ctx, tokens);
+    let more = parse_items(ctx, one.rest, later);
+    program(records: record_cons(head: one.value, tail: more.records), unions: more.unions,
+      funcs: more.funcs)
+  }
+  else if is_kw(tokens, "union") {
+    let one = parse_union(ctx, tokens);
+    let more = parse_items(ctx, one.rest, later);
+    program(records: more.records, unions: union_cons(head: one.value, tail: more.unions),
+      funcs: more.funcs)
+  }
+  else { expected(tokens, "'fn', 'record' or 'union'") }
+}
+
+fn parse_program(files: token_lists) -> program {
+  let ctx = type_names(
+    records: names_in_files("record", files, name_nil()),
+    unions: names_in_files("union", files, name_nil()));
+  match files {
+    files_nil() => program(records: record_nil(), unions: union_nil(), funcs: func_nil()),
+    files_cons(head, tail) => parse_items(ctx, head, tail)
+  }
+}

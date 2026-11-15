@@ -1,0 +1,277 @@
+union params_list { params_nil(), params_cons(head: param_list, tail: params_list) }
+
+fn gen_region(f: fn_info, env: local_env, depth: int, at: pos, body: block) -> code {
+  let result = check_block(f.ctx, types(env), body);
+  let site = position_text(at);
+  let leave = if f.profile {
+    seq5(region_profile_entry(site), push_rdx(), region_exit(f.ctx, result), pop_rdx(),
+      region_profile_kept(site))
+  } else {
+    region_exit(f.ctx, result)
+  };
+  seq5(mov_rax_r15(), push_rax(), gen_block(f, env, depth + 1, false, body), pop_rdx(), leave)
+}
+
+fn region_exit(ctx: context, result: ty) -> code {
+  if moves_blocks(ctx, result) {
+    seq(lea_rcx_to(to_copy(name: type_name(result))), c_call(to: to_evacuate()))
+  } else {
+    heap_reset_to_rdx()
+  }
+}
+
+fn heap_reset_to_rdx() -> code {
+  seq(seq7(push_rax(), mov_rcx_r15(), mov_rdi_rdx(), sub_rcx_rdi(), xor_eax_eax(), rep_stosb(),
+    mov_r15_rdx()), pop_rax())
+}
+
+fn moves_blocks(ctx: context, t: ty) -> bool {
+  match t {
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => true,
+    t_never() => false,
+    t_record(name) => fields_count(shape_of(ctx, t)) > 0,
+    t_union(name) => true
+  }
+}
+
+fn fields_count(shape: params_list) -> int {
+  match shape {
+    params_nil() => 0,
+    params_cons(head, tail) => param_count(head) + fields_count(tail)
+  }
+}
+
+fn named_type(ctx: context, name: bytes) -> ty {
+  if bytes_equal(name, type_name(t_bytes())) { t_bytes() } else {
+    match record_fields(ctx.records, name) {
+      some_params(fields) => t_record(name: name),
+      no_params() => t_union(name: name)
+    }
+  }
+}
+
+fn bytes_block_rounding() -> int { bytes_length_size() + bytes_terminator_size() + (word() - 1) }
+
+fn copy_routine(ctx: context, name: bytes) -> code {
+  let copy_block = seq7(push_rax(), push_rcx(), mov_rsi_rax(), mov_rdi_r11(), rep_movsb(),
+    pop_rcx(), pop_rax());
+  let record_block = seq7(mov_rdx_r11(), sub_rdx_r10(), lea_rsi_to(to_scan(name: name)),
+    mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), sub_rax_rbx(), mov_r8_plus_rax_from_rdx());
+  let fresh = seq4(block_size_in_rcx(ctx, named_type(ctx, name)), copy_block, record_block,
+    seq(add_r11_rcx(), mov_rax_rdx()));
+  let found = seq(mov_rax_rdx(), ret());
+  let inside = seq(seq5(mov_rcx_rax(), sub_rcx_rbx(), mov_rdx_r8_plus_rcx(), test_rdx_rdx(),
+    jump_over(if_zero(), size(found))), seq(found, fresh));
+  let below_end = seq(cmp_rax_r12(), jump_over(if_above_or_equal(), size(inside)));
+  seq5(cmp_rax_rbx(), jump_over(if_below(), size(below_end) + size(inside)), below_end, inside,
+    ret())
+}
+
+fn block_size_in_rcx(ctx: context, t: ty) -> code {
+  match t {
+    t_int() => panic("an int reached a region copy"),
+    t_bool() => panic("a bool reached a region copy"),
+    t_bytes() => seq3(mov_rcx_at_rax(), add_rcx_imm8(bytes_block_rounding()),
+      and_rcx_imm8(0 - word())),
+    t_never() => panic("never reached a region copy"),
+    t_record(name) => mov_ecx_imm32(word() * fields_count(shape_of(ctx, t))),
+    t_union(name) => seq(mov_rdx_at_rax(), case_sizes_in_rcx(union_cases(ctx.unions, name), 0))
+  }
+}
+
+fn case_sizes_in_rcx(cases: case_list, index: int) -> code {
+  match cases {
+    case_nil() => c_empty(),
+    case_cons(head, tail) => {
+      let set_size = mov_ecx_imm32(word() * (union_tag_words() + param_count(head.fields)));
+      match tail {
+        case_nil() => set_size,
+        case_cons(next, later) => {
+          let rest = case_sizes_in_rcx(tail, index + 1);
+          let this_case = seq(set_size, jmp_over(size(rest)));
+          seq4(cmp_rdx_imm32(index), jump_over(if_not_zero(), size(this_case)), this_case, rest)
+        }
+      }
+    }
+  }
+}
+
+fn scan_routine(ctx: context, name: bytes) -> code {
+  seq4(push_rdx(), scan_body(ctx, named_type(ctx, name)), pop_rdx(), ret())
+}
+
+fn scan_body(ctx: context, t: ty) -> code {
+  match t {
+    t_int() => panic("an int reached a region scan"),
+    t_bool() => panic("a bool reached a region scan"),
+    t_bytes() => seq4(mov_rdx_at_rsp(), mov_rax_at_rdx(), add_rax_imm8(bytes_block_rounding()),
+      and_rax_imm8(0 - word())),
+    t_never() => panic("never reached a region scan"),
+    t_record(name) => {
+      let fields = shape_of(ctx, t);
+      seq(scan_fields_of(ctx, fields, record_tag_words()),
+        mov_eax_imm32(word() * fields_count(fields)))
+    },
+    t_union(name) => seq3(mov_rdx_at_rsp(), mov_rax_at_rdx(),
+      case_scans(ctx, union_cases(ctx.unions, name), 0))
+  }
+}
+
+fn scan_fields_of(ctx: context, shape: params_list, tag_words: int) -> code {
+  match shape {
+    params_nil() => c_empty(),
+    params_cons(head, tail) => scanned_fields(ctx, head, tag_words, 0)
+  }
+}
+
+fn case_scans(ctx: context, cases: case_list, index: int) -> code {
+  match cases {
+    case_nil() => c_empty(),
+    case_cons(head, tail) => {
+      let this_scan = seq(scanned_fields(ctx, head.fields, union_tag_words(), 0),
+        mov_eax_imm32(word() * (union_tag_words() + param_count(head.fields))));
+      match tail {
+        case_nil() => this_scan,
+        case_cons(next, later) => {
+          let rest = case_scans(ctx, tail, index + 1);
+          let this_case = seq(this_scan, jmp_over(size(rest)));
+          seq4(cmp_rax_imm32(index), jump_over(if_not_zero(), size(this_case)), this_case, rest)
+        }
+      }
+    }
+  }
+}
+
+fn scanned_fields(ctx: context, fields: param_list, tag_words: int, index: int) -> code {
+  match fields {
+    param_nil() => c_empty(),
+    param_cons(head, tail) => {
+      let disp = word() * (tag_words + index);
+      let this_field = if moves_blocks(ctx, head.type) {
+        seq5(mov_rdx_at_rsp(), mov_rax_from_rdx_plus(disp),
+          c_call(to: to_copy(name: type_name(head.type))), mov_rdx_at_rsp(),
+          mov_rdx_plus_from_rax(disp))
+      } else {
+        c_empty()
+      };
+      seq(this_field, scanned_fields(ctx, tail, tag_words, index + 1))
+    }
+  }
+}
+
+fn evacuate_routine() -> code {
+  let setup = seq(
+    seq7(mov_rbx_rdx(), mov_r12_r15(), push_rax(), push_rcx(), mov_rax_r12(), sub_rax_rbx(),
+      lea_rax_rax_times_3()),
+    seq7(c_call(to: to_alloc()), mov_r8_rax(), mov_rcx_r12(), sub_rcx_rbx(),
+      lea_r9_r8_plus_rcx(), lea_r10_r9_plus_rcx(), mov_r11_r10()));
+  let root = seq5(pop_rcx(), pop_rax(), call_rcx(), push_rax(), mov_rdx_r10());
+  let step = seq7(mov_rax_rdx(), sub_rax_r10(), mov_rax_r9_plus_rax(), push_rdx(), call_rax(),
+    pop_rdx(), add_rdx_rax());
+  let test = seq(cmp_rdx_r11(), jump_over(if_above_or_equal(), size(step) + jump_size()));
+  let scan = seq3(test, step, jmp_over(0 - (size(test) + size(step) + jump_size())));
+  let move_down = seq7(mov_rcx_r11(), sub_rcx_r10(), mov_rsi_r10(), mov_rdi_rbx(),
+    lea_rdx_rbx_plus_rcx(), rep_movsb(), mov_rcx_r11());
+  let clear_rest = seq6(sub_rcx_rdi(), xor_eax_eax(), rep_stosb(), mov_r15_rdx(), pop_rax(), ret());
+  seq5(setup, root, scan, move_down, clear_rest)
+}
+
+fn names_to_copy(c: code, acc: name_list) -> name_list {
+  match c {
+    c_empty() => acc,
+    c_raw(data) => acc,
+    c_seq(total, first, second) => names_to_copy(second, names_to_copy(first, acc)),
+    c_call(to) => with_name_to_copy(to, acc),
+    c_rip(prefix, to) => with_name_to_copy(to, acc),
+    c_site(prefix, site, counter) => acc,
+    c_jump_to_body_start() => acc
+  }
+}
+
+fn with_name_to_copy(to: target, acc: name_list) -> name_list {
+  match to {
+    to_entry() => acc,
+    to_alloc() => acc,
+    to_runtime_error() => acc,
+    to_function(name) => acc,
+    to_copy(name) => if name_in(acc, name) { acc } else { name_cons(head: name, tail: acc) },
+    to_scan(name) => acc,
+    to_evacuate() => acc,
+    to_write_text() => acc,
+    to_write_number() => acc
+  }
+}
+
+fn names_to_copy_in(parts: part_list, acc: name_list) -> name_list {
+  match parts {
+    part_nil() => acc,
+    part_cons(to, body, tail) => names_to_copy_in(tail, names_to_copy(body, acc))
+  }
+}
+
+fn field_names_to_copy(ctx: context, fields: param_list, acc: name_list) -> name_list {
+  match fields {
+    param_nil() => acc,
+    param_cons(head, tail) => field_names_to_copy(ctx, tail,
+      if moves_blocks(ctx, head.type) { name_cons(head: type_name(head.type), tail: acc) }
+      else { acc })
+  }
+}
+
+fn shape_names_to_copy(ctx: context, shape: params_list, acc: name_list) -> name_list {
+  match shape {
+    params_nil() => acc,
+    params_cons(head, tail) => shape_names_to_copy(ctx, tail, field_names_to_copy(ctx, head, acc))
+  }
+}
+
+fn copied_types(ctx: context, pending: name_list, done: name_list) -> name_list {
+  match pending {
+    name_nil() => done,
+    name_cons(head, tail) =>
+      if name_in(done, head) { copied_types(ctx, tail, done) } else {
+        copied_types(ctx, shape_names_to_copy(ctx, shape_of(ctx, named_type(ctx, head)), tail),
+          name_cons(head: head, tail: done))
+      }
+  }
+}
+
+fn routine_parts(ctx: context, names: name_list, later: part_list) -> part_list {
+  match names {
+    name_nil() => later,
+    name_cons(head, tail) => part_cons(to: to_copy(name: head), body: copy_routine(ctx, head),
+      tail: part_cons(to: to_scan(name: head), body: scan_routine(ctx, head),
+        tail: routine_parts(ctx, tail, later)))
+  }
+}
+
+fn region_parts(ctx: context, funcs: part_list) -> part_list {
+  match copied_types(ctx, names_to_copy_in(funcs, name_nil()), name_nil()) {
+    name_nil() => funcs,
+    name_cons(head, tail) => part_cons(to: to_evacuate(), body: evacuate_routine(),
+      tail: routine_parts(ctx, name_cons(head: head, tail: tail), funcs))
+  }
+}
+
+fn case_fields(cases: case_list) -> params_list {
+  match cases {
+    case_nil() => params_nil(),
+    case_cons(head, tail) => params_cons(head: head.fields, tail: case_fields(tail))
+  }
+}
+
+fn shape_of(ctx: context, t: ty) -> params_list {
+  match t {
+    t_int() => params_nil(),
+    t_bool() => params_nil(),
+    t_bytes() => params_nil(),
+    t_never() => params_nil(),
+    t_record(name) => match record_fields(ctx.records, name) {
+      some_params(fields) => params_cons(head: fields, tail: params_nil()),
+      no_params() => panic("a record type names no declared record")
+    },
+    t_union(name) => case_fields(union_cases(ctx.unions, name))
+  }
+}

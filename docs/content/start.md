@@ -97,4 +97,4 @@ The last line counts the tests that passed and failed.
 
 [The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is the faster way in.
 
-To see how real programs are written, read the source in the repository. `std/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parser.qdx` is the largest piece of qdx there is.
+To see how real programs are written, read the source in the repository. `std/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parser.qdx` is a larger one: it turns tokens into a syntax tree.
