@@ -177,6 +177,10 @@ fn main() -> int {
 7
 ```
 
+## Regions
+
+In `std/region.qdx`. The compiler calls `region_evacuate(mark, root, table, root_type)` at the end of every [region]({{< relref "language#regions" >}}). It moves the region's value down to `mark`, keeping what the value shares, and gives back the rest of the heap. `table` describes the types the value can reach, and `root_type` says which of them the value has. Programs do not call it themselves.
+
 ## The raw layer
 
 Provided by the compiler. These work on memory addresses and the operating system directly, and nothing checks their arguments. A wrong address or length ends the program without a message, or corrupts it.
@@ -234,4 +238,4 @@ In `std/sys.qdx`. Each is a function that takes nothing and returns the number L
 
 The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
 
-`less_from()`, `contains_from()`, `fill_replaced()`, `digits_of_negative()`, `digits_to_int()`, `fill_little_endian()`, `store_word()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `copy_raw()`, `same_raw()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+`less_from()`, `contains_from()`, `fill_replaced()`, `digits_of_negative()`, `digits_to_int()`, `fill_little_endian()`, `store_word()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `copy_raw()`, `same_raw()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`, `region_no_block()`, `region_bytes_type()`, `region_table_word()`, `region_type_entry()`, `region_case_of()`, `region_field_count()`, `region_field_type()`, `region_block_words()`, `region_holds()`, `region_forward_slot()`, `region_type_slot()`, `region_copied()`, `region_field_moved()`, `region_fields_moved()`, `region_children_moved()`, `region_scanned()`.

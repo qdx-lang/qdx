@@ -365,7 +365,217 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
       gen_expr(f, env, depth, false, target),
       mov_rax_from_rax_plus(word() * resolve_field(f.ctx, types(env), e.at, target, name).index)),
     e_match(scrutinee, arms) => gen_match(f, env, depth, tail, scrutinee, arms),
-    e_block(body) => gen_block(f, env, depth, tail, body)
+    e_block(body) => gen_block(f, env, depth, tail, body),
+    e_region(body) => gen_region(f, env, depth, body)
+  }
+}
+
+union params_list { params_nil(), params_cons(head: param_list, tail: params_list) }
+
+union int_lists { int_lists_nil(), int_lists_cons(head: int_list, tail: int_lists) }
+
+fn region_argument_count() -> int { 4 }
+
+fn scalar_type_id() -> int { 0 }
+
+fn bytes_type_id() -> int { 1 }
+
+fn first_shaped_type_id() -> int { 2 }
+
+fn gen_region(f: fn_info, env: local_env, depth: int, body: block) -> code {
+  let result = check_block(f.ctx, types(env), body);
+  let order = shaped_types_reachable(f.ctx, one_type(result), ty_nil());
+  seq(
+    seq4(mov_rax_r15(), push_rax(), gen_block(f, env, depth + 1, false, body), push_rax()),
+    seq5(gen_bytes_literal(words_bytes(type_table(f.ctx, order))), push_rax(),
+      mov_rax_imm64(type_id(order, result)), push_rax(),
+      seq(c_call(to: to_function(name: region_runtime_name())),
+        pop_words(region_argument_count()))))
+}
+
+fn is_shaped(t: ty) -> bool {
+  match t {
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_record(name) => true,
+    t_union(name) => true
+  }
+}
+
+fn type_in(types: ty_list, wanted: ty) -> bool {
+  match types {
+    ty_nil() => false,
+    ty_cons(head, tail) => if same_type(head, wanted) { true } else { type_in(tail, wanted) }
+  }
+}
+
+fn types_appended(first: ty_list, second: ty_list) -> ty_list {
+  match first {
+    ty_nil() => second,
+    ty_cons(head, tail) => ty_cons(head: head, tail: types_appended(tail, second))
+  }
+}
+
+fn types_reversed(types: ty_list, acc: ty_list) -> ty_list {
+  match types {
+    ty_nil() => acc,
+    ty_cons(head, tail) => types_reversed(tail, ty_cons(head: head, tail: acc))
+  }
+}
+
+fn case_fields(cases: case_list) -> params_list {
+  match cases {
+    case_nil() => params_nil(),
+    case_cons(head, tail) => params_cons(head: head.fields, tail: case_fields(tail))
+  }
+}
+
+fn shape_of(ctx: context, t: ty) -> params_list {
+  match t {
+    t_int() => params_nil(),
+    t_bool() => params_nil(),
+    t_bytes() => params_nil(),
+    t_never() => params_nil(),
+    t_record(name) => match record_fields(ctx.records, name) {
+      some_params(fields) => params_cons(head: fields, tail: params_nil()),
+      no_params() => panic("a record type names no declared record")
+    },
+    t_union(name) => case_fields(union_cases(ctx.unions, name))
+  }
+}
+
+fn shape_tag_words(t: ty) -> int {
+  match t {
+    t_int() => 0,
+    t_bool() => 0,
+    t_bytes() => 0,
+    t_never() => 0,
+    t_record(name) => record_tag_words(),
+    t_union(name) => union_tag_words()
+  }
+}
+
+fn field_types_of(shape: params_list, later: ty_list) -> ty_list {
+  match shape {
+    params_nil() => later,
+    params_cons(head, tail) => types_appended(param_types(head), field_types_of(tail, later))
+  }
+}
+
+fn shaped_types_reachable(ctx: context, pending: ty_list, seen: ty_list) -> ty_list {
+  match pending {
+    ty_nil() => types_reversed(seen, ty_nil()),
+    ty_cons(head, tail) =>
+      if not is_shaped(head) or type_in(seen, head) {
+        shaped_types_reachable(ctx, tail, seen)
+      } else {
+        shaped_types_reachable(ctx, field_types_of(shape_of(ctx, head), tail),
+          ty_cons(head: head, tail: seen))
+      }
+  }
+}
+
+fn position_of_type(types: ty_list, wanted: ty, index: int) -> int {
+  match types {
+    ty_nil() => panic("a region type was left out of its type table"),
+    ty_cons(head, tail) =>
+      if same_type(head, wanted) { index } else { position_of_type(tail, wanted, index + 1) }
+  }
+}
+
+fn type_id(order: ty_list, t: ty) -> int {
+  if same_type(t, t_bytes()) { bytes_type_id() }
+  else if not is_shaped(t) { scalar_type_id() }
+  else { first_shaped_type_id() + position_of_type(order, t, 0) }
+}
+
+fn ints_appended(first: int_list, second: int_list) -> int_list {
+  match first {
+    int_nil() => second,
+    int_cons(head, tail) => int_cons(head: head, tail: ints_appended(tail, second))
+  }
+}
+
+fn int_count(values: int_list) -> int {
+  match values {
+    int_nil() => 0,
+    int_cons(head, tail) => 1 + int_count(tail)
+  }
+}
+
+fn field_type_ids(order: ty_list, fields: param_list) -> int_list {
+  match fields {
+    param_nil() => int_nil(),
+    param_cons(head, tail) =>
+      int_cons(head: type_id(order, head.type), tail: field_type_ids(order, tail))
+  }
+}
+
+fn params_count(shape: params_list) -> int {
+  match shape {
+    params_nil() => 0,
+    params_cons(head, tail) => 1 + params_count(tail)
+  }
+}
+
+fn case_offsets(shape: params_list, at: int) -> int_list {
+  match shape {
+    params_nil() => int_nil(),
+    params_cons(head, tail) =>
+      int_cons(head: at, tail: case_offsets(tail, at + 1 + param_count(head)))
+  }
+}
+
+fn case_words(order: ty_list, shape: params_list) -> int_list {
+  match shape {
+    params_nil() => int_nil(),
+    params_cons(head, tail) => int_cons(head: param_count(head),
+      tail: ints_appended(field_type_ids(order, head), case_words(order, tail)))
+  }
+}
+
+fn entry_words(ctx: context, order: ty_list, t: ty) -> int_list {
+  let shape = shape_of(ctx, t);
+  let cases = params_count(shape);
+  let header_words = 2;
+  int_cons(head: shape_tag_words(t), tail: int_cons(head: cases,
+    tail: ints_appended(case_offsets(shape, header_words + cases), case_words(order, shape))))
+}
+
+fn entries_of(ctx: context, order: ty_list, types: ty_list) -> int_lists {
+  match types {
+    ty_nil() => int_lists_nil(),
+    ty_cons(head, tail) => int_lists_cons(head: entry_words(ctx, order, head),
+      tail: entries_of(ctx, order, tail))
+  }
+}
+
+fn entry_offsets(entries: int_lists, at: int) -> int_list {
+  match entries {
+    int_lists_nil() => int_nil(),
+    int_lists_cons(head, tail) => int_cons(head: at, tail: entry_offsets(tail, at + int_count(head)))
+  }
+}
+
+fn joined_ints(entries: int_lists) -> int_list {
+  match entries {
+    int_lists_nil() => int_nil(),
+    int_lists_cons(head, tail) => ints_appended(head, joined_ints(tail))
+  }
+}
+
+fn type_table(ctx: context, order: ty_list) -> int_list {
+  let entries = entries_of(ctx, order, order);
+  let count = ty_count(order);
+  int_cons(head: count, tail: ints_appended(entry_offsets(entries, 1 + count), joined_ints(entries)))
+}
+
+fn words_bytes(values: int_list) -> bytes {
+  match values {
+    int_nil() => "",
+    int_cons(head, tail) => concat(imm64(head), words_bytes(tail))
   }
 }
 

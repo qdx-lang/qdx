@@ -1,0 +1,109 @@
+fn region_no_block() -> int { 0 }
+
+fn region_bytes_type() -> int { 1 }
+
+fn region_table_word(table: int, index: int) -> int {
+  raw_word(table + word_size() * (1 + index))
+}
+
+fn region_type_entry(table: int, type_id: int) -> int { region_table_word(table, type_id - 1) }
+
+fn region_case_of(table: int, entry: int, block: int) -> int {
+  let tag_words = region_table_word(table, entry);
+  let case_index = if tag_words == 0 { 0 } else { raw_word(block) };
+  entry + region_table_word(table, entry + 2 + case_index)
+}
+
+fn region_field_count(table: int, case_list: int) -> int { region_table_word(table, case_list) }
+
+fn region_field_type(table: int, case_list: int, field: int) -> int {
+  region_table_word(table, case_list + 1 + field)
+}
+
+fn region_block_words(table: int, block: int, type_id: int) -> int {
+  if type_id == region_bytes_type() {
+    (word_size() + raw_word(block) + 1 + word_size() - 1) / word_size()
+  } else {
+    let entry = region_type_entry(table, type_id);
+    region_table_word(table, entry)
+      + region_field_count(table, region_case_of(table, entry, block))
+  }
+}
+
+record region_spaces {
+  start: int, end: int, forward: int, types: int, to_start: int, free_cell: int
+}
+
+fn region_holds(s: region_spaces, address: int) -> bool {
+  address >= s.start and address < s.end
+}
+
+fn region_forward_slot(s: region_spaces, block: int) -> int { s.forward + (block - s.start) }
+
+fn region_type_slot(s: region_spaces, copy: int) -> int { s.types + (copy - s.to_start) }
+
+fn region_copied(s: region_spaces, table: int, block: int, type_id: int) -> int {
+  let earlier = raw_word(region_forward_slot(s, block));
+  if earlier != 0 { earlier } else {
+    let words = region_block_words(table, block, type_id);
+    let copy = raw_word(s.free_cell);
+    raw_copy(block, copy, word_size() * words);
+    raw_store(region_type_slot(s, copy), type_id);
+    raw_store(s.free_cell, copy + word_size() * words);
+    raw_store(region_forward_slot(s, block), s.start + (copy - s.to_start))
+  }
+}
+
+fn region_field_moved(s: region_spaces, table: int, field_address: int, type_id: int) -> int {
+  let value = raw_word(field_address);
+  if type_id == region_no_block() or not region_holds(s, value) { 0 }
+  else if region_block_words(table, value, type_id) == 0 { 0 }
+  else { raw_store(field_address, region_copied(s, table, value, type_id)) }
+}
+
+fn region_fields_moved(s: region_spaces, table: int, copy: int, tag_words: int, case_list: int,
+  field: int) -> int {
+  if field == region_field_count(table, case_list) { 0 } else {
+    region_field_moved(s, table, copy + word_size() * (tag_words + field),
+      region_field_type(table, case_list, field));
+    region_fields_moved(s, table, copy, tag_words, case_list, field + 1)
+  }
+}
+
+fn region_children_moved(s: region_spaces, table: int, copy: int, type_id: int) -> int {
+  if type_id == region_bytes_type() { 0 } else {
+    let entry = region_type_entry(table, type_id);
+    region_fields_moved(s, table, copy, region_table_word(table, entry),
+      region_case_of(table, entry, copy), 0)
+  }
+}
+
+fn region_scanned(s: region_spaces, table: int, copy: int) -> int {
+  if copy >= raw_word(s.free_cell) { copy } else {
+    let type_id = raw_word(region_type_slot(s, copy));
+    region_children_moved(s, table, copy, type_id);
+    region_scanned(s, table, copy + word_size() * region_block_words(table, copy, type_id))
+  }
+}
+
+fn region_evacuate(mark: int, root: int, table: int, root_type: int) -> int {
+  let top = raw_heap_mark();
+  if root_type == region_no_block() or root < mark or root >= top {
+    raw_heap_reset(mark);
+    root
+  } else {
+    let size = top - mark;
+    let forward = raw_addr(raw_alloc(size));
+    let types = raw_addr(raw_alloc(size));
+    let to_start = raw_addr(raw_alloc(size));
+    let free_cell = raw_addr(raw_alloc(word_size()));
+    raw_store(free_cell, to_start);
+    let s = region_spaces(start: mark, end: top, forward: forward, types: types,
+      to_start: to_start, free_cell: free_cell);
+    let moved_root = region_copied(s, table, root, root_type);
+    let kept = region_scanned(s, table, to_start) - to_start;
+    raw_copy(to_start, mark, kept);
+    raw_heap_reset(mark + kept);
+    moved_root
+  }
+}

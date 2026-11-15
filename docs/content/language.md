@@ -47,7 +47,7 @@ fn main() -> int { len("a\tb\n\\\"\x41") }
 
 ## Names
 
-A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`.
+A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`.
 
 Every top-level name is unique across the whole program: functions, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one.
 
@@ -237,6 +237,46 @@ fn main() -> int { count_down(10000000) }
 
 Any other call uses stack until it returns, and a chain deep enough to fill the stack ends the program without a message.
 
+## Regions
+
+`region` followed by a block runs the block, then gives back all the memory the block used except what its value needs. The value is moved down to where the heap ended when the region began, and the heap ends right after it.
+
+```qdx
+union ints { ints_end(), ints_cell(value: int, next: ints) }
+
+fn upto(n: int, acc: ints) -> ints {
+  if n == 0 { acc } else { upto(n - 1, ints_cell(value: n, next: acc)) }
+}
+
+fn total(list: ints, acc: int) -> int {
+  match list {
+    ints_end() => acc,
+    ints_cell(value, next) => total(next, acc + value)
+  }
+}
+
+fn main() -> int {
+  let before = raw_heap_mark();
+  let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
+  let kept = raw_heap_mark() - before;
+  print(concat4(int_to_text(total(small, 0)), " ", int_to_text(kept), "\n"))
+}
+```
+
+```output
+6 80
+```
+
+The region made 100,004 list cells. Only the four that make up its value are kept: three cells of 24 bytes and the end of the list, 8 bytes.
+
+- The value can have any type. A value of type `int`, `bool` or `never` keeps nothing.
+- A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
+- Leaving a region takes time in proportion to the part of its value made inside it, not to how much it used. While it works, it needs scratch memory of up to three times what the region used.
+- Removing a region never changes what a program computes, only how much memory it holds.
+- Nothing made before a region and still in use is freed. A value that a loop replaces on every round, and passes from one round to the next outside any region, stays on the heap for the rest of the run. Keep such state in the [engine's world]({{< relref "engine" >}}).
+- A region needs `std/region.qdx` in the program. The compiler calls `region_evacuate` from it when the block ends.
+- An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
+
 ## Built-in functions
 
 Two functions are provided by the compiler and safe to call anywhere.
@@ -268,7 +308,7 @@ fn main() -> int {
 
 **Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
 
-**Memory.** Blocks come from a heap that only grows. Nothing is freed while a program runs, except through `raw_heap_reset`. Bytes literals are stored in the executable and cannot be written to.
+**Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs, except through `raw_heap_reset`. Bytes literals are stored in the executable and cannot be written to.
 
 **Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero and `panic` end it with status 1 after writing a message to standard error.
 
@@ -310,13 +350,14 @@ multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = "-" unary | access ;
 access         = primary { "." name } ;
 primary        = integer | bytes | "true" | "false" | name
-               | call | make | if | match | block
+               | call | make | if | match | region | block
                | "(" expression ")" ;
 call           = name "(" [ expression { "," expression } ] ")" ;
 make           = name "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = name "(" [ name { "," name } ] ")" "=>" expression ;
+region         = "region" block ;
 ```
 
 - Spaces, tabs and line ends separate tokens and otherwise mean nothing.
