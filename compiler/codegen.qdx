@@ -106,16 +106,11 @@ fn init_values(inits: init_list) -> expr_list {
   }
 }
 
-fn gen_raw_alloc() -> code {
-  seq7(pop_rax(), push_rax(), add_rax_imm8(bytes_block_rounding()), and_rax_imm8(0 - word()),
-    c_call(to: to_alloc()), pop_rcx(), mov_rax_plus_from_rcx(0))
-}
-
-fn gen_builtin_body(which: builtin) -> code {
+fn gen_builtin_body(at: pos, which: builtin) -> code {
   match which {
     b_halt() => seq3(pop_rdi(), mov_eax_imm32(sys_exit()), syscall()),
     b_len() => seq(pop_rax(), mov_rax_from_rax_plus(0)),
-    b_raw_alloc() => gen_raw_alloc(),
+    b_raw_alloc() => seq(pop_rax(), c_call(to: to_new_bytes())),
     b_raw_addr() => seq(pop_rax(), add_rax_imm8(bytes_length_size())),
     b_raw_peek() => seq(pop_rax(), movzx_eax_byte_at_rax()),
     b_raw_poke() => seq3(pop_rax(), pop_rcx(), mov_byte_at_rcx_al()),
@@ -125,7 +120,13 @@ fn gen_builtin_body(which: builtin) -> code {
     b_raw_args() => mov_rax_r13(),
     b_raw_store() => seq3(pop_rax(), pop_rcx(), mov_word_at_rcx_rax()),
     b_raw_copy() => seq5(pop_rcx(), pop_rdi(), pop_rsi(), rep_movsb(), xor_eax_eax()),
-    b_heap_size() => seq(mov_rax_r15(), sub_rax_heap_start())
+    b_heap_size() => seq(mov_rax_r15(), sub_rax_heap_start()),
+    b_byte() => gen_byte(at),
+    b_byte_at() => gen_byte_at(at),
+    b_slice() => gen_slice(at),
+    b_concat() => gen_concat(),
+    b_arg_count() => gen_arg_count(),
+    b_arg() => gen_arg(at)
   }
 }
 
@@ -141,7 +142,7 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
     e_not(operand) => seq(gen_expr(f, env, depth, false, operand), xor_rax_1()),
     e_binary(op, left, right) => gen_binary(f, env, depth, e.at, op, left, right),
     e_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
-    e_call(name, args) => gen_named_call(f, env, depth, tail, name, args),
+    e_call(name, args) => gen_named_call(f, env, depth, tail, e.at, name, args),
     e_make(name, inits) =>
       gen_make(f, env, depth, make_target(f.ctx, e.at, name), init_values(inits)),
     e_field(target, name) => seq(
@@ -155,9 +156,7 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
 
 fn gen_division(f: fn_info, env: local_env, depth: int, at: pos, left: expr, right: expr,
   wants_remainder: bool) -> code {
-  let message = concat(position_text(at), ": error: division by zero\n");
-  let report = seq4(lea_rsi_rip_plus(size(mov_edx_imm32(0)) + call_size()),
-    mov_edx_imm32(len(message)), c_call(to: to_runtime_error()), raw(message));
+  let report = stop_with(at, "division by zero");
   let divide = if wants_remainder { seq3(cqo(), idiv_rcx(), mov_rax_rdx()) }
     else { seq(cqo(), idiv_rcx()) };
   let wrapped_result = if wants_remainder { xor_eax_eax() } else { neg_rax() };
@@ -208,14 +207,14 @@ fn gen_if(f: fn_info, env: local_env, depth: int, tail: bool, cond: expr, then_b
     jump_over(if_zero(), size(then_code)), then_code, else_code)
 }
 
-fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, name: bytes,
+fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, at: pos, name: bytes,
   args: expr_list) -> code {
   match constructor(f.ctx, name) {
     is_made(target) => gen_make(f, env, depth, target, expr_nil()),
     not_made() => match find_signature(f.ctx.signatures, name) {
       no_signature() => panic("an unknown function reached code generation"),
       some_signature(value) => match value.builtin {
-        some_builtin(which) => seq(gen_pushed(f, env, depth, args), gen_builtin_body(which)),
+        some_builtin(which) => seq(gen_pushed(f, env, depth, args), gen_builtin_body(at, which)),
         no_builtin() =>
           if tail and bytes_equal(name, f.self_name) { gen_self_tail_call(f, env, depth, args) }
           else { gen_call(f, env, depth, name, args) }
@@ -376,8 +375,9 @@ fn gen_program(ctx: context, prog: program, profile: bool) -> bytes {
   let sites = profiled_sites(funcs);
   let parts = part_cons(to: to_entry(), body: entry_code(sites),
     tail: part_cons(to: to_alloc(), body: alloc_code(),
-      tail: part_cons(to: to_runtime_error(), body: runtime_error_code(),
-        tail: profile_parts(sites, funcs))));
+      tail: part_cons(to: to_new_bytes(), body: new_bytes_code(),
+        tail: part_cons(to: to_runtime_error(), body: runtime_error_code(),
+          tail: profile_parts(sites, funcs)))));
   let buffer = raw_alloc(total_size(parts));
   write_parts(raw_addr(buffer), layout(table: addresses(parts, 0), sites: sites), parts, 0);
   buffer
