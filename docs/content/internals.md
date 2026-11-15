@@ -53,6 +53,10 @@ The code generator does not allocate registers or optimise. Every expression lea
 
 **Allocation.** Making a record, a union value or new bytes calls one shared routine with a size. It returns `r15` and moves `r15` up. If that passes `r14`, it first asks the kernel to extend the heap to the next page boundary.
 
+**Regions.** A region pushes `r15`, runs its block, and calls `region_evacuate` from `std/region.qdx` with that mark, the block's value, a table of types and the value's type. The table is a bytes literal built for that region: one entry for each record and union the value can reach, giving each case's fields and whether each field points to a block. Records and unions carry no type in memory, so this table is how the library knows what it is copying.
+
+`region_evacuate` copies the blocks reachable from the value, breadth first, into scratch space above the heap, keeping a forwarding address for each block it copied so that a shared block is copied once. Blocks below the mark are left where they are. It then moves the copy down to the mark in one step and resets the heap to its end. Each pointer is written with its final address while the copy is made, so nothing is patched afterwards. The copy keeps the value first, so inside a moved value a block can point to a later one. What holds is that nothing made before a region points into it.
+
 **Runtime errors.** A division first tests the divisor. If it is zero, the code loads the address and length of a message stored right after the call and calls a shared routine that writes it to standard error and exits with status 1. A divisor of -1 is handled without the processor's divide instruction, which would fault on the smallest `int`.
 
 **Layout.** The file is a 64-byte file header, a 56-byte program header, then the code: a start routine, the allocation routine, the runtime error routine, and every function in the order the compiler read them. A bytes literal sits inside the function that uses it, with a jump around it. All jumps and calls are relative, so the kernel can load the program at any address.
@@ -106,4 +110,4 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: code is longer than it would be with loops, generics and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.
+These choices have costs today: code is longer than it would be with loops, generics and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.

@@ -3,7 +3,7 @@ title: Status
 weight: 10
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 14 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 15 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -17,6 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Programs spread over several files.
 - Errors reported with file, line and column. The compiler stops at the first.
 - A defined runtime error for division by zero.
+- Regions, which give back the memory a block used and keep only its value.
 
 **The toolchain**
 
@@ -43,7 +44,7 @@ These are intended, and nothing below works today.
 
 **The language**
 
-- A way to reclaim memory in ordinary programs. Today nothing is freed during a run.
+- Freeing memory outside regions. A value kept from before a region is never freed.
 - A way to group names. Today every top-level name is shared by the whole program.
 - Loops are not planned. Repetition stays a function that calls itself.
 
@@ -84,10 +85,16 @@ These are intended, and nothing below works today.
 - Joining many small pieces of text, or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
+- Leaving a region needs scratch memory of up to three times what the region used.
+- An address held as an `int` is not moved when a region ends. A world made inside a region and returned from it is broken, because the world holds its storage that way. Make the world before any region.
 
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**15 November 2026**
+
+- Added regions: `region { ... }` keeps the block's value and gives back the rest of the memory it used. **Breaking:** `region` is a reserved word and can no longer be a name.
 
 **14 November 2026**
 

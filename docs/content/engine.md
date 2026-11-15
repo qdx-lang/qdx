@@ -203,7 +203,7 @@ union journal { journal_end(), journal_tick(commands: command_list, later: journ
 
 ### Memory per tick
 
-Commands, text and everything else a tick makes live on the ordinary heap. The world does not, so the heap can be emptied after every tick by taking `raw_heap_mark()` before the tick's work and calling `raw_heap_reset` with it afterwards. Anything made after the mark is gone once the heap is reset, including the rejections, so use them first. A handle is a plain `int` and survives.
+Commands, text and everything else a tick makes live on the ordinary heap. The world does not, so a tick can run inside a [region]({{< relref "language#regions" >}}): `region { step(w, commands) }` keeps the rejections and gives back everything else the tick made. A handle is a plain `int` and survives. Make the world before the first region. A world made inside a region and returned from it is broken, because it holds its storage as an address.
 
 ### Not there yet
 
