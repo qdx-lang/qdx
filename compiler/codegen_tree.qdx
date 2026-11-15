@@ -1,0 +1,132 @@
+union target {
+  to_entry(), to_alloc(), to_runtime_error(), to_function(name: bytes), to_copy(name: bytes),
+  to_scan(name: bytes), to_evacuate(), to_write_text(), to_write_number()
+}
+
+union code {
+  c_empty(),
+  c_raw(data: bytes),
+  c_seq(total: int, first: code, second: code),
+  c_call(to: target),
+  c_rip(prefix: bytes, to: target),
+  c_site(prefix: bytes, site: bytes, counter: int),
+  c_jump_to_body_start()
+}
+
+union part_list { part_nil(), part_cons(to: target, body: code, tail: part_list) }
+
+union address_list { address_nil(), address_cons(to: target, addr: int, tail: address_list) }
+
+fn imm32_size() -> int { 4 }
+
+fn call_size() -> int { 1 + imm32_size() }
+
+fn jump_size() -> int { 1 + imm32_size() }
+
+fn size(c: code) -> int {
+  match c {
+    c_empty() => 0,
+    c_raw(data) => len(data),
+    c_seq(total, first, second) => total,
+    c_call(to) => call_size(),
+    c_rip(prefix, to) => len(prefix) + imm32_size(),
+    c_site(prefix, site, counter) => len(prefix) + imm32_size(),
+    c_jump_to_body_start() => jump_size()
+  }
+}
+
+fn seq(a: code, b: code) -> code { c_seq(total: size(a) + size(b), first: a, second: b) }
+
+fn seq3(a: code, b: code, c: code) -> code { seq(a, seq(b, c)) }
+
+fn seq4(a: code, b: code, c: code, d: code) -> code { seq(a, seq3(b, c, d)) }
+
+fn seq5(a: code, b: code, c: code, d: code, e: code) -> code { seq(a, seq4(b, c, d, e)) }
+
+fn seq6(a: code, b: code, c: code, d: code, e: code, f: code) -> code {
+  seq(a, seq5(b, c, d, e, f))
+}
+
+fn seq7(a: code, b: code, c: code, d: code, e: code, f: code, g: code) -> code {
+  seq(a, seq6(b, c, d, e, f, g))
+}
+
+fn imm8(value: int) -> bytes { little_endian(1, value) }
+
+fn imm32(value: int) -> bytes { little_endian(imm32_size(), value) }
+
+fn imm64(value: int) -> bytes { little_endian(word(), value) }
+
+fn raw(data: bytes) -> code { c_raw(data: data) }
+
+fn target_key(to: target) -> bytes {
+  match to {
+    to_entry() => "@entry",
+    to_alloc() => "@alloc",
+    to_runtime_error() => "@runtime_error",
+    to_function(name) => name,
+    to_copy(name) => concat("@copy ", name),
+    to_scan(name) => concat("@scan ", name),
+    to_evacuate() => "@evacuate",
+    to_write_text() => "@write_text",
+    to_write_number() => "@write_number"
+  }
+}
+
+fn addresses(parts: part_list, addr: int) -> address_list {
+  match parts {
+    part_nil() => address_nil(),
+    part_cons(to, body, tail) =>
+      address_cons(to: to, addr: addr, tail: addresses(tail, addr + size(body)))
+  }
+}
+
+fn address_of(table: address_list, wanted: target) -> int {
+  match table {
+    address_nil() => panic("a call reached layout without a target"),
+    address_cons(to, addr, tail) =>
+      if bytes_equal(target_key(to), target_key(wanted)) { addr } else { address_of(tail, wanted) }
+  }
+}
+
+fn total_size(parts: part_list) -> int {
+  match parts {
+    part_nil() => 0,
+    part_cons(to, body, tail) => size(body) + total_size(tail)
+  }
+}
+
+fn write_bytes(buffer: int, addr: int, data: bytes) -> int {
+  copy_raw(raw_addr(data), buffer + addr, len(data))
+}
+
+record layout { table: address_list, sites: name_list }
+
+fn write_code(buffer: int, at: layout, body_start: int, addr: int, c: code) -> int {
+  match c {
+    c_empty() => 0,
+    c_raw(data) => write_bytes(buffer, addr, data),
+    c_seq(total, first, second) => {
+      write_code(buffer, at, body_start, addr, first);
+      write_code(buffer, at, body_start, addr + size(first), second)
+    },
+    c_call(to) => write_bytes(buffer, addr,
+      concat("\xE8", imm32(address_of(at.table, to) - (addr + call_size())))),
+    c_rip(prefix, to) => write_bytes(buffer, addr,
+      concat(prefix, imm32(address_of(at.table, to) - (addr + size(c))))),
+    c_site(prefix, site, counter) => write_bytes(buffer, addr,
+      concat(prefix, imm32(counter_disp(site_index(at.sites, site, 0), counter)))),
+    c_jump_to_body_start() => write_bytes(buffer, addr,
+      concat("\xE9", imm32(body_start - (addr + jump_size()))))
+  }
+}
+
+fn write_parts(buffer: int, at: layout, parts: part_list, addr: int) -> int {
+  match parts {
+    part_nil() => 0,
+    part_cons(to, body, tail) => {
+      write_code(buffer, at, addr + size(prologue()), addr, body);
+      write_parts(buffer, at, tail, addr + size(body))
+    }
+  }
+}

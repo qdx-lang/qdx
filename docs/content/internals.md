@@ -7,15 +7,31 @@ For working on qdx itself: how the compiler is put together, what code it produc
 
 ## The compiler
 
-The compiler is a qdx program in `compiler/`. It reads source files and writes one executable, in five stages. Each stage is one file and takes the output of the one before.
+The compiler is a qdx program in `compiler/`. It reads source files and writes one executable, in five stages. Each stage takes the output of the one before. A stage that grew past a few hundred lines is split into files that share its name as a prefix. Like any qdx program, the files need no imports: the compiler is every file in the directory, taken together.
 
-| Stage | File | Takes | Gives |
+| Stage | Files | Takes | Gives |
 | --- | --- | --- | --- |
 | Lexer | `lexer.qdx` | The bytes of a file. | A list of tokens, each with its file, line and column. |
-| Parser | `parser.qdx` | The tokens of every file. | One syntax tree for the program. |
-| Checker | `check.qdx` | The syntax tree. | A context of every declaration, or an error. |
-| Code generator | `codegen.qdx` | The tree and the context. | Machine code as bytes. |
+| Parser | `parser.qdx`, `parse_tokens.qdx`, `parse_items.qdx` | The tokens of every file. | One syntax tree for the program. |
+| Checker | `check.qdx`, `check_types.qdx`, `check_items.qdx` | The syntax tree. | A context of every declaration, or an error. |
+| Code generator | `codegen.qdx`, `codegen_tree.qdx`, `codegen_x86.qdx`, `codegen_regions.qdx`, `codegen_profile.qdx` | The tree and the context. | Machine code as bytes. |
 | Writer | `elf.qdx` | The machine code. | The bytes of an executable file. |
+
+Within a stage:
+
+| File | Holds |
+| --- | --- |
+| `parser.qdx` | Types, expressions and blocks. |
+| `parse_tokens.qdx` | Looking at, describing and expecting single tokens. |
+| `parse_items.qdx` | Records, unions, functions, and the program as a whole. |
+| `check.qdx` | Expressions and statements. |
+| `check_types.qdx` | Types, the built-in functions, and finding records, cases and functions by name. |
+| `check_items.qdx` | Top-level names, function bodies, `main`, and the program as a whole. |
+| `codegen.qdx` | Expressions, functions, the start, allocation and error routines, and the program as a whole. |
+| `codegen_tree.qdx` | The code tree, its sizes, and writing it out at final addresses. |
+| `codegen_x86.qdx` | One function per machine instruction the compiler emits. |
+| `codegen_regions.qdx` | Regions and the copy, scan and evacuation routines. |
+| `codegen_profile.qdx` | The counters and report of `--profile-regions`. |
 
 `ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages.
 

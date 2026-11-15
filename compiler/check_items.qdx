@@ -1,0 +1,138 @@
+union claims { claim_nil(), claim_cons(name: bytes, what: bytes, tail: claims) }
+
+fn claimed_as(names: claims, name: bytes) -> bytes {
+  match names {
+    claim_nil() => "",
+    claim_cons(claimed, what, tail) =>
+      if bytes_equal(claimed, name) { what } else { claimed_as(tail, name) }
+  }
+}
+
+fn claim(names: claims, at: pos, name: bytes, what: bytes) -> claims {
+  if len(claimed_as(names, name)) > 0 {
+    fail(at, concat4("'", name, "' is already ", claimed_as(names, name)))
+  } else {
+    claim_cons(name: name, what: what, tail: names)
+  }
+}
+
+fn builtin_claims(signatures: signature_list, names: claims) -> claims {
+  match signatures {
+    signature_nil() => names,
+    signature_cons(head, tail) => builtin_claims(tail,
+      claim_cons(name: head.name, what: "a built-in function", tail: names))
+  }
+}
+
+fn builtin_type_claims() -> claims {
+  claim_cons(name: "int", what: "a built-in type",
+  tail: claim_cons(name: "bool", what: "a built-in type",
+  tail: claim_cons(name: "bytes", what: "a built-in type",
+  tail: claim_cons(name: "never", what: "a built-in type", tail: claim_nil()))))
+}
+
+fn check_fields(at: pos, owner: bytes, fields: param_list, seen: name_list) -> int {
+  match fields {
+    param_nil() => 0,
+    param_cons(head, tail) =>
+      if name_in(seen, head.name) {
+        fail(at, concat5("field '", head.name, "' of '", owner, "' is declared more than once"))
+      } else {
+        check_fields(at, owner, tail, name_cons(head: head.name, tail: seen))
+      }
+  }
+}
+
+fn claim_records(names: claims, records: record_list) -> claims {
+  match records {
+    record_nil() => names,
+    record_cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, name_nil());
+      claim_records(claim(names, head.at, head.name, "a record"), tail)
+    }
+  }
+}
+
+fn claim_cases(names: claims, cases: case_list) -> claims {
+  match cases {
+    case_nil() => names,
+    case_cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, name_nil());
+      claim_cases(claim(names, head.at, head.name, "a union case"), tail)
+    }
+  }
+}
+
+fn claim_unions(names: claims, unions: union_list) -> claims {
+  match unions {
+    union_nil() => names,
+    union_cons(head, tail) =>
+      claim_unions(claim_cases(claim(names, head.at, head.name, "a union"), head.cases), tail)
+  }
+}
+
+fn claim_funcs(names: claims, funcs: func_list) -> claims {
+  match funcs {
+    func_nil() => names,
+    func_cons(head, tail) => claim_funcs(claim(names, head.at, head.name, "a function"), tail)
+  }
+}
+
+fn param_env(f: func, params: param_list, env: type_env) -> type_env {
+  match params {
+    param_nil() => env,
+    param_cons(head, tail) => match env_type(env, head.name) {
+      some_ty(value) => fail(f.at, concat5("parameter '", head.name, "' of '", f.name,
+        "' is declared more than once")),
+      no_ty() => param_env(f, tail, env_cons(name: head.name, type: head.type, tail: env))
+    }
+  }
+}
+
+fn check_func(ctx: context, f: func) -> int {
+  let got = check_block(ctx, param_env(f, f.params, env_nil()), f.body);
+  expect_type(f.body.result.at, concat3("result of '", f.name, "'"), f.ret, got)
+}
+
+fn check_funcs(ctx: context, funcs: func_list) -> int {
+  match funcs {
+    func_nil() => 0,
+    func_cons(head, tail) => {
+      check_func(ctx, head);
+      check_funcs(ctx, tail)
+    }
+  }
+}
+
+fn check_main(funcs: func_list) -> int {
+  match funcs {
+    func_nil() => fail_program("no 'main' function (expected: fn main() -> int)"),
+    func_cons(head, tail) =>
+      if not bytes_equal(head.name, "main") { check_main(tail) }
+      else if param_count(head.params) != 0 or not same_type(head.ret, t_int()) {
+        fail(head.at, "'main' must take no parameters and return int")
+      }
+      else { 0 }
+  }
+}
+
+fn func_signatures(funcs: func_list) -> signature_list {
+  match funcs {
+    func_nil() => signature_nil(),
+    func_cons(head, tail) => signature_cons(
+      head: signature(name: head.name, params: param_types(head.params), ret: head.ret,
+        builtin: no_builtin()),
+      tail: func_signatures(tail))
+  }
+}
+
+fn check_program(prog: program) -> context {
+  let builtins = builtin_signatures(signature_nil());
+  let names = claim_records(builtin_claims(builtins, builtin_type_claims()), prog.records);
+  claim_funcs(claim_unions(names, prog.unions), prog.funcs);
+  let ctx = context(records: prog.records, unions: prog.unions,
+    signatures: builtin_signatures(func_signatures(prog.funcs)));
+  check_funcs(ctx, prog.funcs);
+  check_main(prog.funcs);
+  ctx
+}
