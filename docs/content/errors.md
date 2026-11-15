@@ -584,16 +584,34 @@ fn main() -> int { average(17, 0) }
 
 Raised by `/` and `%` when the right side is zero. The position is the operator in the source. Check the divisor before dividing.
 
+### outside the bytes, outside the arguments, outside 0 to 255
+
+```qdx
+fn main() -> int { byte_at("abc", 3) }
+```
+
+```stops
+1:20: error: byte_at: index is outside the bytes
+```
+
+Raised by the built-ins that take a position or a byte value. The position is the call in the source.
+
+| Message | From |
+| --- | --- |
+| `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
+| `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
+| `byte: value is outside 0 to 255` | `byte` |
+| `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
+
+Check the index against `len` or `arg_count()` first.
+
 ### Messages from the library
 
 A library function that cannot do what it was asked calls `panic`. These messages have no position.
 
 | Message | From |
 | --- | --- |
-| `byte_at: index is outside the bytes` | `byte_at` |
-| `slice: range is outside the bytes` | `slice` |
 | `text_to_int: not a decimal number: ...` | `text_to_int` |
-| `arg: index is outside the arguments` | `arg` |
 | `cannot open ...` | `read_file` |
 | `cannot measure ...` | `read_file`, on something that is not an ordinary file |
 | `cannot create ...` | `write_file` |
@@ -603,11 +621,11 @@ A library function that cannot do what it was asked calls `panic`. These message
 | `write failed`, `read failed` | Any output or input |
 
 ```qdx
-fn main() -> int { byte_at("abc", 3) }
+fn main() -> int { text_to_int("12a") }
 ```
 
 ```stops
-byte_at: index is outside the bytes
+text_to_int: not a decimal number: 12a
 ```
 
 ### Stopping with no message

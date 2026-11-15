@@ -95,6 +95,8 @@ Newest first. A change that can break an existing program is marked.
 
 **15 November 2026**
 
+- `byte`, `byte_at`, `slice`, `concat`, `arg_count` and `arg` are built into the compiler instead of the library. A position outside the bytes or arguments, or a byte value outside 0 to 255, now stops the program with the place of the call. **Breaking:** `byte` used to keep only the lowest eight bits of a larger value, and the library's `copy_raw`, `same_raw`, `fill_replaced`, `fill_little_endian` and `store_word` are gone.
+- The library and the compiler use the `raw_` functions only to talk to the kernel.
 - **Breaking:** `raw_heap_mark` is replaced by the built-in `heap_size()`, which gives the bytes in use instead of an address. A difference of two readings is the same with either.
 - **Breaking:** `raw_heap_reset` is removed. Wrap the work in a `region` instead: a region whose value is an `int` gives back the same memory, and one with any other value keeps that value safely.
 - Added `--profile-regions`, which reports how much memory each region used and kept.
