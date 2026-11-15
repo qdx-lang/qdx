@@ -64,6 +64,8 @@ The evacuation routine keeps the region's bounds in `rbx` and `r12`, and the scr
 
 A shared block is copied once, and blocks below the mark are never touched. The copy puts the value first, so inside a moved value a block can point to a later one. What holds is that nothing made before a region points into it.
 
+**Region profile.** With `--profile-regions`, the start routine takes four words per region from the heap before calling `main` and pushes their address, so it sits just below the stack pointer the kernel left, in `r13`. Nothing frees it, because every region's mark is above it. Each region, when it ends, adds to its counters through that address. After `main` returns, the start routine writes one line per region with two small routines, one for text and one for a number in decimal, and exits with `main`'s result. The counters of a region are found at layout time from its position in the source, so code generation needs no running count.
+
 **Runtime errors.** A division first tests the divisor. If it is zero, the code loads the address and length of a message stored right after the call and calls a shared routine that writes it to standard error and exits with status 1. A divisor of -1 is handled without the processor's divide instruction, which would fault on the smallest `int`.
 
 **Layout.** The file is a 64-byte file header, a 56-byte program header, then the code: a start routine, the allocation routine, the runtime error routine, and every function in the order the compiler read them. A bytes literal sits inside the function that uses it, with a jump around it. All jumps and calls are relative, so the kernel can load the program at any address.
