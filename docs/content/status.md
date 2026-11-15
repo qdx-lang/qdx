@@ -95,6 +95,8 @@ Newest first. A change that can break an existing program is marked.
 
 **15 November 2026**
 
+- **Breaking:** `raw_heap_mark` is replaced by the built-in `heap_size()`, which gives the bytes in use instead of an address. A difference of two readings is the same with either.
+- **Breaking:** `raw_heap_reset` is removed. Wrap the work in a `region` instead: a region whose value is an `int` gives back the same memory, and one with any other value keeps that value safely.
 - Added `--profile-regions`, which reports how much memory each region used and kept.
 - A world keeps all of its storage outside the ordinary heap, so a world made inside a region survives it.
 - Leaving a region runs copy routines the compiler writes for each type, not code from the library. `std/region.qdx` and its `region_` functions are gone.

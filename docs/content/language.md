@@ -256,9 +256,9 @@ fn total(list: ints, acc: int) -> int {
 }
 
 fn main() -> int {
-  let before = raw_heap_mark();
+  let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
-  let kept = raw_heap_mark() - before;
+  let kept = heap_size() - before;
   print(concat4(int_to_text(total(small, 0)), " ", int_to_text(kept), "\n"))
 }
 ```
@@ -278,12 +278,13 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 
 ## Built-in functions
 
-Two functions are provided by the compiler and safe to call anywhere.
+Three functions are provided by the compiler and safe to call anywhere.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
 | `len(b: bytes)` | `int` | The number of bytes in `b`. |
+| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
 
 The compiler also provides the `raw_` functions, which work on memory and the operating system directly. They are listed in the [library]({{< relref "library" >}}).
 
@@ -307,7 +308,7 @@ fn main() -> int {
 
 **Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
 
-**Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs, except through `raw_heap_reset`. Bytes literals are stored in the executable and cannot be written to.
+**Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
 **Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero and `panic` end it with status 1 after writing a message to standard error.
 
