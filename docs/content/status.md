@@ -86,7 +86,7 @@ These are intended, and nothing below works today.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
 - Leaving a region needs scratch memory of up to three times what the region used.
-- An address held as an `int` is not moved when a region ends. A world made inside a region and returned from it is broken, because the world holds its storage that way. Make the world before any region.
+- An address held as an `int` is not moved when a region ends. If it points into the region, it is wrong afterwards.
 
 ## Changes
 
@@ -94,6 +94,7 @@ Newest first. A change that can break an existing program is marked.
 
 **15 November 2026**
 
+- A world keeps all of its storage outside the ordinary heap, so a world made inside a region survives it.
 - Leaving a region runs copy routines the compiler writes for each type, not code from the library. `std/region.qdx` and its `region_` functions are gone.
 - Added regions: `region { ... }` keeps the block's value and gives back the rest of the memory it used. **Breaking:** `region` is a reserved word and can no longer be a name.
 
