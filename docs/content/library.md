@@ -15,6 +15,7 @@ Provided by the compiler. No file is needed.
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
 | `len(b: bytes)` | `int` | The number of bytes in `b`. |
+| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. |
 
 ## Bytes
 
@@ -194,10 +195,7 @@ The standard library is built on them in one careful pattern: allocate, fill in,
 | `raw_copy(from: int, to: int, count: int)` | `int` | Copies `count` bytes from one address to another. Returns 0. |
 | `raw_kernel_call(number: int, a: int, b: int, c: int, d: int, e: int, f: int)` | `int` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. |
 | `raw_args()` | `int` | The address of the argument count the kernel left on the stack. The argument pointers follow it. |
-| `raw_heap_mark()` | `int` | The current end of the program's heap. |
-| `raw_heap_reset(mark: int)` | `int` | Gives back everything allocated since `mark` was taken and fills it with zeros. Returns 0. |
-
-After `raw_heap_reset(mark)`, every value made since that mark is gone, and using one is an error the language cannot detect.
+Memory is given back only by a [region]({{< relref "language#regions" >}}). To see how much is in use, call `heap_size()`.
 
 This is how the library makes one byte:
 
