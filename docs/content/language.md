@@ -308,7 +308,23 @@ fn main() -> int {
 3
 ```
 
-A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot compare it, add to it or look inside it. There is no way to ask that a type parameter support `==` or `+`, so a function that needs them is written for the concrete type.
+A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter is ordered.
+
+A function's type parameter written as `T: ordered` can only be `int`, `bytes`, or another function's ordered parameter. In return, the function can use `==`, `!=`, `<`, `<=`, `>` and `>=` on its `T` values, and each copy of the function compares the way its type does: `int` by value, `bytes` by content. The compiler checks this at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot ask for an ordered parameter.
+
+```qdx
+fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
+
+fn main() -> int {
+  if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 }
+}
+```
+
+```status
+5
+```
+
+`ordered` is the only constraint. There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
 A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
 
@@ -488,10 +504,12 @@ hex     = digit | "A" ... "F" ;
 
 program     = { function | constant | record | union | component | world } ;
 constant    = "const" name "=" expression ;
-function    = "fn" name [ type-params ] "(" [ typed-names ] ")" "->" type block ;
+function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block ;
 record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
 union       = "union" name [ type-params ] "{" case { "," case } "}" ;
 type-params = "[" name { "," name } "]" ;
+fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
+fn-type-param  = name [ ":" "ordered" ] ;
 type-args   = "[" type { "," type } "]" ;
 case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;

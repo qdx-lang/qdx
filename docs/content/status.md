@@ -78,7 +78,7 @@ These are intended, and nothing below works today.
 
 ## Undecided
 
-- **Constraints on type parameters.** A generic function cannot compare or add its `T` values, so `sorted` and `contains` are written per type. Whether to add a way to ask for `==` or ordering is open.
+- **More constraints on type parameters.** `T: ordered` lets a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operations is open.
 - **Function values.** Whether functions can be passed as values, and in what form, is open.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
@@ -100,6 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- A function's type parameter can be declared `T: ordered`, which allows comparing its values and accepts `int` and `bytes`. The library's `sorted` takes a list of any ordered type.
 - **Breaking:** the library's `bytes_equal` and `bytes_less` are gone. Write `a == b` and `a < b`.
 - `==` and `!=` compare bytes by content, and `<`, `<=`, `>` and `>=` order them byte by byte. **Breaking:** `bytes_order` and `bytes_order_from` are taken names.
 - A comparison whose left side stops the program, such as `halt(1) == 2`, no longer demands that the right side stop too.
