@@ -5,46 +5,43 @@ weight: 4
 
 The usual way to write the things qdx asks you to build yourself. Every program here is complete and can be copied and changed.
 
-## A list of your own
+## Walking a list
 
-A list is a union with two cases: one for the empty list, and one holding an item and the rest. Every function over it is a `match` with an arm for each.
+A function over a [list]({{< relref "language#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
 
 ```qdx
-union int_list { no_ints(), int_then(first: int, rest: int_list) }
-
-fn sum(items: int_list, total: int) -> int {
+fn sum(items: list[int], total: int) -> int {
   match items {
-    no_ints() => total,
-    int_then(first, rest) => sum(rest, total + first)
+    nil() => total,
+    cons(head, tail) => sum(tail, total + head)
   }
 }
 
-fn doubled(items: int_list) -> int_list {
+fn doubled(items: list[int]) -> list[int] {
   match items {
-    no_ints() => no_ints(),
-    int_then(first, rest) => int_then(first: first * 2, rest: doubled(rest))
+    nil() => [],
+    cons(head, tail) => cons(head: head * 2, tail: doubled(tail))
   }
 }
 
-fn reversed_ints(items: int_list, done: int_list) -> int_list {
+fn reversed_ints(items: list[int], done: list[int]) -> list[int] {
   match items {
-    no_ints() => done,
-    int_then(first, rest) => reversed_ints(rest, int_then(first: first, rest: done))
+    nil() => done,
+    cons(head, tail) => reversed_ints(tail, cons(head: head, tail: done))
   }
 }
 
-fn text_of(items: int_list, done: bytes) -> bytes {
+fn text_of(items: list[int], done: bytes) -> bytes {
   match items {
-    no_ints() => done,
-    int_then(first, rest) => text_of(rest, done ++ " " ++ int_to_text(first))
+    nil() => done,
+    cons(head, tail) => text_of(tail, done ++ " " ++ int_to_text(head))
   }
 }
 
 fn main() -> int {
-  let rolls = int_then(first: 3, rest: int_then(first: 5, rest: int_then(first: 6,
-    rest: no_ints())));
+  let rolls = [3, 5, 6];
   print(int_to_text(sum(rolls, 0)) ++ " /" ++ text_of(doubled(rolls), "") ++ " /"
-    ++ text_of(reversed_ints(rolls, no_ints()), ""));
+    ++ text_of(reversed_ints(rolls, []), ""));
   print("\n")
 }
 ```
@@ -59,9 +56,7 @@ There are three ways to walk a list, and they differ in stack use.
 - **Build a new list in order**, as `doubled` does. The call to itself is not last, because its result still has to be wrapped, so stack use grows with the length. This is fine for thousands of items.
 - **Build a list backwards**, as `reversed_ints` does. It moves items onto a second list and calls itself last.
 
-For a very long list, build the result backwards and reverse it once at the end.
-
-Case names are shared by the whole program, so put the item type in them, as `no_ints` and `int_then` do.
+For a very long list, build the result backwards and reverse it once at the end. The library's `reversed` does that for any item type.
 
 ## A value that may be missing
 
@@ -70,20 +65,18 @@ A function that may have nothing to return says so in its type, with a union of 
 ```qdx
 record result { player: bytes, points: int }
 
-union results { no_results(), result_then(first: result, rest: results) }
-
 union lookup { missing(), found(points: int) }
 
-fn points_of(player: bytes, all: results) -> lookup {
+fn points_of(player: bytes, all: list[result]) -> lookup {
   match all {
-    no_results() => missing(),
-    result_then(first, rest) =>
-      if bytes_equal(first.player, player) { found(points: first.points) }
-      else { points_of(player, rest) }
+    nil() => missing(),
+    cons(head, tail) =>
+      if bytes_equal(head.player, player) { found(points: head.points) }
+      else { points_of(player, tail) }
   }
 }
 
-fn standing(player: bytes, all: results) -> bytes {
+fn standing(player: bytes, all: list[result]) -> bytes {
   match points_of(player, all) {
     missing() => player ++ " has not played",
     found(points) => player ++ " has " ++ int_to_text(points)
@@ -91,7 +84,7 @@ fn standing(player: bytes, all: results) -> bytes {
 }
 
 fn main() -> int {
-  let sheet = result_then(first: result(player: "mira", points: 17), rest: no_results());
+  let sheet = [result(player: "mira", points: 17)];
   print(standing("mira", sheet) ++ "\n" ++ standing("ines", sheet) ++ "\n")
 }
 ```
@@ -103,7 +96,7 @@ ines has not played
 
 Use a union when a missing value is an ordinary outcome. Use `panic` when it means the program or its input is broken.
 
-Each kind of value needs its own union, with its own case names: `lookup` holds an `int`, and a lookup that returned bytes would need another.
+`lookup` holds an `int`. A union with a type parameter, such as `union maybe[T] { nothing(), just(value: T) }`, serves every type of value.
 
 ## More than one result
 
@@ -136,7 +129,7 @@ Text is built by joining pieces into new bytes: pieces written in the code with 
 
 ```qdx
 fn main() -> int {
-  let names = bytes_cons(head: "mira", tail: bytes_cons(head: "tomas", tail: one_bytes("ines")));
+  let names = ["mira", "tomas", "ines"];
   print("players: " ++ joined(sorted(names), ", ") ++ "\n");
   print("rounds: " ++ int_to_text(4) ++ ", best: " ++ int_to_text(24) ++ "\n")
 }

@@ -81,43 +81,36 @@ text_to_int: 123
 with_byte_replaced: a+b+c
 ```
 
-## Lists of bytes
+## Lists
 
-In `std/list.qdx`.
-
-```text
-union bytes_list { bytes_nil(), bytes_cons(head: bytes, tail: bytes_list) }
-```
+In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of the language. See [lists]({{< relref "language#lists" >}}).
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `one_bytes(item: bytes)` | `bytes_list` | A list with that single item. | |
-| `bytes_count(items: bytes_list)` | `int` | The number of items. | Stack grows with the length. |
-| `appended(items: bytes_list, more: bytes_list)` | `bytes_list` | `items` followed by `more`. | Stack grows with the length of `items`. |
-| `reversed(items: bytes_list)` | `bytes_list` | The items in opposite order. | |
-| `sorted(items: bytes_list)` | `bytes_list` | The items ordered by `bytes_less`. | Grows with the square of the length. |
-| `joined(items: bytes_list, separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
-| `same_bytes_lists(a: bytes_list, b: bytes_list)` | `bool` | Equal items in the same order. | |
-| `lines(text: bytes)` | `bytes_list` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
+| `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
+| `sorted(items: list[bytes])` | `list[bytes]` | The items ordered by `bytes_less`. | Grows with the square of the length. |
+| `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
+| `same_texts(a: list[bytes], b: list[bytes])` | `bool` | Equal items in the same order. | |
+| `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
 
 ```qdx
 fn main() -> int {
-  let fruit = bytes_cons(head: "pear", tail: bytes_cons(head: "apple", tail: one_bytes("fig")));
+  let fruit = ["pear", "apple", "fig"];
   print("joined: " ++ joined(fruit, ", ") ++ "\n");
   print("sorted: " ++ joined(sorted(fruit), ", ") ++ "\n");
   print("reversed: " ++ joined(reversed(fruit), ", ") ++ "\n");
-  print("appended: " ++ joined(appended(fruit, one_bytes("plum")), ", ") ++ "\n");
-  print("bytes_count: " ++ int_to_text(bytes_count(fruit)) ++ "\n");
+  print("same_texts: " ++ bool_text(same_texts(fruit, lines("pear\napple\nfig\n"))) ++ "\n");
   print("lines: " ++ joined(lines("one\ntwo\n"), " | ") ++ "\n")
 }
+
+fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 ```
 
 ```output
 joined: pear, apple, fig
 sorted: apple, fig, pear
 reversed: fig, apple, pear
-appended: pear, apple, fig, plum
-bytes_count: 3
+same_texts: true
 lines: one | two
 ```
 
@@ -134,7 +127,7 @@ In `std/io.qdx`.
 | `write_file(path: bytes, content: bytes, mode: int)` | `int` | Replaces the file at `path` with `content`, with the given permissions. Stops the program if it cannot be created. |
 | `files_equal(a: bytes, b: bytes)` | `bool` | Whether two files have the same content. |
 | `make_directory(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
-| `file_names(directory: bytes)` | `bytes_list` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
+| `file_names(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
 
 For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program.
 
@@ -167,7 +160,7 @@ In `std/process.qdx`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `run_program(path: bytes, arguments: bytes_list, output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
+| `run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
 
 `run_program` sends the other program's standard output to the file `output_path` and its standard error to `error_path`. An empty path leaves that stream where it is.
 
@@ -175,7 +168,7 @@ This program runs itself once more with an argument, and the second run stops wi
 
 ```qdx
 fn main() -> int {
-  if arg_count() > 1 { halt(7) } else { run_program(arg(0), one_bytes("again"), "", "") }
+  if arg_count() > 1 { halt(7) } else { run_program(arg(0), ["again"], "", "") }
 }
 ```
 

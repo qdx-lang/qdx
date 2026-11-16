@@ -192,7 +192,7 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no generic types and no arrays. The library has a list of bytes, `bytes_list`. For any other item type you declare a list as a union. See [a list of your own]({{< relref "patterns#a-list-of-your-own" >}}). There is no map type: use a list of records and search it.
+There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< relref "language#lists" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). There is no map type: use a list of records and search it.
 
 ## Passing a function
 
