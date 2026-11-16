@@ -99,6 +99,12 @@ fn main() -> int { words_per_page - 500 }
 
 Constants can appear in any order. A constant defined in terms of itself, or one that divides by zero, is a compile error.
 
+`embed(path)` in a constant is the contents of a file, read when the program is compiled, as `bytes`. The path is made of literals and constants, and is relative to the directory of the source file that holds the constant. It may not start with `/` or contain `..`, so it stays inside that directory. A missing file is a compile error. `embed` cannot be used outside a constant.
+
+```text
+const greeting = embed("data/greeting.txt")
+```
+
 ## Blocks and let
 
 A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block cannot be empty.

@@ -100,6 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- Added `embed(path)`, which a constant uses to hold a file's contents, read when the program is compiled. **Breaking:** `embed` is a built-in name.
 - Added `maybe[T]` and `map[K, V]` to the library, with `with_entry`, `value_of` and `map_height`. **Breaking:** `maybe`, `missing`, `found`, `map`, `empty_map`, `map_node` and the map's helpers are taken names.
 - A function's type parameter can be declared `T: ordered`, which allows comparing its values and accepts `int` and `bytes`. The library's `sorted` takes a list of any ordered type.
 - **Breaking:** the library's `bytes_equal` and `bytes_less` are gone. Write `a == b` and `a < b`.
