@@ -98,6 +98,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- `_` in a pattern stands for a field the arm ignores. **Breaking:** `_` can no longer be declared as a name.
 - The fields of a record or union case can be named in any order when it is made. They are still evaluated in the order written.
 - Added `++`, which appends bytes. A chain of them makes one block. **Breaking:** the built-in `concat` and the library's `concat3`, `concat4`, `concat5` and `concat_all` are gone. Write `a ++ b ++ c`, and `joined(items, "")` for a list.
 - Added constants: `const page = 4096`. **Breaking:** `const` is a reserved word, and the kernel numbers in `std/sys.qdx` and the engine's `fixed_one` are constants now: write `mode_plain`, not `mode_plain()`.
