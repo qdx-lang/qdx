@@ -15,6 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
+- Lists of any type, with literals and `++`.
 - Components and worlds, declared in the language.
 - Programs spread over several files.
 - Errors reported with file, line and column. The compiler stops at the first.
@@ -99,6 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- Added `list[T]`, declared in every program, with literals `[a, b]` and `++` for lists. **Breaking:** `list`, `nil`, `cons` and `list_appended` are taken names.
 - Records, unions and functions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }` and `fn count[T](items: seq[T]) -> int`. Type arguments are worked out from the expected type and the values given, or written as `done[int]()`.
 - Added `expect(holds)`, which stops the program with the place of the call when `holds` is false. **Breaking:** `expect` is a built-in name.
 - `_` in a pattern stands for a field the arm ignores. **Breaking:** `_` can no longer be declared as a name.
