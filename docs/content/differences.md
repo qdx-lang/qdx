@@ -87,11 +87,11 @@ fn main() -> int {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. Join bytes with `concat`, or `concat3` to `concat5` for more pieces. A number never turns into text by itself: use `int_to_text`. There is no string formatting or interpolation.
+`+` is for numbers. Join bytes with `++`, as in Haskell, and a list of them with `joined`. A number never turns into text by itself: use `int_to_text`. There is no string formatting or interpolation.
 
 ```qdx
 fn main() -> int {
-  print(concat3("round ", int_to_text(3), " is over\n"))
+  print("round " ++ int_to_text(3) ++ " is over\n")
 }
 ```
 

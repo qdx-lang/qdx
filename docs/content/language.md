@@ -305,7 +305,7 @@ fn main() -> int {
   let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
   let kept = heap_size() - before;
-  print(concat4(int_to_text(total(small, 0)), " ", int_to_text(kept), "\n"))
+  print(int_to_text(total(small, 0)) ++ " " ++ int_to_text(kept) ++ "\n")
 }
 ```
 

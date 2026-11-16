@@ -36,15 +36,15 @@ fn reversed_ints(items: int_list, done: int_list) -> int_list {
 fn text_of(items: int_list, done: bytes) -> bytes {
   match items {
     no_ints() => done,
-    int_then(first, rest) => text_of(rest, concat3(done, " ", int_to_text(first)))
+    int_then(first, rest) => text_of(rest, done ++ " " ++ int_to_text(first))
   }
 }
 
 fn main() -> int {
   let rolls = int_then(first: 3, rest: int_then(first: 5, rest: int_then(first: 6,
     rest: no_ints())));
-  print(concat5(int_to_text(sum(rolls, 0)), " /", text_of(doubled(rolls), ""), " /",
-    text_of(reversed_ints(rolls, no_ints()), "")));
+  print(int_to_text(sum(rolls, 0)) ++ " /" ++ text_of(doubled(rolls), "") ++ " /"
+    ++ text_of(reversed_ints(rolls, no_ints()), ""));
   print("\n")
 }
 ```
@@ -85,14 +85,14 @@ fn points_of(player: bytes, all: results) -> lookup {
 
 fn standing(player: bytes, all: results) -> bytes {
   match points_of(player, all) {
-    missing() => concat(player, " has not played"),
-    found(points) => concat3(player, " has ", int_to_text(points))
+    missing() => player ++ " has not played",
+    found(points) => player ++ " has " ++ int_to_text(points)
   }
 }
 
 fn main() -> int {
   let sheet = result_then(first: result(player: "mira", points: 17), rest: no_results());
-  print(concat4(standing("mira", sheet), "\n", standing("ines", sheet), "\n"))
+  print(standing("mira", sheet) ++ "\n" ++ standing("ines", sheet) ++ "\n")
 }
 ```
 
@@ -118,11 +118,9 @@ fn split_at_first(text: bytes, separator: int) -> halves {
   else { halves(before: slice(text, 0, at), after: slice(text, at + 1, len(text))) }
 }
 
-fn equals_sign() -> int { 61 }
-
 fn main() -> int {
-  let parts = split_at_first("mira=17", equals_sign());
-  print(concat4(parts.before, " and ", parts.after, "\n"))
+  let parts = split_at_first("mira=17", '=');
+  print(parts.before ++ " and " ++ parts.after ++ "\n")
 }
 ```
 
@@ -134,13 +132,13 @@ The same shape serves any function that uses up part of its input: return what i
 
 ## Building text
 
-Text is built by joining pieces into new bytes.
+Text is built by joining pieces into new bytes: pieces written in the code with `++`, and a list of pieces with `joined`.
 
 ```qdx
 fn main() -> int {
   let names = bytes_cons(head: "mira", tail: bytes_cons(head: "tomas", tail: one_bytes("ines")));
-  print(concat3("players: ", joined(sorted(names), ", "), "\n"));
-  print(concat5("rounds: ", int_to_text(4), ", best: ", int_to_text(24), "\n"))
+  print("players: " ++ joined(sorted(names), ", ") ++ "\n");
+  print("rounds: " ++ int_to_text(4) ++ ", best: " ++ int_to_text(24) ++ "\n")
 }
 ```
 
@@ -149,7 +147,7 @@ players: ines, mira, tomas
 rounds: 4, best: 24
 ```
 
-Every `concat` copies both sides. Adding one small piece at a time to a long text copies the long part again on each step, so the work grows with the square of the length. For a few lines of output that does not matter. For long output, print each piece as you reach it and build nothing.
+One chain of `++` copies each piece once. Growing a text one piece at a time in a function that calls itself is different: each step makes a new text and copies the long part again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you reach it and build nothing.
 
 ## Carrying state
 
@@ -198,7 +196,7 @@ fn round_score(first_die: int, second_die: int) -> int {
 
 fn failure_of(rule: bytes, holds: bool) -> int {
   if holds { 0 } else {
-    print(concat3("FAIL ", rule, "\n"));
+    print("FAIL " ++ rule ++ "\n");
     1
   }
 }

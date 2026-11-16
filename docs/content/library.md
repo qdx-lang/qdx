@@ -34,11 +34,10 @@ fn main() -> int { byte_at("abc", 3) }
 
 ## Bytes
 
-In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at`, `slice` and `concat`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operator `++`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `concat3(a, b, c)` `concat4(a, b, c, d)` `concat5(a, b, c, d, e)` | `bytes` | The same for more pieces. | Copies all. |
 | `bytes_equal(a: bytes, b: bytes)` | `bool` | Same length and content. | |
 | `bytes_less(a: bytes, b: bytes)` | `bool` | Whether `a` sorts before `b`, byte by byte. | |
 | `starts_at(text: bytes, part: bytes, at: int)` | `bool` | Whether `part` appears in `text` at position `at`. | |
@@ -54,25 +53,22 @@ In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at`, `slice` and `conca
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
-  print(concat3("slice: ", slice("hello", 1, 4), "\n"));
-  print(concat3("concat: ", concat("ab", "cd"), "\n"));
-  print(concat3("byte_at: ", int_to_text(byte_at("A", 0)), "\n"));
-  print(concat3("byte: ", byte(65), "\n"));
-  print(concat3("bytes_equal: ", shown(bytes_equal("ab", "ab")), "\n"));
-  print(concat3("bytes_less: ", shown(bytes_less("ab", "b")), "\n"));
-  print(concat3("contains: ", shown(contains("hello", "ell")), "\n"));
-  print(concat3("ends_with: ", shown(ends_with("game.qdx", ".qdx")), "\n"));
-  print(concat3("index_of_byte: ", int_to_text(index_of_byte("a=b", byte_at("=", 0), 0)), "\n"));
-  print(concat3("int_to_text: ", int_to_text(0 - 45), "\n"));
-  print(concat3("text_to_int: ", int_to_text(text_to_int("120") + 3), "\n"));
-  print(concat3("with_byte_replaced: ",
-    with_byte_replaced("a-b-c", byte_at("-", 0), byte_at("+", 0)), "\n"))
+  print("slice: " ++ slice("hello", 1, 4) ++ "\n");
+  print("byte_at: " ++ int_to_text(byte_at("A", 0)) ++ "\n");
+  print("byte: " ++ byte(65) ++ "\n");
+  print("bytes_equal: " ++ shown(bytes_equal("ab", "ab")) ++ "\n");
+  print("bytes_less: " ++ shown(bytes_less("ab", "b")) ++ "\n");
+  print("contains: " ++ shown(contains("hello", "ell")) ++ "\n");
+  print("ends_with: " ++ shown(ends_with("game.qdx", ".qdx")) ++ "\n");
+  print("index_of_byte: " ++ int_to_text(index_of_byte("a=b", '=', 0)) ++ "\n");
+  print("int_to_text: " ++ int_to_text(0 - 45) ++ "\n");
+  print("text_to_int: " ++ int_to_text(text_to_int("120") + 3) ++ "\n");
+  print("with_byte_replaced: " ++ with_byte_replaced("a-b-c", '-', '+') ++ "\n")
 }
 ```
 
 ```output
 slice: ell
-concat: abcd
 byte_at: 65
 byte: A
 bytes_equal: true
@@ -100,20 +96,19 @@ union bytes_list { bytes_nil(), bytes_cons(head: bytes, tail: bytes_list) }
 | `appended(items: bytes_list, more: bytes_list)` | `bytes_list` | `items` followed by `more`. | Stack grows with the length of `items`. |
 | `reversed(items: bytes_list)` | `bytes_list` | The items in opposite order. | |
 | `sorted(items: bytes_list)` | `bytes_list` | The items ordered by `bytes_less`. | Grows with the square of the length. |
-| `joined(items: bytes_list, separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. | Copies the total length once for each doubling of the item count. |
-| `concat_all(items: bytes_list)` | `bytes` | The items in one run, in order. | The same as `joined`. |
+| `joined(items: bytes_list, separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
 | `same_bytes_lists(a: bytes_list, b: bytes_list)` | `bool` | Equal items in the same order. | |
 | `lines(text: bytes)` | `bytes_list` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
 
 ```qdx
 fn main() -> int {
   let fruit = bytes_cons(head: "pear", tail: bytes_cons(head: "apple", tail: one_bytes("fig")));
-  print(concat3("joined: ", joined(fruit, ", "), "\n"));
-  print(concat3("sorted: ", joined(sorted(fruit), ", "), "\n"));
-  print(concat3("reversed: ", joined(reversed(fruit), ", "), "\n"));
-  print(concat3("appended: ", joined(appended(fruit, one_bytes("plum")), ", "), "\n"));
-  print(concat3("bytes_count: ", int_to_text(bytes_count(fruit)), "\n"));
-  print(concat3("lines: ", joined(lines("one\ntwo\n"), " | "), "\n"))
+  print("joined: " ++ joined(fruit, ", ") ++ "\n");
+  print("sorted: " ++ joined(sorted(fruit), ", ") ++ "\n");
+  print("reversed: " ++ joined(reversed(fruit), ", ") ++ "\n");
+  print("appended: " ++ joined(appended(fruit, one_bytes("plum")), ", ") ++ "\n");
+  print("bytes_count: " ++ int_to_text(bytes_count(fruit)) ++ "\n");
+  print("lines: " ++ joined(lines("one\ntwo\n"), " | ") ++ "\n")
 }
 ```
 
@@ -216,7 +211,7 @@ fn one_byte(value: int) -> bytes {
   out
 }
 
-fn main() -> int { print(concat(one_byte(65), "\n")) }
+fn main() -> int { print(one_byte(65) ++ "\n") }
 ```
 
 ```output
@@ -242,4 +237,4 @@ In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) hold
 
 The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
 
-`less_from()`, `same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+`less_from()`, `same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.

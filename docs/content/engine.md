@@ -47,8 +47,8 @@ fn main() -> int {
   let first = arena_step(arena_new(), arena_changes_cons(head: mover(0, 3), tail: arena_changes_nil()));
   let e = arena_spawned(first, 0);
   let second = arena_step(first, arena_changes_cons(head: moved(first, e), tail: arena_changes_nil()));
-  print(concat4("tick ", int_to_text(arena_tick(second)), ", x ",
-    concat(int_to_text(arena_get_position(second, e).x), "\n")))
+  print("tick " ++ int_to_text(arena_tick(second)) ++ ", x "
+    ++ int_to_text(arena_get_position(second, e).x) ++ "\n")
 }
 ```
 
@@ -128,8 +128,8 @@ fn run(w: arena, remaining: int) -> arena {
 fn main() -> int {
   let w = run(arena_new(), 60);
   let held = heap_size();
-  print(concat5("tick ", int_to_text(arena_tick(w)), ", entities ", int_to_text(arena_count(w)),
-    concat3(", heap ", int_to_text(held), " bytes\n")))
+  print("tick " ++ int_to_text(arena_tick(w)) ++ ", entities " ++ int_to_text(arena_count(w))
+    ++ ", heap " ++ int_to_text(held) ++ " bytes\n")
 }
 ```
 
@@ -158,7 +158,7 @@ A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler d
 fn main() -> int {
   let speed = fixed_from_ratio(3, 2);
   let time = fixed_from_ratio(5, 2);
-  print(concat3("distance ", fixed_to_text(fixed_mul(speed, time)), "\n"))
+  print("distance " ++ fixed_to_text(fixed_mul(speed, time)) ++ "\n")
 }
 ```
 
