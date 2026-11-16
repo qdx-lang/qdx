@@ -396,19 +396,45 @@ fields of 'point' must be named, as in point(field: value)
 
 Write `point(x: 3, y: 4)`.
 
-### takes fields (...) in that order
+### ... has no field ...
 
 ```qdx
 record point { x: int, y: int }
 
-fn main() -> int { point(y: 4, x: 3).x }
+fn main() -> int { point(x: 1, z: 2).x }
 ```
 
 ```error
-'point' takes fields (x, y) in that order
+'point' has no field 'z'
 ```
 
-Name every field, once, in the order the declaration lists them.
+The name after the record or case lists the fields it takes. Fields can be named in any order.
+
+### field ... of ... is given more than once
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(x: 1, x: 2).x }
+```
+
+```error
+field 'x' of 'point' is given more than once
+```
+
+### ... is missing field ...
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { point(x: 1).x }
+```
+
+```error
+'point' is missing field 'y'
+```
+
+Every field gets a value when the record or case is made. There are no default values.
 
 ### field ... of ... must be ...
 
