@@ -279,7 +279,7 @@ fn main() -> int { 1 + true }
 right operand must be int but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic and ordering take `int`. `and` and `or` take `bool`.
+An operator was given the wrong type, on its left or right side. Arithmetic and ordering take `int`. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -698,6 +698,36 @@ fn main() -> int { 0 }
 ```error
 type parameter 'T' takes no type arguments
 ```
+
+### the type of [] is not known here
+
+```qdx
+fn main() -> int {
+  let items = [];
+  0
+}
+```
+
+```error
+the type of [] is not known here; give the let a type, as in let items: list[int] = []
+```
+
+An empty list takes its item type from where it stands. Here nothing says what it holds.
+
+### item ... of the list must be ...
+
+```qdx
+fn main() -> int {
+  let items = [1, true];
+  0
+}
+```
+
+```error
+item 2 of the list must be int but is bool
+```
+
+All items of a list have one type: the type the list's position asks for, or else the type of the first item. The same message comes from `[1] ++ ["a"]`, where the right side must be a list of the left side's type.
 
 ### ... calls itself with other type arguments
 

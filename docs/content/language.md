@@ -32,6 +32,7 @@ fn main() -> int { 42 }
 | a record | One value for each declared field. |
 | a union | One of its declared cases, with that case's fields. |
 | `name[type, ...]` | A record or union with [type parameters](#type-parameters), given its type arguments. |
+| `list[T]` | A [list](#lists) of values of type `T`. |
 | a world | One version of that world. See [the engine]({{< relref "engine#worlds" >}}). |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
@@ -129,7 +130,7 @@ From loosest to tightest:
 | `==` `!=` | two `int` or two `bool` | `bool` |
 | `<` `<=` `>` `>=` | `int` | `bool` |
 | `+` `-` | `int` | `int` |
-| `++` | `bytes` | `bytes` |
+| `++` | two `bytes`, or two lists of one type | the same |
 | `*` `/` `%` | `int` | `int` |
 | `-` before a value | `int` | `int` |
 | `.field` | a record | the field's type |
@@ -309,6 +310,39 @@ A value whose type is a type parameter can be stored, handed on, returned and ke
 
 A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
 
+## Lists
+
+Every program has this union, declared by the compiler:
+
+```text
+union list[T] { nil(), cons(head: T, tail: list[T]) }
+```
+
+`[a, b, c]` is the list of those items, in order: `cons(head: a, tail: cons(head: b, tail: cons(head: c, tail: nil())))`. All items have one type. `[]` is `nil()`, and its item type comes from where it stands: an argument, a field, a function's result, a `let` with a type, or the other side of `++`. A list is read with `match` on `nil()` and `cons(head, tail)`.
+
+`xs ++ ys` is the items of `xs` followed by those of `ys`. It copies `xs` and shares `ys`, so its cost grows with the length of `xs`. Neither list changes.
+
+```qdx
+fn total(items: list[int], sum: int) -> int {
+  match items {
+    nil() => sum,
+    cons(head, tail) => total(tail, sum + head)
+  }
+}
+
+fn main() -> int {
+  let first = [10, 20];
+  let none: list[int] = [];
+  total(first ++ none ++ [12], 0)
+}
+```
+
+```status
+42
+```
+
+The names `list`, `nil`, `cons` and `list_appended`, the function `++` calls for lists, are taken in every program.
+
 ## never
 
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
@@ -476,8 +510,9 @@ multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = "-" unary | access ;
 access         = primary { "." name } ;
 primary        = integer | bytes | character | "true" | "false" | name
-               | call | make | if | match | region | block
+               | call | make | if | match | region | block | list
                | "(" expression ")" ;
+list           = "[" [ expression { "," expression } ] "]" ;
 call           = name [ type-args ] "(" [ expression { "," expression } ] ")" ;
 make           = name [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;

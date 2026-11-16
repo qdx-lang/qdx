@@ -39,7 +39,22 @@ fn typed_expr(ctx: context, env: type_env, e: expr, expected: maybe_ty) -> typed
       expect_type(operand.at, "operand of 'not'", t_bool(), o.type);
       typed(type: t_bool(), value: rebuilt(e, e_not(operand: o.value)))
     },
-    e_binary(op, left, right) => typed_binary(ctx, env, e, op, left, right),
+    e_binary(op, left, right) => match op {
+      op_append() => typed_append(ctx, env, e, left, right, expected),
+      op_add() => typed_binary(ctx, env, e, op, left, right),
+      op_sub() => typed_binary(ctx, env, e, op, left, right),
+      op_mul() => typed_binary(ctx, env, e, op, left, right),
+      op_div() => typed_binary(ctx, env, e, op, left, right),
+      op_mod() => typed_binary(ctx, env, e, op, left, right),
+      op_eq() => typed_binary(ctx, env, e, op, left, right),
+      op_ne() => typed_binary(ctx, env, e, op, left, right),
+      op_lt() => typed_binary(ctx, env, e, op, left, right),
+      op_le() => typed_binary(ctx, env, e, op, left, right),
+      op_gt() => typed_binary(ctx, env, e, op, left, right),
+      op_ge() => typed_binary(ctx, env, e, op, left, right),
+      op_and() => typed_binary(ctx, env, e, op, left, right),
+      op_or() => typed_binary(ctx, env, e, op, left, right)
+    },
     e_if(cond, then_block, else_block) => typed_if(ctx, env, e, cond, then_block, else_block, expected),
     e_call(name, type_args, args) => typed_call(ctx, env, e, name, type_args, args, expected),
     e_make(name, type_args, inits) => typed_make(ctx, env, e, name, type_args, inits, expected),
@@ -56,7 +71,63 @@ fn typed_expr(ctx: context, env: type_env, e: expr, expected: maybe_ty) -> typed
     e_region(body) => {
       let b = typed_block_of(ctx, env, body, expected);
       typed(type: b.type, value: rebuilt(e, e_region(body: b.value)))
+    },
+    e_list(items) => typed_list(ctx, env, e, items, expected)
+  }
+}
+
+fn expected_item(expected: maybe_ty) -> maybe_ty {
+  match expected {
+    no_ty() => no_ty(),
+    some_ty(value) =>
+      if bytes_equal(base_name(value), list_type_name) {
+        match type_args_of(value) {
+          ty_nil() => no_ty(),
+          ty_cons(head, tail) => expecting(head)
+        }
+      } else { no_ty() }
+  }
+}
+
+fn typed_list(ctx: context, env: type_env, e: expr, items: expr_list, expected: maybe_ty) -> typed {
+  match items {
+    expr_nil() => match expected_item(expected) {
+      no_ty() => fail(e.at, "the type of [] is not known here; give the let a type, as in "
+        ++ "let items: list[int] = []"),
+      some_ty(item) => typed(type: list_of_type(item), value: listed(e, item, expr_nil()))
+    },
+    expr_cons(head, tail) => {
+      let first = typed_expr(ctx, env, head, expected_item(expected));
+      let item = match expected_item(expected) {
+        no_ty() => first.type,
+        some_ty(value) => value
+      };
+      expect_type(head.at, "item 1 of the list", item, first.type);
+      let rest = typed_items(ctx, env, tail, item, 2);
+      typed(type: list_of_type(item), value: listed(e, item, expr_cons(head: first.value, tail: rest)))
     }
+  }
+}
+
+fn typed_items(ctx: context, env: type_env, items: expr_list, item: ty, number: int) -> expr_list {
+  match items {
+    expr_nil() => expr_nil(),
+    expr_cons(head, tail) => {
+      let checked = typed_expr(ctx, env, head, expecting(item));
+      expect_type(head.at, "item " ++ int_to_text(number) ++ " of the list", item, checked.type);
+      expr_cons(head: checked.value, tail: typed_items(ctx, env, tail, item, number + 1))
+    }
+  }
+}
+
+fn list_of_type(item: ty) -> ty { t_union(name: list_type_name, args: one_type(item)) }
+
+fn listed(e: expr, item: ty, items: expr_list) -> expr {
+  match items {
+    expr_nil() => rebuilt(e, e_make(name: "nil", type_args: one_type(item), inits: init_nil())),
+    expr_cons(head, tail) => rebuilt(e, e_make(name: "cons", type_args: one_type(item),
+      inits: init_cons(head: init(name: "head", value: head),
+        tail: init_cons(head: init(name: "tail", value: listed(e, item, tail)), tail: init_nil()))))
   }
 }
 
@@ -81,6 +152,27 @@ fn typed_binary(ctx: context, env: type_env, e: expr, op: binop, left: expr, rig
   typed(type: binary_type(op, left, right, l.type, r.type),
     value: rebuilt(e, e_binary(op: op, left: l.value, right: r.value)))
 }
+
+const list_type_name = "list"
+
+const list_append_function = "list_appended"
+
+fn typed_append(ctx: context, env: type_env, e: expr, left: expr, right: expr,
+  expected: maybe_ty) -> typed {
+  let l = typed_expr(ctx, env, left, expected);
+  if bytes_equal(base_name(l.type), list_type_name) {
+    let r = typed_expr(ctx, env, right, expecting(l.type));
+    expect_type(right.at, "right operand", l.type, r.type);
+    typed(type: l.type, value: rebuilt(e, e_call(name: list_append_function,
+      type_args: type_args_of(l.type), args: expr_cons(head: l.value, tail: one_expr(r.value)))))
+  } else {
+    let r = typed_expr(ctx, env, right, expecting(t_bytes()));
+    typed(type: check_append(left, right, l.type, r.type),
+      value: rebuilt(e, e_binary(op: op_append(), left: l.value, right: r.value)))
+  }
+}
+
+fn one_expr(value: expr) -> expr_list { expr_cons(head: value, tail: expr_nil()) }
 
 fn binary_type(op: binop, left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
   match op {
@@ -108,7 +200,9 @@ fn check_arithmetic(left: expr, right: expr, left_type: ty, right_type: ty) -> t
 }
 
 fn check_append(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
-  expect_type(left.at, "left operand", t_bytes(), left_type);
+  if not is_never(left_type) and not same_type(left_type, t_bytes()) {
+    fail(left.at, "left operand of '++' must be bytes or a list but is " ++ type_name(left_type))
+  } else { 0 };
   expect_type(right.at, "right operand", t_bytes(), right_type);
   t_bytes()
 }
