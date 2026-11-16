@@ -1,4 +1,8 @@
-record type_names { records: name_list, unions: name_list }
+record type_names { records: name_list, unions: name_list, worlds: name_list }
+
+record got_int { value: int, rest: token_list }
+
+record got_world { value: world_decl, rest: token_list }
 
 union token_lists { files_nil(), files_cons(head: token_list, tail: token_lists) }
 
@@ -33,8 +37,8 @@ fn typed_names_loop(ctx: type_names, tokens: token_list, closer: bytes) -> got_p
   }
 }
 
-fn parse_record(ctx: type_names, tokens: token_list) -> got_record {
-  let name = expect_ident(expect_kw(tokens, "record"));
+fn parse_record(ctx: type_names, tokens: token_list, keyword: bytes) -> got_record {
+  let name = expect_ident(expect_kw(tokens, keyword));
   let fields = parse_typed_names(ctx, expect_sym(name.rest, "{"), "}");
   got_record(
     value: record_decl(at: first(tokens).at, name: name.value, fields: fields.values),
@@ -105,40 +109,117 @@ fn names_in_files(keyword: bytes, files: token_lists, names: name_list) -> name_
   }
 }
 
+fn empty_program() -> program {
+  program(records: record_nil(), unions: union_nil(), funcs: func_nil(), components: name_nil(),
+    worlds: world_nil())
+}
+
+fn with_func(p: program, f: func) -> program {
+  program(records: p.records, unions: p.unions, funcs: func_cons(head: f, tail: p.funcs),
+    components: p.components, worlds: p.worlds)
+}
+
+fn with_record(p: program, r: record_decl) -> program {
+  program(records: record_cons(head: r, tail: p.records), unions: p.unions, funcs: p.funcs,
+    components: p.components, worlds: p.worlds)
+}
+
+fn with_component(p: program, r: record_decl) -> program {
+  program(records: record_cons(head: r, tail: p.records), unions: p.unions, funcs: p.funcs,
+    components: name_cons(head: r.name, tail: p.components), worlds: p.worlds)
+}
+
+fn with_union(p: program, u: union_decl) -> program {
+  program(records: p.records, unions: union_cons(head: u, tail: p.unions), funcs: p.funcs,
+    components: p.components, worlds: p.worlds)
+}
+
+fn with_world(p: program, w: world_decl) -> program {
+  program(records: p.records, unions: p.unions, funcs: p.funcs, components: p.components,
+    worlds: world_cons(head: w, tail: p.worlds))
+}
+
+fn expect_int(tokens: token_list, what: bytes) -> got_int {
+  match first(tokens).kind {
+    tk_int(value) => got_int(value: value, rest: after(tokens)),
+    tk_bytes(text) => expected(tokens, what),
+    tk_ident(name) => expected(tokens, what),
+    tk_keyword(word) => expected(tokens, what),
+    tk_symbol(text) => expected(tokens, what),
+    tk_end() => expected(tokens, what)
+  }
+}
+
+fn parse_names_until(tokens: token_list, closer: bytes) -> got_names {
+  let name = expect_ident(tokens);
+  if is_sym(name.rest, ",") {
+    let more = parse_names_until(after(name.rest), closer);
+    got_names(values: name_cons(head: name.value, tail: more.values), rest: more.rest)
+  } else {
+    got_names(values: name_cons(head: name.value, tail: name_nil()),
+      rest: expect_sym(name.rest, closer))
+  }
+}
+
+fn parse_world(tokens: token_list) -> got_world {
+  let name = expect_ident(expect_kw(tokens, "world"));
+  let kept = expect_int(expect_kw(name.rest, "keeps"), "the number of versions to keep");
+  let components = parse_names_until(expect_sym(kept.rest, "{"), "}");
+  got_world(
+    value: world_decl(at: first(tokens).at, name: name.value, kept_versions: kept.value,
+      components: components.values),
+    rest: components.rest)
+}
+
 fn parse_items(ctx: type_names, tokens: token_list, later: token_lists) -> program {
   if is_end(tokens) {
     match later {
-      files_nil() => program(records: record_nil(), unions: union_nil(), funcs: func_nil()),
+      files_nil() => empty_program(),
       files_cons(head, tail) => parse_items(ctx, head, tail)
     }
   }
   else if is_kw(tokens, "fn") {
     let one = parse_func(ctx, tokens);
-    let more = parse_items(ctx, one.rest, later);
-    program(records: more.records, unions: more.unions,
-      funcs: func_cons(head: one.value, tail: more.funcs))
+    with_func(parse_items(ctx, one.rest, later), one.value)
   }
   else if is_kw(tokens, "record") {
-    let one = parse_record(ctx, tokens);
-    let more = parse_items(ctx, one.rest, later);
-    program(records: record_cons(head: one.value, tail: more.records), unions: more.unions,
-      funcs: more.funcs)
+    let one = parse_record(ctx, tokens, "record");
+    with_record(parse_items(ctx, one.rest, later), one.value)
+  }
+  else if is_kw(tokens, "component") {
+    let one = parse_record(ctx, tokens, "component");
+    with_component(parse_items(ctx, one.rest, later), one.value)
   }
   else if is_kw(tokens, "union") {
     let one = parse_union(ctx, tokens);
-    let more = parse_items(ctx, one.rest, later);
-    program(records: more.records, unions: union_cons(head: one.value, tail: more.unions),
-      funcs: more.funcs)
+    with_union(parse_items(ctx, one.rest, later), one.value)
   }
-  else { expected(tokens, "'fn', 'record' or 'union'") }
+  else if is_kw(tokens, "world") {
+    let one = parse_world(tokens);
+    with_world(parse_items(ctx, one.rest, later), one.value)
+  }
+  else { expected(tokens, "'fn', 'record', 'union', 'component' or 'world'") }
+}
+
+fn generated_union_names(worlds: name_list, later: name_list) -> name_list {
+  match worlds {
+    name_nil() => later,
+    name_cons(head, tail) => name_cons(head: concat(head, "_change"),
+      tail: name_cons(head: concat(head, "_changes"),
+        tail: name_cons(head: concat(head, "_part"),
+          tail: name_cons(head: concat(head, "_parts"),
+            tail: generated_union_names(tail, later)))))
+  }
 }
 
 fn parse_program(files: token_lists) -> program {
+  let worlds = names_in_files("world", files, name_nil());
   let ctx = type_names(
-    records: names_in_files("record", files, name_nil()),
-    unions: names_in_files("union", files, name_nil()));
+    records: names_in_files("component", files, names_in_files("record", files, name_nil())),
+    unions: generated_union_names(worlds, names_in_files("union", files, name_nil())),
+    worlds: worlds);
   match files {
-    files_nil() => program(records: record_nil(), unions: union_nil(), funcs: func_nil()),
+    files_nil() => empty_program(),
     files_cons(head, tail) => parse_items(ctx, head, tail)
   }
 }

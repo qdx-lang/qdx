@@ -3,7 +3,7 @@ title: Status
 weight: 10
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 15 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 16 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -12,8 +12,9 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
-- The types `int`, `bool`, `bytes` and `never`.
+- The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
+- Components and worlds, declared in the language.
 - Programs spread over several files.
 - Errors reported with file, line and column. The compiler stops at the first.
 - A defined runtime error for division by zero.
@@ -35,9 +36,9 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The engine**
 
 - Fixed-point arithmetic.
-- A world of entities and components, with handles that detect stale references.
-- Snapshots that share memory with the live world.
-- A tick step that applies commands, a journal, and replay.
+- Worlds of entities and components, with handles that detect stale references.
+- Versions of a world that never change, share memory, and can be gone back to.
+- A step that applies a list of changes in order and counts the ones it skipped.
 
 ## Not there yet
 
@@ -64,7 +65,9 @@ These are intended, and nothing below works today.
 
 **The engine**
 
-- The game language: a declarative layer in which a game's rules are written, and which produces the commands a tick applies. Today the caller writes that part in qdx.
+- The game language: a declarative layer in which a game's rules are written, and which produces the changes a step applies. Today the caller writes that part in qdx.
+- Going through the entities that have a given component.
+- The reason each skipped change was skipped. A step gives only a count.
 - Text values in components.
 - Seeded random numbers.
 - A loop paced against a real clock.
@@ -77,7 +80,7 @@ These are intended, and nothing below works today.
 - **Function values.** The same question.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
-- **Enforcing that only the tick step changes the world.** Today it is a convention.
+- **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
 
 ## Known sharp edges
 
@@ -92,6 +95,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**16 November 2026**
+
+- Added components, worlds and the `entity` type to the language. A world declaration makes its functions and change types, and only its step makes a new version. **Breaking:** `component`, `world` and `keeps` are reserved words, and the engine's `world_`, `snapshot_`, `step`, `replay` and command functions are gone, along with `engine/world.qdx`, `engine/schema.qdx`, `engine/blocks.qdx` and `engine/tick.qdx`.
 
 **15 November 2026**
 

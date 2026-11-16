@@ -8,7 +8,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 ## Programs
 
 - A program is every source file given to the compiler, taken together.
-- A file contains only declarations: functions, records and unions. They can appear in any order, in any file.
+- A file contains only declarations: functions, records, unions, components and worlds. They can appear in any order, in any file.
 - Execution starts at `main`, declared exactly as `fn main() -> int`. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -28,8 +28,10 @@ fn main() -> int { 42 }
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
 | `never` | No values. The type of an expression that does not finish. |
+| `entity` | A handle to one entity of a world. It can be compared with `==` and `!=`, and has no arithmetic. |
 | a record | One value for each declared field. |
 | a union | One of its declared cases, with that case's fields. |
+| a world | One version of that world. See [the engine]({{< relref "engine#worlds" >}}). |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
 
@@ -47,7 +49,7 @@ fn main() -> int { len("a\tb\n\\\"\x41") }
 
 ## Names
 
-A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`.
+A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`.
 
 Every top-level name is unique across the whole program: functions, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one.
 
@@ -269,7 +271,7 @@ fn main() -> int {
 
 The region made 100,004 list cells. Only the four that make up its value are kept: three cells of 24 bytes and the end of the list, 8 bytes.
 
-- The value can have any type. A value of type `int`, `bool` or `never` keeps nothing.
+- The value can have any type. A value of type `int`, `bool`, `never`, `entity` or a world keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
 - Leaving a region takes time in proportion to the part of its value made inside it, not to how much it used. While it works, it reserves scratch memory of three times what the region used. The third that holds the copies is touched only as far as the copies reach.
 - Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "tools#profile-regions" >}}).
@@ -291,6 +293,9 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `concat(a: bytes, b: bytes)` | `bytes` | `a` followed by `b`. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
+| `no_entity()` | `entity` | A handle that matches no entity in any world. |
+
+Each world declaration adds its own functions, listed on [the engine]({{< relref "engine#what-a-world-declaration-makes" >}}) page.
 
 Everything else that works on bytes, lists, files and processes is the [standard library]({{< relref "library" >}}), written in qdx on top of these.
 
@@ -314,7 +319,7 @@ fn main() -> int {
 3
 ```
 
-**Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
+**Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. An `entity` and a world version are numbers that the world's storage looks up; that storage is outside the heap. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
@@ -335,13 +340,15 @@ bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
 escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
 hex     = digit | "A" ... "F" ;
 
-program     = { function | record | union } ;
+program     = { function | record | union | component | world } ;
 function    = "fn" name "(" [ typed-names ] ")" "->" type block ;
 record      = "record" name "{" [ typed-names ] "}" ;
 union       = "union" name "{" case { "," case } "}" ;
 case        = name "(" [ typed-names ] ")" ;
+component   = "component" name "{" [ typed-names ] "}" ;
+world       = "world" name "keeps" integer "{" name { "," name } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
-type        = "int" | "bool" | "bytes" | "never" | name ;
+type        = "int" | "bool" | "bytes" | "never" | "entity" | name ;
 
 block     = "{" { statement } expression "}" ;
 statement = "let" name [ ":" type ] "=" expression ";"

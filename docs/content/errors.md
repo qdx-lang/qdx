@@ -143,10 +143,10 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float' (known types: int, bool, bytes, never and declared records and unions)
+unknown type 'float' (known types: int, bool, bytes, never, entity and declared records, unions and worlds)
 ```
 
-Use one of the four built-in types or declare a record or union with that name.
+Use one of the five built-in types or declare a record, union, component or world with that name.
 
 ## Names
 
@@ -164,7 +164,7 @@ fn main() -> int { 0 }
 'point' is already a record
 ```
 
-Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a built-in function or a built-in type. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
+Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a built-in function, a built-in type or a world. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
 
 ### field ... is declared more than once
 
@@ -565,6 +565,105 @@ fn main() -> int {
 ```
 
 All arms of a `match` produce the same type.
+
+## Worlds
+
+### field ... of component ... is ...; a component holds int, bool and entity
+
+```qdx
+component tag { name: bytes }
+
+fn main() -> int { 0 }
+```
+
+```error
+field 'name' of component 'tag' is bytes; a component holds int, bool and entity
+```
+
+Keep text and other records outside the world, and store an `int` or an `entity` that leads to them.
+
+### world ... names ..., which is not a component
+
+```qdx
+record pos { x: int }
+
+world w keeps 2 { pos }
+
+fn main() -> int { 0 }
+```
+
+```error
+world 'w' names 'pos', which is not a component
+```
+
+A world lists components only. Declare `pos` with `component` instead of `record`.
+
+### world ... names ... more than once
+
+```qdx
+component a { x: int }
+
+world w keeps 2 { a, a }
+
+fn main() -> int { 0 }
+```
+
+```error
+world 'w' names 'a' more than once
+```
+
+### world ... must keep at least 1 version
+
+```qdx
+component a { x: int }
+
+world w keeps 0 { a }
+
+fn main() -> int { 0 }
+```
+
+```error
+world 'w' must keep at least 1 version
+```
+
+### world ... can keep at most 110 versions
+
+```qdx
+component a { x: int }
+
+world w keeps 111 { a }
+
+fn main() -> int { 0 }
+```
+
+```error
+world 'w' can keep at most 110 versions
+```
+
+The kept versions are listed in one page of the world's storage, which has room for 110.
+
+### has more than 63 components, has more than 255 fields
+
+A world lists at most 63 components, and a component listed by a world has at most 255 fields. The messages are `world 'w' has more than 63 components` and `component 'wide' has more than 255 fields`. Split the world or the component.
+
+### ... is a world; make one with ..._new()
+
+```qdx
+component a { x: int }
+
+world w keeps 2 { a }
+
+fn main() -> int {
+  let v = w();
+  0
+}
+```
+
+```error
+'w' is a world; make one with w_new()
+```
+
+A world has no fields to fill in. `w_new()` makes an empty one.
 
 ## From a running program
 
