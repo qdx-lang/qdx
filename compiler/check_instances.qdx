@@ -137,11 +137,26 @@ fn block_substituted(body: block, b: type_env) -> block {
   block(stmts: stmts_substituted(body.stmts, b), result: expr_substituted(body.result, b))
 }
 
-fn func_named(funcs: list[func], name: bytes) -> func {
+fn generic_table(funcs: list[func], table: map[bytes, func]) -> map[bytes, func] {
   match funcs {
-    nil() => panic("a generic call names no declared function"),
-    cons(head, tail) => if head.name == name { head } else { func_named(tail, name) }
+    nil() => table,
+    cons(head, tail) => generic_table(tail,
+      if len(head.type_params) == 0 { table } else { with_entry(table, head.name, head) })
   }
+}
+
+fn func_named(generics: map[bytes, func], name: bytes) -> func {
+  match value_of(generics, name) {
+    missing() => panic("a generic call names no declared function"),
+    found(value) => value
+  }
+}
+
+record instances_seen { labels: map[bytes, instance], order: list[instance] }
+
+fn with_instance(seen: instances_seen, site: instance) -> instances_seen {
+  instances_seen(labels: with_entry(seen.labels, instance_label(site.name, site.args), site),
+    order: cons(head: site, tail: seen.order))
 }
 
 fn instance_func(f: func, args: list[ty]) -> func {
@@ -151,11 +166,10 @@ fn instance_func(f: func, args: list[ty]) -> func {
     body: block_substituted(f.body, b))
 }
 
-fn has_label(instances: list[instance], label: bytes) -> bool {
-  match instances {
-    nil() => false,
-    cons(head, tail) =>
-      instance_label(head.name, head.args) == label or has_label(tail, label)
+fn has_label(seen: instances_seen, label: bytes) -> bool {
+  match value_of(seen.labels, label) {
+    missing() => false,
+    found(value) => true
   }
 }
 
@@ -166,25 +180,25 @@ fn has_instance_of(instances: list[instance], name: bytes) -> bool {
   }
 }
 
-fn instances_needed(funcs: list[func], sites: list[instance], path: list[instance],
-  done: list[instance]) -> list[instance] {
+fn instances_needed(generics: map[bytes, func], sites: list[instance], path: list[instance],
+  done: instances_seen) -> instances_seen {
   match sites {
     nil() => done,
     cons(head, tail) =>
-      instances_needed(funcs, tail, path, one_instance(funcs, head, path, done))
+      instances_needed(generics, tail, path, one_instance(generics, head, path, done))
   }
 }
 
-fn one_instance(funcs: list[func], site: instance, path: list[instance], done: list[instance])
-  -> list[instance] {
+fn one_instance(generics: map[bytes, func], site: instance, path: list[instance],
+  done: instances_seen) -> instances_seen {
   if has_label(done, instance_label(site.name, site.args)) { done }
   else if has_instance_of(path, site.name) {
     fail(site.at, "'" ++ site.name
       ++ "' calls itself with other type arguments; pass its type parameters on unchanged")
   } else {
-    let body = instance_func(func_named(funcs, site.name), site.args).body;
-    instances_needed(funcs, calls_in_block(body, nil()),
-      cons(head: site, tail: path), cons(head: site, tail: done))
+    let body = instance_func(func_named(generics, site.name), site.args).body;
+    instances_needed(generics, calls_in_block(body, []),
+      cons(head: site, tail: path), with_instance(done, site))
   }
 }
 
@@ -205,16 +219,18 @@ fn concrete_funcs(funcs: list[func]) -> list[func] {
   }
 }
 
-fn instance_funcs(funcs: list[func], instances: list[instance], later: list[func]) -> list[func] {
+fn instance_funcs(generics: map[bytes, func], instances: list[instance], later: list[func])
+  -> list[func] {
   match instances {
     nil() => later,
-    cons(head, tail) => instance_funcs(funcs, tail,
-      cons(head: instance_func(func_named(funcs, head.name), head.args), tail: later))
+    cons(head, tail) => instance_funcs(generics, tail,
+      cons(head: instance_func(func_named(generics, head.name), head.args), tail: later))
   }
 }
 
 fn funcs_with_instances(funcs: list[func]) -> list[func] {
-  let needed = instances_needed(funcs, calls_in_funcs(funcs, nil()), nil(),
-    nil());
-  instance_funcs(funcs, needed, concrete_funcs(funcs))
+  let generics = generic_table(funcs, empty_map());
+  let none_seen = instances_seen(labels: empty_map(), order: []);
+  let needed = instances_needed(generics, calls_in_funcs(funcs, []), [], none_seen);
+  instance_funcs(generics, needed.order, concrete_funcs(funcs))
 }
