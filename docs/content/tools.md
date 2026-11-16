@@ -94,7 +94,7 @@ A listing has one line per test: the test's name, which is its file name without
 
 ```text
 main_result_is_exit_status 42
-concat_joins_in_written_order 0 abcd
+int_to_text_writes_decimal_digits 0 1203 -45 0
 ```
 
 In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. A listing must name exactly the programs in its directory.
