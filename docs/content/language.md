@@ -337,6 +337,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
+| `expect(holds: bool)` | `int` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
 | `len(b: bytes)` | `int` | The number of bytes in `b`. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
 | `byte(value: int)` | `bytes` | One byte with that value, from 0 to 255. |

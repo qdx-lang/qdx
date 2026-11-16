@@ -14,6 +14,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. | |
+| `expect(holds: bool)` | `int` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `len(b: bytes)` | `int` | The number of bytes in `b`. | |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
 | `byte(value: int)` | `bytes` | One byte with that value. Stops the program unless `value` is from 0 to 255. | |
