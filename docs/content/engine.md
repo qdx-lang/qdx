@@ -32,9 +32,8 @@ component velocity { dx: int, dy: int }
 world arena keeps 8 { position, velocity }
 
 fn mover(x: int, dx: int) -> arena_change {
-  arena_spawn(parts: arena_parts_cons(head: arena_with_position(value: position(x: x, y: 0)),
-    tail: arena_parts_cons(head: arena_with_velocity(value: velocity(dx: dx, dy: 0)),
-      tail: arena_parts_nil())))
+  arena_spawn(parts: [arena_with_position(value: position(x: x, y: 0)),
+    arena_with_velocity(value: velocity(dx: dx, dy: 0))])
 }
 
 fn moved(w: arena, e: entity) -> arena_change {
@@ -44,9 +43,9 @@ fn moved(w: arena, e: entity) -> arena_change {
 }
 
 fn main() -> int {
-  let first = arena_step(arena_new(), arena_changes_cons(head: mover(0, 3), tail: arena_changes_nil()));
+  let first = arena_step(arena_new(), [mover(0, 3)]);
   let e = arena_spawned(first, 0);
-  let second = arena_step(first, arena_changes_cons(head: moved(first, e), tail: arena_changes_nil()));
+  let second = arena_step(first, [moved(first, e)]);
   print("tick " ++ int_to_text(arena_tick(second)) ++ ", x "
     ++ int_to_text(arena_get_position(second, e).x) ++ "\n")
 }
@@ -73,7 +72,7 @@ Every name below starts with the world's name, so the names of two worlds never 
 | `arena_alive(w, e)` | `bool` | Whether `e` is alive in `w`. |
 | `arena_has_position(w, e)` | `bool` | Whether `e` is alive and has a position in `w`. |
 | `arena_get_position(w, e)` | `position` | Its position. Stops the program if it has none. |
-| `arena_step(w, changes)` | `arena` | Applies the changes and returns the next version. |
+| `arena_step(w, changes)` | `arena` | Applies the changes, a `list[arena_change]`, and returns the next version. |
 | `arena_restore(w)` | `arena` | Makes `w` the newest version again, and drops every version after it. |
 | `arena_spawned(w, index)` | `entity` | The entity made by the spawn at `index`, counted from 0, in the step that made `w`. |
 | `arena_rejected(w)` | `int` | How many changes the step that made `w` skipped. |
@@ -82,13 +81,11 @@ The changes are values of generated unions:
 
 ```text
 union arena_change {
-  arena_spawn(parts: arena_parts), arena_destroy(target: entity),
+  arena_spawn(parts: list[arena_part]), arena_destroy(target: entity),
   arena_set_position(target: entity, value: position), arena_remove_position(target: entity),
   arena_set_velocity(target: entity, value: velocity), arena_remove_velocity(target: entity)
 }
-union arena_changes { arena_changes_nil(), arena_changes_cons(head: arena_change, tail: arena_changes) }
 union arena_part { arena_with_position(value: position), arena_with_velocity(value: velocity) }
-union arena_parts { arena_parts_nil(), arena_parts_cons(head: arena_part, tail: arena_parts) }
 ```
 
 All of these names are taken, and declaring one yourself is an error that names the world.
@@ -112,11 +109,8 @@ component position { x: int, y: int }
 
 world arena keeps 8 { position }
 
-fn spawned_at(x: int) -> arena_changes {
-  arena_changes_cons(
-    head: arena_spawn(parts: arena_parts_cons(head: arena_with_position(value: position(x: x, y: 0)),
-      tail: arena_parts_nil())),
-    tail: arena_changes_nil())
+fn spawned_at(x: int) -> list[arena_change] {
+  [arena_spawn(parts: [arena_with_position(value: position(x: x, y: 0))])]
 }
 
 fn run(w: arena, remaining: int) -> arena {
