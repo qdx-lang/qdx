@@ -305,7 +305,7 @@ fn main() -> int { if point(x: 1, y: 2) == point(x: 1, y: 2) { 1 } else { 0 } }
 values of type 'point' cannot be compared with '==' or '!='
 ```
 
-`==` and `!=` work on `int`, `bool`, `entity` and `bytes`. Compare records and unions by their fields, or with a function you write.
+`==` and `!=` work on `int`, `bool`, `entity` and `bytes`. Compare records and unions by their fields, or with a function you write. On a type parameter they need `T: ordered`, and the message ends with `declare it as 'T: ordered'`.
 
 ### condition of 'if' must be bool
 
@@ -746,6 +746,46 @@ fn main() -> int { deeper(1) }
 ```
 
 Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are.
+
+### ... needs ... to be ordered
+
+```qdx
+fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
+
+fn main() -> int { if smaller(true, false) { 1 } else { 0 } }
+```
+
+```error
+'smaller' needs 'T' to be ordered, but it is 'bool'
+```
+
+An ordered type parameter takes `int`, `bytes`, or the calling function's own ordered parameter. When the caller passes one of its type parameters that is not ordered, the message ends with `declare it as 'T: ordered'`.
+
+### ... cannot ask for an ordered type parameter
+
+```qdx
+union box[T: ordered] { box_of(value: T) }
+
+fn main() -> int { 0 }
+```
+
+```error
+'box' cannot ask for an ordered type parameter: only a function can
+```
+
+A record or union only holds its values. The functions that compare them ask for `ordered`.
+
+### unknown constraint
+
+```qdx
+fn first[T: sortable](a: T) -> T { a }
+
+fn main() -> int { first(0) }
+```
+
+```error
+unknown constraint 'sortable' (the only one is 'ordered')
+```
 
 ### component ... cannot take type parameters
 

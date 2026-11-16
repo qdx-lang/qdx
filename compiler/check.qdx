@@ -149,7 +149,7 @@ fn typed_binary(ctx: context, env: type_env, e: expr, op: binop, left: expr, rig
   -> typed {
   let l = typed_expr(ctx, env, left, none());
   let r = typed_expr(ctx, env, right, none());
-  typed(type: binary_type(op, left, right, l.type, r.type),
+  typed(type: binary_type(ctx.ordered, op, left, right, l.type, r.type),
     value: rebuilt(e, binary_kind(op, compared_type(l.type, r.type), l.value, r.value)))
 }
 
@@ -198,7 +198,8 @@ fn typed_append(ctx: context, env: type_env, e: expr, left: expr, right: expr,
   }
 }
 
-fn binary_type(op: binop, left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
+fn binary_type(ordered: list[bytes], op: binop, left: expr, right: expr, left_type: ty,
+  right_type: ty) -> ty {
   match op {
     op_add() => check_arithmetic(left, right, left_type, right_type),
     op_sub() => check_arithmetic(left, right, left_type, right_type),
@@ -206,12 +207,12 @@ fn binary_type(op: binop, left: expr, right: expr, left_type: ty, right_type: ty
     op_div() => check_arithmetic(left, right, left_type, right_type),
     op_mod() => check_arithmetic(left, right, left_type, right_type),
     op_append() => check_append(left, right, left_type, right_type),
-    op_lt() => check_ordering(left, right, left_type, right_type),
-    op_le() => check_ordering(left, right, left_type, right_type),
-    op_gt() => check_ordering(left, right, left_type, right_type),
-    op_ge() => check_ordering(left, right, left_type, right_type),
-    op_eq() => check_equality(left, right, left_type, right_type),
-    op_ne() => check_equality(left, right, left_type, right_type),
+    op_lt() => check_ordering(ordered, left, right, left_type, right_type),
+    op_le() => check_ordering(ordered, left, right, left_type, right_type),
+    op_gt() => check_ordering(ordered, left, right, left_type, right_type),
+    op_ge() => check_ordering(ordered, left, right, left_type, right_type),
+    op_eq() => check_equality(ordered, left, right, left_type, right_type),
+    op_ne() => check_equality(ordered, left, right, left_type, right_type),
     op_and() => check_logic(left, right, left_type, right_type),
     op_or() => check_logic(left, right, left_type, right_type)
   }
@@ -231,7 +232,7 @@ fn check_append(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
   t_bytes()
 }
 
-fn is_ordered(t: ty) -> bool {
+fn is_ordered(ordered: list[bytes], t: ty) -> bool {
   match t {
     t_int() => true,
     t_bytes() => true,
@@ -241,13 +242,29 @@ fn is_ordered(t: ty) -> bool {
     t_record(name, args) => false,
     t_union(name, args) => false,
     t_world(name) => false,
-    t_param(name) => false
+    t_param(name) => name_in(ordered, name)
   }
 }
 
-fn check_ordering(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
-  if not is_ordered(left_type) {
-    fail(left.at, "left operand must be int or bytes but is " ++ type_name(left_type))
+fn ordered_hint(t: ty) -> bytes {
+  match t {
+    t_param(name) => "; declare it as '" ++ name ++ ": " ++ ordered_constraint ++ "'",
+    t_int() => "",
+    t_bool() => "",
+    t_bytes() => "",
+    t_never() => "",
+    t_entity() => "",
+    t_record(name, args) => "",
+    t_union(name, args) => "",
+    t_world(name) => ""
+  }
+}
+
+fn check_ordering(ordered: list[bytes], left: expr, right: expr, left_type: ty, right_type: ty)
+  -> ty {
+  if not is_ordered(ordered, left_type) {
+    fail(left.at, "left operand must be int or bytes but is " ++ type_name(left_type)
+      ++ ordered_hint(left_type))
   } else {
     expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
     t_bool()
@@ -260,7 +277,7 @@ fn check_logic(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
   t_bool()
 }
 
-fn is_compared_by_content(t: ty) -> bool {
+fn is_compared_by_content(ordered: list[bytes], t: ty) -> bool {
   match t {
     t_int() => true,
     t_bool() => true,
@@ -270,14 +287,15 @@ fn is_compared_by_content(t: ty) -> bool {
     t_record(name, args) => false,
     t_union(name, args) => false,
     t_world(name) => false,
-    t_param(name) => false
+    t_param(name) => name_in(ordered, name)
   }
 }
 
-fn check_equality(left: expr, right: expr, left_type: ty, right_type: ty) -> ty {
-  if not is_compared_by_content(left_type) {
+fn check_equality(ordered: list[bytes], left: expr, right: expr, left_type: ty, right_type: ty)
+  -> ty {
+  if not is_compared_by_content(ordered, left_type) {
     fail(left.at, "values of type '" ++ type_name(left_type)
-      ++ "' cannot be compared with '==' or '!='")
+      ++ "' cannot be compared with '==' or '!='" ++ ordered_hint(left_type))
   } else {
     expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
     t_bool()
@@ -339,9 +357,27 @@ fn typed_function_call(ctx: context, env: type_env, e: expr, name: bytes, explic
         let start = call_bindings(ctx, e.at, name, value, explicit, expected);
         let checked = typed_args(ctx, env, name, args, value.params, value.type_params, start);
         let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
+        check_ordered_args(ctx.ordered, e.at, name, value.type_params, value.ordered, type_args);
         typed(type: substituted(value.ret, checked.bindings),
           value: rebuilt(e, e_call(name: name, type_args: type_args, args: checked.value)))
       }
+  }
+}
+
+fn check_ordered_args(ordered_here: list[bytes], at: pos, name: bytes, params: list[bytes],
+  ordered: list[bytes], args: list[ty]) -> int {
+  match params {
+    nil() => 0,
+    cons(param, later_params) => match args {
+      nil() => 0,
+      cons(arg, later_args) => {
+        if name_in(ordered, param) and not is_ordered(ordered_here, arg) {
+          fail(at, "'" ++ name ++ "' needs '" ++ param ++ "' to be ordered, but it is '"
+            ++ type_name(arg) ++ "'" ++ ordered_hint(arg))
+        } else { 0 };
+        check_ordered_args(ordered_here, at, name, later_params, ordered, later_args)
+      }
+    }
   }
 }
 
