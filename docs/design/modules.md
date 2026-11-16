@@ -105,9 +105,11 @@ Each message names the place it is about. The wording is a proposal.
 const prelude_source = embed("runtime/prelude.qdx")
 ```
 
-- `embed(path)` is allowed only as the whole value of a `const`. Its type is `bytes`, holding the file's contents when the program is compiled.
-- The path is relative to the directory of the file that holds the `const`, and may not leave the file's root.
-- A missing file is an error: `cannot embed 'runtime/prelude.qdx': no such file`.
+Built on 16 November 2026, and documented in `docs/content/language.md` under Constants.
+
+- `embed(path)` is allowed anywhere in a `const`'s value, and nowhere else. Its type is `bytes`, holding the file's contents when the program is compiled.
+- The path is made of literals and constants. It is relative to the directory of the file that holds the `const`, and may not start with `/` or contain `..`.
+- A missing file is an error: `cannot embed 'runtime/prelude.qdx': no such file`. A directory is one too.
 
 This removes the generated `build/runtime_sources.qdx` and the escaping code that writes it. The compiler becomes an ordinary program: `qdx build compiler -o build/qdx1`.
 

@@ -38,7 +38,10 @@ fn closed_const_expr(consts: map[bytes, const_decl], c: const_decl, e: expr, vis
       compared: compared, left: closed_const_expr(consts, c, left, visiting),
       right: closed_const_expr(consts, c, right, visiting))),
     e_if(cond, then_block, else_block) => not_constant_part(c, e.at),
-    e_call(name, type_args, args) => not_constant_part(c, e.at),
+    e_call(name, type_args, args) =>
+      if name == embed_function and len(type_args) == 0 {
+        embedded(c, e, closed_const_args(consts, c, args, visiting))
+      } else { not_constant_part(c, e.at) },
     e_make(name, type_args, inits) => not_constant_part(c, e.at),
     e_field(target, name) => not_constant_part(c, e.at),
     e_match(scrutinee, arms) => not_constant_part(c, e.at),
@@ -49,6 +52,65 @@ fn closed_const_expr(consts: map[bytes, const_decl], c: const_decl, e: expr, vis
     e_kept_region(body, kept) => not_constant_part(c, e.at),
     e_switch(scrutinee, arms) => not_constant_part(c, e.at)
   }
+}
+
+fn closed_const_args(consts: map[bytes, const_decl], c: const_decl, args: list[expr],
+  visiting: list[bytes]) -> list[expr] {
+  match args {
+    nil() => [],
+    cons(head, tail) => cons(head: closed_const_expr(consts, c, head, visiting),
+      tail: closed_const_args(consts, c, tail, visiting))
+  }
+}
+
+const embed_function = "embed"
+
+fn embedded(c: const_decl, e: expr, args: list[expr]) -> expr {
+  match args {
+    nil() => embed_needs_a_path(e.at),
+    cons(head, tail) =>
+      if len(tail) != 0 or not same_type(check_expr(no_context(), empty_map(), head), t_bytes()) {
+        embed_needs_a_path(e.at)
+      } else {
+        let path = bytes_of(evaluated(c, head));
+        expr(at: e.at, kind: e_bytes(text: embedded_file(e.at, path)))
+      }
+  }
+}
+
+fn embed_needs_a_path(at: pos) -> never {
+  fail(at, "embed takes one bytes value made of literals and constants: the file's path")
+}
+
+fn embedded_file(at: pos, path: bytes) -> bytes {
+  if len(path) == 0 or byte_at(path, 0) == '/' or contains("/" ++ path ++ "/", "/../") {
+    fail(at, "embed path must stay inside the directory of its file, but is '" ++ path ++ "'")
+  } else {
+    let full = directory_part(at.file) ++ path;
+    if opens(full, open_read_only + open_directory) {
+      fail(at, "cannot embed '" ++ path ++ "': it is a directory")
+    } else if not opens(full, open_read_only) {
+      fail(at, "cannot embed '" ++ path ++ "': no such file")
+    } else {
+      read_file(full)
+    }
+  }
+}
+
+fn opens(path: bytes, flags: int) -> bool {
+  let fd = kernel_call(sys_open, raw_addr(path), flags, 0);
+  if fd < 0 { false } else {
+    kernel_call(sys_close, fd, 0, 0);
+    true
+  }
+}
+
+fn directory_part(file: bytes) -> bytes { slice(file, 0, after_last_slash(file, len(file))) }
+
+fn after_last_slash(file: bytes, index: int) -> int {
+  if index == 0 { 0 }
+  else if byte_at(file, index - 1) == '/' { index }
+  else { after_last_slash(file, index - 1) }
 }
 
 fn no_context() -> context {

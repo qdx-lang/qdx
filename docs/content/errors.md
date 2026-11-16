@@ -851,6 +851,58 @@ constant 'share' divides by zero
 
 `%` by zero gives the same message.
 
+### cannot embed ...
+
+```qdx
+const greeting = embed("greeting.txt")
+
+fn main() -> int { len(greeting) }
+```
+
+```error
+cannot embed 'greeting.txt': no such file
+```
+
+The path is relative to the directory of the file that holds the constant, not to where the compiler runs. A path that names a directory says `it is a directory` instead.
+
+### embed path must stay inside the directory of its file
+
+```qdx
+const settings = embed("../settings.txt")
+
+fn main() -> int { len(settings) }
+```
+
+```error
+embed path must stay inside the directory of its file, but is '../settings.txt'
+```
+
+A path may not start with `/` or contain `..`. Move the file next to the source, or below it.
+
+### embed takes one bytes value
+
+```qdx
+const page = embed(4096)
+
+fn main() -> int { len(page) }
+```
+
+```error
+embed takes one bytes value made of literals and constants: the file's path
+```
+
+### embed can only be used in a constant
+
+```qdx
+fn main() -> int { len(embed("greeting.txt")) }
+```
+
+```error
+embed can only be used in a constant
+```
+
+A file is read once, when the program is compiled. Name its contents with a `const`.
+
 ## Worlds
 
 ### field ... of component ... is ...; a component holds int, bool and entity
