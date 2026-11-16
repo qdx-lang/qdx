@@ -279,7 +279,7 @@ fn main() -> int { 1 + true }
 right operand must be int but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic and ordering take `int`. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. Ordering takes two `int` or two `bytes`, and with anything else on its left it says `left operand must be int or bytes but is ...`. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -296,14 +296,16 @@ operand of 'not' must be bool but is int
 ### values of type ... cannot be compared
 
 ```qdx
-fn main() -> int { if "a" == "a" { 1 } else { 0 } }
+record point { x: int, y: int }
+
+fn main() -> int { if point(x: 1, y: 2) == point(x: 1, y: 2) { 1 } else { 0 } }
 ```
 
 ```error
-values of type 'bytes' cannot be compared with '==' or '!='
+values of type 'point' cannot be compared with '==' or '!='
 ```
 
-`==` and `!=` work on `int` and `bool`. Compare bytes with `bytes_equal`. Compare records and unions by their fields, or with a function you write.
+`==` and `!=` work on `int`, `bool`, `entity` and `bytes`. Compare records and unions by their fields, or with a function you write.
 
 ### condition of 'if' must be bool
 

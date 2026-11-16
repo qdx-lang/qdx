@@ -100,6 +100,8 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- `==` and `!=` compare bytes by content, and `<`, `<=`, `>` and `>=` order them byte by byte. **Breaking:** `bytes_order` and `bytes_order_from` are taken names.
+- A comparison whose left side stops the program, such as `halt(1) == 2`, no longer demands that the right side stop too.
 - A world's step takes a `list[<world>_change]`, and a spawn takes a `list[<world>_part]`. **Breaking:** the generated unions `<world>_changes` and `<world>_parts` are gone. Write `arena_step(w, [change])` and `arena_spawn(parts: [part])`.
 - The library uses `list[T]` in place of its own list of bytes. `reversed` takes any item type. **Breaking:** `bytes_list`, `bytes_nil`, `bytes_cons`, `one_bytes`, `bytes_count` and `appended` are gone, and `same_bytes_lists` is now `same_texts`. Write `[item]`, `len(items)` and `items ++ more`.
 - Added `list[T]`, declared in every program, with literals `[a, b]`, and `++` and `len` for lists. **Breaking:** `list`, `nil`, `cons`, `list_appended` and `list_length` are taken names.
