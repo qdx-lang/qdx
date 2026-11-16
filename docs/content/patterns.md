@@ -162,18 +162,18 @@ When two running values travel together through several functions, carry one rec
 
 ## Several files
 
-A program is every file named on the command line. A function in one file can call a function in any other, with no import.
+A program is a directory, and every `.qdx` file in it is part of the program. A function in one file can call a function in any other file of the directory, with no import.
 
-Say `dice.qdx` declares `fn dice_round_score(first_die: int, second_die: int) -> int`, and `game.qdx` has a `main` that calls it. Then:
+Say the directory `game` holds `dice.qdx`, which declares `fn round_score(first_die: int, second_die: int) -> int`, and `main.qdx`, whose `main` calls it. Then:
 
 ```sh
-bootstrap/qdx run std/*.qdx dice.qdx game.qdx
+bootstrap/qdx run game
 ```
 
-- **Names.** Every top-level name is shared by all files and the standard library, and nothing is private. Start the names in a file with the same word, as `dice_` does.
-- **Order.** Files can be given in any order, and a file can use something declared in a later one.
-- **Which file is the program.** With `run`, the program's own name, `arg(0)`, is the last file given. Put the file with `main` last.
-- **Only one `main`.** Exactly one of the files may declare it.
+- **Names.** The files of one directory share their names, and no other directory sees them unless they are `pub`. Names need no common first word: another directory's `round_score` is a different function.
+- **Order.** A file can use something declared in any other file of its directory.
+- **Only one `main`.** Exactly one file of the program's directory declares it.
+- **Growing past one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "language#modules" >}}).
 
 ## A program that checks itself
 
@@ -222,6 +222,6 @@ fn main() -> int {
 0
 ```
 
-To keep code and checks apart, put the code in its own file and give the compiler a different last file for each purpose: one with the real `main`, one with the checking `main`.
+To keep code and checks apart, put the code in a directory of its own with `pub` on the declarations to check, and put the checking `main` in a separate file or directory that calls them with their address.
 
 To test that a program stops with the right message, run it as another process with `run_program` and read what it wrote. The repository's own build program, `build.qdx`, tests the compiler this way.

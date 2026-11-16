@@ -3,9 +3,9 @@ title: Library
 weight: 5
 ---
 
-Every function a program can call: the ones the compiler provides, and the standard library in `std/`. The standard library is ordinary qdx source, and a program gets it by naming the files on the command line, as in `std/*.qdx`.
+Every function a program can call without an address: the ones the compiler provides, and the `pub` names of the standard library in `std/`. The standard library is ordinary qdx source, and the compiler adds it to every program.
 
-Since every top-level name is shared, every name on this page is also a name you cannot declare yourself.
+A built-in's name cannot be declared again. A library name can: a program's own `sorted` wins in its directory, and the library's is then written `sorted@std`. What the library's files declare without `pub` is private to it.
 
 ## Built in
 
@@ -261,7 +261,7 @@ A
 In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) holding the number Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_failure`, `status_of_signal_base`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
@@ -269,10 +269,14 @@ In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) hold
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`.
 - **Permissions:** `mode_plain`, `mode_executable`, `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
-- **Sizes:** `word_size`, `page_size`, `byte_values`.
+- **Sizes:** `word_size`, `page_size`, `byte_values`, and `longest_path`, the most bytes the kernel accepts in a path.
 
-## Helpers
+## For starting a program by hand
 
-The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
+Three functions are `pub` because the compiler's `run` command starts a program from memory with them. They work on raw addresses.
 
-`same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `map_joined()`, `map_balanced()`, `map_turned_left()`, `map_turned_right()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
+| `pointer_array(items: list[bytes])` | `bytes` | The addresses of the items, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
+| `environment_addr()` | `int` | The address of this program's environment, to hand on to a program it starts. |

@@ -1,16 +1,103 @@
 union type_kind { k_world(), k_record(), k_union() }
 
-record type_names { kinds: map[bytes, type_kind], params: list[bytes] }
+record type_entry { kind: type_kind, public: bool, module: bytes }
 
-fn with_type_params(ctx: type_names, params: list[bytes]) -> type_names {
-  type_names(kinds: ctx.kinds, params: params)
+record type_names {
+  kinds: map[bytes, type_entry], params: list[bytes], module: bytes, program_module: bytes
 }
 
-fn with_kind(kinds: map[bytes, type_kind], names: list[bytes], kind: type_kind)
-  -> map[bytes, type_kind] {
-  match names {
+fn with_type_params(ctx: type_names, params: list[bytes]) -> type_names {
+  type_names(kinds: ctx.kinds, params: params, module: ctx.module,
+    program_module: ctx.program_module)
+}
+
+fn in_module_of(ctx: type_names, tokens: list[token]) -> type_names {
+  type_names(kinds: ctx.kinds, params: ctx.params, module: module_of(first(tokens).at.file),
+    program_module: ctx.program_module)
+}
+
+fn identity_here(ctx: type_names, name: bytes, public: bool) -> bytes {
+  declared_identity(ctx.module, ctx.program_module, name, public)
+}
+
+fn type_entries(tokens: list[token], public: bool, program_module: bytes,
+  kinds: map[bytes, type_entry]) -> map[bytes, type_entry] {
+  match tokens {
     nil() => kinds,
-    cons(head, tail) => with_kind(first_declared(kinds, head, kind), tail, kind)
+    cons(head, tail) => {
+      let word = keyword_of(head);
+      let name = declared_name(tail);
+      let with_this = if len(name) == 0 { kinds } else {
+        with_type_entry(kinds, word, name, public, module_of(head.at.file), program_module)
+      };
+      type_entries(tail, word == "pub", program_module, with_this)
+    }
+  }
+}
+
+fn with_type_entry(kinds: map[bytes, type_entry], word: bytes, name: bytes, public: bool,
+  module: bytes, program_module: bytes) -> map[bytes, type_entry] {
+  let identity = declared_identity(module, program_module, name, public);
+  let entry_of = type_entry(kind: k_record(), public: public, module: module);
+  if word == "record" or word == "component" { first_declared(kinds, identity, entry_of) }
+  else if word == "union" {
+    first_declared(kinds, identity, type_entry(kind: k_union(), public: public, module: module))
+  }
+  else if word == "world" {
+    let union_entry = type_entry(kind: k_union(), public: public, module: module);
+    first_declared(first_declared(
+      first_declared(kinds, identity, type_entry(kind: k_world(), public: public, module: module)),
+      with_suffix(identity, "change"), union_entry), with_suffix(identity, "part"), union_entry)
+  }
+  else { kinds }
+}
+
+fn files_type_entries(files: list[list[token]], program_module: bytes,
+  kinds: map[bytes, type_entry]) -> map[bytes, type_entry] {
+  match files {
+    nil() => kinds,
+    cons(head, tail) =>
+      files_type_entries(tail, program_module, type_entries(head, false, program_module, kinds))
+  }
+}
+
+record type_found { identity: bytes, kind: type_kind, public: bool }
+
+fn type_in(ctx: type_names, identity: bytes, module: bytes) -> maybe[type_found] {
+  match value_of(ctx.kinds, identity) {
+    missing() => missing(),
+    found(entry) =>
+      if entry.module != module { missing() }
+      else { found(value: type_found(identity: identity, kind: entry.kind, public: entry.public)) }
+  }
+}
+
+fn public_type_in(ctx: type_names, identity: bytes, module: bytes) -> maybe[type_found] {
+  match type_in(ctx, identity, module) {
+    missing() => missing(),
+    found(value) => if value.public { found(value: value) } else { missing() }
+  }
+}
+
+fn resolved_type(ctx: type_names, at: pos, name: bytes) -> maybe[type_found] {
+  if has_address(name) {
+    let path = address_part(name);
+    let bare = bare_name(name);
+    match type_in(ctx, identity_in(path, ctx.program_module, bare), path) {
+      missing() => fail(at, "'" ++ bare ++ "' is not declared in " ++ path),
+      found(value) =>
+        if value.public or path == ctx.module { found(value: value) }
+        else { fail(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
+    }
+  } else {
+    match type_in(ctx, identity_in(ctx.module, ctx.program_module, name), ctx.module) {
+      found(value) => found(value: value),
+      missing() =>
+        match public_type_in(ctx, identity_in(std_module, ctx.program_module, name), std_module) {
+          found(value) => found(value: value),
+          missing() => public_type_in(ctx, name, prelude_name)
+        }
+    }
   }
 }
 
@@ -85,7 +172,8 @@ fn typed_names_loop(ctx: type_names, tokens: list[token], closer: bytes) -> got_
   }
 }
 
-fn parse_record(ctx: type_names, tokens: list[token], keyword: bytes) -> got_record {
+fn parse_record(ctx: type_names, tokens: list[token], keyword: bytes, public: bool)
+  -> got_record {
   let name = expect_ident(expect_kw(tokens, keyword));
   let params = parse_type_params(name.rest);
   only_functions_order(first(tokens).at, name.value, params);
@@ -95,41 +183,43 @@ fn parse_record(ctx: type_names, tokens: list[token], keyword: bytes) -> got_rec
   let fields = parse_typed_names(with_type_params(ctx, params.values),
     expect_sym(params.rest, "{"), "}");
   got_record(
-    value: record_decl(at: first(tokens).at, name: name.value, params: params.values,
+    value: record_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
+      params: params.values, fields: fields.values),
+    rest: fields.rest)
+}
+
+fn parse_case(ctx: type_names, tokens: list[token], public: bool) -> got_case {
+  let name = expect_ident(tokens);
+  let fields = parse_typed_names(ctx, expect_sym(name.rest, "("), ")");
+  got_case(
+    value: case_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
       fields: fields.values),
     rest: fields.rest)
 }
 
-fn parse_case(ctx: type_names, tokens: list[token]) -> got_case {
-  let name = expect_ident(tokens);
-  let fields = parse_typed_names(ctx, expect_sym(name.rest, "("), ")");
-  got_case(
-    value: case_decl(at: first(tokens).at, name: name.value, fields: fields.values),
-    rest: fields.rest)
-}
-
-fn cases_loop(ctx: type_names, tokens: list[token]) -> got_cases {
-  let one = parse_case(ctx, tokens);
+fn cases_loop(ctx: type_names, tokens: list[token], public: bool) -> got_cases {
+  let one = parse_case(ctx, tokens, public);
   if is_sym(one.rest, ",") {
-    let more = cases_loop(ctx, after(one.rest));
+    let more = cases_loop(ctx, after(one.rest), public);
     got_cases(values: cons(head: one.value, tail: more.values), rest: more.rest)
   } else {
     got_cases(values: cons(head: one.value, tail: nil()), rest: expect_sym(one.rest, "}"))
   }
 }
 
-fn parse_union(ctx: type_names, tokens: list[token]) -> got_union {
+fn parse_union(ctx: type_names, tokens: list[token], public: bool) -> got_union {
   let name = expect_ident(expect_kw(tokens, "union"));
   let params = parse_type_params(name.rest);
   only_functions_order(first(tokens).at, name.value, params);
-  let cases = cases_loop(with_type_params(ctx, params.values), expect_sym(params.rest, "{"));
+  let cases = cases_loop(with_type_params(ctx, params.values), expect_sym(params.rest, "{"),
+    public);
   got_union(
-    value: union_decl(at: first(tokens).at, name: name.value, params: params.values,
-      cases: cases.values),
+    value: union_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
+      params: params.values, cases: cases.values),
     rest: cases.rest)
 }
 
-fn parse_func(ctx: type_names, tokens: list[token]) -> got_func {
+fn parse_func(ctx: type_names, tokens: list[token], public: bool) -> got_func {
   let name = expect_ident(expect_kw(tokens, "fn"));
   let type_params = parse_type_params(name.rest);
   let inner = with_type_params(ctx, type_params.values);
@@ -137,35 +227,16 @@ fn parse_func(ctx: type_names, tokens: list[token]) -> got_func {
   let ret = parse_type(inner, expect_sym(params.rest, "->"));
   let body = parse_block(inner, ret.rest);
   got_func(
-    value: func(at: first(tokens).at, name: name.value, type_params: type_params.values,
+    value: func(at: first(tokens).at, name: identity_here(ctx, name.value, public),
+      type_params: type_params.values,
       ordered: type_params.ordered, params: params.values, ret: ret.value, body: body.value),
     rest: body.rest)
-}
-
-fn names_declared_with(keyword: bytes, tokens: list[token], names: list[bytes]) -> list[bytes] {
-  match tokens {
-    nil() => names,
-    cons(head, tail) =>
-      if keyword_of(head) == keyword and len(declared_name(tail)) > 0 {
-        names_declared_with(keyword, tail, cons(head: declared_name(tail), tail: names))
-      } else {
-        names_declared_with(keyword, tail, names)
-      }
-  }
 }
 
 fn declared_name(tokens: list[token]) -> bytes {
   match tokens {
     nil() => "",
     cons(head, tail) => ident_of(head)
-  }
-}
-
-fn names_in_files(keyword: bytes, files: list[list[token]], names: list[bytes]) -> list[bytes] {
-  match files {
-    nil() => names,
-    cons(head, tail) =>
-      names_in_files(keyword, tail, names_declared_with(keyword, head, names))
   }
 }
 
@@ -210,25 +281,20 @@ fn with_funcs(p: program, funcs: list[func]) -> program {
     worlds: p.worlds, consts: p.consts, public: p.public)
 }
 
-fn with_public(p: program, name: bytes) -> program {
-  program(records: p.records, unions: p.unions, funcs: p.funcs, components: p.components,
-    worlds: p.worlds, consts: p.consts, public: with_entry(p.public, name, true))
-}
-
-fn declared_after_pub(tokens: list[token]) -> bytes {
-  match tokens {
-    nil() => "",
-    cons(head, tail) => declared_name(tail)
+fn marked_public(p: program, identity: bytes, public: bool) -> program {
+  if not public { p } else {
+    program(records: p.records, unions: p.unions, funcs: p.funcs, components: p.components,
+      worlds: p.worlds, consts: p.consts, public: with_entry(p.public, identity, true))
   }
 }
 
 record got_const { value: const_decl, rest: list[token] }
 
-fn parse_const(ctx: type_names, tokens: list[token]) -> got_const {
+fn parse_const(ctx: type_names, tokens: list[token], public: bool) -> got_const {
   let name = expect_ident(expect_kw(tokens, "const"));
   let value = parse_expr(ctx, expect_sym(name.rest, "="));
-  got_const(value: const_decl(at: first(tokens).at, name: name.value, value: value.value),
-    rest: value.rest)
+  got_const(value: const_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
+    value: value.value), rest: value.rest)
 }
 
 fn expect_int(tokens: list[token], what: bytes) -> got_int {
@@ -238,12 +304,13 @@ fn expect_int(tokens: list[token], what: bytes) -> got_int {
     tk_ident(name) => expected(tokens, what),
     tk_keyword(word) => expected(tokens, what),
     tk_symbol(text) => expected(tokens, what),
+    tk_address(path) => expected(tokens, what),
     tk_end() => expected(tokens, what)
   }
 }
 
 fn parse_names_until(tokens: list[token], closer: bytes) -> got_names {
-  let name = expect_ident(tokens);
+  let name = expect_reference(tokens);
   if is_sym(name.rest, ",") {
     let more = parse_names_until(after(name.rest), closer);
     got_names(values: cons(head: name.value, tail: more.values), rest: more.rest)
@@ -253,76 +320,95 @@ fn parse_names_until(tokens: list[token], closer: bytes) -> got_names {
   }
 }
 
-fn parse_world(tokens: list[token]) -> got_world {
+fn component_identity(ctx: type_names, at: pos, name: bytes) -> bytes {
+  match resolved_type(ctx, at, name) {
+    missing() => name,
+    found(value) => value.identity
+  }
+}
+
+fn component_identities(ctx: type_names, at: pos, names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: component_identity(ctx, at, head),
+      tail: component_identities(ctx, at, tail))
+  }
+}
+
+fn parse_world(ctx: type_names, tokens: list[token], public: bool) -> got_world {
+  let at = first(tokens).at;
   let name = expect_ident(expect_kw(tokens, "world"));
   let kept = expect_int(expect_kw(name.rest, "keeps"), "the number of versions to keep");
   let components = parse_names_until(expect_sym(kept.rest, "{"), "}");
   got_world(
-    value: world_decl(at: first(tokens).at, name: name.value, kept_versions: kept.value,
-      components: components.values),
+    value: world_decl(at: at, name: identity_here(ctx, name.value, public),
+      kept_versions: kept.value, components: component_identities(ctx, at, components.values)),
     rest: components.rest)
+}
+
+fn starts_item(tokens: list[token]) -> bool {
+  is_kw(tokens, "fn") or is_kw(tokens, "record") or is_kw(tokens, "component")
+    or is_kw(tokens, "union") or is_kw(tokens, "world") or is_kw(tokens, "const")
 }
 
 fn parse_items(ctx: type_names, tokens: list[token], later: list[list[token]]) -> program {
   if is_end(tokens) {
     match later {
       nil() => empty_program(),
-      cons(head, tail) => parse_items(ctx, head, tail)
+      cons(head, tail) => parse_items(in_module_of(ctx, head), head, tail)
     }
   }
   else if is_kw(tokens, "pub") {
-    let rest = after(tokens);
-    if is_kw(rest, "fn") or is_kw(rest, "record") or is_kw(rest, "component")
-      or is_kw(rest, "union") or is_kw(rest, "world") or is_kw(rest, "const") {
-      with_public(parse_items(ctx, rest, later), declared_after_pub(rest))
-    } else {
-      expected(rest, "'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub'")
+    if starts_item(after(tokens)) { parse_item(ctx, after(tokens), later, true) }
+    else {
+      expected(after(tokens),
+        "'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub'")
     }
   }
-  else if is_kw(tokens, "fn") {
-    let one = parse_func(ctx, tokens);
-    with_func(parse_items(ctx, one.rest, later), one.value)
-  }
-  else if is_kw(tokens, "record") {
-    let one = parse_record(ctx, tokens, "record");
-    with_record(parse_items(ctx, one.rest, later), one.value)
-  }
-  else if is_kw(tokens, "component") {
-    let one = parse_record(ctx, tokens, "component");
-    with_component(parse_items(ctx, one.rest, later), one.value)
-  }
-  else if is_kw(tokens, "union") {
-    let one = parse_union(ctx, tokens);
-    with_union(parse_items(ctx, one.rest, later), one.value)
-  }
-  else if is_kw(tokens, "world") {
-    let one = parse_world(tokens);
-    with_world(parse_items(ctx, one.rest, later), one.value)
-  }
-  else if is_kw(tokens, "const") {
-    let one = parse_const(ctx, tokens);
-    with_const(parse_items(ctx, one.rest, later), one.value)
-  }
+  else if starts_item(tokens) { parse_item(ctx, tokens, later, false) }
   else { expected(tokens, "'fn', 'record', 'union', 'component', 'world' or 'const'") }
 }
 
-fn generated_union_names(worlds: list[bytes], later: list[bytes]) -> list[bytes] {
-  match worlds {
-    nil() => later,
-    cons(head, tail) => cons(head: head ++ "_change",
-      tail: cons(head: head ++ "_part", tail: generated_union_names(tail, later)))
+fn parse_item(ctx: type_names, tokens: list[token], later: list[list[token]], public: bool)
+  -> program {
+  if is_kw(tokens, "fn") {
+    let one = parse_func(ctx, tokens, public);
+    marked_public(with_func(parse_items(ctx, one.rest, later), one.value), one.value.name, public)
+  }
+  else if is_kw(tokens, "record") {
+    let one = parse_record(ctx, tokens, "record", public);
+    marked_public(with_record(parse_items(ctx, one.rest, later), one.value), one.value.name,
+      public)
+  }
+  else if is_kw(tokens, "component") {
+    let one = parse_record(ctx, tokens, "component", public);
+    marked_public(with_component(parse_items(ctx, one.rest, later), one.value), one.value.name,
+      public)
+  }
+  else if is_kw(tokens, "union") {
+    let one = parse_union(ctx, tokens, public);
+    marked_public(with_union(parse_items(ctx, one.rest, later), one.value), one.value.name,
+      public)
+  }
+  else if is_kw(tokens, "world") {
+    let one = parse_world(ctx, tokens, public);
+    marked_public(with_world(parse_items(ctx, one.rest, later), one.value), one.value.name,
+      public)
+  }
+  else {
+    let one = parse_const(ctx, tokens, public);
+    marked_public(with_const(parse_items(ctx, one.rest, later), one.value), one.value.name,
+      public)
   }
 }
 
-fn parse_program(files: list[list[token]]) -> program {
-  let worlds = names_in_files("world", files, []);
-  let records = names_in_files("component", files, names_in_files("record", files, []));
-  let unions = generated_union_names(worlds, names_in_files("union", files, []));
-  let kinds = with_kind(with_kind(with_kind(empty_map(), worlds, k_world()), records, k_record()),
-    unions, k_union());
-  let ctx = type_names(kinds: kinds, params: []);
+fn parse_program(files: list[list[token]], program_module: bytes) -> program {
+  let kinds = files_type_entries(files, program_module, empty_map());
   match files {
     nil() => empty_program(),
-    cons(head, tail) => parse_items(ctx, head, tail)
+    cons(head, tail) => {
+      let ctx = type_names(kinds: kinds, params: [], module: "", program_module: program_module);
+      parse_items(in_module_of(ctx, head), head, tail)
+    }
   }
 }

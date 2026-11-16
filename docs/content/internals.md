@@ -7,7 +7,7 @@ For working on qdx itself: how the compiler is put together, what code it produc
 
 ## The compiler
 
-The compiler is a qdx program in `compiler/`. It reads source files and writes one executable, in five stages. Each stage takes the output of the one before. A stage that grew past a few hundred lines is split into files that share its name as a prefix. Like any qdx program, the files need no imports: the compiler is every file in the directory, taken together.
+The compiler is a qdx program in `compiler/`. It reads source files and writes one executable, in five stages. Each stage takes the output of the one before. A stage that grew past a few hundred lines is split into files that share its name as a prefix. Like any qdx program, the files need no imports: the compiler is the module `compiler`, every file in the directory taken together, and it uses the standard library by bare names.
 
 | Stage | Files | Takes | Gives |
 | --- | --- | --- | --- |
@@ -30,6 +30,8 @@ Within a stage:
 | `check_consts.qdx` | Working out constants and putting their values where they are used. |
 | `check_worlds.qdx` | Components, worlds, and the names and types a world declaration makes. |
 | `check_instances.qdx` | The copies of generic functions that the program calls, one per set of type arguments. |
+| `modules.qdx` | A declaration's identity, and hiding the library's address in messages. |
+| `resolve.qdx` | Turning every name in a body into the identity it means, and the rules for `pub`. |
 | `codegen.qdx` | Expressions, functions, the start, allocation and error routines, and the program as a whole. |
 | `codegen_tree.qdx` | The code tree, its sizes, and writing it out at final addresses. |
 | `codegen_x86.qdx` | One function per machine instruction the compiler emits. |
@@ -38,13 +40,15 @@ Within a stage:
 | `codegen_worlds.qdx` | Calls from the functions a world declaration makes into the world runtime. |
 | `codegen_profile.qdx` | The counters and report of `--profile-regions`. |
 
-`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages. `runtime/` holds qdx source that `main.qdx` holds as constants with `embed`, so it is part of the compiler when the compiler is built: `prelude.qdx`, which the compiler adds to every program and which declares `list[T]` and the function behind `++` on lists, and `world.qdx`, the world runtime, which it adds to any program declaring a world. A list literal is checked as such and then written into the tree as `cons` and `nil`.
+`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line, loads the program's directory, the standard library and every directory an address reaches, and runs the stages. `runtime/` holds qdx source that `main.qdx` holds as constants with `embed`, so it is part of the compiler when the compiler is built: `prelude.qdx`, which the compiler adds to every program and which declares `list[T]` and the function behind `++` on lists, and `world.qdx`, the world runtime, which it adds to any program declaring a world. A list literal is checked as such and then written into the tree as `cons` and `nil`.
 
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.
 
 **The lexer** walks the bytes with an index and builds the token list backwards, reversing it once at the end. Its main function therefore calls itself in last position, and the length of a file costs no stack.
 
 **The parser** is recursive descent, with one function per rule of the [grammar]({{< relref "language#grammar" >}}). Nothing is mutated: each function takes the remaining tokens and returns a record of what it read and the tokens after it. Before parsing, it scans every file for `record`, `component`, `union` and `world` followed by a name, which gives it the full set of type names in advance.
+
+**Modules.** Every declaration has an identity, which is the text the rest of the compiler knows it by. In the program's own directory it is the bare name. Anywhere else it is the name with its directory, in the form a program writes: `joined@std`, `step@engine/physics`. The prelude and the world runtime are modules too, with names no source file can write, so their helpers cannot be reached. The parser gives each declaration and each type its identity as it reads them, knowing each file's directory from its path. Between parsing and constants, `resolve.qdx` rewrites every name in every body to an identity: a name with an address must be `pub` in that directory, and a bare name is looked up in the file's directory, then among the library's `pub` names, then among the built-ins. From there on the compiler works on identities alone, and two directories' names can never meet. When a message is written, the address of the library is left out, so a name reads the way the program wrote it.
 
 **Constants** are worked out between parsing and checking. Each constant's expression has the constants it names put in, is checked like any expression, and is computed to a literal. Then every use of a constant in a function body, where no parameter, `let` or pattern of that name is in scope, is replaced by that literal, so the checker and the code generator never see a constant.
 
@@ -101,7 +105,7 @@ A shared block is copied once, and blocks below the mark are never touched. The 
 
 The compiler is written in qdx, so compiling it needs a compiler. The repository carries one, already built, as `bootstrap/qdx`. It is the only file in the repository that is not source.
 
-The build makes three compilers from the same source in `std/` and `compiler/`:
+The build makes three compilers from the same source, each with the command `<compiler> compiler -o <output>`. Each compiler reads the standard library from `std/`, the directory next to its own:
 
 | Built | By | Meaning |
 | --- | --- | --- |
@@ -146,4 +150,4 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: code is longer than it would be with loops and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.
+These choices have costs today: code is longer than it would be with loops and function values, building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.

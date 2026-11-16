@@ -18,11 +18,11 @@ On this page the file name is left out of each message.
 ### unexpected character
 
 ```qdx
-fn main() -> int { 1 @ 2 }
+fn main() -> int { 1 # 2 }
 ```
 
 ```error
-unexpected character '@'
+unexpected character '#'
 ```
 
 The character is not part of the language. Common causes are `&&`, `||`, `!`, `#`, `[` and `]`. See [coming from other languages]({{< relref "differences" >}}).
@@ -176,7 +176,7 @@ fn main() -> int { 0 }
 'point' is already a record
 ```
 
-Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a constant, a built-in function, a built-in type or a world. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
+Every top-level name is declared once in its directory, and cannot take a built-in name or `list`, `nil` and `cons`. The ending says what holds the name: a record, a union, a union case, a function, a constant, a built-in function, a built-in type or a world. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`. Rename one of them. A directory can reuse names from the standard library: see [modules]({{< relref "language#modules" >}}).
 
 ### field ... is declared more than once
 
@@ -226,7 +226,7 @@ fn main() -> int { nowhere(1) }
 unknown function 'nowhere'
 ```
 
-Nothing with that name is declared in the files given to the compiler. If it is a library function, check that `std/*.qdx` is on the command line.
+Nothing with that name is declared in the file's own directory or `pub` in the standard library. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, the message ends with `did you mean step@engine/physics?`.
 
 ### unknown record or union case
 
@@ -253,7 +253,7 @@ fn helper() -> int { 1 }
 no 'main' function (expected: fn main() -> int)
 ```
 
-This message has no position. Declare `main`, and check that the file holding it was given to the compiler.
+This message has no position. Declare `main` in the program's directory or file.
 
 ### 'main' must take no parameters and return int
 
@@ -800,6 +800,98 @@ component 'box' cannot take type parameters
 ```
 
 A world stores each component's fields as words of known kinds, so a component's field types are fixed.
+
+## Modules
+
+### ... is not pub
+
+```qdx
+fn main() -> int { len(low_bytes_first@std(2, 513)) }
+```
+
+```error
+'low_bytes_first' in std is not pub
+```
+
+The name exists in that directory, but only for that directory's own files. Mark the declaration `pub` if other directories should use it.
+
+### ... is not declared in ...
+
+```qdx
+fn main() -> int { len(sorted_fast@std([2, 1])) }
+```
+
+```error
+'sorted_fast' is not declared in std
+```
+
+The directory in the address has no such name. Search it for the declaration: `pub fn sorted`.
+
+### no root ... in this workspace
+
+```qdx
+fn main() -> int { step@nowhere/physics(1) }
+```
+
+```error
+no root 'nowhere' in this workspace
+```
+
+An address is a path from the workspace, the directory the compiler runs in, and its first part must be a directory there. Run the compiler from the workspace, and check the spelling. `build` is never a root.
+
+### no directory ... in ...
+
+```qdx
+fn main() -> int { step@std/nowhere(1) }
+```
+
+```error
+no directory 'nowhere' in std
+```
+
+The root exists, but the rest of the path does not lead to a directory.
+
+### an address is a directory path of lowercase names
+
+```qdx
+fn main() -> int { step@Engine(1) }
+```
+
+```error
+an address is a directory path of lowercase names after '@', as in step@engine/physics
+```
+
+Each part of an address starts with a lowercase letter and holds lowercase letters, digits and `_`. No space comes between the name, the `@` and the path.
+
+### ... is pub, but uses the private type ...
+
+```qdx
+record secret { code: int }
+
+pub fn opened() -> secret { secret(code: 7) }
+
+fn main() -> int { opened().code }
+```
+
+```error
+'opened' is pub, but uses the private type 'secret'
+```
+
+Another directory could call `opened` but could not name what it returns. Mark the type `pub` too, or keep the function private.
+
+### expected 'fn', ... after 'pub'
+
+```qdx
+pub let answer = 42
+
+fn main() -> int { 0 }
+```
+
+```error
+expected 'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub' but found keyword 'let'
+```
+
+`pub` goes only before a top-level declaration.
 
 ## Constants
 

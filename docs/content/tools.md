@@ -10,24 +10,24 @@ The whole toolchain is one file, `bootstrap/qdx`, and the source next to it. Eve
 ### Compile
 
 ```sh
-bootstrap/qdx <input.qdx>... -o <output>
+bootstrap/qdx <program> -o <output>
 ```
 
-Reads every input file as one program and writes an executable to `output`. At least one input is required, and `-o` with the output path comes last. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output`. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ### Compile and run
 
 ```sh
-bootstrap/qdx run <input.qdx>... [-- <argument>...]
+bootstrap/qdx run <program> [-- <argument>...]
 ```
 
-Compiles the inputs and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees the last input file's path as its own name, `arg(0)`. The exit status is the program's own.
+Compiles the program and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
 
 ### Profile regions
 
 ```sh
-bootstrap/qdx --profile-regions <input.qdx>... -o <output>
-bootstrap/qdx run --profile-regions <input.qdx>... [-- <argument>...]
+bootstrap/qdx --profile-regions <program> -o <output>
+bootstrap/qdx run --profile-regions <program> [-- <argument>...]
 ```
 
 `--profile-regions` comes right after `qdx` or `qdx run`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
@@ -50,7 +50,7 @@ A region whose "kept" is close to its "bytes used" is copying most of what it ma
 
 ### The standard library
 
-The compiler does not know where the standard library is. Name its files with the rest of the inputs, as in `std/*.qdx`. A program that calls nothing from the library compiles without it. The order of inputs does not affect what the program does.
+The compiler adds the standard library to every program. It reads it from the directory `std` next to the directory that holds the compiler: for `bootstrap/qdx`, that is `std/` in the checkout. Its files are never named on the command line.
 
 ### What it writes
 
@@ -59,7 +59,7 @@ One static, position-independent 64-bit executable for Linux on x86-64, with no 
 ## The build
 
 ```sh
-bootstrap/qdx run std/*.qdx build.qdx
+bootstrap/qdx run build.qdx
 ```
 
 `build.qdx` is the project's build program, written in qdx. It:
@@ -73,7 +73,7 @@ bootstrap/qdx run std/*.qdx build.qdx
 To replace `bootstrap/qdx` with the freshly built compiler after everything passes:
 
 ```sh
-bootstrap/qdx run std/*.qdx build.qdx -- seed
+bootstrap/qdx run build.qdx -- seed
 ```
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
@@ -84,9 +84,11 @@ Tests are small qdx programs in three directories, each with a listing file besi
 
 | Directory | Listing | A test passes when |
 | --- | --- | --- |
-| `tests/accept/` | `tests/accept.expect` | The program compiles with the standard library, and running it gives the listed exit status and output. |
+| `tests/accept/` | `tests/accept.expect` | The program compiles, and running it gives the listed exit status and output. |
 | `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
-| `tests/engine/` | `tests/engine.expect` | The same as accept, compiled with the standard library and the engine. |
+| `tests/engine/` | `tests/engine.expect` | The same as accept, for programs that use the engine through `@engine`. |
+
+Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
 
 `tests/run/` has no listing. Its programs are used by checks written in `build.qdx` itself: one runs a program through `qdx run` with arguments, and one compiles a program with `--profile-regions` and compares its report line for line.
 
@@ -107,8 +109,7 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 
 | Kind | Meaning |
 | --- | --- |
-| `qdx` | A complete program. It must compile with the standard library. |
-| `qdx-engine` | The same, compiled with the engine as well. |
+| `qdx` | A complete program in one file. It must compile. |
 | `output` | Follows a program. The program must exit with 0 and print exactly this. |
 | `status` | Follows a program. The program must exit with this status. |
 | `error` | Follows a program. The compiler must refuse the program with a message containing each line. |
@@ -116,7 +117,7 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 
 Any other kind, such as `sh` or `text`, is not checked. When you change an example, run the build: a page that disagrees with the compiler fails it.
 
-The build also fails if the [library]({{< relref "library" >}}) page does not name every function in `std/` and every built-in.
+The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `std/` and every built-in.
 
 ## The documentation site
 

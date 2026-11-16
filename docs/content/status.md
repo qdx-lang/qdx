@@ -3,7 +3,7 @@ title: Status
 weight: 10
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 16 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 17 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -17,7 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
 - Components and worlds, declared in the language.
-- Programs spread over several files.
+- Modules: a directory is a module, names are private to it unless `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports.
 - Errors reported with file, line and column. The compiler stops at the first.
 - A defined runtime error for division by zero.
 - Regions, which give back the memory a block used and keep only its value.
@@ -49,11 +49,12 @@ These are intended, and nothing below works today.
 **The language**
 
 - Freeing memory outside regions. A value kept from before a region is never freed.
-- A way to group names. Today every top-level name is shared by the whole program.
+- `test` declarations in source files.
 - Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
 
+- The `build`, `test` and `clean` subcommands, a `tasks/` program in place of `build.qdx`, and pinned libraries in `build/libs/` with `qdx.lock`.
 - A compiler that reports more than one error at a time.
 - Commands that describe the language from the tool itself: its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
@@ -62,7 +63,6 @@ These are intended, and nothing below works today.
 **The standard library**
 
 - Reading from standard input.
-- Lists of anything but bytes. Other lists are declared by hand.
 - Text handling beyond bytes: there is no notion of characters or encodings.
 
 **The engine**
@@ -97,6 +97,11 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**17 November 2026**
+
+- Added modules. A directory is a module, and a program is a directory or one file. A declaration is private to its directory unless `pub` comes before it. A name from another directory is written with its path from the workspace: `step@engine/physics(w)`. A bare name is looked up in the file's own directory, then in the standard library. **Breaking:** the command line takes one program, as in `qdx run game`, and no longer lists files; the standard library is added by the compiler; `pub` is a reserved word; the engine's names need `@engine`; and the library's helper functions are private.
+- The names the library and the prelude declare are no longer taken. A program can declare its own `sorted`, `found` or `map`, and reaches the library's with `sorted@std`.
 
 **16 November 2026**
 

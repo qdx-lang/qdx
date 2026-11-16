@@ -7,9 +7,9 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 
 ## Programs
 
-- A program is every source file given to the compiler, taken together.
+- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the standard library, and every other directory its code [addresses]({{< relref "#modules" >}}).
 - A file contains only declarations: functions, constants, records, unions, components and worlds. They can appear in any order, in any file.
-- Execution starts at `main`, declared exactly as `fn main() -> int`. Its result is the exit status. The operating system keeps the lowest eight bits.
+- Execution starts at `main`, declared exactly as `fn main() -> int` in the program's own directory. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
 
 ```qdx
@@ -61,9 +61,37 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 ## Names
 
-A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`.
+A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
 
-Every top-level name is unique across the whole program: functions, constants, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory: functions, constants, records, unions and union cases share one set there, and none of them can take the name of a built-in function, a built-in type, or `list`, `nil` and `cons`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+
+## Modules
+
+A directory is a module. All the `.qdx` files in it share their names, with no imports. A subdirectory is a separate module.
+
+A name is written in one of two ways.
+
+- **Bare**, as `joined(parts, ", ")`. It is looked up in the directory of the file, then in the standard library, and the directory wins. So a program can declare its own `sorted` or `found`, and a name added to the library later can never break it.
+- **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace: the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
+
+A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `component` and `world`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
+
+```text
+arena/                 a program
+  main.qdx             fn main() -> int { area@arena/shapes(box(width: 2, height: 3)) }
+  shapes/
+    shapes.qdx         pub union shape { circle(radius: int), box(width: int, height: int) }
+                       pub fn area(s: shape) -> int { ... }
+                       fn rounded(value: int) -> int { ... }
+```
+
+- An address follows the name and comes before type arguments: `pair@shapes[int, int]`, `first@shapes(items, 0)`.
+- The standard library is the root `std`. Its public names can be written bare. A program that declares the same name reaches the library's with `sorted@std`.
+- The cases in a `match` are found in the union being matched, so an arm never has an address.
+- A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
+- Two directories can declare the same name without meeting, because every reference from one to the other carries the path.
+
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`.
 
 ## Functions
 
@@ -143,8 +171,7 @@ From loosest to tightest:
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
 
-Bytes are compared by content. `<` orders them byte by byte, each byte a value from 0 to 255, and a shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. The compiler does this with the functions `bytes_order` and `bytes_order_from`, so those names are taken in every program.
-
+Bytes are compared by content. `<` orders them byte by byte, each byte a value from 0 to 255, and a shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`.
 `==` and `!=` are not available for records or unions.
 
 ```qdx
@@ -367,7 +394,7 @@ fn main() -> int {
 
 `len(xs)` is the number of items in a list, as it is the number of bytes in `bytes`.
 
-The names `list`, `nil` and `cons` are taken in every program, and so are `list_appended` and `list_length`, the functions that `++` and `len` call for lists.
+The names `list`, `nil` and `cons` belong to the language: no directory can declare them.
 
 ## never
 
@@ -508,7 +535,10 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "A" ... "F" ;
 
-program     = { function | constant | record | union | component | world } ;
+program     = { [ "pub" ] ( function | constant | record | union | component | world ) } ;
+address     = "@" segment { "/" segment } ;
+segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
+reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
 function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block ;
 record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
@@ -519,9 +549,9 @@ fn-type-param  = name [ ":" "ordered" ] ;
 type-args   = "[" type { "," type } "]" ;
 case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
-world       = "world" name "keeps" integer "{" name { "," name } "}" ;
+world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
-type        = "int" | "bool" | "bytes" | "never" | "entity" | name [ type-args ] ;
+type        = "int" | "bool" | "bytes" | "never" | "entity" | reference [ type-args ] ;
 
 block     = "{" { statement } expression "}" ;
 statement = "let" name [ ":" type ] "=" expression ";"
@@ -537,12 +567,12 @@ additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = "-" unary | access ;
 access         = primary { "." name } ;
-primary        = integer | bytes | character | "true" | "false" | name
+primary        = integer | bytes | character | "true" | "false" | reference
                | call | make | if | match | region | block | list
                | "(" expression ")" ;
 list           = "[" [ expression { "," expression } ] "]" ;
-call           = name [ type-args ] "(" [ expression { "," expression } ] ")" ;
-make           = name [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
+call           = reference [ type-args ] "(" [ expression { "," expression } ] ")" ;
+make           = reference [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = name "(" [ name { "," name } ] ")" "=>" expression ;
@@ -553,3 +583,4 @@ region         = "region" block ;
 - Lists never end with a comma.
 - With nothing between the parentheses, `point()` makes a record or union case if `point` is one, and calls a function otherwise.
 - A type name can be used before, or in a different file from, its declaration.
+- An address is one token: no space comes between the name, the `@` and the path.

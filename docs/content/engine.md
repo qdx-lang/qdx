@@ -6,11 +6,7 @@ weight: 8
 The quadx engine is the reason qdx exists. It has two parts today:
 
 - **Worlds**, which are part of the language: entities, their components, and versions of the whole world that change only one tick at a time.
-- **Fixed-point numbers**, qdx source in `engine/`, which a program uses by naming those files with the standard library:
-
-```sh
-bootstrap/qdx run std/*.qdx engine/*.qdx game.qdx
-```
+- **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `fixed_mul@engine(a, b)`. See [modules]({{< relref "language#modules" >}}).
 
 There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) has the full picture.
 
@@ -88,7 +84,7 @@ union arena_change {
 union arena_part { arena_with_position(value: position), arena_with_velocity(value: velocity) }
 ```
 
-All of these names are taken, and declaring one yourself is an error that names the world.
+All of these names are declared in the world's directory, and declaring one yourself there is an error that names the world. They are `pub` when the world is, and another directory then writes them with the world's address, as in `arena_new@game/worlds()`.
 
 ### Versions
 
@@ -148,11 +144,11 @@ Floating-point arithmetic can differ slightly between processors, which is enoug
 
 A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so keeping them straight is up to you.
 
-```qdx-engine
+```qdx
 fn main() -> int {
-  let speed = fixed_from_ratio(3, 2);
-  let time = fixed_from_ratio(5, 2);
-  print("distance " ++ fixed_to_text(fixed_mul(speed, time)) ++ "\n")
+  let speed = fixed_from_ratio@engine(3, 2);
+  let time = fixed_from_ratio@engine(5, 2);
+  print("distance " ++ fixed_to_text@engine(fixed_mul@engine(speed, time)) ++ "\n")
 }
 ```
 
