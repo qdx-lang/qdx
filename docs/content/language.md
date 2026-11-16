@@ -47,6 +47,16 @@ fn main() -> int { len("a\tb\n\\\"\x41") }
 7
 ```
 
+A character literal is one byte between single quotes, and its value is that byte as an `int`: `'a'` is 97. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
+
+```qdx
+fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
+```
+
+```status
+1
+```
+
 ## Names
 
 A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`.
@@ -338,6 +348,8 @@ name    = letter { letter | digit } ;
 integer = digit { digit } ;
 bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
 escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
+character = "'" ( any byte except "'", "\" and line end | character-escape ) "'" ;
+character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "A" ... "F" ;
 
 program     = { function | record | union | component | world } ;
@@ -364,7 +376,7 @@ additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = "-" unary | access ;
 access         = primary { "." name } ;
-primary        = integer | bytes | "true" | "false" | name
+primary        = integer | bytes | character | "true" | "false" | name
                | call | make | if | match | region | block
                | "(" expression ")" ;
 call           = name "(" [ expression { "," expression } ] ")" ;

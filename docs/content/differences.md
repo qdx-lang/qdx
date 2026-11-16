@@ -235,10 +235,10 @@ fn main() -> int { dice_sides() * 2 }
 
 ## Characters, and indexing text
 
-There is no character literal such as `'a'`, no `text[i]`, and no `.length`. A byte is an `int`. Use `byte_at` and `len`.
+A character literal such as `'a'` is one byte, and its type is `int`. There is no `char` type, no `text[i]`, and no `.length`. Use `byte_at` and `len`.
 
 ```qdx
-fn main() -> int { byte_at("abc", 1) - byte_at("a", 0) + len("abc") }
+fn main() -> int { byte_at("abc", 1) - 'a' + len("abc") }
 ```
 
 ```status
