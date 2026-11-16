@@ -341,7 +341,9 @@ fn main() -> int {
 42
 ```
 
-The names `list`, `nil`, `cons` and `list_appended`, the function `++` calls for lists, are taken in every program.
+`len(xs)` is the number of items in a list, as it is the number of bytes in `bytes`.
+
+The names `list`, `nil` and `cons` are taken in every program, and so are `list_appended` and `list_length`, the functions that `++` and `len` call for lists.
 
 ## never
 
@@ -426,7 +428,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
-| `len(b: bytes)` | `int` | The number of bytes in `b`. |
+| `len(b: bytes)` | `int` | The number of bytes in `b`. Given a list, the number of its items. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
 | `byte(value: int)` | `bytes` | One byte with that value, from 0 to 255. |
 | `byte_at(b: bytes, index: int)` | `int` | The byte at `index`, counting from 0. |

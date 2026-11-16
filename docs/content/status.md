@@ -100,7 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
-- Added `list[T]`, declared in every program, with literals `[a, b]` and `++` for lists. **Breaking:** `list`, `nil`, `cons` and `list_appended` are taken names.
+- Added `list[T]`, declared in every program, with literals `[a, b]`, and `++` and `len` for lists. **Breaking:** `list`, `nil`, `cons`, `list_appended` and `list_length` are taken names.
 - Records, unions and functions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }` and `fn count[T](items: seq[T]) -> int`. Type arguments are worked out from the expected type and the values given, or written as `done[int]()`.
 - Added `expect(holds)`, which stops the program with the place of the call when `holds` is false. **Breaking:** `expect` is a built-in name.
 - `_` in a pattern stands for a field the arm ignores. **Breaking:** `_` can no longer be declared as a name.
