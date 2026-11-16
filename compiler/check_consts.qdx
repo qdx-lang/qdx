@@ -1,12 +1,17 @@
 union const_value { cv_int(value: int), cv_bool(value: bool), cv_bytes(text: bytes) }
 
-union folded_list { folded_nil(), folded_cons(name: bytes, value: const_value, tail: folded_list) }
+fn first_declared[T](m: map[bytes, T], name: bytes, value: T) -> map[bytes, T] {
+  match value_of(m, name) {
+    found(earlier) => m,
+    missing() => with_entry(m, name, value)
+  }
+}
 
-fn const_named(consts: list[const_decl], name: bytes) -> maybe[const_decl] {
+fn const_table(consts: list[const_decl], table: map[bytes, const_decl])
+  -> map[bytes, const_decl] {
   match consts {
-    nil() => missing(),
-    cons(head, tail) =>
-      if head.name == name { found(value: head) } else { const_named(tail, name) }
+    nil() => table,
+    cons(head, tail) => const_table(tail, first_declared(table, head.name, head))
   }
 }
 
@@ -22,12 +27,12 @@ fn located(at: pos, v: const_value) -> expr {
   }
 }
 
-fn closed_const_expr(consts: list[const_decl], c: const_decl, e: expr, visiting: list[bytes]) -> expr {
+fn closed_const_expr(consts: map[bytes, const_decl], c: const_decl, e: expr, visiting: list[bytes]) -> expr {
   match e.kind {
     e_int(value) => e,
     e_bool(value) => e,
     e_bytes(text) => e,
-    e_var(name) => match const_named(consts, name) {
+    e_var(name) => match value_of(consts, name) {
       missing() => e,
       found(found) => located(e.at, const_value_of(consts, found, visiting))
     },
@@ -51,10 +56,10 @@ fn closed_const_expr(consts: list[const_decl], c: const_decl, e: expr, visiting:
 }
 
 fn no_context() -> context {
-  context(records: [], unions: [], signatures: [], worlds: [], ordered: [])
+  context(symbols: empty_map(), ordered: [])
 }
 
-fn const_value_of(consts: list[const_decl], c: const_decl, visiting: list[bytes]) -> const_value {
+fn const_value_of(consts: map[bytes, const_decl], c: const_decl, visiting: list[bytes]) -> const_value {
   if name_in(visiting, c.name) {
     fail(c.at, "constant '" ++ c.name ++ "' is defined in terms of itself")
   } else {
@@ -151,32 +156,26 @@ fn evaluated(c: const_decl, e: expr) -> const_value {
   }
 }
 
-fn folded_constants(all: list[const_decl], remaining: list[const_decl]) -> folded_list {
+fn folded_constants(table: map[bytes, const_decl], remaining: list[const_decl],
+  folded: map[bytes, const_value]) -> map[bytes, const_value] {
   match remaining {
-    nil() => folded_nil(),
-    cons(head, tail) => folded_cons(name: head.name,
-      value: const_value_of(all, head, nil()), tail: folded_constants(all, tail))
+    nil() => folded,
+    cons(head, tail) => folded_constants(table, tail,
+      first_declared(folded, head.name, const_value_of(table, head, [])))
   }
 }
 
-fn folded_value(values: folded_list, name: bytes) -> maybe[const_value] {
-  match values {
-    folded_nil() => missing(),
-    folded_cons(bound, value, tail) =>
-      if bound == name { found(value: value) } else { folded_value(tail, name) }
-  }
-}
-
-fn resolved_name(values: folded_list, bound: list[bytes], e: expr, name: bytes) -> expr {
+fn resolved_name(values: map[bytes, const_value], bound: list[bytes], e: expr, name: bytes)
+  -> expr {
   if name_in(bound, name) { e } else {
-    match folded_value(values, name) {
+    match value_of(values, name) {
       missing() => e,
       found(value) => located(e.at, value)
     }
   }
 }
 
-fn resolved_expr(values: folded_list, bound: list[bytes], e: expr) -> expr {
+fn resolved_expr(values: map[bytes, const_value], bound: list[bytes], e: expr) -> expr {
   match e.kind {
     e_int(value) => e,
     e_bool(value) => e,
@@ -208,7 +207,7 @@ fn resolved_expr(values: folded_list, bound: list[bytes], e: expr) -> expr {
   }
 }
 
-fn resolved_exprs(values: folded_list, bound: list[bytes], exprs: list[expr]) -> list[expr] {
+fn resolved_exprs(values: map[bytes, const_value], bound: list[bytes], exprs: list[expr]) -> list[expr] {
   match exprs {
     nil() => nil(),
     cons(head, tail) => cons(head: resolved_expr(values, bound, head),
@@ -216,7 +215,7 @@ fn resolved_exprs(values: folded_list, bound: list[bytes], exprs: list[expr]) ->
   }
 }
 
-fn resolved_inits(values: folded_list, bound: list[bytes], inits: list[init]) -> list[init] {
+fn resolved_inits(values: map[bytes, const_value], bound: list[bytes], inits: list[init]) -> list[init] {
   match inits {
     nil() => nil(),
     cons(head, tail) => cons(
@@ -225,7 +224,7 @@ fn resolved_inits(values: folded_list, bound: list[bytes], inits: list[init]) ->
   }
 }
 
-fn resolved_arms(values: folded_list, bound: list[bytes], arms: list[arm]) -> list[arm] {
+fn resolved_arms(values: map[bytes, const_value], bound: list[bytes], arms: list[arm]) -> list[arm] {
   match arms {
     nil() => nil(),
     cons(head, tail) => cons(
@@ -235,11 +234,11 @@ fn resolved_arms(values: folded_list, bound: list[bytes], arms: list[arm]) -> li
   }
 }
 
-fn resolved_block(values: folded_list, bound: list[bytes], b: block) -> block {
+fn resolved_block(values: map[bytes, const_value], bound: list[bytes], b: block) -> block {
   resolved_block_from(values, bound, b.stmts, nil(), b.result)
 }
 
-fn resolved_block_from(values: folded_list, bound: list[bytes], remaining: list[stmt],
+fn resolved_block_from(values: map[bytes, const_value], bound: list[bytes], remaining: list[stmt],
   done: list[stmt], result: expr) -> block {
   match remaining {
     nil() => block(stmts: reversed(done),
@@ -256,7 +255,7 @@ fn resolved_block_from(values: folded_list, bound: list[bytes], remaining: list[
   }
 }
 
-fn resolved_funcs(values: folded_list, funcs: list[func]) -> list[func] {
+fn resolved_funcs(values: map[bytes, const_value], funcs: list[func]) -> list[func] {
   match funcs {
     nil() => nil(),
     cons(head, tail) => cons(
@@ -271,6 +270,8 @@ fn with_constants_resolved(prog: program) -> program {
   match prog.consts {
     nil() => prog,
     cons(head, tail) =>
-      with_funcs(prog, resolved_funcs(folded_constants(prog.consts, prog.consts), prog.funcs))
+      with_funcs(prog, resolved_funcs(
+        folded_constants(const_table(prog.consts, empty_map()), prog.consts, empty_map()),
+        prog.funcs))
   }
 }

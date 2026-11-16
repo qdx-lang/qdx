@@ -17,14 +17,50 @@ record signature {
   builtin: maybe[builtin]
 }
 
-record context {
-  records: list[record_decl], unions: list[union_decl], signatures: list[signature],
-  worlds: list[world_decl], ordered: list[bytes]
+union declared {
+  d_builtin_type(),
+  d_builtin_function(sig: signature),
+  d_world(decl: world_decl),
+  d_record(decl: record_decl),
+  d_union(decl: union_decl),
+  d_case(owner: union_decl, index: int, fields: list[param]),
+  d_constant(),
+  d_function(sig: signature)
 }
 
+record symbol { declared: declared, from_world: maybe[bytes] }
+
+record context { symbols: map[bytes, symbol], ordered: list[bytes] }
+
 fn with_ordered(ctx: context, ordered: list[bytes]) -> context {
-  context(records: ctx.records, unions: ctx.unions, signatures: ctx.signatures,
-    worlds: ctx.worlds, ordered: ordered)
+  context(symbols: ctx.symbols, ordered: ordered)
+}
+
+fn declared_text(d: declared) -> bytes {
+  match d {
+    d_builtin_type() => "a built-in type",
+    d_builtin_function(sig) => "a built-in function",
+    d_world(decl) => "a world",
+    d_record(decl) => "a record",
+    d_union(decl) => "a union",
+    d_case(owner, index, fields) => "a union case",
+    d_constant() => "a constant",
+    d_function(sig) => "a function"
+  }
+}
+
+fn symbol_text(s: symbol) -> bytes {
+  match s.from_world {
+    missing() => declared_text(s.declared),
+    found(value) => declared_text(s.declared) ++ " of world '" ++ value ++ "'"
+  }
+}
+
+fn declared_named(ctx: context, name: bytes) -> maybe[declared] {
+  match value_of(ctx.symbols, name) {
+    missing() => missing(),
+    found(value) => found(value: value.declared)
+  }
 }
 
 record made { type: ty, tagged: bool, case_index: int, params: list[bytes], fields: list[param] }
@@ -198,40 +234,95 @@ fn case_position(cases: list[case_decl], name: bytes, index: int) -> maybe[found
   }
 }
 
-
-fn record_named(records: list[record_decl], name: bytes) -> maybe[record_decl] {
-  match records {
-    nil() => missing(),
-    cons(head, tail) =>
-      if head.name == name { found(value: head) } else { record_named(tail, name) }
+fn record_named(ctx: context, name: bytes) -> maybe[record_decl] {
+  match declared_named(ctx, name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_record(decl) => found(value: decl),
+      d_builtin_type() => missing(),
+      d_builtin_function(sig) => missing(),
+      d_world(decl) => missing(),
+      d_union(decl) => missing(),
+      d_case(owner, index, fields) => missing(),
+      d_constant() => missing(),
+      d_function(sig) => missing()
+    }
   }
 }
 
-fn record_fields(records: list[record_decl], name: bytes) -> maybe[list[param]] {
-  match record_named(records, name) {
+fn record_fields(ctx: context, name: bytes) -> maybe[list[param]] {
+  match record_named(ctx, name) {
     missing() => missing(),
     found(found) => found(value: found.fields)
   }
 }
 
-fn union_named(unions: list[union_decl], name: bytes) -> union_decl {
-  match unions {
-    nil() => panic("a union type names no declared union"),
-    cons(head, tail) => if head.name == name { head } else { union_named(tail, name) }
+fn union_named(ctx: context, name: bytes) -> union_decl {
+  match declared_named(ctx, name) {
+    missing() => no_union_named(),
+    found(value) => match value {
+      d_union(decl) => decl,
+      d_builtin_type() => no_union_named(),
+      d_builtin_function(sig) => no_union_named(),
+      d_world(decl) => no_union_named(),
+      d_record(decl) => no_union_named(),
+      d_case(owner, index, fields) => no_union_named(),
+      d_constant() => no_union_named(),
+      d_function(sig) => no_union_named()
+    }
   }
 }
 
-fn union_cases(unions: list[union_decl], name: bytes) -> list[case_decl] { union_named(unions, name).cases }
+fn no_union_named() -> never { panic("a union type names no declared union") }
+
+fn world_named(ctx: context, name: bytes) -> maybe[world_decl] {
+  match declared_named(ctx, name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_world(decl) => found(value: decl),
+      d_builtin_type() => missing(),
+      d_builtin_function(sig) => missing(),
+      d_record(decl) => missing(),
+      d_union(decl) => missing(),
+      d_case(owner, index, fields) => missing(),
+      d_constant() => missing(),
+      d_function(sig) => missing()
+    }
+  }
+}
+
+fn is_world(ctx: context, name: bytes) -> bool {
+  match world_named(ctx, name) {
+    missing() => false,
+    found(value) => true
+  }
+}
+
+fn find_signature(ctx: context, name: bytes) -> maybe[signature] {
+  match declared_named(ctx, name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_builtin_function(sig) => found(value: sig),
+      d_function(sig) => found(value: sig),
+      d_builtin_type() => missing(),
+      d_world(decl) => missing(),
+      d_record(decl) => missing(),
+      d_union(decl) => missing(),
+      d_case(owner, index, fields) => missing(),
+      d_constant() => missing()
+    }
+  }
+}
 
 fn fields_of(ctx: context, name: bytes, args: list[ty]) -> list[param] {
-  match record_named(ctx.records, name) {
+  match record_named(ctx, name) {
     missing() => panic("a record type names no declared record"),
     found(found) => fields_substituted(found.fields, bindings_of(found.params, args))
   }
 }
 
 fn cases_of(ctx: context, name: bytes, args: list[ty]) -> list[case_decl] {
-  let found = union_named(ctx.unions, name);
+  let found = union_named(ctx, name);
   cases_substituted(found.cases, bindings_of(found.params, args))
 }
 
@@ -242,34 +333,33 @@ fn params_as_types(params: list[bytes]) -> list[ty] {
   }
 }
 
-fn find_case(unions: list[union_decl], name: bytes) -> maybe[made] {
-  match unions {
-    nil() => missing(),
-    cons(head, tail) => match case_position(head.cases, name, 0) {
-      found(found) => found(value: made(
-        type: t_union(name: head.name, args: params_as_types(head.params)), tagged: true,
-        case_index: found.index, params: head.params, fields: found.fields)),
-      missing() => find_case(tail, name)
-    }
-  }
-}
-
 fn constructor(ctx: context, name: bytes) -> maybe[made] {
-  match record_named(ctx.records, name) {
-    found(found) => found(value: made(
-      type: t_record(name: name, args: params_as_types(found.params)), tagged: false,
-      case_index: 0, params: found.params, fields: found.fields)),
-    missing() => find_case(ctx.unions, name)
+  match declared_named(ctx, name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_record(decl) => found(value: made(
+        type: t_record(name: name, args: params_as_types(decl.params)), tagged: false,
+        case_index: 0, params: decl.params, fields: decl.fields)),
+      d_case(owner, index, fields) => found(value: made(
+        type: t_union(name: owner.name, args: params_as_types(owner.params)), tagged: true,
+        case_index: index, params: owner.params, fields: fields)),
+      d_builtin_type() => missing(),
+      d_builtin_function(sig) => missing(),
+      d_world(decl) => missing(),
+      d_union(decl) => missing(),
+      d_constant() => missing(),
+      d_function(sig) => missing()
+    }
   }
 }
 
 fn declared_params(ctx: context, t: ty) -> int {
   match t {
-    t_record(name, args) => match record_named(ctx.records, name) {
+    t_record(name, args) => match record_named(ctx, name) {
       missing() => 0,
       found(found) => len(found.params)
     },
-    t_union(name, args) => len(union_named(ctx.unions, name).params),
+    t_union(name, args) => len(union_named(ctx, name).params),
     t_int() => 0,
     t_bool() => 0,
     t_bytes() => 0,
@@ -333,7 +423,7 @@ fn make_target(ctx: context, at: pos, name: bytes) -> made {
   match constructor(ctx, name) {
     found(target) => target,
     missing() =>
-      if is_world(ctx.worlds, name) { not_made_by_hand(at, name) }
+      if is_world(ctx, name) { not_made_by_hand(at, name) }
       else { fail(at, "unknown record or union case '" ++ name ++ "'") }
   }
 }
@@ -342,25 +432,9 @@ fn not_made_by_hand(at: pos, name: bytes) -> never {
   fail(at, "'" ++ name ++ "' is a world; make one with " ++ name ++ "_new()")
 }
 
-fn is_world(worlds: list[world_decl], name: bytes) -> bool {
-  match worlds {
-    nil() => false,
-    cons(head, tail) => if head.name == name { true } else { is_world(tail, name) }
-  }
-}
-
 fn arm_case(union_name: bytes, cases: list[case_decl], a: arm) -> found_case {
   match case_position(cases, a.case_name, 0) {
     found(found) => found,
     missing() => fail(a.at, "'" ++ a.case_name ++ "' is not a case of '" ++ union_name ++ "'")
-  }
-}
-
-fn find_signature(signatures: list[signature], name: bytes) -> maybe[signature] {
-  match signatures {
-    nil() => missing(),
-    cons(head, tail) =>
-      if head.name == name { found(value: head) }
-      else { find_signature(tail, name) }
   }
 }
