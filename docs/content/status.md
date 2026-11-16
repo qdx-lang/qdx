@@ -98,6 +98,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- Added `++`, which appends bytes. A chain of them makes one block.
 - Added constants: `const page = 4096`. **Breaking:** `const` is a reserved word, and the kernel numbers in `std/sys.qdx` and the engine's `fixed_one` are constants now: write `mode_plain`, not `mode_plain()`.
 - Added character literals: `'a'` is the byte 97, as an `int`.
 - Added components, worlds and the `entity` type to the language. A world declaration makes its functions and change types, and only its step makes a new version. **Breaking:** `component`, `world` and `keeps` are reserved words, and the engine's `world_`, `snapshot_`, `step`, `replay` and command functions are gone, along with `engine/world.qdx`, `engine/schema.qdx`, `engine/blocks.qdx` and `engine/tick.qdx`.
