@@ -25,7 +25,7 @@ fn main() -> int { 1 @ 2 }
 unexpected character '@'
 ```
 
-The character is not part of the language. Common causes are `&&`, `||`, `!`, `#`, `[`, `]` and single quotes. See [coming from other languages]({{< relref "differences" >}}).
+The character is not part of the language. Common causes are `&&`, `||`, `!`, `#`, `[` and `]`. See [coming from other languages]({{< relref "differences" >}}).
 
 ### a number cannot be followed directly by a letter
 
@@ -74,7 +74,19 @@ fn main() -> int { len("a\qb") }
 unknown escape '\q'
 ```
 
-After a backslash only `n`, `t`, `\`, `"` and `x` are accepted. For a backslash itself, write `\\`.
+After a backslash only `n`, `t`, `\`, `x` and the literal's own quote are accepted: `"` in a bytes literal, `'` in a character literal. For a backslash itself, write `\\`.
+
+### a character literal holds exactly one byte
+
+```qdx
+fn main() -> int { 'ab' }
+```
+
+```error
+a character literal holds exactly one byte, as in 'a' or '\n'
+```
+
+A character literal is one byte or one escape. For text, use double quotes: `"ab"`. A letter outside ASCII, such as `é`, takes more than one byte, so it has no character literal; write its bytes with `\x`.
 
 ### \x must be followed by two hexadecimal digits
 
