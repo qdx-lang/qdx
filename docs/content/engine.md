@@ -3,19 +3,150 @@ title: Engine
 weight: 8
 ---
 
-The quadx engine is the reason qdx exists. Its core is qdx source in `engine/`, and a program uses it by naming those files with the standard library.
+The quadx engine is the reason qdx exists. It has two parts today:
+
+- **Worlds**, which are part of the language: entities, their components, and versions of the whole world that change only one tick at a time.
+- **Fixed-point numbers**, qdx source in `engine/`, which a program uses by naming those files with the standard library:
 
 ```sh
 bootstrap/qdx run std/*.qdx engine/*.qdx game.qdx
 ```
 
-The core has three parts today: fixed-point numbers, the world, and ticks. There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) has the full picture.
+There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) has the full picture.
 
 It is built to guarantee three things:
 
-- **The same inputs give the same world.** There are no floating-point numbers, no clocks and no hidden state, so a recorded run replays exactly.
-- **The whole world can be read as text.** Any state can be printed, compared and inspected without a screen.
-- **A snapshot costs almost nothing to take.** Memory is shared with the live world until one of them changes.
+- **The same inputs give the same world.** There are no floating-point numbers, no clocks and no hidden state, so the same changes from the same start always give the same world.
+- **A version of the world never changes.** A tick makes a new version, and any version still kept can be read or gone back to.
+- **Keeping old versions costs almost nothing.** Versions share their memory until one of them changes it.
+
+## Worlds
+
+A component is a record that the world stores per entity. A world lists the components it holds and how many versions it keeps.
+
+```qdx
+component position { x: int, y: int }
+
+component velocity { dx: int, dy: int }
+
+world arena keeps 8 { position, velocity }
+
+fn mover(x: int, dx: int) -> arena_change {
+  arena_spawn(parts: arena_parts_cons(head: arena_with_position(value: position(x: x, y: 0)),
+    tail: arena_parts_cons(head: arena_with_velocity(value: velocity(dx: dx, dy: 0)),
+      tail: arena_parts_nil())))
+}
+
+fn moved(w: arena, e: entity) -> arena_change {
+  let p = arena_get_position(w, e);
+  let v = arena_get_velocity(w, e);
+  arena_set_position(target: e, value: position(x: p.x + v.dx, y: p.y + v.dy))
+}
+
+fn main() -> int {
+  let first = arena_step(arena_new(), arena_changes_cons(head: mover(0, 3), tail: arena_changes_nil()));
+  let e = arena_spawned(first, 0);
+  let second = arena_step(first, arena_changes_cons(head: moved(first, e), tail: arena_changes_nil()));
+  print(concat4("tick ", int_to_text(arena_tick(second)), ", x ",
+    concat(int_to_text(arena_get_position(second, e).x), "\n")))
+}
+```
+
+```output
+tick 2, x 3
+```
+
+- A component's fields are `int`, `bool` and `entity` only. Text and other records live outside the world.
+- A component can be listed by several worlds.
+- `entity` is a built-in type: a handle to one entity, compared with `==` and `!=`. `no_entity()` is a handle that matches no entity.
+- `keeps` is the number of versions the world keeps readable, from 1 to 110. A world has at most 63 components.
+
+### What a world declaration makes
+
+Every name below starts with the world's name, so the names of two worlds never meet. For `world arena keeps 8 { position, velocity }`:
+
+| Name | Result | Meaning |
+| --- | --- | --- |
+| `arena_new()` | `arena` | A new, empty world at tick 0, with its own storage. |
+| `arena_tick(w)` | `int` | The tick of the version `w`. |
+| `arena_count(w)` | `int` | How many entities are alive in `w`. |
+| `arena_alive(w, e)` | `bool` | Whether `e` is alive in `w`. |
+| `arena_has_position(w, e)` | `bool` | Whether `e` is alive and has a position in `w`. |
+| `arena_get_position(w, e)` | `position` | Its position. Stops the program if it has none. |
+| `arena_step(w, changes)` | `arena` | Applies the changes and returns the next version. |
+| `arena_restore(w)` | `arena` | Makes `w` the newest version again, and drops every version after it. |
+| `arena_spawned(w, index)` | `entity` | The entity made by the spawn at `index`, counted from 0, in the step that made `w`. |
+| `arena_rejected(w)` | `int` | How many changes the step that made `w` skipped. |
+
+The changes are values of generated unions:
+
+```text
+union arena_change {
+  arena_spawn(parts: arena_parts), arena_destroy(target: entity),
+  arena_set_position(target: entity, value: position), arena_remove_position(target: entity),
+  arena_set_velocity(target: entity, value: velocity), arena_remove_velocity(target: entity)
+}
+union arena_changes { arena_changes_nil(), arena_changes_cons(head: arena_change, tail: arena_changes) }
+union arena_part { arena_with_position(value: position), arena_with_velocity(value: velocity) }
+union arena_parts { arena_parts_nil(), arena_parts_cons(head: arena_part, tail: arena_parts) }
+```
+
+All of these names are taken, and declaring one yourself is an error that names the world.
+
+### Versions
+
+A value of type `arena` is one version of the world. Reading it always gives the same answer.
+
+- **`arena_step` is the only way to change a world.** It starts from the newest version, applies the changes in the order given, advances the tick, and returns the new version. A later change sees an earlier one from the same step.
+- **A change that cannot apply is skipped and counted:** setting, removing or destroying on an entity that is not alive, and removing a component the entity does not have. The rest still apply, and `arena_rejected` says how many were skipped. Changes may come from another machine, so one bad change does not stop the game.
+- **A world keeps its newest `keeps` versions.** When a step makes one more, the oldest is let go and its memory is freed, unless a newer version still shares it. Reading a version that is no longer kept stops the program.
+- **Only the newest version can be stepped.** `arena_restore` goes back to an older version that is still kept, which is how a game rolls back. The versions after it are dropped for good, even if later steps reach the same tick again.
+- **Each `arena_new()` has its own storage,** so a replay or a second view of the game is a second world. A world's storage lives until the program ends.
+
+### A tick loop
+
+World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "language#regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
+
+```qdx
+component position { x: int, y: int }
+
+world arena keeps 8 { position }
+
+fn spawned_at(x: int) -> arena_changes {
+  arena_changes_cons(
+    head: arena_spawn(parts: arena_parts_cons(head: arena_with_position(value: position(x: x, y: 0)),
+      tail: arena_parts_nil())),
+    tail: arena_changes_nil())
+}
+
+fn run(w: arena, remaining: int) -> arena {
+  if remaining == 0 { w } else {
+    run(region { arena_step(w, spawned_at(remaining)) }, remaining - 1)
+  }
+}
+
+fn main() -> int {
+  let w = run(arena_new(), 60);
+  let held = heap_size();
+  print(concat5("tick ", int_to_text(arena_tick(w)), ", entities ", int_to_text(arena_count(w)),
+    concat3(", heap ", int_to_text(held), " bytes\n")))
+}
+```
+
+```output
+tick 60, entities 60, heap 0 bytes
+```
+
+### Stopping
+
+These stop the program with the place of the call:
+
+| Message | When |
+| --- | --- |
+| `this version is no longer kept` | A version older than the ring is read, stepped or restored. |
+| `only the newest version can be stepped; restore it first` | `arena_step` is given an older version. |
+| `the entity has no such component` | `arena_get_...` is asked for a component the entity does not have. |
+| `index is outside this step's spawns` | `arena_spawned` is given an index the step did not spawn. |
 
 ## Fixed-point numbers
 
@@ -54,157 +185,6 @@ Adding and subtracting use the ordinary `+` and `-`.
 
 **Range.** Whole parts reach about 140 trillion in either direction. `fixed_mul` gives the exact rounded product whenever that product fits and its second value is smaller than about two billion in size. Outside that it wraps around.
 
-## The world
+## Not there yet
 
-A world holds entities. An entity is only an identity, and what it is comes from the components attached to it. Each kind of component is declared once, in a schema.
-
-```qdx-engine
-fn layout() -> schema {
-  let position = with_field_decl(with_field_decl(component_decl_of("position"),
-    "x", kind_int()), "y", kind_int());
-  let health = with_field_decl(component_decl_of("health"), "points", kind_int());
-  with_component_decl(schema_of(position), health)
-}
-
-fn position() -> int { 0 }
-
-fn health() -> int { 1 }
-
-fn main() -> int {
-  let w = world_new(layout());
-  let hero = world_spawn(w);
-  world_set(w, hero, position(), word(value: 2, next: word(value: 3, next: words_end())));
-  world_set(w, hero, health(), word(value: 10, next: words_end()));
-  print(world_text(w))
-}
-```
-
-```output
-tick 0
-slots 1
-entity @0#1
-  position x=2 y=3
-  health points=10
-```
-
-### Schemas
-
-A schema lists the component kinds a world can hold. Each kind has a name and fields, and each field has a name and one of four kinds:
-
-| Kind | Holds |
-| --- | --- |
-| `kind_int()` | A whole number. |
-| `kind_fixed()` | A fixed-point number. |
-| `kind_bool()` | 0 for false, anything else for true. |
-| `kind_entity()` | A handle to an entity. |
-
-A component with no fields is a tag: an entity has it or does not. Components are numbered in declaration order from 0, and the world's functions take that number. Give each a named function, as `position()` and `health()` above. A schema holds at most 63 component kinds. Components cannot hold text yet.
-
-### Handles
-
-`world_spawn` returns a handle, an `int` that names one entity. It is written `@0#1`: slot 0, generation 1.
-
-When an entity is destroyed its slot is freed, and a later spawn may reuse the slot with a higher generation. A handle to the old entity then no longer matches: `world_is_alive` is false for it, and every other function refuses it. A stale handle can never reach the wrong entity. Freed slots are reused oldest first.
-
-### Reading
-
-| Function | Result | Meaning |
-| --- | --- | --- |
-| `world_is_alive(w, handle)` | `bool` | Whether the handle names a living entity. |
-| `world_has(w, handle, component)` | `bool` | Whether the entity has that component. |
-| `world_field(w, handle, component, field)` | `int` | One field's value, by its position in the component. Stops the program if the entity lacks the component. |
-| `world_count(w)` | `int` | The number of living entities. |
-| `world_tick(w)` | `int` | The current tick. |
-| `world_text(w)` | `bytes` | The whole world as text. |
-
-`world_text` writes the tick, the number of slots ever used, and every living entity in slot order with its components in declared order. Two worlds with the same content produce the same text, which is the way to compare them.
-
-### Changing
-
-These change the world in place. In a game they are called only by the tick step, never by game rules. The language cannot enforce that yet.
-
-| Function | Result | Meaning |
-| --- | --- | --- |
-| `world_spawn(w)` | `int` | A new entity with no components. Returns its handle. |
-| `world_destroy(w, handle)` | `bool` | Removes the entity and its components. False if it was not alive. |
-| `world_set(w, handle, component, data)` | `bool` | Attaches or replaces a component. False if the entity is not alive, the component does not exist, or `data` has the wrong number of values. |
-| `world_remove(w, handle, component)` | `bool` | Detaches a component. False if the entity did not have it. |
-
-Component data is a `words` value, a list of `int` with one value per field in declared order: `word(value: 2, next: word(value: 3, next: words_end()))`.
-
-### Snapshots
-
-| Function | Result | Meaning |
-| --- | --- | --- |
-| `world_snapshot(w)` | `int` | Keeps the world as it is now. Returns a snapshot. |
-| `world_restore(w, snapshot)` | `int` | Puts the world back to the snapshot. The snapshot stays usable. |
-| `snapshot_release(w, snapshot)` | `int` | Lets go of a snapshot. |
-
-Taking a snapshot copies nothing. The world's memory is kept in blocks of one page, and a snapshot shares them with the live world. The first change to a shared block copies that one block, so a snapshot costs the size of what changes afterwards.
-
-World data lives in memory taken directly from the operating system, outside the heap that ordinary values use. That is what lets a tick loop empty the heap after each tick without touching the world.
-
-## Ticks
-
-Time moves in ticks. Within a tick the world does not change: game logic reads it and decides what should happen, as a list of commands. Then one step applies the commands in order and moves to the next tick.
-
-```qdx-engine
-fn layout() -> schema {
-  schema_of(with_field_decl(component_decl_of("health"), "points", kind_int()))
-}
-
-fn health() -> int { 0 }
-
-fn points(value: int) -> words { word(value: value, next: words_end()) }
-
-fn main() -> int {
-  let w = world_new(layout());
-  let spawn_hero = command_spawn(parts: part_cons(
-    head: part(component: health(), data: points(10)), tail: part_nil()));
-  step(w, command_cons(head: spawn_hero, tail: command_nil()));
-  let hero = handle_of(0, 1);
-  let hurt = command_set(target: hero, component: health(), data: points(7));
-  let rejected = step(w, command_cons(head: hurt,
-    tail: command_cons(head: command_destroy(target: handle_of(9, 1)), tail: command_nil())));
-  print(concat3(world_text(w), joined(rejected, "\n"), "\n"))
-}
-```
-
-```output
-tick 2
-slots 1
-entity @0#1
-  health points=7
-tick 1: destroy: there is no entity @9#1
-```
-
-### Commands
-
-| Command | Effect |
-| --- | --- |
-| `command_spawn(parts)` | Creates an entity with the given components. Each part is a component number and its data. |
-| `command_destroy(target)` | Destroys an entity. |
-| `command_set(target, component, data)` | Attaches or replaces a component. |
-| `command_remove(target, component)` | Detaches a component. |
-
-### step
-
-`step(w, commands)` applies each command in order, then advances the tick by one. It returns a `bytes_list` of rejections. A command that cannot be applied is skipped and the rest still apply. Each rejection says which tick it happened in and why.
-
-### Journals and replay
-
-A journal is the commands of each tick, in order.
-
-```text
-union journal { journal_end(), journal_tick(commands: command_list, later: journal) }
-```
-
-`replay(w, recorded)` steps through a journal from the world's current state. A step depends on nothing but the world and the commands, so replaying the same journal from the same start always ends in the same world. A run is saved by saving its journal, not its states.
-
-### Memory per tick
-
-Commands, text and everything else a tick makes live on the ordinary heap. The world does not, so a tick can run inside a [region]({{< relref "language#regions" >}}): `region { step(w, commands) }` keeps the rejections and gives back everything else the tick made. A handle is a plain `int` and survives. A world can also be made inside a region and returned from it: its pools live outside the heap, and the `world` value and its schema are ordinary values that the region moves.
-
-### Not there yet
-
-Nothing produces commands from the world on its own. Until the game language exists, the caller writes that part in qdx. There is no source of random numbers and no pacing against a real clock.
+Iterating over the entities that have a component, the reasons a change was skipped, text in components, and a separate type for fixed-point numbers.

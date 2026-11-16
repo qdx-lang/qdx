@@ -1,0 +1,260 @@
+fn world_store_header_words() -> int { 69 }
+
+fn world_ring_entry_words() -> int { 4 }
+
+fn most_kept_versions() -> int {
+  (page_size() / word_size() - 1 - world_store_header_words()) / world_ring_entry_words()
+}
+
+fn most_world_components() -> int { 63 }
+
+fn most_component_fields() -> int { byte_values() - 1 }
+
+fn world_name_of(w: world_decl, suffix: bytes) -> bytes { concat3(w.name, "_", suffix) }
+
+fn field(name: bytes, t: ty) -> param_list {
+  param_cons(head: param(name: name, type: t), tail: param_nil())
+}
+
+fn two_fields(first: bytes, first_type: ty, second: bytes, second_type: ty) -> param_list {
+  param_cons(head: param(name: first, type: first_type), tail: field(second, second_type))
+}
+
+fn generated_case(w: world_decl, name: bytes, fields: param_list) -> case_decl {
+  case_decl(at: w.at, name: name, fields: fields)
+}
+
+fn component_change_cases(w: world_decl, components: name_list) -> case_list {
+  match components {
+    name_nil() => case_nil(),
+    name_cons(head, tail) => case_cons(
+      head: generated_case(w, world_name_of(w, concat("set_", head)),
+        two_fields("target", t_entity(), "value", t_record(name: head))),
+      tail: case_cons(
+        head: generated_case(w, world_name_of(w, concat("remove_", head)),
+          field("target", t_entity())),
+        tail: component_change_cases(w, tail)))
+  }
+}
+
+fn part_cases(w: world_decl, components: name_list) -> case_list {
+  match components {
+    name_nil() => case_nil(),
+    name_cons(head, tail) => case_cons(
+      head: generated_case(w, world_name_of(w, concat("with_", head)),
+        field("value", t_record(name: head))),
+      tail: part_cases(w, tail))
+  }
+}
+
+fn list_union(w: world_decl, list: bytes, item: bytes) -> union_decl {
+  let list_name = world_name_of(w, list);
+  union_decl(at: w.at, name: list_name,
+    cases: case_cons(head: generated_case(w, concat(list_name, "_nil"), param_nil()),
+      tail: case_cons(
+        head: generated_case(w, concat(list_name, "_cons"),
+          two_fields("head", t_union(name: world_name_of(w, item)), "tail",
+            t_union(name: list_name))),
+        tail: case_nil())))
+}
+
+fn world_unions(w: world_decl, later: union_list) -> union_list {
+  let change = union_decl(at: w.at, name: world_name_of(w, "change"),
+    cases: case_cons(
+      head: generated_case(w, world_name_of(w, "spawn"),
+        field("parts", t_union(name: world_name_of(w, "parts")))),
+      tail: case_cons(head: generated_case(w, world_name_of(w, "destroy"), field("target", t_entity())),
+        tail: component_change_cases(w, w.components))));
+  let part = union_decl(at: w.at, name: world_name_of(w, "part"), cases: part_cases(w, w.components));
+  union_cons(head: change, tail: union_cons(head: list_union(w, "changes", "change"),
+    tail: union_cons(head: part, tail: union_cons(head: list_union(w, "parts", "part"),
+      tail: later))))
+}
+
+fn world_union_decls(worlds: world_list, later: union_list) -> union_list {
+  match worlds {
+    world_nil() => later,
+    world_cons(head, tail) => world_unions(head, world_union_decls(tail, later))
+  }
+}
+
+fn world_signature(w: world_decl, suffix: bytes, op: world_op, component_index: int,
+  params: ty_list, ret: ty) -> signature {
+  signature(name: world_name_of(w, suffix), params: params, ret: ret,
+    builtin: some_builtin(which: b_world(op: op, world_name: w.name,
+      component_index: component_index)))
+}
+
+fn component_signatures(w: world_decl, components: name_list, index: int,
+  later: signature_list) -> signature_list {
+  match components {
+    name_nil() => later,
+    name_cons(head, tail) => {
+      let version_and_entity = ty_cons(head: t_world(name: w.name), tail: one_type(t_entity()));
+      signature_cons(
+        head: world_signature(w, concat("has_", head), w_has(), index, version_and_entity, t_bool()),
+        tail: signature_cons(
+          head: world_signature(w, concat("get_", head), w_get(), index, version_and_entity,
+            t_record(name: head)),
+          tail: component_signatures(w, tail, index + 1, later)))
+    }
+  }
+}
+
+fn world_signatures_of(w: world_decl, later: signature_list) -> signature_list {
+  let version = t_world(name: w.name);
+  let one_version = one_type(version);
+  let no_component = 0;
+  signature_cons(head: world_signature(w, "new", w_new(), no_component, ty_nil(), version),
+  tail: signature_cons(head: world_signature(w, "tick", w_tick(), no_component, one_version, t_int()),
+  tail: signature_cons(
+    head: world_signature(w, "count", w_count(), no_component, one_version, t_int()),
+  tail: signature_cons(
+    head: world_signature(w, "alive", w_alive(), no_component,
+      ty_cons(head: version, tail: one_type(t_entity())), t_bool()),
+  tail: signature_cons(
+    head: world_signature(w, "step", w_step(), no_component,
+      ty_cons(head: version, tail: one_type(t_union(name: world_name_of(w, "changes")))), version),
+  tail: signature_cons(
+    head: world_signature(w, "restore", w_restore(), no_component, one_version, version),
+  tail: signature_cons(
+    head: world_signature(w, "spawned", w_spawned(), no_component,
+      ty_cons(head: version, tail: one_type(t_int())), t_entity()),
+  tail: signature_cons(
+    head: world_signature(w, "rejected", w_rejected(), no_component, one_version, t_int()),
+  tail: component_signatures(w, w.components, 0, later)))))))))
+}
+
+fn world_signatures(worlds: world_list, later: signature_list) -> signature_list {
+  match worlds {
+    world_nil() => later,
+    world_cons(head, tail) => world_signatures_of(head, world_signatures(tail, later))
+  }
+}
+
+fn of_world(what: bytes, w: world_decl) -> bytes { concat4(what, " of world '", w.name, "'") }
+
+fn claim_signatures_of(names: claims, w: world_decl, signatures: signature_list) -> claims {
+  match signatures {
+    signature_nil() => names,
+    signature_cons(head, tail) =>
+      claim_signatures_of(claim(names, w.at, head.name, of_world("a function", w)), w, tail)
+  }
+}
+
+fn claim_cases_of(names: claims, w: world_decl, cases: case_list) -> claims {
+  match cases {
+    case_nil() => names,
+    case_cons(head, tail) =>
+      claim_cases_of(claim(names, w.at, head.name, of_world("a union case", w)), w, tail)
+  }
+}
+
+fn claim_unions_of(names: claims, w: world_decl, unions: union_list) -> claims {
+  match unions {
+    union_nil() => names,
+    union_cons(head, tail) => claim_unions_of(
+      claim_cases_of(claim(names, w.at, head.name, of_world("a union", w)), w, head.cases), w, tail)
+  }
+}
+
+fn claim_worlds(names: claims, worlds: world_list) -> claims {
+  match worlds {
+    world_nil() => names,
+    world_cons(head, tail) => {
+      let with_world = claim(names, head.at, head.name, "a world");
+      let with_unions = claim_unions_of(with_world, head, world_unions(head, union_nil()));
+      claim_worlds(claim_signatures_of(with_unions, head, world_signatures_of(head, signature_nil())),
+        tail)
+    }
+  }
+}
+
+fn is_component_field_type(t: ty) -> bool {
+  match t {
+    t_int() => true,
+    t_bool() => true,
+    t_entity() => true,
+    t_bytes() => false,
+    t_never() => false,
+    t_record(name) => false,
+    t_union(name) => false,
+    t_world(name) => false
+  }
+}
+
+fn check_component_fields(r: record_decl, fields: param_list) -> int {
+  match fields {
+    param_nil() => 0,
+    param_cons(head, tail) =>
+      if not is_component_field_type(head.type) {
+        fail(r.at, concat(concat5("field '", head.name, "' of component '", r.name, "' is "),
+          concat(type_name(head.type), "; a component holds int, bool and entity")))
+      } else {
+        check_component_fields(r, tail)
+      }
+  }
+}
+
+fn check_components(records: record_list, components: name_list) -> int {
+  match records {
+    record_nil() => 0,
+    record_cons(head, tail) => {
+      if not name_in(components, head.name) { 0 }
+      else if param_count(head.fields) > most_component_fields() {
+        fail(head.at, concat3("component '", head.name, "' has more than 255 fields"))
+      }
+      else { check_component_fields(head, head.fields) };
+      check_components(tail, components)
+    }
+  }
+}
+
+fn check_world_components(w: world_decl, names: name_list, components: name_list,
+  seen: name_list) -> int {
+  match names {
+    name_nil() => 0,
+    name_cons(head, tail) =>
+      if not name_in(components, head) {
+        fail(w.at, concat5("world '", w.name, "' names '", head, "', which is not a component"))
+      } else if name_in(seen, head) {
+        fail(w.at, concat5("world '", w.name, "' names '", head, "' more than once"))
+      } else {
+        check_world_components(w, tail, components, name_cons(head: head, tail: seen))
+      }
+  }
+}
+
+fn check_worlds(worlds: world_list, components: name_list) -> int {
+  match worlds {
+    world_nil() => 0,
+    world_cons(head, tail) => {
+      if head.kept_versions < 1 {
+        fail(head.at, concat3("world '", head.name, "' must keep at least 1 version"))
+      } else if head.kept_versions > most_kept_versions() {
+        fail(head.at, concat4("world '", head.name, "' can keep at most ",
+          concat(int_to_text(most_kept_versions()), " versions")))
+      } else if name_count(head.components) > most_world_components() {
+        fail(head.at, concat3("world '", head.name, "' has more than 63 components"))
+      } else {
+        check_world_components(head, head.components, components, name_nil())
+      };
+      check_worlds(tail, components)
+    }
+  }
+}
+
+fn unions_appended(first: union_list, second: union_list) -> union_list {
+  match first {
+    union_nil() => second,
+    union_cons(head, tail) => union_cons(head: head, tail: unions_appended(tail, second))
+  }
+}
+
+fn signatures_appended(first: signature_list, second: signature_list) -> signature_list {
+  match first {
+    signature_nil() => second,
+    signature_cons(head, tail) =>
+      signature_cons(head: head, tail: signatures_appended(tail, second))
+  }
+}
