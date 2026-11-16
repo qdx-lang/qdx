@@ -127,7 +127,7 @@ fn warned(points: int) -> int {
   if points < 0 { print("negative points\n") } else { 0 }
 }
 
-fn main() -> int { warned(0 - 1) }
+fn main() -> int { warned(-1) }
 ```
 
 ```output

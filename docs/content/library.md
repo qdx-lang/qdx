@@ -58,7 +58,7 @@ fn main() -> int {
   print("contains: " ++ shown(contains("hello", "ell")) ++ "\n");
   print("ends_with: " ++ shown(ends_with("game.qdx", ".qdx")) ++ "\n");
   print("index_of_byte: " ++ int_to_text(index_of_byte("a=b", '=', 0)) ++ "\n");
-  print("int_to_text: " ++ int_to_text(0 - 45) ++ "\n");
+  print("int_to_text: " ++ int_to_text(-45) ++ "\n");
   print("text_to_int: " ++ int_to_text(text_to_int("120") + 3) ++ "\n");
   print("with_byte_replaced: " ++ with_byte_replaced("a-b-c", '-', '+') ++ "\n")
 }

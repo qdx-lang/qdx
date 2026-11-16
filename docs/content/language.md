@@ -405,7 +405,7 @@ fn checked(points: int) -> int {
   if points < 0 { halt(9) } else { points }
 }
 
-fn main() -> int { checked(0 - 1) }
+fn main() -> int { checked(-1) }
 ```
 
 ```status
