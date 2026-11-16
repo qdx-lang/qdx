@@ -146,4 +146,4 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: code is longer than it would be with loops, generics and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.
+These choices have costs today: code is longer than it would be with loops and function values, building long text or long lists the obvious way can be slow, nothing can be hidden, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.

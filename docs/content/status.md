@@ -100,6 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- The library uses `list[T]` in place of its own list of bytes. `reversed` takes any item type. **Breaking:** `bytes_list`, `bytes_nil`, `bytes_cons`, `one_bytes`, `bytes_count` and `appended` are gone, and `same_bytes_lists` is now `same_texts`. Write `[item]`, `len(items)` and `items ++ more`.
 - Added `list[T]`, declared in every program, with literals `[a, b]`, and `++` and `len` for lists. **Breaking:** `list`, `nil`, `cons`, `list_appended` and `list_length` are taken names.
 - Records, unions and functions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }` and `fn count[T](items: seq[T]) -> int`. Type arguments are worked out from the expected type and the values given, or written as `done[int]()`.
 - Added `expect(holds)`, which stops the program with the place of the call when `holds` is false. **Breaking:** `expect` is a built-in name.
