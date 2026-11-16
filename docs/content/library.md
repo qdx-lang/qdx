@@ -141,12 +141,12 @@ In `std/io.qdx`.
 | `make_directory(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
 | `file_names(directory: bytes)` | `bytes_list` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
 
-For `mode`, use `mode_plain()` for an ordinary file and `mode_executable()` for a program.
+For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program.
 
 ```qdx
 fn main() -> int {
   let path = "build/tests/library_page_note.txt";
-  write_file(path, "kept\n", mode_plain());
+  write_file(path, "kept\n", mode_plain);
   print(read_file(path));
   put(byte_at("!", 0));
   print("\n")
@@ -225,18 +225,18 @@ A
 
 ## Kernel numbers
 
-In `std/sys.qdx`. Each is a function that takes nothing and returns the number Linux uses on x86-64.
+In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) holding the number Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read()`, `sys_write()`, `sys_open()`, `sys_close()`, `sys_lseek()`, `sys_mmap()`, `sys_munmap()`, `sys_dup2()`, `sys_fork()`, `sys_execve()`, `sys_wait4()`, `sys_mkdir()`, `sys_unlink()`, `sys_getdents64()`, `sys_memfd_create()`, `sys_execveat()`.
-- **File descriptors:** `fd_stdout()`, `fd_stderr()`.
-- **Exit statuses:** `status_failure()`, `status_of_signal_base()`.
-- **Opening files:** `open_read_only()`, `open_write_only()`, `open_create()`, `open_exclusive()`, `open_directory()`, `at_empty_path()`.
-- **Seeking:** `seek_from_start()`, `seek_from_end()`.
-- **Mapping memory:** `protect_read()`, `protect_write()`, `map_private()`, `map_anonymous()`.
-- **Permissions:** `mode_plain()`, `mode_executable()`, `mode_directory()`.
-- **Directory entries:** `directory_entry_size_offset()`, `directory_entry_name_offset()`.
-- **Sizes:** `word_size()`, `page_size()`, `byte_values()`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
+- **File descriptors:** `fd_stdout`, `fd_stderr`.
+- **Exit statuses:** `status_failure`, `status_of_signal_base`.
+- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
+- **Seeking:** `seek_from_start`, `seek_from_end`.
+- **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`.
+- **Permissions:** `mode_plain`, `mode_executable`, `mode_directory`.
+- **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
+- **Sizes:** `word_size`, `page_size`, `byte_values`.
 
 ## Helpers
 
