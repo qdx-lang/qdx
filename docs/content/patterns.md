@@ -71,7 +71,7 @@ fn points_of(player: bytes, all: list[result]) -> lookup {
   match all {
     nil() => missing(),
     cons(head, tail) =>
-      if bytes_equal(head.player, player) { found(points: head.points) }
+      if head.player == player { found(points: head.points) }
       else { points_of(player, tail) }
   }
 }

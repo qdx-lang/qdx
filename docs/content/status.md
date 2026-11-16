@@ -100,6 +100,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- **Breaking:** the library's `bytes_equal` and `bytes_less` are gone. Write `a == b` and `a < b`.
 - `==` and `!=` compare bytes by content, and `<`, `<=`, `>` and `>=` order them byte by byte. **Breaking:** `bytes_order` and `bytes_order_from` are taken names.
 - A comparison whose left side stops the program, such as `halt(1) == 2`, no longer demands that the right side stop too.
 - A world's step takes a `list[<world>_change]`, and a spawn takes a `list[<world>_part]`. **Breaking:** the generated unions `<world>_changes` and `<world>_parts` are gone. Write `arena_step(w, [change])` and `arena_spawn(parts: [part])`.

@@ -34,12 +34,10 @@ fn main() -> int { byte_at("abc", 3) }
 
 ## Bytes
 
-In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operator `++`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `bytes_equal(a: bytes, b: bytes)` | `bool` | Same length and content. | |
-| `bytes_less(a: bytes, b: bytes)` | `bool` | Whether `a` sorts before `b`, byte by byte. | |
 | `starts_at(text: bytes, part: bytes, at: int)` | `bool` | Whether `part` appears in `text` at position `at`. | |
 | `ends_with(text: bytes, ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
 | `contains(text: bytes, part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
@@ -56,8 +54,6 @@ fn main() -> int {
   print("slice: " ++ slice("hello", 1, 4) ++ "\n");
   print("byte_at: " ++ int_to_text(byte_at("A", 0)) ++ "\n");
   print("byte: " ++ byte(65) ++ "\n");
-  print("bytes_equal: " ++ shown(bytes_equal("ab", "ab")) ++ "\n");
-  print("bytes_less: " ++ shown(bytes_less("ab", "b")) ++ "\n");
   print("contains: " ++ shown(contains("hello", "ell")) ++ "\n");
   print("ends_with: " ++ shown(ends_with("game.qdx", ".qdx")) ++ "\n");
   print("index_of_byte: " ++ int_to_text(index_of_byte("a=b", '=', 0)) ++ "\n");
@@ -71,8 +67,6 @@ fn main() -> int {
 slice: ell
 byte_at: 65
 byte: A
-bytes_equal: true
-bytes_less: true
 contains: true
 ends_with: true
 index_of_byte: 1
@@ -88,7 +82,7 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
-| `sorted(items: list[bytes])` | `list[bytes]` | The items ordered by `bytes_less`. | Grows with the square of the length. |
+| `sorted(items: list[bytes])` | `list[bytes]` | The items ordered by `<`. | Grows with the square of the length. |
 | `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
 | `same_texts(a: list[bytes], b: list[bytes])` | `bool` | Equal items in the same order. | |
 | `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
@@ -230,4 +224,4 @@ In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) hold
 
 The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
 
-`less_from()`, `same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+`same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
