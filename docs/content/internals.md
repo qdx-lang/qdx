@@ -13,8 +13,8 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 | --- | --- | --- | --- |
 | Lexer | `lexer.qdx` | The bytes of a file. | A list of tokens, each with its file, line and column. |
 | Parser | `parser.qdx`, `parse_tokens.qdx`, `parse_items.qdx` | The tokens of every file. | One syntax tree for the program. |
-| Checker | `check.qdx`, `check_types.qdx`, `check_items.qdx` | The syntax tree. | A context of every declaration, or an error. |
-| Code generator | `codegen.qdx`, `codegen_tree.qdx`, `codegen_x86.qdx`, `codegen_regions.qdx`, `codegen_profile.qdx` | The tree and the context. | Machine code as bytes. |
+| Checker | `check.qdx`, `check_types.qdx`, `check_items.qdx`, `check_consts.qdx`, `check_worlds.qdx` | The syntax tree. | A context of every declaration, or an error. |
+| Code generator | `codegen.qdx`, `codegen_tree.qdx`, `codegen_x86.qdx`, `codegen_bytes.qdx`, `codegen_regions.qdx`, `codegen_worlds.qdx`, `codegen_profile.qdx` | The tree and the context. | Machine code as bytes. |
 | Writer | `elf.qdx` | The machine code. | The bytes of an executable file. |
 
 Within a stage:
@@ -27,19 +27,25 @@ Within a stage:
 | `check.qdx` | Expressions and statements. |
 | `check_types.qdx` | Types, the built-in functions, and finding records, cases and functions by name. |
 | `check_items.qdx` | Top-level names, function bodies, `main`, and the program as a whole. |
+| `check_consts.qdx` | Working out constants and putting their values where they are used. |
+| `check_worlds.qdx` | Components, worlds, and the names and types a world declaration makes. |
 | `codegen.qdx` | Expressions, functions, the start, allocation and error routines, and the program as a whole. |
 | `codegen_tree.qdx` | The code tree, its sizes, and writing it out at final addresses. |
 | `codegen_x86.qdx` | One function per machine instruction the compiler emits. |
+| `codegen_bytes.qdx` | The built-ins that read, make and check bytes and arguments. |
 | `codegen_regions.qdx` | Regions and the copy, scan and evacuation routines. |
+| `codegen_worlds.qdx` | Calls from the functions a world declaration makes into the world runtime. |
 | `codegen_profile.qdx` | The counters and report of `--profile-regions`. |
 
-`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages.
+`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages. `runtime/world.qdx` is the world runtime: qdx source that the build turns into a bytes literal in the compiler, and that the compiler adds to any program declaring a world.
 
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.
 
 **The lexer** walks the bytes with an index and builds the token list backwards, reversing it once at the end. Its main function therefore calls itself in last position, and the length of a file costs no stack.
 
-**The parser** is recursive descent, with one function per rule of the [grammar]({{< relref "language#grammar" >}}). Nothing is mutated: each function takes the remaining tokens and returns a record of what it read and the tokens after it. Before parsing, it scans every file for `record` and `union` followed by a name, which gives it the full set of type names in advance.
+**The parser** is recursive descent, with one function per rule of the [grammar]({{< relref "language#grammar" >}}). Nothing is mutated: each function takes the remaining tokens and returns a record of what it read and the tokens after it. Before parsing, it scans every file for `record`, `component`, `union` and `world` followed by a name, which gives it the full set of type names in advance.
+
+**Constants** are worked out between parsing and checking. Each constant's expression has the constants it names put in, is checked like any expression, and is computed to a literal. Then every use of a constant in a function body, where no parameter, `let` or pattern of that name is in scope, is replaced by that literal, so the checker and the code generator never see a constant.
 
 **The checker** first claims every top-level name in one table, so a second declaration of any name is an error that says what already holds it. Then it checks each function body, computing a type for every expression. It keeps no annotations on the tree: when the code generator needs a type, it asks the checker again for that expression.
 

@@ -122,7 +122,7 @@ Common forms and their causes:
 | `expected ')' but found ...` | A missing comma or closing parenthesis. |
 | `expected '->' but found '{'` | A function without a result type. |
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
-| `expected 'fn', 'record' or 'union' but found ...` | Something other than a declaration at the top level of a file. |
+| `expected 'fn', 'record', 'union', 'component', 'world' or 'const' but found ...` | Something other than a declaration at the top level of a file. |
 
 ### 'if' needs an 'else' branch
 
@@ -176,7 +176,7 @@ fn main() -> int { 0 }
 'point' is already a record
 ```
 
-Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a built-in function, a built-in type or a world. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
+Every top-level name is declared once in the whole program. The ending says what holds the name: a record, a union, a union case, a function, a constant, a built-in function, a built-in type or a world. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`. Rename one of them. The [library]({{< relref "library" >}}) page lists every name the standard library takes.
 
 ### field ... is declared more than once
 
@@ -577,6 +577,56 @@ fn main() -> int {
 ```
 
 All arms of a `match` produce the same type.
+
+## Constants
+
+### constant ... must be made of literals, other constants and operators
+
+```qdx
+const size = width()
+
+fn width() -> int { 4 }
+
+fn main() -> int { size }
+```
+
+```error
+constant 'size' must be made of literals, other constants and operators
+```
+
+The compiler works out a constant without running the program, so it cannot call a function, build a record, or use `if` or `match`. Make it a function instead: `fn size() -> int { width() }`.
+
+### constant ... is defined in terms of itself
+
+```qdx
+const a = b + 1
+
+const b = a
+
+fn main() -> int { a }
+```
+
+```error
+constant 'a' is defined in terms of itself
+```
+
+Follow the names from the constant in the message. One of them must be a value that does not lead back to it.
+
+### constant ... divides by zero
+
+```qdx
+const parts = 0
+
+const share = 100 / parts
+
+fn main() -> int { share }
+```
+
+```error
+constant 'share' divides by zero
+```
+
+`%` by zero gives the same message.
 
 ## Worlds
 

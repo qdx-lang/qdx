@@ -8,7 +8,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 ## Programs
 
 - A program is every source file given to the compiler, taken together.
-- A file contains only declarations: functions, records, unions, components and worlds. They can appear in any order, in any file.
+- A file contains only declarations: functions, constants, records, unions, components and worlds. They can appear in any order, in any file.
 - Execution starts at `main`, declared exactly as `fn main() -> int`. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -59,9 +59,9 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 ## Names
 
-A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`.
+A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`.
 
-Every top-level name is unique across the whole program: functions, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one.
+Every top-level name is unique across the whole program: functions, constants, records, unions, union cases, built-in functions and built-in types share one set. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Functions
 
@@ -76,6 +76,26 @@ fn main() -> int { area(6, 7) }
 ```status
 42
 ```
+
+## Constants
+
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators, and its type is the type of that value: `int`, `bool` or `bytes`. It is used by its name, without parentheses.
+
+```qdx
+const page = 4096
+
+const word = 8
+
+const words_per_page = page / word
+
+fn main() -> int { words_per_page - 500 }
+```
+
+```status
+12
+```
+
+Constants can appear in any order. A constant defined in terms of itself, or one that divides by zero, is a compile error.
 
 ## Blocks and let
 
@@ -352,7 +372,8 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "A" ... "F" ;
 
-program     = { function | record | union | component | world } ;
+program     = { function | constant | record | union | component | world } ;
+constant    = "const" name "=" expression ;
 function    = "fn" name "(" [ typed-names ] ")" "->" type block ;
 record      = "record" name "{" [ typed-names ] "}" ;
 union       = "union" name "{" case { "," case } "}" ;
