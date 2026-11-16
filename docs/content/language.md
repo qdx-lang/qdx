@@ -206,7 +206,7 @@ fn main() -> int { moved_right(point(x: 3, y: 4), 10).x }
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
 
-`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type.
+`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type. Write `_` in place of a field the arm does not use: it binds nothing and may appear more than once. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it has an arm for the new case.
 
 ```qdx
 union shape { circle(radius: int), rectangle(width: int, height: int), nothing() }
@@ -219,7 +219,15 @@ fn area(s: shape) -> int {
   }
 }
 
-fn main() -> int { area(rectangle(width: 6, height: 7)) + area(nothing()) }
+fn width_of(s: shape) -> int {
+  match s {
+    circle(radius) => 2 * radius,
+    rectangle(width, _) => width,
+    nothing() => 0
+  }
+}
+
+fn main() -> int { area(rectangle(width: 6, height: 7)) + area(nothing()) + width_of(nothing()) }
 ```
 
 ```status

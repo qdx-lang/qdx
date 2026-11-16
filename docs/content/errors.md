@@ -566,7 +566,41 @@ fn main() -> int {
 'pair' has 2 field(s) but the pattern names 1
 ```
 
-A pattern gives one name for each field of the case, including fields the arm does not use.
+A pattern gives one name for each field of the case. Write `_` for a field the arm does not use: `pair(a, _)`.
+
+### a match has no catch-all arm
+
+```qdx
+union light { red(), green() }
+
+fn main() -> int {
+  match red() {
+    red() => 1,
+    _ => 0
+  }
+}
+```
+
+```error
+a match has no catch-all arm: give an arm for every case
+```
+
+Write an arm for each case, here `green() => 0`. Then adding a case to the union shows every `match` that needs a new arm.
+
+### '_' is not a name
+
+```qdx
+fn main() -> int {
+  let _ = 1;
+  0
+}
+```
+
+```error
+'_' is not a name: it only stands for a field a pattern ignores
+```
+
+To run an expression only for what it does, write it as a line of its own ending in `;`, without `let`.
 
 ### pattern names ... more than once
 
