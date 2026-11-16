@@ -38,7 +38,7 @@ Within a stage:
 | `codegen_worlds.qdx` | Calls from the functions a world declaration makes into the world runtime. |
 | `codegen_profile.qdx` | The counters and report of `--profile-regions`. |
 
-`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages. `runtime/` holds qdx source that the build turns into bytes constants in the compiler: `prelude.qdx`, which the compiler adds to every program and which declares `list[T]` and the function behind `++` on lists, and `world.qdx`, the world runtime, which it adds to any program declaring a world. A list literal is checked as such and then written into the tree as `cons` and `nil`.
+`ast.qdx` declares the syntax tree, and `main.qdx` reads the command line and runs the stages. `runtime/` holds qdx source that `main.qdx` holds as constants with `embed`, so it is part of the compiler when the compiler is built: `prelude.qdx`, which the compiler adds to every program and which declares `list[T]` and the function behind `++` on lists, and `world.qdx`, the world runtime, which it adds to any program declaring a world. A list literal is checked as such and then written into the tree as `cons` and `nil`.
 
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.
 
