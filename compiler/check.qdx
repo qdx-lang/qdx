@@ -6,15 +6,11 @@ record typed_stmt { env: type_env, value: stmt }
 
 record typed_stmts { env: type_env, value: list[stmt] }
 
-record typed_arm { type: ty, value: arm }
+record typed_arm { type: ty, value: case_arm }
 
-record typed_arms { seen: list[bytes], result: ty, value: list[arm] }
+record typed_arms { seen: list[bytes], result: ty, value: list[case_arm] }
 
 fn check_expr(ctx: context, env: type_env, e: expr) -> ty { typed_expr(ctx, env, e, missing()).type }
-
-fn check_block(ctx: context, env: type_env, b: block) -> ty {
-  typed_block_of(ctx, env, b, missing()).type
-}
 
 fn rebuilt(e: expr, kind: expr_kind) -> expr { expr(at: e.at, kind: kind) }
 
@@ -55,14 +51,14 @@ fn typed_expr(ctx: context, env: type_env, e: expr, expected: maybe[ty]) -> type
       op_and() => typed_binary(ctx, env, e, op, left, right),
       op_or() => typed_binary(ctx, env, e, op, left, right)
     },
-    e_compare(op, compared, left, right) => typed_binary(ctx, env, e, op, left, right),
+    e_compare(op, compared, left, right) => checked_twice(),
     e_if(cond, then_block, else_block) => typed_if(ctx, env, e, cond, then_block, else_block, expected),
     e_call(name, type_args, args) => typed_call(ctx, env, e, name, type_args, args, expected),
     e_make(name, type_args, inits) => typed_make(ctx, env, e, name, type_args, inits, expected),
     e_field(target, name) => {
       let t = typed_expr(ctx, env, target, missing());
-      typed(type: field_of(ctx, e.at, target, t.type, name).type,
-        value: rebuilt(e, e_field(target: t.value, name: name)))
+      let field = field_of(ctx, e.at, target, t.type, name);
+      typed(type: field.type, value: rebuilt(e, e_get(target: t.value, index: field.index)))
     },
     e_match(scrutinee, arms) => typed_match(ctx, env, e, scrutinee, arms, expected),
     e_block(body) => {
@@ -71,11 +67,16 @@ fn typed_expr(ctx: context, env: type_env, e: expr, expected: maybe[ty]) -> type
     },
     e_region(body) => {
       let b = typed_block_of(ctx, env, body, expected);
-      typed(type: b.type, value: rebuilt(e, e_region(body: b.value)))
+      typed(type: b.type, value: rebuilt(e, e_kept_region(body: b.value, kept: b.type)))
     },
-    e_list(items) => typed_list(ctx, env, e, items, expected)
+    e_list(items) => typed_list(ctx, env, e, items, expected),
+    e_get(target, index) => checked_twice(),
+    e_kept_region(body, kept) => checked_twice(),
+    e_switch(scrutinee, arms) => checked_twice()
   }
 }
+
+fn checked_twice() -> never { panic("an expression reached the checker after it was checked") }
 
 fn expected_item(expected: maybe[ty]) -> maybe[ty] {
   match expected {
@@ -573,11 +574,6 @@ fn no_fields_in(target: expr, t: ty) -> never {
   fail(target.at, "only records have fields, but this is " ++ type_name(t))
 }
 
-fn resolve_field(ctx: context, env: type_env, at: pos, target: expr, name: bytes)
-  -> found_field {
-  field_of(ctx, at, target, check_expr(ctx, env, target), name)
-}
-
 fn field_of(ctx: context, at: pos, target: expr, t: ty, name: bytes) -> found_field {
   match t {
     t_record(record_name, args) => match field_position(fields_of(ctx, record_name, args), name, 0) {
@@ -597,10 +593,6 @@ fn field_of(ctx: context, at: pos, target: expr, t: ty, name: bytes) -> found_fi
 
 fn not_a_union(scrutinee: expr, t: ty) -> never {
   fail(scrutinee.at, "only unions can be matched, but this is " ++ type_name(t))
-}
-
-fn matched_union(ctx: context, env: type_env, scrutinee: expr) -> matched {
-  union_of(ctx, scrutinee, check_expr(ctx, env, scrutinee))
 }
 
 fn union_of(ctx: context, scrutinee: expr, t: ty) -> matched {
@@ -641,7 +633,7 @@ fn typed_match(ctx: context, env: type_env, e: expr, scrutinee: expr, arms: list
         fail(e.at, "match on '" ++ m.name ++ "' is missing: " ++ joined(missing, ", "))
       } else {
         typed(type: later.result, value: rebuilt(e,
-          e_match(scrutinee: s.value, arms: cons(head: first.value, tail: later.value))))
+          e_switch(scrutinee: s.value, arms: cons(head: first.value, tail: later.value))))
       }
     }
   }
@@ -668,20 +660,20 @@ fn typed_later_arms(ctx: context, env: type_env, m: matched, arms: list[arm], se
   }
 }
 
-fn arm_env(env: type_env, m: matched, a: arm) -> type_env {
-  let found = arm_case(m.name, m.cases, a);
+fn arm_env(env: type_env, a: arm, found: found_case) -> type_env {
   if len(a.binders) != len(found.fields) {
     fail(a.at, "'" ++ a.case_name ++ "' has " ++ int_to_text(len(found.fields))
       ++ " field(s) but the pattern names " ++ int_to_text(len(a.binders)))
   } else {
-    bind_pattern(a, env, a.binders, found.fields, nil())
+    bind_pattern(a, env, a.binders, found.fields, [])
   }
 }
 
 fn arm_typed(ctx: context, env: type_env, m: matched, a: arm, expected: maybe[ty]) -> typed_arm {
-  let body = typed_expr(ctx, arm_env(env, m, a), a.body, expected);
+  let found = arm_case(m.name, m.cases, a);
+  let body = typed_expr(ctx, arm_env(env, a, found), a.body, expected);
   typed_arm(type: body.type,
-    value: arm(at: a.at, case_name: a.case_name, binders: a.binders, body: body.value))
+    value: case_arm(case_index: found.index, binders: a.binders, body: body.value))
 }
 
 fn bind_pattern(a: arm, env: type_env, binders: list[bytes], fields: list[param],
