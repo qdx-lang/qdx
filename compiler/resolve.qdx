@@ -1,0 +1,444 @@
+record place { module: bytes, public: bool }
+
+record resolver {
+  places: map[bytes, place], builtins: map[bytes, bool], module: bytes, program_module: bytes
+}
+
+fn is_public(prog: program, identity: bytes) -> bool {
+  match value_of(prog.public, identity) {
+    missing() => false,
+    found(value) => value
+  }
+}
+
+fn placed(places: map[bytes, place], at: pos, identity: bytes, public: bool)
+  -> map[bytes, place] {
+  with_entry(places, identity, place(module: module_of(at.file), public: public))
+}
+
+fn func_places(prog: program, funcs: list[func], places: map[bytes, place])
+  -> map[bytes, place] {
+  match funcs {
+    nil() => places,
+    cons(head, tail) =>
+      func_places(prog, tail, placed(places, head.at, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn const_places(prog: program, consts: list[const_decl], places: map[bytes, place])
+  -> map[bytes, place] {
+  match consts {
+    nil() => places,
+    cons(head, tail) =>
+      const_places(prog, tail, placed(places, head.at, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn record_places(prog: program, records: list[record_decl], places: map[bytes, place])
+  -> map[bytes, place] {
+  match records {
+    nil() => places,
+    cons(head, tail) =>
+      record_places(prog, tail, placed(places, head.at, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn case_places(cases: list[case_decl], public: bool, places: map[bytes, place])
+  -> map[bytes, place] {
+  match cases {
+    nil() => places,
+    cons(head, tail) => case_places(tail, public, placed(places, head.at, head.name, public))
+  }
+}
+
+fn union_places(unions: list[union_decl], public: bool, places: map[bytes, place])
+  -> map[bytes, place] {
+  match unions {
+    nil() => places,
+    cons(head, tail) => union_places(tail, public,
+      case_places(head.cases, public, placed(places, head.at, head.name, public)))
+  }
+}
+
+fn declared_union_places(prog: program, unions: list[union_decl], places: map[bytes, place])
+  -> map[bytes, place] {
+  match unions {
+    nil() => places,
+    cons(head, tail) => declared_union_places(prog, tail,
+      union_places([head], is_public(prog, head.name), places))
+  }
+}
+
+fn signature_places(at: pos, signatures: list[signature], public: bool,
+  places: map[bytes, place]) -> map[bytes, place] {
+  match signatures {
+    nil() => places,
+    cons(head, tail) => signature_places(at, tail, public, placed(places, at, head.name, public))
+  }
+}
+
+fn world_places(prog: program, worlds: list[world_decl], places: map[bytes, place])
+  -> map[bytes, place] {
+  match worlds {
+    nil() => places,
+    cons(head, tail) => {
+      let public = is_public(prog, head.name);
+      let with_world = placed(places, head.at, head.name, public);
+      let with_unions = union_places(world_unions(head, []), public, with_world);
+      world_places(prog, tail,
+        signature_places(head.at, world_signatures_of(head, []), public, with_unions))
+    }
+  }
+}
+
+fn program_places(prog: program) -> map[bytes, place] {
+  world_places(prog, prog.worlds, declared_union_places(prog, prog.unions,
+    record_places(prog, prog.records, const_places(prog, prog.consts,
+      func_places(prog, prog.funcs, empty_map())))))
+}
+
+fn builtin_names(signatures: list[signature], names: map[bytes, bool]) -> map[bytes, bool] {
+  match signatures {
+    nil() => names,
+    cons(head, tail) => builtin_names(tail, with_entry(names, head.name, true))
+  }
+}
+
+fn in_module(r: resolver, module: bytes) -> resolver {
+  resolver(places: r.places, builtins: r.builtins, module: module,
+    program_module: r.program_module)
+}
+
+fn place_in(r: resolver, identity: bytes, module: bytes) -> maybe[place] {
+  match value_of(r.places, identity) {
+    missing() => missing(),
+    found(value) => if value.module == module { found(value: value) } else { missing() }
+  }
+}
+
+fn public_place_in(r: resolver, identity: bytes, module: bytes) -> bool {
+  match place_in(r, identity, module) {
+    missing() => false,
+    found(value) => value.public
+  }
+}
+
+fn is_builtin(r: resolver, name: bytes) -> bool {
+  match value_of(r.builtins, name) {
+    missing() => false,
+    found(value) => true
+  }
+}
+
+fn addressed(r: resolver, at: pos, name: bytes) -> bytes {
+  let path = address_part(name);
+  let bare = bare_name(name);
+  if is_privileged_address(path) { name }
+  else {
+    let identity = identity_in(path, r.program_module, bare);
+    match place_in(r, identity, path) {
+      missing() => fail(at, "'" ++ bare ++ "' is not declared in " ++ path),
+      found(value) =>
+        if value.public or path == r.module { identity }
+        else { fail(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
+    }
+  }
+}
+
+fn name_resolved(r: resolver, at: pos, name: bytes) -> bytes {
+  if has_address(name) { addressed(r, at, name) }
+  else {
+    let own = identity_in(r.module, r.program_module, name);
+    let shared = identity_in(std_module, r.program_module, name);
+    match place_in(r, own, r.module) {
+      found(value) => own,
+      missing() =>
+        if public_place_in(r, shared, std_module) { shared }
+        else if is_builtin(r, name) or public_place_in(r, name, prelude_name) { name }
+        else { own }
+    }
+  }
+}
+
+fn variable_resolved(r: resolver, at: pos, name: bytes, bound: list[bytes]) -> bytes {
+  if name_in(bound, name) { name } else { name_resolved(r, at, name) }
+}
+
+fn resolved_in(r: resolver, bound: list[bytes], e: expr) -> expr {
+  expr(at: e.at, kind: match e.kind {
+    e_int(value) => e.kind,
+    e_bool(value) => e.kind,
+    e_bytes(text) => e.kind,
+    e_var(name) => e_var(name: variable_resolved(r, e.at, name, bound)),
+    e_neg(operand) => e_neg(operand: resolved_in(r, bound, operand)),
+    e_not(operand) => e_not(operand: resolved_in(r, bound, operand)),
+    e_binary(op, left, right) =>
+      e_binary(op: op, left: resolved_in(r, bound, left), right: resolved_in(r, bound, right)),
+    e_compare(op, compared, left, right) => e_compare(op: op, compared: compared,
+      left: resolved_in(r, bound, left), right: resolved_in(r, bound, right)),
+    e_if(cond, then_block, else_block) => e_if(cond: resolved_in(r, bound, cond),
+      then_block: block_resolved(r, bound, then_block),
+      else_block: block_resolved(r, bound, else_block)),
+    e_call(name, type_args, args) => e_call(name: name_resolved(r, e.at, name),
+      type_args: type_args, args: exprs_resolved(r, bound, args)),
+    e_make(name, type_args, inits) => e_make(name: name_resolved(r, e.at, name),
+      type_args: type_args, inits: inits_resolved(r, bound, inits)),
+    e_field(target, name) => e_field(target: resolved_in(r, bound, target), name: name),
+    e_match(scrutinee, arms) =>
+      e_match(scrutinee: resolved_in(r, bound, scrutinee), arms: arms_resolved(r, bound, arms)),
+    e_block(body) => e_block(body: block_resolved(r, bound, body)),
+    e_region(body) => e_region(body: block_resolved(r, bound, body)),
+    e_list(items) => e_list(items: exprs_resolved(r, bound, items)),
+    e_get(target, index) => resolved_after_checking(),
+    e_kept_region(body, kept) => resolved_after_checking(),
+    e_switch(scrutinee, arms) => resolved_after_checking()
+  })
+}
+
+fn resolved_after_checking() -> never {
+  panic("a checked expression reached name resolution")
+}
+
+fn exprs_resolved(r: resolver, bound: list[bytes], exprs: list[expr]) -> list[expr] {
+  match exprs {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: resolved_in(r, bound, head), tail: exprs_resolved(r, bound, tail))
+  }
+}
+
+fn inits_resolved(r: resolver, bound: list[bytes], inits: list[init]) -> list[init] {
+  match inits {
+    nil() => [],
+    cons(head, tail) => cons(head: init(name: head.name, value: resolved_in(r, bound, head.value)),
+      tail: inits_resolved(r, bound, tail))
+  }
+}
+
+fn arms_resolved(r: resolver, bound: list[bytes], arms: list[arm]) -> list[arm] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: arm(at: head.at, case_name: head.case_name, binders: head.binders,
+        body: resolved_in(r, head.binders ++ bound, head.body)),
+      tail: arms_resolved(r, bound, tail))
+  }
+}
+
+fn block_resolved(r: resolver, bound: list[bytes], b: block) -> block {
+  stmts_resolved(r, bound, b.stmts, [], b.result)
+}
+
+fn stmts_resolved(r: resolver, bound: list[bytes], remaining: list[stmt], done: list[stmt],
+  result: expr) -> block {
+  match remaining {
+    nil() => block(stmts: reversed(done), result: resolved_in(r, bound, result)),
+    cons(head, tail) => match head {
+      s_let(at, name, annotation, value) => stmts_resolved(r, cons(head: name, tail: bound), tail,
+        cons(head: s_let(at: at, name: name, annotation: annotation,
+          value: resolved_in(r, bound, value)), tail: done), result),
+      s_expr(value) => stmts_resolved(r, bound, tail,
+        cons(head: s_expr(value: resolved_in(r, bound, value)), tail: done), result)
+    }
+  }
+}
+
+fn funcs_resolved(r: resolver, funcs: list[func]) -> list[func] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => {
+      let here = in_module(r, module_of(head.at.file));
+      cons(head: func(at: head.at, name: head.name, type_params: head.type_params,
+        ordered: head.ordered, params: head.params, ret: head.ret,
+        body: block_resolved(here, param_names(head.params), head.body)),
+        tail: funcs_resolved(r, tail))
+    }
+  }
+}
+
+fn consts_resolved(r: resolver, consts: list[const_decl]) -> list[const_decl] {
+  match consts {
+    nil() => [],
+    cons(head, tail) => {
+      let here = in_module(r, module_of(head.at.file));
+      cons(head: const_decl(at: head.at, name: head.name, value: resolved_in(here, [], head.value)),
+        tail: consts_resolved(r, tail))
+    }
+  }
+}
+
+fn private_type_used(r: resolver, owner_module: bytes, t: ty) -> bytes {
+  match t {
+    t_record(name, args) => private_named(r, owner_module, name, args),
+    t_union(name, args) => private_named(r, owner_module, name, args),
+    t_world(name) => private_named(r, owner_module, name, []),
+    t_int() => "",
+    t_bool() => "",
+    t_bytes() => "",
+    t_never() => "",
+    t_entity() => "",
+    t_param(name) => ""
+  }
+}
+
+fn private_named(r: resolver, owner_module: bytes, name: bytes, args: list[ty]) -> bytes {
+  match place_in(r, name, owner_module) {
+    found(value) => if value.public { private_in_types(r, owner_module, args) } else { name },
+    missing() => private_in_types(r, owner_module, args)
+  }
+}
+
+fn private_in_types(r: resolver, owner_module: bytes, types: list[ty]) -> bytes {
+  match types {
+    nil() => "",
+    cons(head, tail) => {
+      let here = private_type_used(r, owner_module, head);
+      if len(here) > 0 { here } else { private_in_types(r, owner_module, tail) }
+    }
+  }
+}
+
+fn no_private_types(r: resolver, at: pos, owner: bytes, types: list[ty]) -> int {
+  let used = private_in_types(r, module_of(at.file), types);
+  if len(used) == 0 { 0 }
+  else {
+    fail(at, "'" ++ bare_name(owner) ++ "' is pub, but uses the private type '"
+      ++ bare_name(used) ++ "'")
+  }
+}
+
+fn check_public_funcs(r: resolver, prog: program, funcs: list[func]) -> int {
+  match funcs {
+    nil() => 0,
+    cons(head, tail) => {
+      if is_public(prog, head.name) {
+        no_private_types(r, head.at, head.name, cons(head: head.ret, tail: param_types(head.params)))
+      } else { 0 };
+      check_public_funcs(r, prog, tail)
+    }
+  }
+}
+
+fn check_public_records(r: resolver, prog: program, records: list[record_decl]) -> int {
+  match records {
+    nil() => 0,
+    cons(head, tail) => {
+      if is_public(prog, head.name) {
+        no_private_types(r, head.at, head.name, param_types(head.fields))
+      } else { 0 };
+      check_public_records(r, prog, tail)
+    }
+  }
+}
+
+fn case_field_types(cases: list[case_decl]) -> list[ty] {
+  match cases {
+    nil() => [],
+    cons(head, tail) => param_types(head.fields) ++ case_field_types(tail)
+  }
+}
+
+fn check_public_unions(r: resolver, prog: program, unions: list[union_decl]) -> int {
+  match unions {
+    nil() => 0,
+    cons(head, tail) => {
+      if is_public(prog, head.name) {
+        no_private_types(r, head.at, head.name, case_field_types(head.cases))
+      } else { 0 };
+      check_public_unions(r, prog, tail)
+    }
+  }
+}
+
+fn component_types(names: list[bytes]) -> list[ty] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: t_record(name: head, args: []), tail: component_types(tail))
+  }
+}
+
+fn check_public_worlds(r: resolver, prog: program, worlds: list[world_decl]) -> int {
+  match worlds {
+    nil() => 0,
+    cons(head, tail) => {
+      if is_public(prog, head.name) {
+        no_private_types(r, head.at, head.name, component_types(head.components))
+      } else { 0 };
+      check_public_worlds(r, prog, tail)
+    }
+  }
+}
+
+fn suggested(suggestions: map[bytes, bytes], identity: bytes, public: bool)
+  -> map[bytes, bytes] {
+  let path = address_part(identity);
+  if not public or len(path) == 0 or path == std_module or is_privileged_address(path) {
+    suggestions
+  } else {
+    match value_of(suggestions, bare_name(identity)) {
+      missing() => with_entry(suggestions, bare_name(identity), identity),
+      found(earlier) => with_entry(suggestions, bare_name(identity), "")
+    }
+  }
+}
+
+fn func_suggestions(prog: program, funcs: list[func], suggestions: map[bytes, bytes])
+  -> map[bytes, bytes] {
+  match funcs {
+    nil() => suggestions,
+    cons(head, tail) => func_suggestions(prog, tail,
+      suggested(suggestions, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn const_suggestions(prog: program, consts: list[const_decl], suggestions: map[bytes, bytes])
+  -> map[bytes, bytes] {
+  match consts {
+    nil() => suggestions,
+    cons(head, tail) => const_suggestions(prog, tail,
+      suggested(suggestions, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn record_suggestions(prog: program, records: list[record_decl],
+  suggestions: map[bytes, bytes]) -> map[bytes, bytes] {
+  match records {
+    nil() => suggestions,
+    cons(head, tail) => record_suggestions(prog, tail,
+      suggested(suggestions, head.name, is_public(prog, head.name)))
+  }
+}
+
+fn case_suggestions(cases: list[case_decl], public: bool, suggestions: map[bytes, bytes])
+  -> map[bytes, bytes] {
+  match cases {
+    nil() => suggestions,
+    cons(head, tail) => case_suggestions(tail, public, suggested(suggestions, head.name, public))
+  }
+}
+
+fn union_suggestions(prog: program, unions: list[union_decl], suggestions: map[bytes, bytes])
+  -> map[bytes, bytes] {
+  match unions {
+    nil() => suggestions,
+    cons(head, tail) => union_suggestions(prog, tail,
+      case_suggestions(head.cases, is_public(prog, head.name), suggestions))
+  }
+}
+
+fn program_suggestions(prog: program) -> map[bytes, bytes] {
+  union_suggestions(prog, prog.unions, record_suggestions(prog, prog.records,
+    const_suggestions(prog, prog.consts, func_suggestions(prog, prog.funcs, empty_map()))))
+}
+
+fn with_names_resolved(prog: program, program_module: bytes) -> program {
+  let r = resolver(places: program_places(prog), builtins: builtin_names(builtin_signatures([]),
+    empty_map()), module: program_module, program_module: program_module);
+  check_public_funcs(r, prog, prog.funcs);
+  check_public_records(r, prog, prog.records);
+  check_public_unions(r, prog, prog.unions);
+  check_public_worlds(r, prog, prog.worlds);
+  program(records: prog.records, unions: prog.unions, funcs: funcs_resolved(r, prog.funcs),
+    components: prog.components, worlds: prog.worlds, consts: consts_resolved(r, prog.consts),
+    public: prog.public)
+}

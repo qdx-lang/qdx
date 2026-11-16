@@ -1,6 +1,7 @@
 fn usage() -> never {
-  panic("usage: qdx [--profile-regions] <input.qdx>... -o <output>\n"
-    ++ "       qdx run [--profile-regions] <input.qdx>... [-- <argument>...]")
+  panic("usage: qdx [--profile-regions] <program> -o <output>\n"
+    ++ "       qdx run [--profile-regions] <program> [-- <argument>...]\n"
+    ++ "A program is a directory or one .qdx file, named from the workspace.")
 }
 
 const profile_flag = "--profile-regions"
@@ -9,22 +10,9 @@ fn flag_at(index: int) -> bool { index < arg_count() and arg(index) == profile_f
 
 fn after_flag(index: int) -> int { if flag_at(index) { index + 1 } else { index } }
 
-fn index_of_argument(wanted: bytes, index: int) -> int {
-  if index >= arg_count() { arg_count() }
-  else if arg(index) == wanted { index }
-  else { index_of_argument(wanted, index + 1) }
-}
-
 fn arguments_from(index: int) -> list[bytes] {
-  if index >= arg_count() { nil() } else {
+  if index >= arg_count() { [] } else {
     cons(head: arg(index), tail: arguments_from(index + 1))
-  }
-}
-
-fn tokenize_inputs(index: int, limit: int) -> list[list[token]] {
-  if index == limit { nil() } else {
-    cons(head: tokenize(arg(index), read_file(arg(index))),
-      tail: tokenize_inputs(index + 1, limit))
   }
 }
 
@@ -36,44 +24,169 @@ const world_runtime_name = "<world runtime>"
 
 const prelude_name = "<prelude>"
 
-fn with_world_runtime(files: list[list[token]], prog: program) -> program {
-  match prog.worlds {
-    nil() => prog,
-    cons(head, tail) => parse_program(cons(
-      head: tokenize(world_runtime_name, world_runtime_source), tail: files))
+const source_ending = ".qdx"
+
+const outputs_directory = "build"
+
+fn compiler_path() -> bytes {
+  let buffer = raw_alloc(longest_path);
+  let length = kernel_call(sys_readlink, raw_addr("/proc/self/exe"), raw_addr(buffer),
+    longest_path);
+  if length < 0 { panic("cannot find the path of the compiler itself") }
+  else { slice(buffer, 0, length) }
+}
+
+fn std_directory() -> bytes {
+  let path = compiler_path();
+  let compiler_directory = slice(path, 0, after_last_slash(path, len(path)) - 1);
+  directory_part(compiler_directory) ++ std_module
+}
+
+fn trimmed_program(path: bytes) -> bytes {
+  if starts_at(path, "./", 0) { trimmed_program(slice(path, 2, len(path))) }
+  else if len(path) > 1 and ends_with(path, "/") { trimmed_program(slice(path, 0, len(path) - 1)) }
+  else { path }
+}
+
+fn is_directory(path: bytes) -> bool { opens(path, open_read_only + open_directory) }
+
+fn source_names(names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) =>
+      if ends_with(head, source_ending) { cons(head: head, tail: source_names(tail)) }
+      else { source_names(tail) }
   }
 }
 
-fn compiled(first_input: int, limit: int, profile: bool) -> bytes {
-  let files = cons(head: tokenize(prelude_name, prelude_source),
-    tail: tokenize_inputs(first_input, limit));
-  let prog = with_constants_resolved(with_world_runtime(files, parse_program(files)));
+fn module_files(module: bytes, read_from: bytes, names: list[bytes]) -> list[list[token]] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: tokenize(module ++ "/" ++ head, read_file(read_from ++ "/" ++ head)),
+      tail: module_files(module, read_from, tail))
+  }
+}
+
+fn module_tokens(module: bytes, read_from: bytes) -> list[list[token]] {
+  module_files(module, read_from, source_names(file_names(read_from)))
+}
+
+record address_use { path: bytes, at: pos }
+
+fn addresses_in(tokens: list[token], uses: list[address_use]) -> list[address_use] {
+  match tokens {
+    nil() => uses,
+    cons(head, tail) => {
+      let path = address_path_of(head);
+      addresses_in(tail,
+        if len(path) == 0 { uses } else { cons(head: address_use(path: path, at: head.at), tail: uses) })
+    }
+  }
+}
+
+fn addresses_in_files(files: list[list[token]], uses: list[address_use]) -> list[address_use] {
+  match files {
+    nil() => uses,
+    cons(head, tail) => addresses_in_files(tail, addresses_in(head, uses))
+  }
+}
+
+fn root_of(path: bytes) -> bytes { slice(path, 0, index_of_byte(path, '/', 0)) }
+
+fn directory_of(path: bytes) -> bytes {
+  if root_of(path) == std_module {
+    std_directory() ++ slice(path, len(std_module), len(path))
+  } else { path }
+}
+
+fn checked_directory(use: address_use) -> bytes {
+  let root = root_of(use.path);
+  if root == outputs_directory or not is_directory(directory_of(root)) {
+    fail(use.at, "no root '" ++ root ++ "' in this workspace")
+  } else if not is_directory(directory_of(use.path)) {
+    fail(use.at, "no directory '" ++ slice(use.path, len(root) + 1, len(use.path)) ++ "' in "
+      ++ root)
+  } else { directory_of(use.path) }
+}
+
+fn is_loaded(loaded: map[bytes, bool], module: bytes) -> bool {
+  match value_of(loaded, module) {
+    missing() => false,
+    found(value) => true
+  }
+}
+
+fn reached(uses: list[address_use], loaded: map[bytes, bool]) -> list[list[token]] {
+  match uses {
+    nil() => [],
+    cons(head, tail) =>
+      if is_loaded(loaded, head.path) { reached(tail, loaded) }
+      else {
+        let files = module_tokens(head.path, checked_directory(head));
+        files ++ reached(addresses_in_files(files, tail), with_entry(loaded, head.path, true))
+      }
+  }
+}
+
+record program_source { module: bytes, files: list[list[token]] }
+
+fn program_source_of(path: bytes) -> program_source {
+  if ends_with(path, source_ending) {
+    program_source(module: module_of(path), files: [tokenize(path, read_file(path))])
+  } else if is_directory(path) {
+    program_source(module: path, files: module_tokens(path, path))
+  } else {
+    fail_program("'" ++ path ++ "' is neither a directory nor a " ++ source_ending ++ " file")
+  }
+}
+
+fn library_tokens(program_module: bytes) -> list[list[token]] {
+  if program_module == std_module { [] } else { module_tokens(std_module, std_directory()) }
+}
+
+fn with_world_runtime(files: list[list[token]], prog: program, program_module: bytes)
+  -> program {
+  match prog.worlds {
+    nil() => prog,
+    cons(head, tail) => parse_program(cons(
+      head: tokenize(world_runtime_name, world_runtime_source), tail: files), program_module)
+  }
+}
+
+fn compiled(program_path: bytes, profile: bool) -> bytes {
+  let source = program_source_of(program_path);
+  let none_loaded: map[bytes, bool] = empty_map();
+  let loaded = with_entry(with_entry(none_loaded, source.module, true), std_module, true);
+  let own = [tokenize(prelude_name, prelude_source)] ++ library_tokens(source.module)
+    ++ source.files;
+  let files = own ++ reached(addresses_in_files(own, []), loaded);
+  let parsed = with_world_runtime(files, parse_program(files, source.module), source.module);
+  let prog = with_constants_resolved(with_names_resolved(parsed, source.module));
   let checked = check_program(prog);
   elf_image(gen_program(checked.ctx, checked.prog, profile))
 }
 
 fn compile_command() -> int {
-  let command_end = 1;
-  let first_input = after_flag(command_end);
-  let output_flag = index_of_argument("-o", first_input);
-  if output_flag == first_input or output_flag != arg_count() - 2 { usage() } else {
-    write_file(arg(output_flag + 1), compiled(first_input, output_flag, flag_at(command_end)),
+  let program_at = after_flag(1);
+  if arg_count() != program_at + 3 or arg(program_at + 1) != "-o" { usage() } else {
+    write_file(arg(program_at + 2), compiled(trimmed_program(arg(program_at)), flag_at(1)),
       mode_executable);
     0
   }
 }
 
 fn run_command() -> int {
-  let command_end = 2;
-  let first_input = after_flag(command_end);
-  let separator = index_of_argument("--", first_input);
-  if separator == first_input { usage() } else {
-    let image = compiled(first_input, separator, flag_at(command_end));
+  let program_at = after_flag(2);
+  let has_arguments = arg_count() > program_at + 1;
+  if program_at >= arg_count() or (has_arguments and arg(program_at + 1) != "--") { usage() }
+  else {
+    let program_name = trimmed_program(arg(program_at));
+    let image = compiled(program_name, flag_at(2));
     let fd = kernel_call(sys_memfd_create, raw_addr("qdx run"), 0, 0);
     if fd < 0 { panic("cannot hold the compiled program in memory") } else {
       write_fully(fd, raw_addr(image), len(image));
-      let program_name = arg(separator - 1);
-      let argv = pointer_array(cons(head: program_name, tail: arguments_from(separator + 1)));
+      let argv = pointer_array(cons(head: program_name, tail: arguments_from(program_at + 2)));
       raw_kernel_call(sys_execveat, fd, raw_addr(""), raw_addr(argv), environment_addr(),
         at_empty_path, 0);
       panic("cannot run the compiled program")

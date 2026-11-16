@@ -1,7 +1,7 @@
 const ignored_field = "_"
 
 fn not_ignored_name(at: pos, name: bytes) -> bytes {
-  if name == ignored_field {
+  if bare_name(name) == ignored_field {
     fail(at, "'_' is not a name: it only stands for a field a pattern ignores")
   } else { name }
 }
@@ -11,8 +11,36 @@ fn plain(d: declared) -> symbol { symbol(declared: d, from_world: missing()) }
 fn declared_once(symbols: map[bytes, symbol], at: pos, name: bytes, s: symbol)
   -> map[bytes, symbol] {
   match value_of(symbols, not_ignored_name(at, name)) {
-    found(earlier) => fail(at, "'" ++ name ++ "' is already " ++ symbol_text(earlier)),
-    missing() => with_entry(symbols, name, s)
+    found(earlier) => fail(at, "'" ++ bare_name(name) ++ "' is already " ++ symbol_text(earlier)),
+    missing() => match value_of(symbols, bare_name(name)) {
+      found(language) =>
+        if is_language(language) {
+          fail(at, "'" ++ bare_name(name) ++ "' is already " ++ symbol_text(language))
+        } else { with_entry(symbols, name, s) },
+      missing() => with_entry(symbols, name, s)
+    }
+  }
+}
+
+fn is_language(s: symbol) -> bool {
+  match s.declared {
+    d_builtin_type() => true,
+    d_builtin_function(sig) => true,
+    d_union(decl) => decl.at.file == prelude_name,
+    d_case(owner, index, fields) => owner.at.file == prelude_name,
+    d_world(decl) => false,
+    d_record(decl) => false,
+    d_constant() => false,
+    d_function(sig) => false
+  }
+}
+
+fn from_prelude(unions: list[union_decl], wanted: bool) -> list[union_decl] {
+  match unions {
+    nil() => [],
+    cons(head, tail) =>
+      if (head.at.file == prelude_name) == wanted { cons(head: head, tail: from_prelude(tail, wanted)) }
+      else { from_prelude(tail, wanted) }
   }
 }
 
@@ -153,7 +181,13 @@ fn signature_of(f: func) -> signature {
 
 record checked_program { ctx: context, prog: program }
 
-fn check_type_params(symbols: map[bytes, symbol], at: pos, params: list[bytes],
+fn scoped_name(at: pos, owner: bytes, name: bytes) -> bytes {
+  if at.file == prelude_name { name ++ address_mark ++ prelude_name }
+  else if has_address(owner) { name ++ address_mark ++ address_part(owner) }
+  else { name }
+}
+
+fn check_type_params(symbols: map[bytes, symbol], at: pos, owner: bytes, params: list[bytes],
   seen: list[bytes]) -> int {
   match params {
     nil() => 0,
@@ -161,9 +195,15 @@ fn check_type_params(symbols: map[bytes, symbol], at: pos, params: list[bytes],
       if name_in(seen, head) {
         fail(at, "type parameter '" ++ head ++ "' is declared more than once")
       } else {
-        match value_of(symbols, head) {
+        match value_of(symbols, scoped_name(at, owner, head)) {
           found(earlier) => fail(at, "'" ++ head ++ "' is already " ++ symbol_text(earlier)),
-          missing() => check_type_params(symbols, at, tail, cons(head: head, tail: seen))
+          missing() => match value_of(symbols, head) {
+            found(language) =>
+              if is_language(language) {
+                fail(at, "'" ++ head ++ "' is already " ++ symbol_text(language))
+              } else { check_type_params(symbols, at, owner, tail, cons(head: head, tail: seen)) },
+            missing() => check_type_params(symbols, at, owner, tail, cons(head: head, tail: seen))
+          }
         }
       }
   }
@@ -173,7 +213,7 @@ fn check_record_params(symbols: map[bytes, symbol], records: list[record_decl]) 
   match records {
     nil() => 0,
     cons(head, tail) => {
-      check_type_params(symbols, head.at, head.params, []);
+      check_type_params(symbols, head.at, head.name, head.params, []);
       check_record_params(symbols, tail)
     }
   }
@@ -183,7 +223,7 @@ fn check_func_params(symbols: map[bytes, symbol], funcs: list[func]) -> int {
   match funcs {
     nil() => 0,
     cons(head, tail) => {
-      check_type_params(symbols, head.at, head.type_params, []);
+      check_type_params(symbols, head.at, head.name, head.type_params, []);
       check_func_params(symbols, tail)
     }
   }
@@ -193,7 +233,7 @@ fn check_union_params(symbols: map[bytes, symbol], unions: list[union_decl]) -> 
   match unions {
     nil() => 0,
     cons(head, tail) => {
-      check_type_params(symbols, head.at, head.params, []);
+      check_type_params(symbols, head.at, head.name, head.params, []);
       check_union_params(symbols, tail)
     }
   }
@@ -253,14 +293,16 @@ fn check_func_types(ctx: context, funcs: list[func]) -> int {
 fn check_program(prog: program) -> checked_program {
   check_worlds(prog.worlds, prog.components);
   let unions = prog.unions ++ world_union_decls(prog.worlds, []);
-  let with_worlds = declare_worlds(builtin_symbols(), prog.worlds);
-  let with_types = declare_unions(declare_records(with_worlds, prog.records), prog.unions, missing());
+  let language = declare_unions(builtin_symbols(), from_prelude(prog.unions, true), missing());
+  let with_worlds = declare_worlds(language, prog.worlds);
+  let with_types = declare_unions(declare_records(with_worlds, prog.records),
+    from_prelude(prog.unions, false), missing());
   let symbols = declare_funcs(declare_consts(with_types, prog.consts), prog.funcs);
   check_record_params(symbols, prog.records);
   check_union_params(symbols, prog.unions);
   check_func_params(symbols, prog.funcs);
   check_components(prog.records, prog.components);
-  let ctx = context(symbols: symbols, ordered: []);
+  let ctx = context(symbols: symbols, ordered: [], suggestions: program_suggestions(prog));
   check_record_types(ctx, prog.records);
   check_union_types(ctx, unions);
   check_func_types(ctx, prog.funcs);

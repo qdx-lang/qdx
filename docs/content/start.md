@@ -24,17 +24,17 @@ hello
 Compile it to an executable, then run that:
 
 ```sh
-bootstrap/qdx std/*.qdx hello.qdx -o hello
+bootstrap/qdx hello.qdx -o hello
 ./hello
 ```
 
 Or compile and run in one step, leaving no file behind:
 
 ```sh
-bootstrap/qdx run std/*.qdx hello.qdx
+bootstrap/qdx run hello.qdx
 ```
 
-A program is all the files named on the command line. `std/*.qdx` is the standard library, which is where `print` comes from. There is no import statement.
+A program is one file, or a directory with all the files in it. `print` comes from the standard library in `std/`, which the compiler adds by itself. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
 
 ## The exit status
 
@@ -49,7 +49,7 @@ fn main() -> int { 6 * 7 }
 ```
 
 ```sh
-bootstrap/qdx run std/*.qdx answer.qdx
+bootstrap/qdx run answer.qdx
 echo $?
 ```
 
@@ -74,7 +74,7 @@ fn main() -> int {
 With `run`, everything after `--` goes to the program. The repository has a complete example that reads a file of scores and prints a total for each player.
 
 ```sh
-bootstrap/qdx run std/*.qdx examples/scores/scores.qdx -- examples/scores/scores.txt
+bootstrap/qdx run examples/scores -- examples/scores/scores.txt
 ```
 
 ```
@@ -88,7 +88,7 @@ tomas 16
 This rebuilds the compiler from its own source, confirms it reproduces itself, and runs every test, including every example on these pages.
 
 ```sh
-bootstrap/qdx run std/*.qdx build.qdx
+bootstrap/qdx run build.qdx
 ```
 
 The last line counts the tests that passed and failed.

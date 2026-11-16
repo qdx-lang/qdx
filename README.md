@@ -5,7 +5,7 @@ A deterministic game engine driven entirely from the command line, and qdx, the 
 The documentation is at <https://qdx.recregt.com> and, as source, in [docs/content](docs/content). Begin with [Start](docs/content/start.md). [Status](docs/content/status.md) says what exists today.
 
 ```sh
-bootstrap/qdx run std/*.qdx build.qdx
+bootstrap/qdx run build.qdx
 ```
 
 builds the compiler from its own source and runs every test.

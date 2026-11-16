@@ -1,6 +1,15 @@
 # Modules, libraries and the qdx tool
 
-Status: design for review, 16 November 2026. Nothing here is built yet. When a step lands, its rules move into the pages under `docs/content/` and are removed from this file.
+Status: partially built, 17 November 2026. Steps 1 and 2 have landed and their rules are documented under `docs/content/`; Steps 3 and 4 remain unbuilt.
+
+## Progress
+
+| Step | Status | Notes |
+| --- | --- | --- |
+| Step 1: the module system | Built (17 Nov 2026) | Documented in `docs/content/language.md`, `errors.md`, `tools.md`, `library.md`, `patterns.md`, `engine.md`, `internals.md`, `differences.md`, `start.md`, and `status.md`. Minor diagnostic polish deferred: `did you mean` for world-generated/program-root `pub` names and bare types, duplicate-location wording, and omitting `@path` on non-colliding error messages. |
+| Step 2: `embed` | Built (16 Nov 2026) | Documented in `docs/content/language.md` and `errors.md`. `build.qdx` will switch to `qdx build compiler -o build/qdx1` in Step 3. |
+| Step 3: the qdx commands, and tests | Not started | `qdx build`, `qdx test`, `qdx clean`, `test` declarations, and `build.qdx` -> `tasks/` remain to be built. |
+| Step 4: libraries | Not started | `qdx get`, `qdx update`, `qdx verify`, `qdx.lock`, `build/libs/`, and SHA-256 in `std` remain to be built. |
 
 ## Requirements
 
@@ -18,6 +27,8 @@ What shaped the answers:
 - Most of an agent's tokens go into exploring and retrying, not into the text of the code. One search that settles a name saves more than shorter syntax does.
 
 ## Step 1: the module system
+
+Built on 17 November 2026, and documented under `docs/content/`.
 
 ### The workspace and its roots
 
@@ -115,6 +126,8 @@ This removes the generated `build/runtime_sources.qdx` and the escaping code tha
 
 ## Step 3: the qdx commands, and tests
 
+Status: not started.
+
 ### Commands
 
 ```text
@@ -158,6 +171,8 @@ tasks/
 Tests that check behaviour inside a program move to `test` declarations. Today that is most of `tests/accept`. Tests about the compiler's own output, such as error messages and programs that stop with a message, stay data in `tasks/compiler_tests.qdx`'s suite, because they are not behaviour inside one program.
 
 ## Step 4: libraries
+
+Status: not started.
 
 ### Commands
 

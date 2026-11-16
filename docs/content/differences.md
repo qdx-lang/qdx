@@ -59,12 +59,12 @@ fn main() -> int { after_round(player(points: 10, rounds: 1), 7).points }
 
 ## A comment
 
-There are none: no `//`, no `#`, no `/* */`. Say it with a name. A number that needs explaining goes behind a function that names it.
+There are none: no `//`, no `#`, no `/* */`. Say it with a name. A number that needs explaining becomes a [constant]({{< relref "language#constants" >}}) or a function.
 
 ```qdx
-fn points_for_a_double() -> int { 2 }
+const points_for_a_double = 2
 
-fn main() -> int { 6 * points_for_a_double() }
+fn main() -> int { 6 * points_for_a_double }
 ```
 
 ```status
@@ -226,12 +226,12 @@ There are no tuples. Declare a record and return that. See [more than one result
 
 ## A constant or a global
 
-There are no global variables and no constant declarations. Write a function that takes nothing.
+There are no global variables. A fixed value known when the program is compiled is declared with `const`: see [constants]({{< relref "language#constants" >}}). A value that changes during a run travels as a parameter.
 
 ```qdx
-fn dice_sides() -> int { 6 }
+const dice_sides = 6
 
-fn main() -> int { dice_sides() * 2 }
+fn main() -> int { dice_sides * 2 }
 ```
 
 ```status
@@ -260,7 +260,7 @@ Numbers are decimal whole numbers. There is no `0xFF`, no `1.5` and no `1_000`. 
 
 ## import, modules and private
 
-A program is all the files on the command line. Every top-level name is shared, and nothing is private. Avoid clashes by starting the names in a file with the same word. See [several files]({{< relref "patterns#several-files" >}}).
+There is no `import`. A directory is a module, and its files share their names. A name from another directory is written with that directory's path after it, as in `step@engine/physics(w)`, and must be `pub` there. Everything else is private to its directory. See [modules]({{< relref "language#modules" >}}).
 
 ## Positional fields
 
