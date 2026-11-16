@@ -60,18 +60,16 @@ For a very long list, build the result backwards and reverse it once at the end.
 
 ## A value that may be missing
 
-A function that may have nothing to return says so in its type, with a union of two cases. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
+A function that may have nothing to return says so in its type, with the library's `maybe[T]`: `missing()`, or `found(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
 
 ```qdx
 record result { player: bytes, points: int }
 
-union lookup { missing(), found(points: int) }
-
-fn points_of(player: bytes, all: list[result]) -> lookup {
+fn points_of(player: bytes, all: list[result]) -> maybe[int] {
   match all {
     nil() => missing(),
     cons(head, tail) =>
-      if head.player == player { found(points: head.points) }
+      if head.player == player { found(value: head.points) }
       else { points_of(player, tail) }
   }
 }
@@ -94,9 +92,9 @@ mira has 17
 ines has not played
 ```
 
-Use a union when a missing value is an ordinary outcome. Use `panic` when it means the program or its input is broken.
+Use `maybe` when a missing value is an ordinary outcome. Use `panic` when it means the program or its input is broken. When the missing case needs to say why, declare a union of your own with a case for each reason.
 
-`lookup` holds an `int`. A union with a type parameter, such as `union maybe[T] { nothing(), just(value: T) }`, serves every type of value.
+To look values up by a key, keep them in a [map]({{< relref "library#maps" >}}) instead of a list.
 
 ## More than one result
 
