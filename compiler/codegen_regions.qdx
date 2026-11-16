@@ -14,7 +14,7 @@ fn gen_region(f: fn_info, env: local_env, depth: int, at: pos, body: block) -> c
 
 fn region_exit(ctx: context, result: ty) -> code {
   if moves_blocks(ctx, result) {
-    seq(lea_rcx_to(to_copy(name: type_name(result))), c_call(to: to_evacuate()))
+    seq(lea_rcx_to(to_copy(type: result)), c_call(to: to_evacuate()))
   } else {
     heap_reset_to_rdx()
   }
@@ -32,9 +32,10 @@ fn moves_blocks(ctx: context, t: ty) -> bool {
     t_bytes() => true,
     t_never() => false,
     t_entity() => false,
-    t_record(name) => fields_count(shape_of(ctx, t)) > 0,
-    t_union(name) => true,
-    t_world(name) => false
+    t_record(name, args) => fields_count(shape_of(ctx, t)) > 0,
+    t_union(name, args) => true,
+    t_world(name) => false,
+    t_param(name) => panic("a type parameter reached a region copy")
   }
 }
 
@@ -45,24 +46,14 @@ fn fields_count(shape: params_list) -> int {
   }
 }
 
-fn named_type(ctx: context, name: bytes) -> ty {
-  if bytes_equal(name, type_name(t_bytes())) { t_bytes() }
-  else {
-    match record_fields(ctx.records, name) {
-      some_params(fields) => t_record(name: name),
-      no_params() => t_union(name: name)
-    }
-  }
-}
-
 const bytes_block_rounding = bytes_length_size + bytes_terminator_size + (word - 1)
 
-fn copy_routine(ctx: context, name: bytes) -> code {
+fn copy_routine(ctx: context, t: ty) -> code {
   let copy_block = seq7(push_rax(), push_rcx(), mov_rsi_rax(), mov_rdi_r11(), rep_movsb(),
     pop_rcx(), pop_rax());
-  let record_block = seq7(mov_rdx_r11(), sub_rdx_r10(), lea_rsi_to(to_scan(name: name)),
+  let record_block = seq7(mov_rdx_r11(), sub_rdx_r10(), lea_rsi_to(to_scan(type: t)),
     mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), sub_rax_rbx(), mov_r8_plus_rax_from_rdx());
-  let fresh = seq4(block_size_in_rcx(ctx, named_type(ctx, name)), copy_block, record_block,
+  let fresh = seq4(block_size_in_rcx(ctx, t), copy_block, record_block,
     seq(add_r11_rcx(), mov_rax_rdx()));
   let found = seq(mov_rax_rdx(), ret());
   let inside = seq(seq5(mov_rcx_rax(), sub_rcx_rbx(), mov_rdx_r8_plus_rcx(), test_rdx_rdx(),
@@ -80,9 +71,10 @@ fn block_size_in_rcx(ctx: context, t: ty) -> code {
       and_rcx_imm8(0 - word)),
     t_never() => panic("never reached a region copy"),
     t_entity() => panic("an entity reached a region copy"),
-    t_record(name) => mov_ecx_imm32(word * fields_count(shape_of(ctx, t))),
+    t_record(name, args) => mov_ecx_imm32(word * fields_count(shape_of(ctx, t))),
     t_world(name) => panic("a world version reached a region copy"),
-    t_union(name) => seq(mov_rdx_at_rax(), case_sizes_in_rcx(union_cases(ctx.unions, name), 0))
+    t_param(name) => panic("a type parameter reached a region copy"),
+    t_union(name, args) => seq(mov_rdx_at_rax(), case_sizes_in_rcx(cases_of(ctx, name, args), 0))
   }
 }
 
@@ -103,8 +95,8 @@ fn case_sizes_in_rcx(cases: case_list, index: int) -> code {
   }
 }
 
-fn scan_routine(ctx: context, name: bytes) -> code {
-  seq4(push_rdx(), scan_body(ctx, named_type(ctx, name)), pop_rdx(), ret())
+fn scan_routine(ctx: context, t: ty) -> code {
+  seq4(push_rdx(), scan_body(ctx, t), pop_rdx(), ret())
 }
 
 fn scan_body(ctx: context, t: ty) -> code {
@@ -116,13 +108,14 @@ fn scan_body(ctx: context, t: ty) -> code {
     t_never() => panic("never reached a region scan"),
     t_entity() => panic("an entity reached a region scan"),
     t_world(name) => panic("a world version reached a region scan"),
-    t_record(name) => {
+    t_param(name) => panic("a type parameter reached a region scan"),
+    t_record(name, args) => {
       let fields = shape_of(ctx, t);
       seq(scan_fields_of(ctx, fields, record_tag_words),
         mov_eax_imm32(word * fields_count(fields)))
     },
-    t_union(name) => seq3(mov_rdx_at_rsp(), mov_rax_at_rdx(),
-      case_scans(ctx, union_cases(ctx.unions, name), 0))
+    t_union(name, args) => seq3(mov_rdx_at_rsp(), mov_rax_at_rdx(),
+      case_scans(ctx, cases_of(ctx, name, args), 0))
   }
 }
 
@@ -158,7 +151,7 @@ fn scanned_fields(ctx: context, fields: param_list, tag_words: int, index: int) 
       let disp = word * (tag_words + index);
       let this_field = if moves_blocks(ctx, head.type) {
         seq5(mov_rdx_at_rsp(), mov_rax_from_rdx_plus(disp),
-          c_call(to: to_copy(name: type_name(head.type))), mov_rdx_at_rsp(),
+          c_call(to: to_copy(type: head.type)), mov_rdx_at_rsp(),
           mov_rdx_plus_from_rax(disp))
       } else {
         c_empty()
@@ -185,81 +178,91 @@ fn evacuate_routine() -> code {
   seq5(setup, root, scan, move_down, clear_rest)
 }
 
-fn names_to_copy(c: code, acc: name_list) -> name_list {
+fn has_type_named(types: ty_list, t: ty) -> bool {
+  match types {
+    ty_nil() => false,
+    ty_cons(head, tail) => same_type(head, t) or has_type_named(tail, t)
+  }
+}
+
+fn with_type(types: ty_list, t: ty) -> ty_list {
+  if has_type_named(types, t) { types } else { ty_cons(head: t, tail: types) }
+}
+
+fn types_to_copy(c: code, acc: ty_list) -> ty_list {
   match c {
     c_empty() => acc,
     c_raw(data) => acc,
-    c_seq(total, first, second) => names_to_copy(second, names_to_copy(first, acc)),
-    c_call(to) => with_name_to_copy(to, acc),
-    c_rip(prefix, to) => with_name_to_copy(to, acc),
+    c_seq(total, first, second) => types_to_copy(second, types_to_copy(first, acc)),
+    c_call(to) => with_type_to_copy(to, acc),
+    c_rip(prefix, to) => with_type_to_copy(to, acc),
     c_site(prefix, site, counter) => acc,
     c_jump_to_body_start() => acc
   }
 }
 
-fn with_name_to_copy(to: target, acc: name_list) -> name_list {
+fn with_type_to_copy(to: target, acc: ty_list) -> ty_list {
   match to {
     to_entry() => acc,
     to_alloc() => acc,
     to_new_bytes() => acc,
     to_runtime_error() => acc,
     to_function(name) => acc,
-    to_copy(name) => if name_in(acc, name) { acc } else { name_cons(head: name, tail: acc) },
-    to_scan(name) => acc,
+    to_copy(type) => with_type(acc, type),
+    to_scan(type) => acc,
     to_evacuate() => acc,
     to_write_text() => acc,
     to_write_number() => acc
   }
 }
 
-fn names_to_copy_in(parts: part_list, acc: name_list) -> name_list {
+fn types_to_copy_in(parts: part_list, acc: ty_list) -> ty_list {
   match parts {
     part_nil() => acc,
-    part_cons(to, body, tail) => names_to_copy_in(tail, names_to_copy(body, acc))
+    part_cons(to, body, tail) => types_to_copy_in(tail, types_to_copy(body, acc))
   }
 }
 
-fn field_names_to_copy(ctx: context, fields: param_list, acc: name_list) -> name_list {
+fn field_types_to_copy(ctx: context, fields: param_list, acc: ty_list) -> ty_list {
   match fields {
     param_nil() => acc,
-    param_cons(head, tail) => field_names_to_copy(ctx, tail,
-      if moves_blocks(ctx, head.type) { name_cons(head: type_name(head.type), tail: acc) }
-      else { acc })
+    param_cons(head, tail) => field_types_to_copy(ctx, tail,
+      if moves_blocks(ctx, head.type) { ty_cons(head: head.type, tail: acc) } else { acc })
   }
 }
 
-fn shape_names_to_copy(ctx: context, shape: params_list, acc: name_list) -> name_list {
+fn shape_types_to_copy(ctx: context, shape: params_list, acc: ty_list) -> ty_list {
   match shape {
     params_nil() => acc,
-    params_cons(head, tail) => shape_names_to_copy(ctx, tail, field_names_to_copy(ctx, head, acc))
+    params_cons(head, tail) => shape_types_to_copy(ctx, tail, field_types_to_copy(ctx, head, acc))
   }
 }
 
-fn copied_types(ctx: context, pending: name_list, done: name_list) -> name_list {
+fn copied_types(ctx: context, pending: ty_list, done: ty_list) -> ty_list {
   match pending {
-    name_nil() => done,
-    name_cons(head, tail) =>
-      if name_in(done, head) { copied_types(ctx, tail, done) } else {
-        copied_types(ctx, shape_names_to_copy(ctx, shape_of(ctx, named_type(ctx, head)), tail),
-          name_cons(head: head, tail: done))
+    ty_nil() => done,
+    ty_cons(head, tail) =>
+      if has_type_named(done, head) { copied_types(ctx, tail, done) } else {
+        copied_types(ctx, shape_types_to_copy(ctx, shape_of(ctx, head), tail),
+          ty_cons(head: head, tail: done))
       }
   }
 }
 
-fn routine_parts(ctx: context, names: name_list, later: part_list) -> part_list {
-  match names {
-    name_nil() => later,
-    name_cons(head, tail) => part_cons(to: to_copy(name: head), body: copy_routine(ctx, head),
-      tail: part_cons(to: to_scan(name: head), body: scan_routine(ctx, head),
+fn routine_parts(ctx: context, types: ty_list, later: part_list) -> part_list {
+  match types {
+    ty_nil() => later,
+    ty_cons(head, tail) => part_cons(to: to_copy(type: head), body: copy_routine(ctx, head),
+      tail: part_cons(to: to_scan(type: head), body: scan_routine(ctx, head),
         tail: routine_parts(ctx, tail, later)))
   }
 }
 
 fn region_parts(ctx: context, funcs: part_list) -> part_list {
-  match copied_types(ctx, names_to_copy_in(funcs, name_nil()), name_nil()) {
-    name_nil() => funcs,
-    name_cons(head, tail) => part_cons(to: to_evacuate(), body: evacuate_routine(),
-      tail: routine_parts(ctx, name_cons(head: head, tail: tail), funcs))
+  match copied_types(ctx, types_to_copy_in(funcs, ty_nil()), ty_nil()) {
+    ty_nil() => funcs,
+    ty_cons(head, tail) => part_cons(to: to_evacuate(), body: evacuate_routine(),
+      tail: routine_parts(ctx, ty_cons(head: head, tail: tail), funcs))
   }
 }
 
@@ -278,10 +281,8 @@ fn shape_of(ctx: context, t: ty) -> params_list {
     t_never() => params_nil(),
     t_entity() => params_nil(),
     t_world(name) => params_nil(),
-    t_record(name) => match record_fields(ctx.records, name) {
-      some_params(fields) => params_cons(head: fields, tail: params_nil()),
-      no_params() => panic("a record type names no declared record")
-    },
-    t_union(name) => case_fields(union_cases(ctx.unions, name))
+    t_param(name) => panic("a type parameter reached a region shape"),
+    t_record(name, args) => params_cons(head: fields_of(ctx, name, args), tail: params_nil()),
+    t_union(name, args) => case_fields(cases_of(ctx, name, args))
   }
 }

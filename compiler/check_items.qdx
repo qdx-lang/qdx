@@ -143,17 +143,107 @@ fn func_signatures(funcs: func_list) -> signature_list {
 
 record checked_program { ctx: context, prog: program }
 
+fn check_type_params(names: claims, at: pos, params: name_list, seen: name_list) -> int {
+  match params {
+    name_nil() => 0,
+    name_cons(head, tail) =>
+      if name_in(seen, head) {
+        fail(at, "type parameter '" ++ head ++ "' is declared more than once")
+      } else if len(claimed_as(names, head)) > 0 {
+        fail(at, "'" ++ head ++ "' is already " ++ claimed_as(names, head))
+      } else {
+        check_type_params(names, at, tail, name_cons(head: head, tail: seen))
+      }
+  }
+}
+
+fn check_record_params(names: claims, records: record_list) -> int {
+  match records {
+    record_nil() => 0,
+    record_cons(head, tail) => {
+      check_type_params(names, head.at, head.params, name_nil());
+      check_record_params(names, tail)
+    }
+  }
+}
+
+fn check_union_params(names: claims, unions: union_list) -> int {
+  match unions {
+    union_nil() => 0,
+    union_cons(head, tail) => {
+      check_type_params(names, head.at, head.params, name_nil());
+      check_union_params(names, tail)
+    }
+  }
+}
+
+fn check_field_types(ctx: context, at: pos, fields: param_list) -> int {
+  match fields {
+    param_nil() => 0,
+    param_cons(head, tail) => {
+      check_type_written(ctx, at, head.type);
+      check_field_types(ctx, at, tail)
+    }
+  }
+}
+
+fn check_record_types(ctx: context, records: record_list) -> int {
+  match records {
+    record_nil() => 0,
+    record_cons(head, tail) => {
+      check_field_types(ctx, head.at, head.fields);
+      check_record_types(ctx, tail)
+    }
+  }
+}
+
+fn check_case_types(ctx: context, cases: case_list) -> int {
+  match cases {
+    case_nil() => 0,
+    case_cons(head, tail) => {
+      check_field_types(ctx, head.at, head.fields);
+      check_case_types(ctx, tail)
+    }
+  }
+}
+
+fn check_union_types(ctx: context, unions: union_list) -> int {
+  match unions {
+    union_nil() => 0,
+    union_cons(head, tail) => {
+      check_case_types(ctx, head.cases);
+      check_union_types(ctx, tail)
+    }
+  }
+}
+
+fn check_func_types(ctx: context, funcs: func_list) -> int {
+  match funcs {
+    func_nil() => 0,
+    func_cons(head, tail) => {
+      check_field_types(ctx, head.at, head.params);
+      check_type_written(ctx, head.at, head.ret);
+      check_func_types(ctx, tail)
+    }
+  }
+}
+
 fn check_program(prog: program) -> checked_program {
   let builtins = builtin_signatures(signature_nil());
   check_worlds(prog.worlds, prog.components);
   let unions = unions_appended(prog.unions, world_union_decls(prog.worlds, union_nil()));
   let with_worlds = claim_worlds(builtin_claims(builtins, builtin_type_claims()), prog.worlds);
   let with_types = claim_unions(claim_records(with_worlds, prog.records), prog.unions);
-  claim_funcs(claim_consts(with_types, prog.consts), prog.funcs);
+  let all_names = claim_funcs(claim_consts(with_types, prog.consts), prog.funcs);
+  check_record_params(all_names, prog.records);
+  check_union_params(all_names, prog.unions);
   check_components(prog.records, prog.components);
   let ctx = context(records: prog.records, unions: unions,
     signatures: builtin_signatures(world_signatures(prog.worlds, func_signatures(prog.funcs))),
     worlds: prog.worlds);
+  check_record_types(ctx, prog.records);
+  check_union_types(ctx, unions);
+  check_func_types(ctx, prog.funcs);
   let funcs = checked_funcs(ctx, prog.funcs);
   check_main(prog.funcs);
   checked_program(ctx: ctx, prog: with_funcs(prog, funcs))

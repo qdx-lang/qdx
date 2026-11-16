@@ -31,6 +31,7 @@ fn main() -> int { 42 }
 | `entity` | A handle to one entity of a world. It can be compared with `==` and `!=`, and has no arithmetic. |
 | a record | One value for each declared field. |
 | a union | One of its declared cases, with that case's fields. |
+| `name[type, ...]` | A record or union with [type parameters](#type-parameters), given its type arguments. |
 | a world | One version of that world. See [the engine]({{< relref "engine#worlds" >}}). |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
@@ -255,6 +256,36 @@ fn main() -> int {
 3
 ```
 
+## Type parameters
+
+A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[bytes, int]` is a `pair` whose `A` is `bytes` and whose `B` is `int`, and it is a different type from `pair[int, int]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
+
+```qdx
+union seq[T] { done(), more(head: T, tail: seq[T]) }
+
+record pair[A, B] { first: A, second: B }
+
+fn total(items: seq[int], sum: int) -> int {
+  match items {
+    done() => sum,
+    more(head, tail) => total(tail, sum + head)
+  }
+}
+
+fn main() -> int {
+  let p = pair(first: "items", second: more(head: 20, tail: more(head: 22, tail: done())));
+  total(p.second, 0)
+}
+```
+
+```status
+42
+```
+
+The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[int]` from the 20, and the inner `done()` gets `int` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name: `done[int]()`, or give the `let` a type: `let nothing: seq[int] = done();`.
+
+A value whose type is a type parameter can be stored and handed on, but nothing in the declaration can compare it, add to it or look inside it.
+
 ## never
 
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
@@ -397,13 +428,15 @@ hex     = digit | "A" ... "F" ;
 program     = { function | constant | record | union | component | world } ;
 constant    = "const" name "=" expression ;
 function    = "fn" name "(" [ typed-names ] ")" "->" type block ;
-record      = "record" name "{" [ typed-names ] "}" ;
-union       = "union" name "{" case { "," case } "}" ;
+record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
+union       = "union" name [ type-params ] "{" case { "," case } "}" ;
+type-params = "[" name { "," name } "]" ;
+type-args   = "[" type { "," type } "]" ;
 case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" name { "," name } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
-type        = "int" | "bool" | "bytes" | "never" | "entity" | name ;
+type        = "int" | "bool" | "bytes" | "never" | "entity" | name [ type-args ] ;
 
 block     = "{" { statement } expression "}" ;
 statement = "let" name [ ":" type ] "=" expression ";"
@@ -422,8 +455,8 @@ access         = primary { "." name } ;
 primary        = integer | bytes | character | "true" | "false" | name
                | call | make | if | match | region | block
                | "(" expression ")" ;
-call           = name "(" [ expression { "," expression } ] ")" ;
-make           = name "(" name ":" expression { "," name ":" expression } ")" ;
+call           = name [ type-args ] "(" [ expression { "," expression } ] ")" ;
+make           = name [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = name "(" [ name { "," name } ] ")" "=>" expression ;

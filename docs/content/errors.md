@@ -638,6 +638,81 @@ fn main() -> int {
 
 All arms of a `match` produce the same type.
 
+## Type parameters
+
+### type parameter ... of ... is not known here
+
+```qdx
+union seq[T] { done(), more(head: T, tail: seq[T]) }
+
+fn main() -> int {
+  let nothing = done();
+  0
+}
+```
+
+```error
+type parameter 'T' of 'done' is not known here; write it in brackets after 'done'
+```
+
+Nothing around `done()` says what its `T` is. Write `done[int]()`, or give the `let` a type: `let nothing: seq[int] = done();`.
+
+### takes ... type argument(s) but was given ...
+
+```qdx
+union seq[T] { done(), more(head: T, tail: seq[T]) }
+
+fn first_of(items: seq) -> int { 0 }
+
+fn main() -> int { 0 }
+```
+
+```error
+'seq' takes 1 type argument(s) but was given 0
+```
+
+A type with type parameters is always written with its arguments: `seq[int]`. The same message comes from brackets after a record or case name with the wrong number of types.
+
+### type parameter ... is declared more than once
+
+```qdx
+record pair[A, A] { first: A, second: A }
+
+fn main() -> int { 0 }
+```
+
+```error
+type parameter 'A' is declared more than once
+```
+
+A type parameter that names a type is refused with `is already ...`, as `union seq[bytes]` gives `'bytes' is already a built-in type`.
+
+### type parameter ... takes no type arguments
+
+```qdx
+union seq[T] { done(), more(head: T[int], tail: seq[T]) }
+
+fn main() -> int { 0 }
+```
+
+```error
+type parameter 'T' takes no type arguments
+```
+
+### component ... cannot take type parameters
+
+```qdx
+component box[T] { value: T }
+
+fn main() -> int { 0 }
+```
+
+```error
+component 'box' cannot take type parameters
+```
+
+A world stores each component's fields as words of known kinds, so a component's field types are fixed.
+
 ## Constants
 
 ### constant ... must be made of literals, other constants and operators
