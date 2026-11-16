@@ -334,7 +334,6 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `byte(value: int)` | `bytes` | One byte with that value, from 0 to 255. |
 | `byte_at(b: bytes, index: int)` | `int` | The byte at `index`, counting from 0. |
 | `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
-| `concat(a: bytes, b: bytes)` | `bytes` | `a` followed by `b`. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |

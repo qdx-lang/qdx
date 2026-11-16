@@ -19,7 +19,6 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `byte(value: int)` | `bytes` | One byte with that value. Stops the program unless `value` is from 0 to 255. | |
 | `byte_at(b: bytes, index: int)` | `int` | The byte at `index`. Stops the program if `index` is outside `b`. | |
 | `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
-| `concat(a: bytes, b: bytes)` | `bytes` | `a` followed by `b`. | Copies both. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
