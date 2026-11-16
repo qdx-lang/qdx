@@ -219,11 +219,11 @@ No `let`, parameter or `match` pattern has introduced that name at this point. A
 ### unknown function
 
 ```qdx
-fn main() -> int { missing(1) }
+fn main() -> int { nowhere(1) }
 ```
 
 ```error
-unknown function 'missing'
+unknown function 'nowhere'
 ```
 
 Nothing with that name is declared in the files given to the compiler. If it is a library function, check that `std/*.qdx` is on the command line.

@@ -108,6 +108,56 @@ same_texts: true
 lines: one | two
 ```
 
+## Maybe
+
+In `std/maybe.qdx`. A value that may be missing:
+
+```text
+union maybe[T] { missing(), found(value: T) }
+```
+
+## Maps
+
+In `std/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}): `int` or `bytes`. A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
+
+```text
+union map[K, V] {
+  empty_map(),
+  map_node(key: K, value: V, height: int, left: map[K, V], right: map[K, V])
+}
+```
+
+Start from `empty_map()`. Build `map_node` values only through `with_entry`, which keeps the tree balanced.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `with_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
+| `value_of(m: map[K, V], key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
+| `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. | |
+
+```qdx
+fn shown(points: maybe[int]) -> bytes {
+  match points {
+    missing() => "none",
+    found(value) => int_to_text(value)
+  }
+}
+
+fn main() -> int {
+  let empty: map[bytes, int] = empty_map();
+  let scores = with_entry(with_entry(with_entry(empty, "mira", 17), "ines", 9), "mira", 20);
+  print("mira: " ++ shown(value_of(scores, "mira")) ++ "\n");
+  print("tomas: " ++ shown(value_of(scores, "tomas")) ++ "\n");
+  print("empty: " ++ shown(value_of(empty, "mira")) ++ "\n")
+}
+```
+
+```output
+mira: 20
+tomas: none
+empty: none
+```
+
 ## Input and output
 
 In `std/io.qdx`.
@@ -224,4 +274,4 @@ In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) hold
 
 The library's files also declare these functions for their own use. They can be called, but they are not meant to be, and they may change. They are listed because their names are taken.
 
-`same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
+`same_from()`, `contains_from()`, `replaced_pieces()`, `digits_of_negative()`, `digits_to_int()`, `low_bytes_first()`, `bytes_from_zero_terminated()`, `length_to_zero()`, `separated_onto()`, `pieces_joined()`, `pairs_joined_onto()`, `reversed_onto()`, `inserted()`, `sorted_into()`, `lines_from()`, `map_joined()`, `map_balanced()`, `map_turned_left()`, `map_turned_right()`, `create_file()`, `names_in_directory()`, `names_in_entries()`, `write_fully()`, `read_fully()`, `environment_addr()`, `pointer_array()`, `fill_pointers()`, `run_as_child()`, `redirect()`, `exit_status_of()`.
