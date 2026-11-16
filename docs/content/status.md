@@ -14,6 +14,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
+- Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Components and worlds, declared in the language.
 - Programs spread over several files.
 - Errors reported with file, line and column. The compiler stops at the first.
@@ -76,8 +77,8 @@ These are intended, and nothing below works today.
 
 ## Undecided
 
-- **Generic types.** Without them, each list and each "maybe" type is written out per item type. Whether to add them, and in what form, is open.
-- **Function values.** The same question.
+- **Constraints on type parameters.** A generic function cannot compare or add its `T` values, so `sorted` and `contains` are written per type. Whether to add a way to ask for `==` or ordering is open.
+- **Function values.** Whether functions can be passed as values, and in what form, is open.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
@@ -98,7 +99,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
-- Records and unions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }`. Their type arguments are worked out from the expected type and the field values, or written as `done[int]()`.
+- Records, unions and functions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }` and `fn count[T](items: seq[T]) -> int`. Type arguments are worked out from the expected type and the values given, or written as `done[int]()`.
 - Added `expect(holds)`, which stops the program with the place of the call when `holds` is false. **Breaking:** `expect` is a built-in name.
 - `_` in a pattern stands for a field the arm ignores. **Breaking:** `_` can no longer be declared as a name.
 - The fields of a record or union case can be named in any order when it is made. They are still evaluated in the order written.

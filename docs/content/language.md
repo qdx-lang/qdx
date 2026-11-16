@@ -284,7 +284,30 @@ fn main() -> int {
 
 The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[int]` from the 20, and the inner `done()` gets `int` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name: `done[int]()`, or give the `let` a type: `let nothing: seq[int] = done();`.
 
-A value whose type is a type parameter can be stored and handed on, but nothing in the declaration can compare it, add to it or look inside it.
+A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[bytes](names, 0)`.
+
+```qdx
+union seq[T] { done(), more(head: T, tail: seq[T]) }
+
+fn count[T](items: seq[T], so_far: int) -> int {
+  match items {
+    done() => so_far,
+    more(_, tail) => count(tail, so_far + 1)
+  }
+}
+
+fn main() -> int {
+  count(more(head: "a", tail: done()), 0) + count(more(head: 7, tail: more(head: 8, tail: done())), 0)
+}
+```
+
+```status
+3
+```
+
+A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot compare it, add to it or look inside it. There is no way to ask that a type parameter support `==` or `+`, so a function that needs them is written for the concrete type.
+
+A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
 
 ## never
 
@@ -427,7 +450,7 @@ hex     = digit | "A" ... "F" ;
 
 program     = { function | constant | record | union | component | world } ;
 constant    = "const" name "=" expression ;
-function    = "fn" name "(" [ typed-names ] ")" "->" type block ;
+function    = "fn" name [ type-params ] "(" [ typed-names ] ")" "->" type block ;
 record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
 union       = "union" name [ type-params ] "{" case { "," case } "}" ;
 type-params = "[" name { "," name } "]" ;

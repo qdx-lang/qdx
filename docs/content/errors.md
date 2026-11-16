@@ -699,6 +699,22 @@ fn main() -> int { 0 }
 type parameter 'T' takes no type arguments
 ```
 
+### ... calls itself with other type arguments
+
+```qdx
+union seq[T] { done(), more(head: T, tail: seq[T]) }
+
+fn deeper[T](x: T) -> int { deeper(more(head: x, tail: done())) }
+
+fn main() -> int { deeper(1) }
+```
+
+```error
+'deeper' calls itself with other type arguments; pass its type parameters on unchanged
+```
+
+Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are.
+
 ### component ... cannot take type parameters
 
 ```qdx

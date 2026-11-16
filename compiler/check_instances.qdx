@@ -1,0 +1,217 @@
+record instance { at: pos, name: bytes, args: ty_list }
+
+union instance_list { instance_nil(), instance_cons(head: instance, tail: instance_list) }
+
+fn instance_label(name: bytes, args: ty_list) -> bytes { name ++ type_args_text(args) }
+
+fn calls_in_expr(e: expr, acc: instance_list) -> instance_list {
+  match e.kind {
+    e_int(value) => acc,
+    e_bool(value) => acc,
+    e_bytes(text) => acc,
+    e_var(name) => acc,
+    e_neg(operand) => calls_in_expr(operand, acc),
+    e_not(operand) => calls_in_expr(operand, acc),
+    e_binary(op, left, right) => calls_in_expr(right, calls_in_expr(left, acc)),
+    e_if(cond, then_block, else_block) =>
+      calls_in_block(else_block, calls_in_block(then_block, calls_in_expr(cond, acc))),
+    e_call(name, type_args, args) => calls_in_exprs(args,
+      if ty_count(type_args) == 0 { acc }
+      else { instance_cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
+    e_make(name, type_args, inits) => calls_in_inits(inits, acc),
+    e_field(target, name) => calls_in_expr(target, acc),
+    e_match(scrutinee, arms) => calls_in_arms(arms, calls_in_expr(scrutinee, acc)),
+    e_block(body) => calls_in_block(body, acc),
+    e_region(body) => calls_in_block(body, acc)
+  }
+}
+
+fn calls_in_exprs(exprs: expr_list, acc: instance_list) -> instance_list {
+  match exprs {
+    expr_nil() => acc,
+    expr_cons(head, tail) => calls_in_exprs(tail, calls_in_expr(head, acc))
+  }
+}
+
+fn calls_in_inits(inits: init_list, acc: instance_list) -> instance_list {
+  match inits {
+    init_nil() => acc,
+    init_cons(head, tail) => calls_in_inits(tail, calls_in_expr(head.value, acc))
+  }
+}
+
+fn calls_in_arms(arms: arm_list, acc: instance_list) -> instance_list {
+  match arms {
+    arm_nil() => acc,
+    arm_cons(head, tail) => calls_in_arms(tail, calls_in_expr(head.body, acc))
+  }
+}
+
+fn calls_in_stmts(stmts: stmt_list, acc: instance_list) -> instance_list {
+  match stmts {
+    stmt_nil() => acc,
+    stmt_cons(head, tail) => calls_in_stmts(tail, match head {
+      s_let(at, name, annotation, value) => calls_in_expr(value, acc),
+      s_expr(value) => calls_in_expr(value, acc)
+    })
+  }
+}
+
+fn calls_in_block(b: block, acc: instance_list) -> instance_list {
+  calls_in_expr(b.result, calls_in_stmts(b.stmts, acc))
+}
+
+fn expr_substituted(e: expr, b: type_env) -> expr {
+  expr(at: e.at, kind: match e.kind {
+    e_int(value) => e.kind,
+    e_bool(value) => e.kind,
+    e_bytes(text) => e.kind,
+    e_var(name) => e.kind,
+    e_neg(operand) => e_neg(operand: expr_substituted(operand, b)),
+    e_not(operand) => e_not(operand: expr_substituted(operand, b)),
+    e_binary(op, left, right) =>
+      e_binary(op: op, left: expr_substituted(left, b), right: expr_substituted(right, b)),
+    e_if(cond, then_block, else_block) => e_if(cond: expr_substituted(cond, b),
+      then_block: block_substituted(then_block, b), else_block: block_substituted(else_block, b)),
+    e_call(name, type_args, args) => e_call(name: name, type_args: all_substituted(type_args, b),
+      args: exprs_substituted(args, b)),
+    e_make(name, type_args, inits) => e_make(name: name,
+      type_args: all_substituted(type_args, b), inits: inits_substituted(inits, b)),
+    e_field(target, name) => e_field(target: expr_substituted(target, b), name: name),
+    e_match(scrutinee, arms) =>
+      e_match(scrutinee: expr_substituted(scrutinee, b), arms: arms_substituted(arms, b)),
+    e_block(body) => e_block(body: block_substituted(body, b)),
+    e_region(body) => e_region(body: block_substituted(body, b))
+  })
+}
+
+fn exprs_substituted(exprs: expr_list, b: type_env) -> expr_list {
+  match exprs {
+    expr_nil() => expr_nil(),
+    expr_cons(head, tail) =>
+      expr_cons(head: expr_substituted(head, b), tail: exprs_substituted(tail, b))
+  }
+}
+
+fn inits_substituted(inits: init_list, b: type_env) -> init_list {
+  match inits {
+    init_nil() => init_nil(),
+    init_cons(head, tail) => init_cons(
+      head: init(name: head.name, value: expr_substituted(head.value, b)),
+      tail: inits_substituted(tail, b))
+  }
+}
+
+fn arms_substituted(arms: arm_list, b: type_env) -> arm_list {
+  match arms {
+    arm_nil() => arm_nil(),
+    arm_cons(head, tail) => arm_cons(
+      head: arm(at: head.at, case_name: head.case_name, binders: head.binders,
+        body: expr_substituted(head.body, b)),
+      tail: arms_substituted(tail, b))
+  }
+}
+
+fn annotation_substituted(annotation: maybe_ty, b: type_env) -> maybe_ty {
+  match annotation {
+    no_ty() => no_ty(),
+    some_ty(value) => some_ty(value: substituted(value, b))
+  }
+}
+
+fn stmts_substituted(stmts: stmt_list, b: type_env) -> stmt_list {
+  match stmts {
+    stmt_nil() => stmt_nil(),
+    stmt_cons(head, tail) => stmt_cons(head: match head {
+      s_let(at, name, annotation, value) => s_let(at: at, name: name,
+        annotation: annotation_substituted(annotation, b), value: expr_substituted(value, b)),
+      s_expr(value) => s_expr(value: expr_substituted(value, b))
+    }, tail: stmts_substituted(tail, b))
+  }
+}
+
+fn block_substituted(body: block, b: type_env) -> block {
+  block(stmts: stmts_substituted(body.stmts, b), result: expr_substituted(body.result, b))
+}
+
+fn func_named(funcs: func_list, name: bytes) -> func {
+  match funcs {
+    func_nil() => panic("a generic call names no declared function"),
+    func_cons(head, tail) => if bytes_equal(head.name, name) { head } else { func_named(tail, name) }
+  }
+}
+
+fn instance_func(f: func, args: ty_list) -> func {
+  let b = bindings_of(f.type_params, args);
+  func(at: f.at, name: instance_label(f.name, args), type_params: name_nil(),
+    params: fields_substituted(f.params, b), ret: substituted(f.ret, b),
+    body: block_substituted(f.body, b))
+}
+
+fn has_label(instances: instance_list, label: bytes) -> bool {
+  match instances {
+    instance_nil() => false,
+    instance_cons(head, tail) =>
+      bytes_equal(instance_label(head.name, head.args), label) or has_label(tail, label)
+  }
+}
+
+fn has_instance_of(instances: instance_list, name: bytes) -> bool {
+  match instances {
+    instance_nil() => false,
+    instance_cons(head, tail) => bytes_equal(head.name, name) or has_instance_of(tail, name)
+  }
+}
+
+fn instances_needed(funcs: func_list, sites: instance_list, path: instance_list,
+  done: instance_list) -> instance_list {
+  match sites {
+    instance_nil() => done,
+    instance_cons(head, tail) =>
+      instances_needed(funcs, tail, path, one_instance(funcs, head, path, done))
+  }
+}
+
+fn one_instance(funcs: func_list, site: instance, path: instance_list, done: instance_list)
+  -> instance_list {
+  if has_label(done, instance_label(site.name, site.args)) { done }
+  else if has_instance_of(path, site.name) {
+    fail(site.at, "'" ++ site.name
+      ++ "' calls itself with other type arguments; pass its type parameters on unchanged")
+  } else {
+    let body = instance_func(func_named(funcs, site.name), site.args).body;
+    instances_needed(funcs, calls_in_block(body, instance_nil()),
+      instance_cons(head: site, tail: path), instance_cons(head: site, tail: done))
+  }
+}
+
+fn calls_in_funcs(funcs: func_list, acc: instance_list) -> instance_list {
+  match funcs {
+    func_nil() => acc,
+    func_cons(head, tail) => calls_in_funcs(tail,
+      if name_count(head.type_params) == 0 { calls_in_block(head.body, acc) } else { acc })
+  }
+}
+
+fn concrete_funcs(funcs: func_list) -> func_list {
+  match funcs {
+    func_nil() => func_nil(),
+    func_cons(head, tail) =>
+      if name_count(head.type_params) == 0 { func_cons(head: head, tail: concrete_funcs(tail)) }
+      else { concrete_funcs(tail) }
+  }
+}
+
+fn instance_funcs(funcs: func_list, instances: instance_list, later: func_list) -> func_list {
+  match instances {
+    instance_nil() => later,
+    instance_cons(head, tail) => instance_funcs(funcs, tail,
+      func_cons(head: instance_func(func_named(funcs, head.name), head.args), tail: later))
+  }
+}
+
+fn funcs_with_instances(funcs: func_list) -> func_list {
+  let needed = instances_needed(funcs, calls_in_funcs(funcs, instance_nil()), instance_nil(),
+    instance_nil());
+  instance_funcs(funcs, needed, concrete_funcs(funcs))
+}

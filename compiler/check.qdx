@@ -158,14 +158,14 @@ fn typed_call(ctx: context, env: type_env, e: expr, name: bytes, type_args: ty_l
       } else {
         typed_make(ctx, env, e, name, type_args, init_nil(), expected)
       },
-    not_made() =>
-      if ty_count(type_args) != 0 { fail(e.at, "'" ++ name ++ "' takes no type arguments") }
-      else { typed_function_call(ctx, env, e, name, args) }
+    not_made() => typed_function_call(ctx, env, e, name, type_args, args, expected)
   }
 }
 
-fn typed_function_call(ctx: context, env: type_env, e: expr, name: bytes, args: expr_list)
-  -> typed {
+record checked_args { value: expr_list, bindings: type_env }
+
+fn typed_function_call(ctx: context, env: type_env, e: expr, name: bytes, explicit: ty_list,
+  args: expr_list, expected: maybe_ty) -> typed {
   match find_signature(ctx.signatures, name) {
     no_signature() =>
       if is_world(ctx.worlds, name) { not_made_by_hand(e.at, name) }
@@ -175,23 +175,48 @@ fn typed_function_call(ctx: context, env: type_env, e: expr, name: bytes, args: 
         fail(e.at, "'" ++ name ++ "' takes " ++ int_to_text(ty_count(value.params))
           ++ " argument(s) but was given " ++ int_to_text(expr_count(args)))
       } else {
-        typed(type: value.ret,
-          value: rebuilt(e, e_call(name: name, type_args: ty_nil(),
-            args: typed_args(ctx, env, name, args, value.params))))
+        let start = call_bindings(ctx, e.at, name, value, explicit, expected);
+        let checked = typed_args(ctx, env, name, args, value.params, value.type_params, start);
+        let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
+        typed(type: substituted(value.ret, checked.bindings),
+          value: rebuilt(e, e_call(name: name, type_args: type_args, args: checked.value)))
       }
   }
 }
 
-fn typed_args(ctx: context, env: type_env, name: bytes, args: expr_list, params: ty_list)
-  -> expr_list {
+fn call_bindings(ctx: context, at: pos, name: bytes, s: signature, explicit: ty_list,
+  expected: maybe_ty) -> type_env {
+  if ty_count(explicit) != 0 {
+    if ty_count(explicit) != name_count(s.type_params) {
+      fail(at, "'" ++ name ++ "' takes " ++ int_to_text(name_count(s.type_params))
+        ++ " type argument(s) but was given " ++ int_to_text(ty_count(explicit)))
+    } else {
+      check_types_written(ctx, at, explicit);
+      bindings_of(s.type_params, explicit)
+    }
+  } else {
+    match expected {
+      no_ty() => env_nil(),
+      some_ty(value) =>
+        if name_count(s.type_params) == 0 { env_nil() } else { unified(s.ret, value, env_nil()) }
+    }
+  }
+}
+
+fn typed_args(ctx: context, env: type_env, name: bytes, args: expr_list, params: ty_list,
+  type_params: name_list, bindings: type_env) -> checked_args {
   match args {
-    expr_nil() => expr_nil(),
+    expr_nil() => checked_args(value: expr_nil(), bindings: bindings),
     expr_cons(head, tail) => match params {
-      ty_nil() => expr_nil(),
-      ty_cons(want, later) => {
-        let arg = typed_expr(ctx, env, head, expecting(want));
-        expect_type(head.at, "argument of '" ++ name ++ "'", want, arg.type);
-        expr_cons(head: arg.value, tail: typed_args(ctx, env, name, tail, later))
+      ty_nil() => checked_args(value: expr_nil(), bindings: bindings),
+      ty_cons(raw, later) => {
+        let want = if mentions_unbound(raw, type_params, bindings) { no_ty() }
+          else { expecting(substituted(raw, bindings)) };
+        let arg = typed_expr(ctx, env, head, want);
+        let now = unified(raw, arg.type, bindings);
+        expect_type(head.at, "argument of '" ++ name ++ "'", substituted(raw, now), arg.type);
+        let rest = typed_args(ctx, env, name, tail, later, type_params, now);
+        checked_args(value: expr_cons(head: arg.value, tail: rest.value), bindings: rest.bindings)
       }
     }
   }
