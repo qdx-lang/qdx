@@ -71,13 +71,18 @@ fn main() -> int { 6 * points_for_a_double() }
 12
 ```
 
-## Comparing text with ==
+## Comparing records with ==
 
-`==` works on `int` and `bool` only. Compare bytes with `bytes_equal`.
+`==` compares `int`, `bool`, `entity` and `bytes`, and bytes by content. Records and unions have no `==`: compare their fields.
 
 ```qdx
+record player { name: bytes, points: int }
+
+fn same_player(a: player, b: player) -> bool { a.name == b.name and a.points == b.points }
+
 fn main() -> int {
-  if bytes_equal("mira", "mira") { 1 } else { 0 }
+  if same_player(player(name: "mira", points: 3), player(name: "mi" ++ "ra", points: 3)) { 1 }
+  else { 0 }
 }
 ```
 

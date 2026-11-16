@@ -127,8 +127,8 @@ From loosest to tightest:
 | `or` | `bool` | `bool` |
 | `and` | `bool` | `bool` |
 | `not` | `bool` | `bool` |
-| `==` `!=` | two `int` or two `bool` | `bool` |
-| `<` `<=` `>` `>=` | `int` | `bool` |
+| `==` `!=` | two values of one type: `int`, `bool`, `entity` or `bytes` | `bool` |
+| `<` `<=` `>` `>=` | two `int` or two `bytes` | `bool` |
 | `+` `-` | `int` | `int` |
 | `++` | two `bytes`, or two lists of one type | the same |
 | `*` `/` `%` | `int` | `int` |
@@ -137,7 +137,9 @@ From loosest to tightest:
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
 
-`==` and `!=` are not available for `bytes`, records or unions.
+Bytes are compared by content. `<` orders them byte by byte, each byte a value from 0 to 255, and a shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. The compiler does this with the functions `bytes_order` and `bytes_order_from`, so those names are taken in every program.
+
+`==` and `!=` are not available for records or unions.
 
 ```qdx
 fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
