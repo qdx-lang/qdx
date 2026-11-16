@@ -1,8 +1,6 @@
-union int_list { int_nil(), int_cons(head: int, tail: int_list) }
-
 union local_env { local_nil(), local_cons(name: bytes, disp: int, type: ty, tail: local_env) }
 
-record fn_info { ctx: context, self_name: bytes, self_param_disps: int_list, profile: bool }
+record fn_info { ctx: context, self_name: bytes, self_param_disps: list[int], profile: bool }
 
 const word = word_size
 
@@ -56,17 +54,10 @@ fn store_tag(target: made) -> code {
   else { c_empty() }
 }
 
-fn reversed_ints(values: int_list, acc: int_list) -> int_list {
-  match values {
-    int_nil() => acc,
-    int_cons(head, tail) => reversed_ints(tail, int_cons(head: head, tail: acc))
-  }
-}
-
-fn pop_into(disps: int_list) -> code {
+fn pop_into(disps: list[int]) -> code {
   match disps {
-    int_nil() => c_empty(),
-    int_cons(head, tail) => seq3(pop_rax(), mov_frame_from_rax(head), pop_into(tail))
+    nil() => c_empty(),
+    cons(head, tail) => seq3(pop_rax(), mov_frame_from_rax(head), pop_into(tail))
   }
 }
 
@@ -79,23 +70,23 @@ fn load_fields(subject: int, index: int, count: int) -> code {
   }
 }
 
-fn bind_fields(env: local_env, depth: int, binders: name_list, fields: param_list)
+fn bind_fields(env: local_env, depth: int, binders: list[bytes], fields: list[param])
   -> local_env {
   match binders {
-    name_nil() => env,
-    name_cons(head, tail) => match fields {
-      param_nil() => env,
-      param_cons(field, later) => bind_fields(
+    nil() => env,
+    cons(head, tail) => match fields {
+      nil() => env,
+      cons(field, later) => bind_fields(
         local_cons(name: head, disp: local_disp(depth), type: field.type, tail: env),
         depth + 1, tail, later)
     }
   }
 }
 
-fn init_values(inits: init_list) -> expr_list {
+fn init_values(inits: list[init]) -> list[expr] {
   match inits {
-    init_nil() => expr_nil(),
-    init_cons(head, tail) => expr_cons(head: head.value, tail: init_values(tail))
+    nil() => nil(),
+    cons(head, tail) => cons(head: head.value, tail: init_values(tail))
   }
 }
 
@@ -175,7 +166,7 @@ fn gen_binary(f: fn_info, env: local_env, depth: int, at: pos, op: binop, left: 
     op_add() => seq(gen_operands(f, env, depth, left, right), add_rax_rcx()),
     op_sub() => seq(gen_operands(f, env, depth, left, right), sub_rax_rcx()),
     op_mul() => seq(gen_operands(f, env, depth, left, right), imul_rax_rcx()),
-    op_append() => gen_append(f, env, depth, appended_pieces(left, appended_pieces(right, expr_nil()))),
+    op_append() => gen_append(f, env, depth, appended_pieces(left, appended_pieces(right, nil()))),
     op_div() => gen_division(f, env, depth, at, left, right, false),
     op_mod() => gen_division(f, env, depth, at, left, right, true),
     op_eq() => seq(gen_operands(f, env, depth, left, right), compare(if_equal)),
@@ -208,9 +199,9 @@ fn gen_if(f: fn_info, env: local_env, depth: int, tail: bool, cond: expr, then_b
 }
 
 fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, at: pos, name: bytes,
-  type_args: ty_list, args: expr_list) -> code {
+  type_args: list[ty], args: list[expr]) -> code {
   match constructor(f.ctx, name) {
-    is_made(target) => gen_make(f, env, depth, target, init_nil()),
+    is_made(target) => gen_make(f, env, depth, target, nil()),
     not_made() => match find_signature(f.ctx.signatures, name) {
       no_signature() => panic("an unknown function reached code generation"),
       some_signature(value) => match value.builtin {
@@ -226,39 +217,32 @@ fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, at: pos, n
   }
 }
 
-fn gen_pushed(f: fn_info, env: local_env, depth: int, values: expr_list) -> code {
+fn gen_pushed(f: fn_info, env: local_env, depth: int, values: list[expr]) -> code {
   match values {
-    expr_nil() => c_empty(),
-    expr_cons(head, tail) => seq3(gen_expr(f, env, depth, false, head), push_rax(),
+    nil() => c_empty(),
+    cons(head, tail) => seq3(gen_expr(f, env, depth, false, head), push_rax(),
       gen_pushed(f, env, depth + 1, tail))
   }
 }
 
-fn gen_call(f: fn_info, env: local_env, depth: int, name: bytes, args: expr_list) -> code {
+fn gen_call(f: fn_info, env: local_env, depth: int, name: bytes, args: list[expr]) -> code {
   seq3(gen_pushed(f, env, depth, args), c_call(to: to_function(name: name)),
-    pop_words(expr_count(args)))
+    pop_words(len(args)))
 }
 
-fn gen_self_tail_call(f: fn_info, env: local_env, depth: int, args: expr_list) -> code {
+fn gen_self_tail_call(f: fn_info, env: local_env, depth: int, args: list[expr]) -> code {
   seq4(gen_pushed(f, env, depth, args),
-    pop_into(reversed_ints(f.self_param_disps, int_nil())),
+    pop_into(reversed(f.self_param_disps)),
     mov_rsp_rbp(), c_jump_to_body_start())
 }
 
-fn gen_make(f: fn_info, env: local_env, depth: int, target: made, inits: init_list) -> code {
+fn gen_make(f: fn_info, env: local_env, depth: int, target: made, inits: list[init]) -> code {
   let values = init_values(inits);
   seq5(gen_pushed(f, env, depth, values),
-    mov_eax_imm32(word * (tag_words(target) + expr_count(values))),
+    mov_eax_imm32(word * (tag_words(target) + len(values))),
     c_call(to: to_alloc()),
-    stored_inits(target, reversed_inits(inits, init_nil())),
+    stored_inits(target, reversed(inits)),
     store_tag(target))
-}
-
-fn reversed_inits(inits: init_list, done: init_list) -> init_list {
-  match inits {
-    init_nil() => done,
-    init_cons(head, tail) => reversed_inits(tail, init_cons(head: head, tail: done))
-  }
 }
 
 fn field_slot(target: made, name: bytes) -> int {
@@ -268,16 +252,16 @@ fn field_slot(target: made, name: bytes) -> int {
   }
 }
 
-fn stored_inits(target: made, last_first: init_list) -> code {
+fn stored_inits(target: made, last_first: list[init]) -> code {
   match last_first {
-    init_nil() => c_empty(),
-    init_cons(head, tail) => seq3(pop_rcx(), mov_rax_plus_from_rcx(word * field_slot(target, head.name)),
+    nil() => c_empty(),
+    cons(head, tail) => seq3(pop_rcx(), mov_rax_plus_from_rcx(word * field_slot(target, head.name)),
       stored_inits(target, tail))
   }
 }
 
 fn gen_match(f: fn_info, env: local_env, depth: int, tail: bool, scrutinee: expr,
-  arms: arm_list) -> code {
+  arms: list[arm]) -> code {
   let m = matched_union(f.ctx, types(env), scrutinee);
   seq4(gen_expr(f, env, depth, false, scrutinee), push_rax(),
     gen_arms(f, env, depth + 1, tail, m, local_disp(depth), arms),
@@ -285,12 +269,12 @@ fn gen_match(f: fn_info, env: local_env, depth: int, tail: bool, scrutinee: expr
 }
 
 fn gen_arms(f: fn_info, env: local_env, depth: int, tail: bool, m: matched, subject: int,
-  arms: arm_list) -> code {
+  arms: list[arm]) -> code {
   match arms {
-    arm_nil() => c_empty(),
-    arm_cons(head, later) => match later {
-      arm_nil() => gen_arm(f, env, depth, tail, m, subject, head),
-      arm_cons(next, rest) => {
+    nil() => c_empty(),
+    cons(head, later) => match later {
+      nil() => gen_arm(f, env, depth, tail, m, subject, head),
+      cons(next, rest) => {
         let later_code = gen_arms(f, env, depth, tail, m, subject, later);
         let arm_code = seq(gen_arm(f, env, depth, tail, m, subject, head),
           jmp_over(size(later_code)));
@@ -306,7 +290,7 @@ fn gen_arms(f: fn_info, env: local_env, depth: int, tail: bool, m: matched, subj
 fn gen_arm(f: fn_info, env: local_env, depth: int, tail: bool, m: matched, subject: int,
   a: arm) -> code {
   let found = arm_case(m.name, m.cases, a);
-  let count = name_count(a.binders);
+  let count = len(a.binders);
   seq3(load_fields(subject, 0, count),
     gen_expr(f, bind_fields(env, depth, a.binders, found.fields), depth + count, tail, a.body),
     pop_words(count))
@@ -317,10 +301,10 @@ fn gen_block(f: fn_info, env: local_env, depth: int, tail: bool, b: block) -> co
 }
 
 fn gen_stmts(f: fn_info, env: local_env, block_depth: int, depth: int, tail: bool,
-  stmts: stmt_list, result: expr) -> code {
+  stmts: list[stmt], result: expr) -> code {
   match stmts {
-    stmt_nil() => seq(gen_expr(f, env, depth, tail, result), pop_words(depth - block_depth)),
-    stmt_cons(head, later) => match head {
+    nil() => seq(gen_expr(f, env, depth, tail, result), pop_words(depth - block_depth)),
+    cons(head, later) => match head {
       s_let(at, name, annotation, value) => {
         let t = check_expr(f.ctx, types(env), value);
         let env_with_local = local_cons(name: name, disp: local_disp(depth), type: t, tail: env);
@@ -337,42 +321,42 @@ fn prologue() -> code { seq(push_rbp(), mov_rbp_rsp()) }
 
 fn epilogue() -> code { seq3(mov_rsp_rbp(), pop_rbp(), ret()) }
 
-fn param_disps(count: int, index: int) -> int_list {
-  if index == count { int_nil() } else {
-    int_cons(head: word * (saved_words_above_frame_base + (count - 1 - index)),
+fn param_disps(count: int, index: int) -> list[int] {
+  if index == count { nil() } else {
+    cons(head: word * (saved_words_above_frame_base + (count - 1 - index)),
       tail: param_disps(count, index + 1))
   }
 }
 
-fn param_locals(params: param_list, disps: int_list) -> local_env {
+fn param_locals(params: list[param], disps: list[int]) -> local_env {
   match params {
-    param_nil() => local_nil(),
-    param_cons(head, tail) => match disps {
-      int_nil() => local_nil(),
-      int_cons(disp, later) => local_cons(name: head.name, disp: disp, type: head.type,
+    nil() => local_nil(),
+    cons(head, tail) => match disps {
+      nil() => local_nil(),
+      cons(disp, later) => local_cons(name: head.name, disp: disp, type: head.type,
         tail: param_locals(tail, later))
     }
   }
 }
 
 fn gen_func(ctx: context, profile: bool, f: func) -> code {
-  let disps = param_disps(param_count(f.params), 0);
+  let disps = param_disps(len(f.params), 0);
   let info = fn_info(ctx: ctx, self_name: f.name, self_param_disps: disps, profile: profile);
   seq3(prologue(), gen_block(info, param_locals(f.params, disps), 0, true, f.body), epilogue())
 }
 
-fn gen_funcs(ctx: context, profile: bool, funcs: func_list) -> part_list {
+fn gen_funcs(ctx: context, profile: bool, funcs: list[func]) -> part_list {
   match funcs {
-    func_nil() => part_nil(),
-    func_cons(head, tail) => part_cons(to: to_function(name: head.name),
+    nil() => part_nil(),
+    cons(head, tail) => part_cons(to: to_function(name: head.name),
       body: gen_func(ctx, profile, head), tail: gen_funcs(ctx, profile, tail))
   }
 }
 
-fn entry_code(sites: name_list) -> code {
-  let profiled = name_count(sites) > 0;
+fn entry_code(sites: list[bytes]) -> code {
+  let profiled = len(sites) > 0;
   let make_counters = if profiled {
-    seq5(mov_eax_imm32(word * site_counter_count * name_count(sites)),
+    seq5(mov_eax_imm32(word * site_counter_count * len(sites)),
       c_call(to: to_alloc()), mov_rcx_rax(), push_r15(), push_rcx())
   } else { push_r15() };
   let report = if profiled { seq3(push_rax(), profile_report(sites, 0), pop_rax()) }
