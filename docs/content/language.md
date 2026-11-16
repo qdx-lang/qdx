@@ -128,6 +128,7 @@ From loosest to tightest:
 | `==` `!=` | two `int` or two `bool` | `bool` |
 | `<` `<=` `>` `>=` | `int` | `bool` |
 | `+` `-` | `int` | `int` |
+| `++` | `bytes` | `bytes` |
 | `*` `/` `%` | `int` | `int` |
 | `-` before a value | `int` | `int` |
 | `.field` | a record | the field's type |
@@ -154,6 +155,19 @@ fn main() -> int {
 
 ```status
 3
+```
+
+`++` appends: `a ++ b` is the bytes of `a` followed by the bytes of `b`. It sits on the same level as `+` and `-`, and nothing is converted for it: a number goes through `int_to_text` first. A chain such as `a ++ b ++ c` is made in one piece: its parts are evaluated left to right, then copied once each into one new block.
+
+```qdx
+fn main() -> int {
+  let x = 7;
+  print("x is " ++ int_to_text(x) ++ "\n")
+}
+```
+
+```output
+x is 7
 ```
 
 ## if
@@ -393,7 +407,7 @@ and            = not { "and" not } ;
 not            = "not" not | comparison ;
 comparison     = additive [ compare additive ] ;
 compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
-additive       = multiplicative { ( "+" | "-" ) multiplicative } ;
+additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = "-" unary | access ;
 access         = primary { "." name } ;
