@@ -259,7 +259,7 @@ A program is all the files on the command line. Every top-level name is shared, 
 
 ## Positional fields
 
-A record or union case is made with every field named, in declared order.
+A record or union case is made with every field named once, in any order.
 
 ```qdx
 record point { x: int, y: int }

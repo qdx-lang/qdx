@@ -188,7 +188,7 @@ fn main() -> int { digits(5) * 100 + digits(50) * 10 + digits(500) }
 
 ## Records
 
-A record groups named fields. It is made by writing its name with every field named, in declared order. A field is read with a dot. A record cannot be changed after it is made.
+A record groups named fields. It is made by writing its name with every field named once, in any order. A field is read with a dot. A record cannot be changed after it is made.
 
 ```qdx
 record point { x: int, y: int }

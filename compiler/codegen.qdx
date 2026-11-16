@@ -47,13 +47,6 @@ fn gen_bytes_literal(text: bytes) -> code {
   seq3(jmp_over(size(data)), data, lea_rax_rip_plus(0 - (size(data) + load_size)))
 }
 
-fn store_fields(tag_words: int, index: int) -> code {
-  if index < 0 { c_empty() } else {
-    seq3(pop_rcx(), mov_rax_plus_from_rcx(word * (tag_words + index)),
-      store_fields(tag_words, index - 1))
-  }
-}
-
 fn tag_words(target: made) -> int {
   if target.tagged { union_tag_words } else { record_tag_words }
 }
@@ -146,7 +139,7 @@ fn gen_expr(f: fn_info, env: local_env, depth: int, tail: bool, e: expr) -> code
     e_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
     e_call(name, args) => gen_named_call(f, env, depth, tail, e.at, name, args),
     e_make(name, inits) =>
-      gen_make(f, env, depth, make_target(f.ctx, e.at, name), init_values(inits)),
+      gen_make(f, env, depth, make_target(f.ctx, e.at, name), inits),
     e_field(target, name) => seq(
       gen_expr(f, env, depth, false, target),
       mov_rax_from_rax_plus(word * resolve_field(f.ctx, types(env), e.at, target, name).index)),
@@ -213,7 +206,7 @@ fn gen_if(f: fn_info, env: local_env, depth: int, tail: bool, cond: expr, then_b
 fn gen_named_call(f: fn_info, env: local_env, depth: int, tail: bool, at: pos, name: bytes,
   args: expr_list) -> code {
   match constructor(f.ctx, name) {
-    is_made(target) => gen_make(f, env, depth, target, expr_nil()),
+    is_made(target) => gen_make(f, env, depth, target, init_nil()),
     not_made() => match find_signature(f.ctx.signatures, name) {
       no_signature() => panic("an unknown function reached code generation"),
       some_signature(value) => match value.builtin {
@@ -246,13 +239,35 @@ fn gen_self_tail_call(f: fn_info, env: local_env, depth: int, args: expr_list) -
     mov_rsp_rbp(), c_jump_to_body_start())
 }
 
-fn gen_make(f: fn_info, env: local_env, depth: int, target: made, values: expr_list) -> code {
-  let count = expr_count(values);
+fn gen_make(f: fn_info, env: local_env, depth: int, target: made, inits: init_list) -> code {
+  let values = init_values(inits);
   seq5(gen_pushed(f, env, depth, values),
-    mov_eax_imm32(word * (tag_words(target) + count)),
+    mov_eax_imm32(word * (tag_words(target) + expr_count(values))),
     c_call(to: to_alloc()),
-    store_fields(tag_words(target), count - 1),
+    stored_inits(target, reversed_inits(inits, init_nil())),
     store_tag(target))
+}
+
+fn reversed_inits(inits: init_list, done: init_list) -> init_list {
+  match inits {
+    init_nil() => done,
+    init_cons(head, tail) => reversed_inits(tail, init_cons(head: head, tail: done))
+  }
+}
+
+fn field_slot(target: made, name: bytes) -> int {
+  match field_position(target.fields, name, 0) {
+    no_field() => panic("a checked value names a field its type does not have"),
+    some_field(found) => tag_words(target) + found.index
+  }
+}
+
+fn stored_inits(target: made, last_first: init_list) -> code {
+  match last_first {
+    init_nil() => c_empty(),
+    init_cons(head, tail) => seq3(pop_rcx(), mov_rax_plus_from_rcx(word * field_slot(target, head.name)),
+      stored_inits(target, tail))
+  }
 }
 
 fn gen_match(f: fn_info, env: local_env, depth: int, tail: bool, scrutinee: expr,
