@@ -41,8 +41,8 @@ fn typed_expr(ctx: context, env: type_env, e: expr, expected: maybe_ty) -> typed
     },
     e_binary(op, left, right) => typed_binary(ctx, env, e, op, left, right),
     e_if(cond, then_block, else_block) => typed_if(ctx, env, e, cond, then_block, else_block, expected),
-    e_call(name, args) => typed_call(ctx, env, e, name, args),
-    e_make(name, inits) => typed_make(ctx, env, e, name, inits),
+    e_call(name, type_args, args) => typed_call(ctx, env, e, name, type_args, args, expected),
+    e_make(name, type_args, inits) => typed_make(ctx, env, e, name, type_args, inits, expected),
     e_field(target, name) => {
       let t = typed_expr(ctx, env, target, no_ty());
       typed(type: field_of(ctx, e.at, target, t.type, name).type,
@@ -132,9 +132,10 @@ fn is_compared_by_content(t: ty) -> bool {
     t_never() => true,
     t_entity() => true,
     t_bytes() => false,
-    t_record(name) => false,
-    t_union(name) => false,
-    t_world(name) => false
+    t_record(name, args) => false,
+    t_union(name, args) => false,
+    t_world(name) => false,
+    t_param(name) => false
   }
 }
 
@@ -148,15 +149,18 @@ fn check_equality(left: expr, right: expr, left_type: ty, right_type: ty) -> ty 
   }
 }
 
-fn typed_call(ctx: context, env: type_env, e: expr, name: bytes, args: expr_list) -> typed {
+fn typed_call(ctx: context, env: type_env, e: expr, name: bytes, type_args: ty_list,
+  args: expr_list, expected: maybe_ty) -> typed {
   match constructor(ctx, name) {
     is_made(target) =>
       if expr_count(args) != 0 {
         fail(e.at, "fields of '" ++ name ++ "' must be named, as in " ++ name ++ "(field: value)")
       } else {
-        typed(type: typed_make(ctx, env, e, name, init_nil()).type, value: e)
+        typed_make(ctx, env, e, name, type_args, init_nil(), expected)
       },
-    not_made() => typed_function_call(ctx, env, e, name, args)
+    not_made() =>
+      if ty_count(type_args) != 0 { fail(e.at, "'" ++ name ++ "' takes no type arguments") }
+      else { typed_function_call(ctx, env, e, name, args) }
   }
 }
 
@@ -172,7 +176,8 @@ fn typed_function_call(ctx: context, env: type_env, e: expr, name: bytes, args: 
           ++ " argument(s) but was given " ++ int_to_text(expr_count(args)))
       } else {
         typed(type: value.ret,
-          value: rebuilt(e, e_call(name: name, args: typed_args(ctx, env, name, args, value.params))))
+          value: rebuilt(e, e_call(name: name, type_args: ty_nil(),
+            args: typed_args(ctx, env, name, args, value.params))))
       }
   }
 }
@@ -199,29 +204,134 @@ fn init_names(inits: init_list) -> name_list {
   }
 }
 
-fn typed_make(ctx: context, env: type_env, e: expr, name: bytes, inits: init_list) -> typed {
+record checked_inits { value: init_list, bindings: type_env }
+
+fn typed_make(ctx: context, env: type_env, e: expr, name: bytes, explicit: ty_list,
+  inits: init_list, expected: maybe_ty) -> typed {
   let target = make_target(ctx, e.at, name);
-  let checked_inits = typed_inits(ctx, env, name, inits, target.fields, name_nil());
+  let start = start_bindings(ctx, e.at, name, target, explicit, expected);
+  let checked = typed_inits(ctx, env, name, inits, target, name_nil(), start);
   check_all_given(e.at, name, target.fields, init_names(inits));
-  typed(type: target.type, value: rebuilt(e, e_make(name: name, inits: checked_inits)))
+  let args = bound_args(e.at, name, target.params, checked.bindings);
+  typed(type: substituted(target.type, checked.bindings),
+    value: rebuilt(e, e_make(name: name, type_args: args, inits: checked.value)))
 }
 
-fn typed_inits(ctx: context, env: type_env, name: bytes, inits: init_list, fields: param_list,
-  seen: name_list) -> init_list {
+fn start_bindings(ctx: context, at: pos, name: bytes, target: made, explicit: ty_list,
+  expected: maybe_ty) -> type_env {
+  if ty_count(explicit) != 0 {
+    if ty_count(explicit) != name_count(target.params) {
+      fail(at, "'" ++ name ++ "' takes " ++ int_to_text(name_count(target.params))
+        ++ " type argument(s) but was given " ++ int_to_text(ty_count(explicit)))
+    } else {
+      check_types_written(ctx, at, explicit);
+      bindings_of(target.params, explicit)
+    }
+  } else {
+    match expected {
+      no_ty() => env_nil(),
+      some_ty(value) =>
+        if bytes_equal(base_name(value), base_name(target.type)) {
+          bindings_of(target.params, type_args_of(value))
+        } else { env_nil() }
+    }
+  }
+}
+
+fn bound_args(at: pos, name: bytes, params: name_list, bindings: type_env) -> ty_list {
+  match params {
+    name_nil() => ty_nil(),
+    name_cons(head, tail) => match env_type(bindings, head) {
+      some_ty(value) => ty_cons(head: value, tail: bound_args(at, name, tail, bindings)),
+      no_ty() => fail(at, "type parameter '" ++ head ++ "' of '" ++ name
+        ++ "' is not known here; write it in brackets after '" ++ name ++ "'")
+    }
+  }
+}
+
+fn unified(raw: ty, actual: ty, bindings: type_env) -> type_env {
+  match raw {
+    t_param(name) => match env_type(bindings, name) {
+      some_ty(value) => bindings,
+      no_ty() => if is_never(actual) { bindings } else {
+        env_cons(name: name, type: actual, tail: bindings)
+      }
+    },
+    t_record(name, args) =>
+      if bytes_equal(base_name(actual), name) { all_unified(args, type_args_of(actual), bindings) }
+      else { bindings },
+    t_union(name, args) =>
+      if bytes_equal(base_name(actual), name) { all_unified(args, type_args_of(actual), bindings) }
+      else { bindings },
+    t_int() => bindings,
+    t_bool() => bindings,
+    t_bytes() => bindings,
+    t_never() => bindings,
+    t_entity() => bindings,
+    t_world(name) => bindings
+  }
+}
+
+fn all_unified(raws: ty_list, actuals: ty_list, bindings: type_env) -> type_env {
+  match raws {
+    ty_nil() => bindings,
+    ty_cons(head, tail) => match actuals {
+      ty_nil() => bindings,
+      ty_cons(actual, later) => all_unified(tail, later, unified(head, actual, bindings))
+    }
+  }
+}
+
+fn mentions_unbound(t: ty, params: name_list, bindings: type_env) -> bool {
+  match t {
+    t_param(name) => name_in(params, name) and not is_bound(bindings, name),
+    t_record(name, args) => any_unbound(args, params, bindings),
+    t_union(name, args) => any_unbound(args, params, bindings),
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_entity() => false,
+    t_world(name) => false
+  }
+}
+
+fn is_bound(bindings: type_env, name: bytes) -> bool {
+  match env_type(bindings, name) {
+    some_ty(value) => true,
+    no_ty() => false
+  }
+}
+
+fn any_unbound(types: ty_list, params: name_list, bindings: type_env) -> bool {
+  match types {
+    ty_nil() => false,
+    ty_cons(head, tail) =>
+      mentions_unbound(head, params, bindings) or any_unbound(tail, params, bindings)
+  }
+}
+
+fn typed_inits(ctx: context, env: type_env, name: bytes, inits: init_list, target: made,
+  seen: name_list, bindings: type_env) -> checked_inits {
   match inits {
-    init_nil() => init_nil(),
+    init_nil() => checked_inits(value: init_nil(), bindings: bindings),
     init_cons(head, tail) =>
       if name_in(seen, head.name) {
         fail(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "' is given more than once")
       } else {
-        match field_position(fields, head.name, 0) {
+        match field_position(target.fields, head.name, 0) {
           no_field() => fail(head.value.at, "'" ++ name ++ "' has no field '" ++ head.name ++ "'"),
           some_field(found) => {
-            let value = typed_expr(ctx, env, head.value, expecting(found.type));
+            let want = if mentions_unbound(found.type, target.params, bindings) { no_ty() }
+              else { expecting(substituted(found.type, bindings)) };
+            let value = typed_expr(ctx, env, head.value, want);
+            let now = unified(found.type, value.type, bindings);
             expect_type(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "'",
-              found.type, value.type);
-            init_cons(head: init(name: head.name, value: value.value),
-              tail: typed_inits(ctx, env, name, tail, fields, name_cons(head: head.name, tail: seen)))
+              substituted(found.type, now), value.type);
+            let rest = typed_inits(ctx, env, name, tail, target,
+              name_cons(head: head.name, tail: seen), now);
+            checked_inits(value: init_cons(head: init(name: head.name, value: value.value),
+              tail: rest.value), bindings: rest.bindings)
           }
         }
       }
@@ -248,20 +358,18 @@ fn resolve_field(ctx: context, env: type_env, at: pos, target: expr, name: bytes
 
 fn field_of(ctx: context, at: pos, target: expr, t: ty, name: bytes) -> found_field {
   match t {
-    t_record(record_name) => match record_fields(ctx.records, record_name) {
-      no_params() => panic("a record type names no declared record"),
-      some_params(fields) => match field_position(fields, name, 0) {
-        some_field(found) => found,
-        no_field() => fail(at, "record '" ++ record_name ++ "' has no field '" ++ name ++ "'")
-      }
+    t_record(record_name, args) => match field_position(fields_of(ctx, record_name, args), name, 0) {
+      some_field(found) => found,
+      no_field() => fail(at, "record '" ++ type_name(t) ++ "' has no field '" ++ name ++ "'")
     },
     t_int() => no_fields_in(target, t),
     t_bool() => no_fields_in(target, t),
     t_bytes() => no_fields_in(target, t),
     t_never() => no_fields_in(target, t),
     t_entity() => no_fields_in(target, t),
-    t_union(union_name) => no_fields_in(target, t),
-    t_world(world_name) => no_fields_in(target, t)
+    t_union(union_name, args) => no_fields_in(target, t),
+    t_world(world_name) => no_fields_in(target, t),
+    t_param(param_name) => no_fields_in(target, t)
   }
 }
 
@@ -275,14 +383,15 @@ fn matched_union(ctx: context, env: type_env, scrutinee: expr) -> matched {
 
 fn union_of(ctx: context, scrutinee: expr, t: ty) -> matched {
   match t {
-    t_union(name) => matched(name: name, cases: union_cases(ctx.unions, name)),
+    t_union(name, args) => matched(name: type_name(t), cases: cases_of(ctx, name, args)),
     t_int() => not_a_union(scrutinee, t),
     t_bool() => not_a_union(scrutinee, t),
     t_bytes() => not_a_union(scrutinee, t),
     t_never() => not_a_union(scrutinee, t),
     t_entity() => not_a_union(scrutinee, t),
-    t_record(name) => not_a_union(scrutinee, t),
-    t_world(name) => not_a_union(scrutinee, t)
+    t_record(name, args) => not_a_union(scrutinee, t),
+    t_world(name) => not_a_union(scrutinee, t),
+    t_param(name) => not_a_union(scrutinee, t)
   }
 }
 
@@ -392,6 +501,7 @@ fn typed_stmt_of(ctx: context, env: type_env, s: stmt) -> typed_stmt {
   match s {
     s_let(at, name, annotation, value) => {
       not_ignored_name(at, name);
+      check_annotation_written(ctx, at, annotation);
       let v = typed_expr(ctx, env, value, annotation);
       check_annotation(value.at, name, annotation, v.type);
       typed_stmt(env: env_cons(name: name, type: v.type, tail: env),
@@ -408,5 +518,12 @@ fn check_annotation(at: pos, name: bytes, annotation: maybe_ty, t: ty) -> int {
   match annotation {
     no_ty() => 0,
     some_ty(value) => expect_type(at, "value of '" ++ name ++ "'", value, t)
+  }
+}
+
+fn check_annotation_written(ctx: context, at: pos, annotation: maybe_ty) -> int {
+  match annotation {
+    no_ty() => 0,
+    some_ty(value) => check_type_written(ctx, at, value)
   }
 }

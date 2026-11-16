@@ -24,7 +24,7 @@ record context {
   records: record_list, unions: union_list, signatures: signature_list, worlds: world_list
 }
 
-record made { type: ty, tagged: bool, case_index: int, fields: param_list }
+record made { type: ty, tagged: bool, case_index: int, params: name_list, fields: param_list }
 
 union maybe_made { not_made(), is_made(target: made) }
 
@@ -48,9 +48,80 @@ fn type_name(t: ty) -> bytes {
     t_bytes() => "bytes",
     t_never() => "never",
     t_entity() => "entity",
-    t_record(name) => name,
-    t_union(name) => name,
-    t_world(name) => name
+    t_record(name, args) => name ++ type_args_text(args),
+    t_union(name, args) => name ++ type_args_text(args),
+    t_world(name) => name,
+    t_param(name) => name
+  }
+}
+
+fn type_args_text(args: ty_list) -> bytes {
+  match args {
+    ty_nil() => "",
+    ty_cons(head, tail) => "[" ++ types_text(args) ++ "]"
+  }
+}
+
+fn types_text(types: ty_list) -> bytes {
+  match types {
+    ty_nil() => "",
+    ty_cons(head, tail) => match tail {
+      ty_nil() => type_name(head),
+      ty_cons(next, later) => type_name(head) ++ ", " ++ types_text(tail)
+    }
+  }
+}
+
+fn bindings_of(params: name_list, args: ty_list) -> type_env {
+  match params {
+    name_nil() => env_nil(),
+    name_cons(head, tail) => match args {
+      ty_nil() => env_nil(),
+      ty_cons(arg, later) => env_cons(name: head, type: arg, tail: bindings_of(tail, later))
+    }
+  }
+}
+
+fn substituted(t: ty, bindings: type_env) -> ty {
+  match t {
+    t_param(name) => match env_type(bindings, name) {
+      some_ty(value) => value,
+      no_ty() => t
+    },
+    t_record(name, args) => t_record(name: name, args: all_substituted(args, bindings)),
+    t_union(name, args) => t_union(name: name, args: all_substituted(args, bindings)),
+    t_int() => t,
+    t_bool() => t,
+    t_bytes() => t,
+    t_never() => t,
+    t_entity() => t,
+    t_world(name) => t
+  }
+}
+
+fn all_substituted(types: ty_list, bindings: type_env) -> ty_list {
+  match types {
+    ty_nil() => ty_nil(),
+    ty_cons(head, tail) =>
+      ty_cons(head: substituted(head, bindings), tail: all_substituted(tail, bindings))
+  }
+}
+
+fn fields_substituted(fields: param_list, bindings: type_env) -> param_list {
+  match fields {
+    param_nil() => param_nil(),
+    param_cons(head, tail) => param_cons(
+      head: param(name: head.name, type: substituted(head.type, bindings)),
+      tail: fields_substituted(tail, bindings))
+  }
+}
+
+fn cases_substituted(cases: case_list, bindings: type_env) -> case_list {
+  match cases {
+    case_nil() => case_nil(),
+    case_cons(head, tail) => case_cons(
+      head: case_decl(at: head.at, name: head.name, fields: fields_substituted(head.fields, bindings)),
+      tail: cases_substituted(tail, bindings))
   }
 }
 
@@ -145,20 +216,48 @@ fn case_position(cases: case_list, name: bytes, index: int) -> maybe_case {
   }
 }
 
-fn record_fields(records: record_list, name: bytes) -> maybe_params {
+union maybe_record { no_record(), some_record(found: record_decl) }
+
+fn record_named(records: record_list, name: bytes) -> maybe_record {
   match records {
-    record_nil() => no_params(),
+    record_nil() => no_record(),
     record_cons(head, tail) =>
-      if bytes_equal(head.name, name) { some_params(fields: head.fields) }
-      else { record_fields(tail, name) }
+      if bytes_equal(head.name, name) { some_record(found: head) } else { record_named(tail, name) }
   }
 }
 
-fn union_cases(unions: union_list, name: bytes) -> case_list {
+fn record_fields(records: record_list, name: bytes) -> maybe_params {
+  match record_named(records, name) {
+    no_record() => no_params(),
+    some_record(found) => some_params(fields: found.fields)
+  }
+}
+
+fn union_named(unions: union_list, name: bytes) -> union_decl {
   match unions {
     union_nil() => panic("a union type names no declared union"),
-    union_cons(head, tail) =>
-      if bytes_equal(head.name, name) { head.cases } else { union_cases(tail, name) }
+    union_cons(head, tail) => if bytes_equal(head.name, name) { head } else { union_named(tail, name) }
+  }
+}
+
+fn union_cases(unions: union_list, name: bytes) -> case_list { union_named(unions, name).cases }
+
+fn fields_of(ctx: context, name: bytes, args: ty_list) -> param_list {
+  match record_named(ctx.records, name) {
+    no_record() => panic("a record type names no declared record"),
+    some_record(found) => fields_substituted(found.fields, bindings_of(found.params, args))
+  }
+}
+
+fn cases_of(ctx: context, name: bytes, args: ty_list) -> case_list {
+  let found = union_named(ctx.unions, name);
+  cases_substituted(found.cases, bindings_of(found.params, args))
+}
+
+fn params_as_types(params: name_list) -> ty_list {
+  match params {
+    name_nil() => ty_nil(),
+    name_cons(head, tail) => ty_cons(head: t_param(name: head), tail: params_as_types(tail))
   }
 }
 
@@ -166,18 +265,86 @@ fn find_case(unions: union_list, name: bytes) -> maybe_made {
   match unions {
     union_nil() => not_made(),
     union_cons(head, tail) => match case_position(head.cases, name, 0) {
-      some_case(found) => is_made(target: made(type: t_union(name: head.name), tagged: true,
-        case_index: found.index, fields: found.fields)),
+      some_case(found) => is_made(target: made(
+        type: t_union(name: head.name, args: params_as_types(head.params)), tagged: true,
+        case_index: found.index, params: head.params, fields: found.fields)),
       no_case() => find_case(tail, name)
     }
   }
 }
 
 fn constructor(ctx: context, name: bytes) -> maybe_made {
-  match record_fields(ctx.records, name) {
-    some_params(fields) => is_made(target: made(type: t_record(name: name), tagged: false,
-      case_index: 0, fields: fields)),
-    no_params() => find_case(ctx.unions, name)
+  match record_named(ctx.records, name) {
+    some_record(found) => is_made(target: made(
+      type: t_record(name: name, args: params_as_types(found.params)), tagged: false,
+      case_index: 0, params: found.params, fields: found.fields)),
+    no_record() => find_case(ctx.unions, name)
+  }
+}
+
+fn declared_params(ctx: context, t: ty) -> int {
+  match t {
+    t_record(name, args) => match record_named(ctx.records, name) {
+      no_record() => 0,
+      some_record(found) => name_count(found.params)
+    },
+    t_union(name, args) => name_count(union_named(ctx.unions, name).params),
+    t_int() => 0,
+    t_bool() => 0,
+    t_bytes() => 0,
+    t_never() => 0,
+    t_entity() => 0,
+    t_world(name) => 0,
+    t_param(name) => 0
+  }
+}
+
+fn type_args_of(t: ty) -> ty_list {
+  match t {
+    t_record(name, args) => args,
+    t_union(name, args) => args,
+    t_int() => ty_nil(),
+    t_bool() => ty_nil(),
+    t_bytes() => ty_nil(),
+    t_never() => ty_nil(),
+    t_entity() => ty_nil(),
+    t_world(name) => ty_nil(),
+    t_param(name) => ty_nil()
+  }
+}
+
+fn base_name(t: ty) -> bytes {
+  match t {
+    t_record(name, args) => name,
+    t_union(name, args) => name,
+    t_int() => "",
+    t_bool() => "",
+    t_bytes() => "",
+    t_never() => "",
+    t_entity() => "",
+    t_world(name) => "",
+    t_param(name) => ""
+  }
+}
+
+fn check_type_written(ctx: context, at: pos, t: ty) -> int {
+  let wanted = declared_params(ctx, t);
+  let given = ty_count(type_args_of(t));
+  if wanted != given {
+    fail(at, "'" ++ base_name(t) ++ "' takes " ++ int_to_text(wanted)
+      ++ " type argument(s) but was given " ++ int_to_text(given))
+  } else {
+    check_types_written(ctx, at, type_args_of(t))
+  }
+}
+
+fn check_types_written(ctx: context, at: pos, types: ty_list) -> int {
+  match types {
+    ty_nil() => 0,
+    ty_cons(head, tail) => {
+      check_type_written(ctx, at, head);
+      check_types_written(ctx, at, tail)
+    }
   }
 }
 

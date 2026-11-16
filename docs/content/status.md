@@ -98,6 +98,7 @@ Newest first. A change that can break an existing program is marked.
 
 **16 November 2026**
 
+- Records and unions can take type parameters, as in `union seq[T] { done(), more(head: T, tail: seq[T]) }`. Their type arguments are worked out from the expected type and the field values, or written as `done[int]()`.
 - Added `expect(holds)`, which stops the program with the place of the call when `holds` is false. **Breaking:** `expect` is a built-in name.
 - `_` in a pattern stands for a field the arm ignores. **Breaking:** `_` can no longer be declared as a name.
 - The fields of a record or union case can be named in any order when it is made. They are still evaluated in the order written.
