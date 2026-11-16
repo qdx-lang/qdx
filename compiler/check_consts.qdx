@@ -1,0 +1,265 @@
+union const_value { cv_int(value: int), cv_bool(value: bool), cv_bytes(text: bytes) }
+
+union folded_list { folded_nil(), folded_cons(name: bytes, value: const_value, tail: folded_list) }
+
+union maybe_value { no_value(), some_value(value: const_value) }
+
+union maybe_const { no_const(), some_const(found: const_decl) }
+
+fn const_named(consts: const_list, name: bytes) -> maybe_const {
+  match consts {
+    const_nil() => no_const(),
+    const_cons(head, tail) =>
+      if bytes_equal(head.name, name) { some_const(found: head) } else { const_named(tail, name) }
+  }
+}
+
+fn not_constant_part(c: const_decl, at: pos) -> never {
+  fail(at, concat3("constant '", c.name, "' must be made of literals, other constants and operators"))
+}
+
+fn located(at: pos, v: const_value) -> expr {
+  match v {
+    cv_int(value) => expr(at: at, kind: e_int(value: value)),
+    cv_bool(value) => expr(at: at, kind: e_bool(value: value)),
+    cv_bytes(text) => expr(at: at, kind: e_bytes(text: text))
+  }
+}
+
+fn closed_const_expr(consts: const_list, c: const_decl, e: expr, visiting: name_list) -> expr {
+  match e.kind {
+    e_int(value) => e,
+    e_bool(value) => e,
+    e_bytes(text) => e,
+    e_var(name) => match const_named(consts, name) {
+      no_const() => e,
+      some_const(found) => located(e.at, const_value_of(consts, found, visiting))
+    },
+    e_neg(operand) => expr(at: e.at, kind: e_neg(operand: closed_const_expr(consts, c, operand, visiting))),
+    e_not(operand) => expr(at: e.at, kind: e_not(operand: closed_const_expr(consts, c, operand, visiting))),
+    e_binary(op, left, right) => expr(at: e.at, kind: e_binary(op: op,
+      left: closed_const_expr(consts, c, left, visiting),
+      right: closed_const_expr(consts, c, right, visiting))),
+    e_if(cond, then_block, else_block) => not_constant_part(c, e.at),
+    e_call(name, args) => not_constant_part(c, e.at),
+    e_make(name, inits) => not_constant_part(c, e.at),
+    e_field(target, name) => not_constant_part(c, e.at),
+    e_match(scrutinee, arms) => not_constant_part(c, e.at),
+    e_block(body) => not_constant_part(c, e.at),
+    e_region(body) => not_constant_part(c, e.at)
+  }
+}
+
+fn no_context() -> context {
+  context(records: record_nil(), unions: union_nil(), signatures: signature_nil(), worlds: world_nil())
+}
+
+fn const_value_of(consts: const_list, c: const_decl, visiting: name_list) -> const_value {
+  if name_in(visiting, c.name) {
+    fail(c.at, concat3("constant '", c.name, "' is defined in terms of itself"))
+  } else {
+    let closed = closed_const_expr(consts, c, c.value, name_cons(head: c.name, tail: visiting));
+    check_expr(no_context(), env_nil(), closed);
+    evaluated(c, closed)
+  }
+}
+
+fn int_of(v: const_value) -> int {
+  match v {
+    cv_int(value) => value,
+    cv_bool(value) => panic("a checked constant used a bool as an int"),
+    cv_bytes(text) => panic("a checked constant used bytes as an int")
+  }
+}
+
+fn bool_of(v: const_value) -> bool {
+  match v {
+    cv_int(value) => panic("a checked constant used an int as a bool"),
+    cv_bool(value) => value,
+    cv_bytes(text) => panic("a checked constant used bytes as a bool")
+  }
+}
+
+fn values_equal(a: const_value, b: const_value) -> bool {
+  match a {
+    cv_int(value) => value == int_of(b),
+    cv_bool(value) => value == bool_of(b),
+    cv_bytes(text) => panic("a checked constant compared bytes")
+  }
+}
+
+fn divisor(c: const_decl, at: pos, v: const_value) -> int {
+  if int_of(v) == 0 { fail(at, concat3("constant '", c.name, "' divides by zero")) }
+  else { int_of(v) }
+}
+
+fn binary_value(c: const_decl, at: pos, op: binop, a: const_value, b: const_value) -> const_value {
+  match op {
+    op_add() => cv_int(value: int_of(a) + int_of(b)),
+    op_sub() => cv_int(value: int_of(a) - int_of(b)),
+    op_mul() => cv_int(value: int_of(a) * int_of(b)),
+    op_div() => cv_int(value: int_of(a) / divisor(c, at, b)),
+    op_mod() => cv_int(value: int_of(a) % divisor(c, at, b)),
+    op_eq() => cv_bool(value: values_equal(a, b)),
+    op_ne() => cv_bool(value: not values_equal(a, b)),
+    op_lt() => cv_bool(value: int_of(a) < int_of(b)),
+    op_le() => cv_bool(value: int_of(a) <= int_of(b)),
+    op_gt() => cv_bool(value: int_of(a) > int_of(b)),
+    op_ge() => cv_bool(value: int_of(a) >= int_of(b)),
+    op_and() => cv_bool(value: bool_of(a) and bool_of(b)),
+    op_or() => cv_bool(value: bool_of(a) or bool_of(b))
+  }
+}
+
+fn evaluated(c: const_decl, e: expr) -> const_value {
+  match e.kind {
+    e_int(value) => cv_int(value: value),
+    e_bool(value) => cv_bool(value: value),
+    e_bytes(text) => cv_bytes(text: text),
+    e_var(name) => panic("a checked constant kept a name"),
+    e_neg(operand) => cv_int(value: 0 - int_of(evaluated(c, operand))),
+    e_not(operand) => cv_bool(value: not bool_of(evaluated(c, operand))),
+    e_binary(op, left, right) =>
+      binary_value(c, right.at, op, evaluated(c, left), evaluated(c, right)),
+    e_if(cond, then_block, else_block) => not_constant_part(c, e.at),
+    e_call(name, args) => not_constant_part(c, e.at),
+    e_make(name, inits) => not_constant_part(c, e.at),
+    e_field(target, name) => not_constant_part(c, e.at),
+    e_match(scrutinee, arms) => not_constant_part(c, e.at),
+    e_block(body) => not_constant_part(c, e.at),
+    e_region(body) => not_constant_part(c, e.at)
+  }
+}
+
+fn folded_constants(all: const_list, remaining: const_list) -> folded_list {
+  match remaining {
+    const_nil() => folded_nil(),
+    const_cons(head, tail) => folded_cons(name: head.name,
+      value: const_value_of(all, head, name_nil()), tail: folded_constants(all, tail))
+  }
+}
+
+fn folded_value(values: folded_list, name: bytes) -> maybe_value {
+  match values {
+    folded_nil() => no_value(),
+    folded_cons(bound, value, tail) =>
+      if bytes_equal(bound, name) { some_value(value: value) } else { folded_value(tail, name) }
+  }
+}
+
+fn names_appended(first: name_list, second: name_list) -> name_list {
+  match first {
+    name_nil() => second,
+    name_cons(head, tail) => name_cons(head: head, tail: names_appended(tail, second))
+  }
+}
+
+fn resolved_name(values: folded_list, bound: name_list, e: expr, name: bytes) -> expr {
+  if name_in(bound, name) { e } else {
+    match folded_value(values, name) {
+      no_value() => e,
+      some_value(value) => located(e.at, value)
+    }
+  }
+}
+
+fn resolved_expr(values: folded_list, bound: name_list, e: expr) -> expr {
+  match e.kind {
+    e_int(value) => e,
+    e_bool(value) => e,
+    e_bytes(text) => e,
+    e_var(name) => resolved_name(values, bound, e, name),
+    e_neg(operand) => expr(at: e.at, kind: e_neg(operand: resolved_expr(values, bound, operand))),
+    e_not(operand) => expr(at: e.at, kind: e_not(operand: resolved_expr(values, bound, operand))),
+    e_binary(op, left, right) => expr(at: e.at, kind: e_binary(op: op,
+      left: resolved_expr(values, bound, left), right: resolved_expr(values, bound, right))),
+    e_if(cond, then_block, else_block) => expr(at: e.at, kind: e_if(
+      cond: resolved_expr(values, bound, cond),
+      then_block: resolved_block(values, bound, then_block),
+      else_block: resolved_block(values, bound, else_block))),
+    e_call(name, args) =>
+      expr(at: e.at, kind: e_call(name: name, args: resolved_exprs(values, bound, args))),
+    e_make(name, inits) =>
+      expr(at: e.at, kind: e_make(name: name, inits: resolved_inits(values, bound, inits))),
+    e_field(target, name) =>
+      expr(at: e.at, kind: e_field(target: resolved_expr(values, bound, target), name: name)),
+    e_match(scrutinee, arms) => expr(at: e.at, kind: e_match(
+      scrutinee: resolved_expr(values, bound, scrutinee),
+      arms: resolved_arms(values, bound, arms))),
+    e_block(body) => expr(at: e.at, kind: e_block(body: resolved_block(values, bound, body))),
+    e_region(body) => expr(at: e.at, kind: e_region(body: resolved_block(values, bound, body)))
+  }
+}
+
+fn resolved_exprs(values: folded_list, bound: name_list, exprs: expr_list) -> expr_list {
+  match exprs {
+    expr_nil() => expr_nil(),
+    expr_cons(head, tail) => expr_cons(head: resolved_expr(values, bound, head),
+      tail: resolved_exprs(values, bound, tail))
+  }
+}
+
+fn resolved_inits(values: folded_list, bound: name_list, inits: init_list) -> init_list {
+  match inits {
+    init_nil() => init_nil(),
+    init_cons(head, tail) => init_cons(
+      head: init(name: head.name, value: resolved_expr(values, bound, head.value)),
+      tail: resolved_inits(values, bound, tail))
+  }
+}
+
+fn resolved_arms(values: folded_list, bound: name_list, arms: arm_list) -> arm_list {
+  match arms {
+    arm_nil() => arm_nil(),
+    arm_cons(head, tail) => arm_cons(
+      head: arm(at: head.at, case_name: head.case_name, binders: head.binders,
+        body: resolved_expr(values, names_appended(head.binders, bound), head.body)),
+      tail: resolved_arms(values, bound, tail))
+  }
+}
+
+fn resolved_block(values: folded_list, bound: name_list, b: block) -> block {
+  resolved_block_from(values, bound, b.stmts, stmt_nil(), b.result)
+}
+
+fn resolved_block_from(values: folded_list, bound: name_list, remaining: stmt_list,
+  done: stmt_list, result: expr) -> block {
+  match remaining {
+    stmt_nil() => block(stmts: reversed_stmts(done, stmt_nil()),
+      result: resolved_expr(values, bound, result)),
+    stmt_cons(head, tail) => match head {
+      s_let(at, name, annotation, value) => resolved_block_from(values,
+        name_cons(head: name, tail: bound), tail,
+        stmt_cons(head: s_let(at: at, name: name, annotation: annotation,
+          value: resolved_expr(values, bound, value)), tail: done),
+        result),
+      s_expr(value) => resolved_block_from(values, bound, tail,
+        stmt_cons(head: s_expr(value: resolved_expr(values, bound, value)), tail: done), result)
+    }
+  }
+}
+
+fn reversed_stmts(stmts: stmt_list, done: stmt_list) -> stmt_list {
+  match stmts {
+    stmt_nil() => done,
+    stmt_cons(head, tail) => reversed_stmts(tail, stmt_cons(head: head, tail: done))
+  }
+}
+
+fn resolved_funcs(values: folded_list, funcs: func_list) -> func_list {
+  match funcs {
+    func_nil() => func_nil(),
+    func_cons(head, tail) => func_cons(
+      head: func(at: head.at, name: head.name, params: head.params, ret: head.ret,
+        body: resolved_block(values, param_names(head.params), head.body)),
+      tail: resolved_funcs(values, tail))
+  }
+}
+
+fn with_constants_resolved(prog: program) -> program {
+  match prog.consts {
+    const_nil() => prog,
+    const_cons(head, tail) =>
+      with_funcs(prog, resolved_funcs(folded_constants(prog.consts, prog.consts), prog.funcs))
+  }
+}
