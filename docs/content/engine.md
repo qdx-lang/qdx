@@ -168,9 +168,10 @@ distance 3.75
 
 In `engine/fixed.qdx`:
 
+The constant `fixed_one` is the value 1, which is 65536.
+
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `fixed_one()` | `int` | The value 1, which is 65536. |
 | `fixed_from_int(whole: int)` | `int` | A whole number as fixed-point. |
 | `fixed_from_ratio(numerator: int, denominator: int)` | `int` | The fraction as fixed-point. |
 | `fixed_floor(a: int)` | `int` | The largest whole number not above `a`, as an ordinary `int`. |
