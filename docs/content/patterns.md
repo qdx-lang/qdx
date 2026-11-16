@@ -213,6 +213,24 @@ fn main() -> int {
 
 A rule that does not hold is printed, and the exit status is the number of failures.
 
+When stopping at the first broken rule is enough, `expect` does it in one line per check. A failing `expect` stops the program with status 1 and writes the file, line and column of the check, so the line itself says which rule broke.
+
+```qdx
+fn round_score(first_die: int, second_die: int) -> int {
+  let sum = first_die + second_die;
+  if first_die == second_die { sum * 2 } else { sum }
+}
+
+fn main() -> int {
+  expect(round_score(6, 6) == 24);
+  expect(round_score(2, 5) == 7)
+}
+```
+
+```status
+0
+```
+
 To keep code and checks apart, put the code in its own file and give the compiler a different last file for each purpose: one with the real `main`, one with the checking `main`.
 
 To test that a program stops with the right message, run it as another process with `run_program` and read what it wrote. The repository's own build program, `build.qdx`, tests the compiler this way.
