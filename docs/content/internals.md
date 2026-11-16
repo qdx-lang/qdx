@@ -13,7 +13,7 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 | --- | --- | --- | --- |
 | Lexer | `lexer.qdx` | The bytes of a file. | A list of tokens, each with its file, line and column. |
 | Parser | `parser.qdx`, `parse_tokens.qdx`, `parse_items.qdx` | The tokens of every file. | One syntax tree for the program. |
-| Checker | `check.qdx`, `check_types.qdx`, `check_items.qdx`, `check_consts.qdx`, `check_worlds.qdx` | The syntax tree. | A context of every declaration, or an error. |
+| Checker | `check.qdx`, `check_types.qdx`, `check_items.qdx`, `check_consts.qdx`, `check_worlds.qdx` | The syntax tree. | The checked tree and a context of every declaration, or an error. |
 | Code generator | `codegen.qdx`, `codegen_tree.qdx`, `codegen_x86.qdx`, `codegen_bytes.qdx`, `codegen_regions.qdx`, `codegen_worlds.qdx`, `codegen_profile.qdx` | The tree and the context. | Machine code as bytes. |
 | Writer | `elf.qdx` | The machine code. | The bytes of an executable file. |
 
@@ -47,7 +47,7 @@ Within a stage:
 
 **Constants** are worked out between parsing and checking. Each constant's expression has the constants it names put in, is checked like any expression, and is computed to a literal. Then every use of a constant in a function body, where no parameter, `let` or pattern of that name is in scope, is replaced by that literal, so the checker and the code generator never see a constant.
 
-**The checker** first claims every top-level name in one table, so a second declaration of any name is an error that says what already holds it. Then it checks each function body, computing a type for every expression. It keeps no annotations on the tree: when the code generator needs a type, it asks the checker again for that expression.
+**The checker** first claims every top-level name in one table, so a second declaration of any name is an error that says what already holds it. Then it checks each function body, computing a type for every expression. Each expression is checked knowing the type its position expects, if any: an argument expects its parameter's type, a field value its field's type, a function body its result type. Checking returns the expression rebuilt, and the code generator works on the rebuilt program, so anything the checker works out can be written into the tree for it. The tree holds no types: when the code generator needs one, it asks the checker again for that expression.
 
 **The code generator** returns machine code as a value: a tree whose leaves are bytes and whose nodes know their total size. A jump over a block is computed from the block's size, so nothing is patched afterwards. Two things are left as placeholders, the address of another function and the start of the current one, and a last pass fills them in while writing the tree into a buffer of exactly the right size. That write is the only place in the compiler where memory is changed after it is made.
 
