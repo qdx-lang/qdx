@@ -24,7 +24,7 @@ hello
 Compile it to an executable, then run that:
 
 ```sh
-bootstrap/qdx hello.qdx -o hello
+bootstrap/qdx build hello.qdx -o hello
 ./hello
 ```
 

@@ -137,7 +137,7 @@ Machine stack use is the same whatever the depth of the values.
 
 The compiler is written in qdx, so compiling it needs a compiler. The repository carries one, already built, as `bootstrap/qdx`. It is the only file in the repository that is not source.
 
-The build makes three compilers from the same source, each with the command `<compiler> compiler -o <output>`. Each compiler reads the standard library from `std/`, the directory next to its own:
+The build makes three compilers from the same source, each with the command `<compiler> build compiler -o <output>`. Each compiler reads the standard library from `std/`, the directory next to its own:
 
 | Built | By | Meaning |
 | --- | --- | --- |
