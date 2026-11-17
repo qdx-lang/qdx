@@ -200,21 +200,55 @@ const bytes_order_function =
 
 fn gen_compare(f: fn_info, env: map[bytes, int], depth: int, op: compare_op@compiler/checked,
   compared: ty@compiler/ast, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
+  match compare_flags(f, env, depth, compared, left, right) {
+    found(flags) => seq(flags, flag_value(condition_of(op))),
+    missing() => seq3(seq(mov_rax_r15(), push_rax()),
+      seq3(gen_operands(f, env, depth + 1, left, right), gen_ordered(compared),
+        compare(condition_of(op))),
+      seq(pop_rdx(), heap_reset_to_rdx()))
+  }
+}
+
+fn compare_flags(f: fn_info, env: map[bytes, int], depth: int, compared: ty@compiler/ast,
+  left: expr@compiler/checked, right: expr@compiler/checked) -> maybe[code] {
   if compared == t_bytes() {
-    seq3(gen_call(f, env, depth, bytes_order_function, [left, right]), mov_ecx_imm32(0),
-      compare(condition_of(op)))
+    found(value: seq3(gen_call(f, env, depth, bytes_order_function, [left, right]), mov_ecx_imm32(0),
+      cmp_rax_rcx()))
   } else if compares_by_routine(compared) {
-    if reaches_view(f.shapes, compared, []) {
-      seq3(seq(mov_rax_r15(), push_rax()),
-        seq3(gen_operands(f, env, depth + 1, left, right), gen_ordered(compared),
-          compare(condition_of(op))),
-        seq(pop_rdx(), heap_reset_to_rdx()))
-    } else {
-      seq3(gen_operands(f, env, depth, left, right), gen_ordered(compared),
-        compare(condition_of(op)))
+    if reaches_view(f.shapes, compared, []) { missing() }
+    else {
+      found(value: seq3(gen_operands(f, env, depth, left, right), gen_ordered(compared), cmp_rax_rcx()))
     }
   } else {
-    seq(gen_operands(f, env, depth, left, right), compare(condition_of(op)))
+    found(value: seq(gen_operands(f, env, depth, left, right), cmp_rax_rcx()))
+  }
+}
+
+record fused { flags: code, condition: bytes }
+
+fn fused_condition(f: fn_info, env: map[bytes, int], depth: int, cond: expr@compiler/checked)
+  -> maybe[fused] {
+  match cond.kind {
+    k_compare(op, compared, left, right) => match compare_flags(f, env, depth, compared, left, right) {
+      found(flags) => found(value: fused(flags: flags, condition: condition_of(op))),
+      missing() => missing()
+    },
+    k_int(value) => missing(),
+    k_bool(value) => missing(),
+    k_var(name) => missing(),
+    k_bytes(text) => missing(),
+    k_neg(operand) => missing(),
+    k_not(operand) => missing(),
+    k_binary(op, left, right) => missing(),
+    k_if(cond_inner, then_block, else_block) => missing(),
+    k_call(name, type_args, args) => missing(),
+    k_builtin(which, args) => missing(),
+    k_world(op, name, component_index, layout, args) => missing(),
+    k_make(tagged, case_index, fields) => missing(),
+    k_block(body) => missing(),
+    k_get(target, index) => missing(),
+    k_region(body, kept) => missing(),
+    k_switch(scrutinee, arms) => missing()
   }
 }
 
@@ -295,8 +329,12 @@ fn gen_if(f: fn_info, env: map[bytes, int], depth: int, tail: bool, cond: expr@c
   else_block: block@compiler/checked) -> code {
   let else_code = gen_block(f, env, depth, tail, else_block);
   let then_code = seq(gen_block(f, env, depth, tail, then_block), jmp_over(size(else_code)));
-  seq5(gen_expr(f, env, depth, false, cond), test_rax_rax(),
-    jump_over(if_zero, size(then_code)), then_code, else_code)
+  match fused_condition(f, env, depth, cond) {
+    found(test) => seq4(test.flags, jump_over(jump_unless(test.condition), size(then_code)),
+      then_code, else_code),
+    missing() => seq5(gen_expr(f, env, depth, false, cond), test_rax_rax(),
+      jump_over(if_zero, size(then_code)), then_code, else_code)
+  }
 }
 
 fn gen_function_call(f: fn_info, env: map[bytes, int], depth: int, tail: bool, label: bytes,

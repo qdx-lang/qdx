@@ -45,6 +45,8 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
+A comparison that decides an `if` jumps on the flags, with no 0 or 1 made and tested, from step 4: instructions new/old `compiler_builds_tasks` 0.912, `sha256_lists` 0.959, `allocation` 0.961, the other two 0.99 or more. CPU time: `compiler_builds_tasks` 0.968 (0.957 to 0.981), `sha256_parameters` 0.986 (0.962 to 0.998), and `sha256_lists` 1.016 (1.011 to 1.021), slower with 4% fewer instructions. That is inside the range code layout alone moves a program, so the layout mode is the next measuring tool to build.
+
 Simple operands in `rcx` with no push, and no checks on written shift counts and divisors, from step 4: instructions new/old `allocation` 0.728, `sha256_parameters` 0.835, `sha256_lists` 0.857, `sha256_records` 0.935, `compiler_builds_tasks` 0.941. CPU time new/old: `sha256_parameters` 0.882 (0.858 to 0.906), `sha256_records` 0.904 (0.886 to 0.914), `allocation` 0.950 (0.940 to 0.957), and no change shown for `sha256_lists` and the compiler.
 
 Heap doubling saved few instructions but much time. CPU time new/old from `tasks -- compare`, with the 95% range: `allocation` 0.817 (0.808 to 0.827), `sha256_lists` 0.869 (0.857 to 0.880), `compiler_builds_tasks` 0.927 (0.915 to 0.952), `sha256_records` 0.983 (0.941 to 0.998). Page faults did not change: each page is still touched once.
