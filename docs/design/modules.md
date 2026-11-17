@@ -146,20 +146,9 @@ qdx clean                              remove build outputs, keep build/libs/
 
 `--profile-regions` works with `run` and `build` as today.
 
-### Test declarations
+### Tests
 
-```text
-test "len counts the items of a list" {
-  expect(len([[1], [2, 3]]) == 2)
-}
-```
-
-- A test sits in the directory of the code it tests and sees that directory's private names.
-- Its name is a bytes literal that states the rule it checks. Two tests in one directory may not share a name.
-- Its body is a block. Its value is ignored.
-- `qdx test` builds one program per directory that has tests and runs each test in its own process, so a failing test stops only itself.
-- It prints a line for each failure and one summary line: `FAIL arena/physics/step.qdx:12: 'len counts the items of a list': expect: the condition is false at 14:3`, then `41 passed, 1 failed`. The exit status is 0 only when every test passed.
-- A program built with `qdx build` or `qdx run` leaves its tests out.
+Designed in `testing.md`.
 
 ### Tasks particular to this repository
 
@@ -173,7 +162,7 @@ tasks/
   compiler_tests.qdx  the reject messages, programs that must stop, the command line
 ```
 
-`bootstrap/qdx run tasks -- check` and `bootstrap/qdx run tasks -- seed` replace `bootstrap/qdx run std/*.qdx build.qdx [-- seed]`. The qdx tool knows nothing about `tasks`.
+`bootstrap/qdx run tasks -- check` and `bootstrap/qdx run tasks -- seed` replace `bootstrap/qdx run build.qdx [-- seed]`. The qdx tool knows nothing about `tasks`.
 
 Tests that check behaviour inside a program move to `test` declarations. Today that is most of `tests/accept`. Tests about the compiler's own output, such as error messages and programs that stop with a message, stay data in `tasks/compiler_tests.qdx`'s suite, because they are not behaviour inside one program.
 
@@ -210,14 +199,13 @@ qdx verify                check every library in build/libs/ against its pin
 
 1. Remote sources. A local path can be copied with what qdx has today. A git or https source needs the network, and https needs TLS. The in-house rule allows only operating-system interfaces, so either qdx implements these itself, which is large, or the first version takes local paths only. Proposal: local paths only until a real library needs more.
 2. The hash in `qdx.lock` must resist tampering, so it must be a cryptographic hash, which `std` would have to implement. Proposal: SHA-256 in `std`, written and tested before step 4.
-3. Whether `test` declarations should also be able to check that a program stops with a given message, so more of the compiler's suite can move into them.
-4. Whether a library can declare the oldest compiler it works with. Not needed until libraries come from outside this repository.
+3. Whether a library can declare the oldest compiler it works with. Not needed until libraries come from outside this repository.
 
 ## Order of work
 
 1. The module system. One breaking change: the compiler, `build.qdx`, every test and every doc example move to it. `std` is linked by the compiler instead of named on the command line.
 2. `embed`. The compiler's build stops generating files.
-3. The commands and `test` declarations. `build.qdx` becomes `tasks/`. Behaviour tests move into `test` declarations.
+3. The commands and tests, in the order given in `testing.md`. `build.qdx` becomes `tasks/`.
 4. Libraries.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
