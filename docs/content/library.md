@@ -87,8 +87,7 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 | `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `sorted(items: list[T])` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
 | `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
-| `has_item(items: list[T], item: T)` | `bool` | Whether some item equals `item`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
-| `same_texts(a: list[bytes], b: list[bytes])` | `bool` | Equal items in the same order. | |
+| `has_item(items: list[T], item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
 
 ```qdx
@@ -98,7 +97,6 @@ fn main() -> int {
   print("sorted: " ++ joined(sorted(fruit), ", ") ++ "\n");
   print("reversed: " ++ joined(reversed(fruit), ", ") ++ "\n");
   print("has_item: " ++ bool_text(has_item(fruit, "fig")) ++ "\n");
-  print("same_texts: " ++ bool_text(same_texts(fruit, lines("pear\napple\nfig\n"))) ++ "\n");
   print("lines: " ++ joined(lines("one\ntwo\n"), " | ") ++ "\n")
 }
 
@@ -110,7 +108,6 @@ joined: pear, apple, fig
 sorted: apple, fig, pear
 reversed: fig, apple, pear
 has_item: true
-same_texts: true
 lines: one | two
 ```
 
@@ -126,21 +123,20 @@ union maybe[T] { missing(), found(value: T) }
 
 In `std/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
 
-```text
-union map[K, V] {
-  empty_map(),
-  map_node(key: K, value: V, height: int, left: map[K, V], right: map[K, V])
-}
-```
+`map[K, V]` is an [opaque type]({{< relref "language#opaque-types" >}}): no program outside the library can see or build its tree, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
 
-Start from `empty_map()`. Build `map_node` values only through `with_entry`, which keeps the tree balanced.
+```text
+pub record map_entry[K, V] { key: K, value: V }
+```
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
+| `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, int] = empty_map();`. | |
+| `map_entries(m: map[K, V])` | `list[map_entry[K, V]]` | Every entry, in key order. Maps compare as this list does. | Grows with the entry count. |
 | `with_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `with_first_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `value_of(m: map[K, V], key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
-| `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. | |
+| `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
 
 ```qdx
 fn shown(points: maybe[int]) -> bytes {
@@ -158,7 +154,9 @@ fn main() -> int {
   print("tomas: " ++ shown(value_of(scores, "tomas")) ++ "\n");
   print("ines, first kept: " ++ shown(value_of(first_kept, "ines")) ++ "\n");
   print("tomas, first kept: " ++ shown(value_of(first_kept, "tomas")) ++ "\n");
-  print("empty: " ++ shown(value_of(empty, "mira")) ++ "\n")
+  print("empty: " ++ shown(value_of(empty, "mira")) ++ "\n");
+  print("same entries: " ++ (if first_kept == with_entry(scores, "tomas", 4) { "yes" } else { "no" })
+    ++ "\n")
 }
 ```
 
@@ -168,6 +166,7 @@ tomas: none
 ines, first kept: 9
 tomas, first kept: 4
 empty: none
+same entries: yes
 ```
 
 ## Input and output
