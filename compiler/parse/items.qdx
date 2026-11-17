@@ -101,36 +101,49 @@ fn resolved_type(ctx: type_names, at: pos@compiler/ast, name: bytes) -> maybe[ty
   }
 }
 
-record got_type_params { values: list[bytes], ordered: list[bytes], rest: list[token@compiler/lex] }
+record got_type_params {
+  values: list[bytes], ordered: list[bytes], equatable: list[bytes], rest: list[token@compiler/lex]
+}
 
 fn parse_type_params(tokens: list[token@compiler/lex]) -> got_type_params {
-  if not is_sym(tokens, "[") { got_type_params(values: [], ordered: [], rest: tokens) }
+  if not is_sym(tokens, "[") { got_type_params(values: [], ordered: [], equatable: [], rest: tokens) }
   else { type_params_loop(after(tokens)) }
 }
 
 fn type_params_loop(tokens: list[token@compiler/lex]) -> got_type_params {
   let name = expect_ident(tokens);
-  let ordered = is_sym(name.rest, ":");
-  let after_param = if ordered { expect_constraint(after(name.rest)) } else { name.rest };
-  let more = if is_sym(after_param, ",") { type_params_loop(after(after_param)) }
-    else { got_type_params(values: [], ordered: [], rest: expect_sym(after_param, "]")) };
+  let constrained = is_sym(name.rest, ":");
+  let constraint = if constrained { expect_constraint(after(name.rest)) }
+    else { got_name(value: "", rest: name.rest) };
+  let more = if is_sym(constraint.rest, ",") { type_params_loop(after(constraint.rest)) }
+    else {
+      got_type_params(values: [], ordered: [], equatable: [],
+        rest: expect_sym(constraint.rest, "]"))
+    };
   got_type_params(values: cons(head: name.value, tail: more.values),
-    ordered: if ordered { cons(head: name.value, tail: more.ordered) } else { more.ordered },
+    ordered: if constraint.value == ordered_constraint@compiler/ast {
+      cons(head: name.value, tail: more.ordered)
+    } else { more.ordered },
+    equatable: if constraint.value == equatable_constraint@compiler/ast {
+      cons(head: name.value, tail: more.equatable)
+    } else { more.equatable },
     rest: more.rest)
 }
 
-fn expect_constraint(tokens: list[token@compiler/lex]) -> list[token@compiler/lex] {
+fn expect_constraint(tokens: list[token@compiler/lex]) -> got_name {
   let constraint = expect_ident(tokens);
-  if constraint.value == ordered_constraint@compiler/ast { constraint.rest }
+  if constraint.value == ordered_constraint@compiler/ast
+    or constraint.value == equatable_constraint@compiler/ast { constraint }
   else {
     fail@compiler/report(first(tokens).at, "unknown constraint '" ++ constraint.value
-      ++ "' (the only one is '" ++ ordered_constraint@compiler/ast ++ "')")
+      ++ "' (the constraints are '" ++ ordered_constraint@compiler/ast ++ "' and '"
+      ++ equatable_constraint@compiler/ast ++ "')")
   }
 }
 
-fn only_functions_order(at: pos@compiler/ast, name: bytes, params: got_type_params) -> int {
-  if len(params.ordered) > 0 {
-    fail@compiler/report(at, "'" ++ name ++ "' cannot ask for an ordered type parameter: only a function can")
+fn only_functions_constrain(at: pos@compiler/ast, name: bytes, params: got_type_params) -> int {
+  if len(params.ordered) > 0 or len(params.equatable) > 0 {
+    fail@compiler/report(at, "'" ++ name ++ "' cannot put a constraint on a type parameter: only a function can")
   } else { 0 }
 }
 
@@ -172,7 +185,7 @@ fn parse_record(ctx: type_names, tokens: list[token@compiler/lex], keyword: byte
   -> got_record {
   let name = expect_ident(expect_kw(tokens, keyword));
   let params = parse_type_params(name.rest);
-  only_functions_order(first(tokens).at, name.value, params);
+  only_functions_constrain(first(tokens).at, name.value, params);
   if len(params.values) > 0 and keyword == "component" {
     fail@compiler/report(first(tokens).at, "component '" ++ name.value ++ "' cannot take type parameters")
   } else { 0 };
@@ -206,7 +219,7 @@ fn cases_loop(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -
 fn parse_union(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -> got_union {
   let name = expect_ident(expect_kw(tokens, "union"));
   let params = parse_type_params(name.rest);
-  only_functions_order(first(tokens).at, name.value, params);
+  only_functions_constrain(first(tokens).at, name.value, params);
   let cases = cases_loop(with_type_params(ctx, params.values), expect_sym(params.rest, "{"),
     public);
   got_union(
@@ -225,7 +238,8 @@ fn parse_func(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -
   got_func(
     value: func(at: first(tokens).at, name: identity_here(ctx, name.value, public),
       type_params: type_params.values,
-      ordered: type_params.ordered, params: params.values, ret: ret.value, body: body.value),
+      ordered: type_params.ordered, equatable: type_params.equatable, params: params.values,
+      ret: ret.value, body: body.value),
     rest: body.rest)
 }
 

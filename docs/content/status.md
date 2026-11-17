@@ -14,6 +14,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
+- `==` and `<` on records, unions and lists, by their contents.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
 - Components and worlds, declared in the language.
@@ -78,7 +79,7 @@ These are intended, and nothing below works today.
 
 ## Undecided
 
-- **More constraints on type parameters.** `T: ordered` lets a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operations is open.
+- **More constraints on type parameters.** `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operations is open.
 - **Function values.** Whether functions can be passed as values, and in what form, is open.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
@@ -99,6 +100,10 @@ These are intended, and nothing below works today.
 Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
+
+- `==` and `!=` work on records, unions and lists, and compare their contents. `<`, `<=`, `>` and `>=` order them field by field, and lists item by item. A type that holds a world, or a `bool` for ordering, is refused with a message naming the field. `sorted` takes a list of records whose fields are ordered.
+- A type parameter can be declared `T: equatable`, which allows `==` and `!=` on it. `T: ordered` still allows all six comparisons.
+- The right side of a comparison takes its type from the left, so `items == []` compiles.
 
 - No two directories may depend on each other, directly or through others. The compiler rejects a program whose directories use each other in a circle, and names each step. **Breaking:** two functions in different directories that call each other must move into one directory.
 - The library's Linux numbers and raw-address helpers moved to `std/sys`, a directory written with its address: `page_size@std/sys`, `kernel_call@std/sys(...)`. `status_failure`, `mode_plain`, `mode_executable` and `write_fully` stay bare. **Breaking:** the `sys_`, `fd_`, `open_`, `seek_`, `protect_` and `map_` numbers, `kernel_call`, `word_size`, `page_size`, `byte_values`, `longest_path`, `environment_addr` and `pointer_array` need `@std/sys`, and `files_equal` is gone: compare two `read_file` results with `==`.

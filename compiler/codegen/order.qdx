@@ -1,0 +1,215 @@
+const order_entry_words = 3
+
+const order_entry_size = word * order_entry_words
+
+const order_left_disp = word
+
+const order_right_disp = 2 * word
+
+fn compares_by_routine(t: ty@compiler/ast) -> bool {
+  match t {
+    t_record(name, args) => true,
+    t_union(name, args) => true,
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_entity() => false,
+    t_world(name) => false,
+    t_param(name) => false
+  }
+}
+
+fn gen_ordered(compared: ty@compiler/ast) -> code {
+  seq3(lea_rdx_to(to_order_step(type: compared)), c_call(to: to_order()), mov_ecx_imm32(0))
+}
+
+fn sign_from_flags() -> code {
+  seq5(set_cl_if_greater(), set_al_if_less(), sub_cl_al(), movsx_rax_cl(), ret())
+}
+
+fn order_routine() -> code {
+  let setup = seq4(mov_rbx_r15(), mov_r12_r15(), mov_r10_r15(), c_call(to: to_order_push()));
+  let test_size = size(cmp_r12_rbx()) + conditional_jump_size;
+  let pop_entry = seq4(sub_r12_imm8(order_entry_size), mov_rdx_at_r12(),
+    mov_rax_at_r12_plus(order_left_disp), mov_rcx_at_r12_plus(order_right_disp));
+  let same_end = test_size + size(pop_entry) + size(cmp_rax_rcx()) + conditional_jump_size;
+  let skip_same = seq(cmp_rax_rcx(), jump_over(if_zero, -same_end));
+  let step_end = same_end + size(call_rdx()) + size(test_rax_rax()) + conditional_jump_size;
+  let all_equal = xor_eax_eax();
+  let step = seq4(call_rdx(), test_rax_rax(), jump_over(if_zero, -step_end),
+    jmp_over(size(all_equal)));
+  let test = seq(cmp_r12_rbx(),
+    jump_over(if_zero, size(pop_entry) + size(skip_same) + size(step)));
+  let clear_scratch = seq7(push_rax(), mov_rdi_rbx(), mov_rcx_r10(), sub_rcx_rbx(), xor_eax_eax(),
+    rep_stosb(), pop_rax());
+  seq4(setup, seq5(test, pop_entry, skip_same, step, all_equal), clear_scratch, ret())
+}
+
+fn order_push_routine() -> code {
+  let grow = seq(
+    seq7(push_rax(), push_rcx(), push_rdx(), add_rdi_imm32(page_size@std/sys - 1),
+      and_rdi_imm32(-page_size@std/sys), mov_eax_imm32(sys_brk), syscall()),
+    seq4(mov_r14_rax(), pop_rdx(), pop_rcx(), pop_rax()));
+  let room = seq3(lea_rdi_r12_plus(order_entry_size), cmp_rdi_r14(),
+    jump_over(if_below_or_equal, size(grow)));
+  let store = seq4(mov_at_r12_from_rdx(), mov_at_r12_plus_from_rax(order_left_disp),
+    mov_at_r12_plus_from_rcx(order_right_disp), add_r12_imm8(order_entry_size));
+  let raise = mov_r10_r12();
+  let highest = seq3(cmp_r12_r10(), jump_over(if_below_or_equal, size(raise)), raise);
+  seq5(room, grow, store, highest, ret())
+}
+
+fn scalar_step() -> code { seq(cmp_rax_rcx(), sign_from_flags()) }
+
+fn bytes_step() -> code {
+  let lengths = seq3(mov_rax_r8(), mov_rdx_r9(), cmp_rax_rdx());
+  let shorter = mov_rcx_r9();
+  let differing = seq4(movzx_eax_byte_before_rsi(), movzx_edx_byte_before_rdi(), cmp_rax_rdx(),
+    jmp_over(size(lengths)));
+  let common = seq(repe_cmpsb(), jump_over(if_zero, size(differing)));
+  seq(
+    seq7(mov_r8_at_rax(), mov_r9_at_rcx(), lea_rsi_data_of_rax(), lea_rdi_data_of_rcx(),
+      mov_rcx_r8(), cmp_rcx_r9(), jump_over(if_below_or_equal, size(shorter))),
+    seq7(shorter, test_rcx_rcx(), jump_over(if_zero, size(common) + size(differing)), common,
+      differing, lengths, sign_from_flags()))
+}
+
+fn pushed_field(tag_words: int, index: int, field: param@compiler/ast) -> code {
+  let disp = word * (tag_words + index);
+  seq(
+    seq4(mov_rax_at_rsp_plus(word), mov_rax_from_rax_plus(disp), mov_rcx_at_rsp_plus(0),
+      mov_rcx_from_rcx_plus(disp)),
+    seq(lea_rdx_to(to_order_step(type: field.type)), c_call(to: to_order_push())))
+}
+
+fn pushed_fields(tag_words: int, index: int, fields: list[param@compiler/ast]) -> code {
+  match fields {
+    nil() => c_empty(),
+    cons(head, tail) =>
+      seq(pushed_fields(tag_words, index + 1, tail), pushed_field(tag_words, index, head))
+  }
+}
+
+fn fields_pushed_then_equal(fields: code) -> code {
+  seq6(push_rax(), push_rcx(), fields, add_rsp_imm32(2 * word), xor_eax_eax(), ret())
+}
+
+fn record_step(fields: list[param@compiler/ast]) -> code {
+  fields_pushed_then_equal(pushed_fields(record_tag_words, 0, fields))
+}
+
+fn case_pushes(cases: list[case_decl@compiler/ast], index: int) -> code {
+  match cases {
+    nil() => c_empty(),
+    cons(head, tail) => {
+      let push_this = pushed_fields(union_tag_words, 0, head.fields);
+      match tail {
+        nil() => push_this,
+        cons(next, later) => {
+          let rest = case_pushes(tail, index + 1);
+          let this_case = seq(push_this, jmp_over(size(rest)));
+          seq4(cmp_rdx_imm32(index), jump_over(if_not_zero, size(this_case)), this_case, rest)
+        }
+      }
+    }
+  }
+}
+
+fn union_step(cases: list[case_decl@compiler/ast]) -> code {
+  let by_case = seq4(mov_rax_rdx(), mov_rdx_r8(), cmp_rax_rdx(), sign_from_flags());
+  seq5(mov_rdx_at_rax(), mov_r8_at_rcx(), cmp_rdx_r8(), jump_over(if_zero, size(by_case)),
+    seq(by_case, fields_pushed_then_equal(case_pushes(cases, 0))))
+}
+
+fn step_routine(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
+  match t {
+    t_int() => scalar_step(),
+    t_bool() => scalar_step(),
+    t_entity() => scalar_step(),
+    t_bytes() => bytes_step(),
+    t_record(name, args) => record_step(fields_of@compiler/checked(shapes, name, args)),
+    t_union(name, args) => union_step(cases_of@compiler/checked(shapes, name, args)),
+    t_never() => panic("never reached a comparison"),
+    t_world(name) => panic("a world version reached a comparison"),
+    t_param(name) => panic("a type parameter reached a comparison")
+  }
+}
+
+fn types_to_order(c: code, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match c {
+    c_empty() => acc,
+    c_raw(data) => acc,
+    c_seq(total, first, second) => types_to_order(second, types_to_order(first, acc)),
+    c_call(to) => acc,
+    c_rip(prefix, to) => match to {
+      to_order_step(type) => with_type(acc, type),
+      to_entry() => acc,
+      to_alloc() => acc,
+      to_new_bytes() => acc,
+      to_runtime_error() => acc,
+      to_function(name) => acc,
+      to_copy(type) => acc,
+      to_scan(type) => acc,
+      to_evacuate() => acc,
+      to_write_text() => acc,
+      to_write_number() => acc,
+      to_order() => acc,
+      to_order_push() => acc
+    },
+    c_site(prefix, site, counter) => acc,
+    c_jump_to_body_start() => acc
+  }
+}
+
+fn types_to_order_in(parts: list[part], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match parts {
+    nil() => acc,
+    cons(head, tail) => types_to_order_in(tail, types_to_order(head.body, acc))
+  }
+}
+
+fn field_types(fields: list[param@compiler/ast], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match fields {
+    nil() => acc,
+    cons(head, tail) => field_types(tail, cons(head: head.type, tail: acc))
+  }
+}
+
+fn shape_field_types(shape: list[list[param@compiler/ast]], acc: list[ty@compiler/ast])
+  -> list[ty@compiler/ast] {
+  match shape {
+    nil() => acc,
+    cons(head, tail) => shape_field_types(tail, field_types(head, acc))
+  }
+}
+
+fn ordered_types(shapes: shapes@compiler/checked, pending: list[ty@compiler/ast], done: list[ty@compiler/ast])
+  -> list[ty@compiler/ast] {
+  match pending {
+    nil() => done,
+    cons(head, tail) =>
+      if has_type_named(done, head) { ordered_types(shapes, tail, done) } else {
+        ordered_types(shapes, shape_field_types(shape_of(shapes, head), tail),
+          cons(head: head, tail: done))
+      }
+  }
+}
+
+fn step_parts(shapes: shapes@compiler/checked, types: list[ty@compiler/ast], later: list[part]) -> list[part] {
+  match types {
+    nil() => later,
+    cons(head, tail) => cons(head: part(to: to_order_step(type: head), body: step_routine(shapes, head)),
+      tail: step_parts(shapes, tail, later))
+  }
+}
+
+fn order_parts(shapes: shapes@compiler/checked, funcs: list[part]) -> list[part] {
+  match ordered_types(shapes, types_to_order_in(funcs, []), []) {
+    nil() => funcs,
+    cons(head, tail) => [
+      part(to: to_order(), body: order_routine()),
+      part(to: to_order_push(), body: order_push_routine())
+    ] ++ step_parts(shapes, cons(head: head, tail: tail), funcs)
+  }
+}
