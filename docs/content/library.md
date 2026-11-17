@@ -124,7 +124,7 @@ union maybe[T] { missing(), found(value: T) }
 
 ## Maps
 
-In `std/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}): `int` or `bytes`. A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
+In `std/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
 
 ```text
 union map[K, V] {

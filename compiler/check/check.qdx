@@ -204,12 +204,35 @@ fn typed_if(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast
 fn typed_binary(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, op: binop@compiler/ast, left: expr@compiler/ast, right: expr@compiler/ast)
   -> typed {
   let l = typed_expr(ctx, env, left, missing());
-  let r = typed_expr(ctx, env, right, missing());
-  typed(type: binary_type(ctx.ordered, op, left, right, l.type, r.type),
+  let r = typed_expr(ctx, env, right, right_expected(op, l.type));
+  typed(type: binary_type(ctx, op, left, right, l.type, r.type),
     value: rebuilt(e, binary_kind(op, compared_type(l.type, r.type), l.value, r.value)))
 }
 
 fn compared_type(left: ty@compiler/ast, right: ty@compiler/ast) -> ty@compiler/ast { if is_never(left) { right } else { left } }
+
+fn is_comparison(op: binop@compiler/ast) -> bool {
+  match op {
+    op_eq() => true,
+    op_ne() => true,
+    op_lt() => true,
+    op_le() => true,
+    op_gt() => true,
+    op_ge() => true,
+    op_add() => false,
+    op_sub() => false,
+    op_mul() => false,
+    op_div() => false,
+    op_mod() => false,
+    op_append() => false,
+    op_and() => false,
+    op_or() => false
+  }
+}
+
+fn right_expected(op: binop@compiler/ast, left_type: ty@compiler/ast) -> maybe[ty@compiler/ast] {
+  if is_comparison(op) and not is_never(left_type) { expecting(left_type) } else { missing() }
+}
 
 fn binary_kind(op: binop@compiler/ast, compared: ty@compiler/ast, left: expr@compiler/checked,
   right: expr@compiler/checked) -> expr_kind@compiler/checked {
@@ -248,7 +271,7 @@ fn typed_append(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler
   }
 }
 
-fn binary_type(ordered: list[bytes], op: binop@compiler/ast, left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast,
+fn binary_type(ctx: context, op: binop@compiler/ast, left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast,
   right_type: ty@compiler/ast) -> ty@compiler/ast {
   match op {
     op_add() => check_arithmetic(left, right, left_type, right_type),
@@ -257,12 +280,12 @@ fn binary_type(ordered: list[bytes], op: binop@compiler/ast, left: expr@compiler
     op_div() => check_arithmetic(left, right, left_type, right_type),
     op_mod() => check_arithmetic(left, right, left_type, right_type),
     op_append() => check_append(left, right, left_type, right_type),
-    op_lt() => check_ordering(ordered, left, right, left_type, right_type),
-    op_le() => check_ordering(ordered, left, right, left_type, right_type),
-    op_gt() => check_ordering(ordered, left, right, left_type, right_type),
-    op_ge() => check_ordering(ordered, left, right, left_type, right_type),
-    op_eq() => check_equality(ordered, left, right, left_type, right_type),
-    op_ne() => check_equality(ordered, left, right, left_type, right_type),
+    op_lt() => check_ordering(ctx, left, right, left_type, right_type),
+    op_le() => check_ordering(ctx, left, right, left_type, right_type),
+    op_gt() => check_ordering(ctx, left, right, left_type, right_type),
+    op_ge() => check_ordering(ctx, left, right, left_type, right_type),
+    op_eq() => check_equality(ctx, left, right, left_type, right_type),
+    op_ne() => check_equality(ctx, left, right, left_type, right_type),
     op_and() => check_logic(left, right, left_type, right_type),
     op_or() => check_logic(left, right, left_type, right_type)
   }
@@ -282,43 +305,102 @@ fn check_append(left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty
   t_bytes()
 }
 
-fn is_ordered(ordered: list[bytes], t: ty@compiler/ast) -> bool {
+fn comparison_word(ordering: bool) -> bytes { if ordering { "ordered" } else { "compared" } }
+
+fn constraint_for(ordering: bool) -> bytes {
+  if ordering { ordered_constraint@compiler/ast } else { equatable_constraint@compiler/ast }
+}
+
+fn scalar_blocker(allowed: bool) -> maybe[bytes] {
+  if allowed { missing() } else { found(value: "") }
+}
+
+fn param_blocker(ctx: context, ordering: bool, name: bytes) -> maybe[bytes] {
+  if has_item(ctx.ordered, name) or (not ordering and has_item(ctx.equatable, name)) { missing() }
+  else { found(value: "; declare it as '" ++ name ++ ": " ++ constraint_for(ordering) ++ "'") }
+}
+
+fn comparison_blocker(ctx: context, ordering: bool, t: ty@compiler/ast, visiting: list[bytes])
+  -> maybe[bytes] {
   match t {
-    t_int() => true,
-    t_bytes() => true,
-    t_never() => true,
-    t_bool() => false,
-    t_entity() => false,
-    t_record(name, args) => false,
-    t_union(name, args) => false,
-    t_world(name) => false,
-    t_param(name) => has_item(ordered, name)
+    t_int() => missing(),
+    t_bytes() => missing(),
+    t_never() => missing(),
+    t_bool() => scalar_blocker(not ordering),
+    t_entity() => scalar_blocker(not ordering),
+    t_world(name) => scalar_blocker(false),
+    t_param(name) => param_blocker(ctx, ordering, name),
+    t_record(name, args) => compound_blocker(ctx, ordering, t, visiting),
+    t_union(name, args) => compound_blocker(ctx, ordering, t, visiting)
   }
 }
 
-fn ordered_hint(t: ty@compiler/ast) -> bytes {
-  match t {
-    t_param(name) => "; declare it as '" ++ name ++ ": " ++ ordered_constraint@compiler/ast ++ "'",
-    t_int() => "",
-    t_bool() => "",
-    t_bytes() => "",
-    t_never() => "",
-    t_entity() => "",
-    t_record(name, args) => "",
-    t_union(name, args) => "",
-    t_world(name) => ""
+fn compound_blocker(ctx: context, ordering: bool, t: ty@compiler/ast, visiting: list[bytes])
+  -> maybe[bytes] {
+  let label = type_name@compiler/ast(t);
+  if has_item(visiting, label) { missing() } else {
+    let inner = cons(head: label, tail: visiting);
+    match declared_named(ctx, base_name(t)) {
+      found(d) => match d {
+        d_record(decl) => fields_blocker(ctx, ordering, "its field", "",
+          fields_substituted@compiler/ast(decl.fields, bindings_of@compiler/ast(decl.params, type_args_of(t))),
+          inner),
+        d_union(decl) => cases_blocker(ctx, ordering,
+          cases_substituted@compiler/ast(decl.cases, bindings_of@compiler/ast(decl.params, type_args_of(t))),
+          inner),
+        d_builtin_type() => missing(),
+        d_builtin_function(sig) => missing(),
+        d_world(decl) => scalar_blocker(false),
+        d_case(owner, index, fields) => missing(),
+        d_constant() => missing(),
+        d_function(sig) => missing()
+      },
+      missing() => panic("a compared type names no declaration")
+    }
   }
 }
 
-fn check_ordering(ordered: list[bytes], left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast, right_type: ty@compiler/ast)
+fn cases_blocker(ctx: context, ordering: bool, cases: list[case_decl@compiler/ast],
+  visiting: list[bytes]) -> maybe[bytes] {
+  match cases {
+    nil() => missing(),
+    cons(head, tail) =>
+      match fields_blocker(ctx, ordering, "the field", " of its case '" ++ head.name ++ "'",
+        head.fields, visiting) {
+        found(reason) => found(value: reason),
+        missing() => cases_blocker(ctx, ordering, tail, visiting)
+      }
+  }
+}
+
+fn fields_blocker(ctx: context, ordering: bool, lead: bytes, owner: bytes,
+  fields: list[param@compiler/ast], visiting: list[bytes]) -> maybe[bytes] {
+  match fields {
+    nil() => missing(),
+    cons(head, tail) =>
+      match comparison_blocker(ctx, ordering, head.type, visiting) {
+        found(reason) => found(value: ": " ++ lead ++ " '" ++ head.name ++ "'" ++ owner
+          ++ " has type '" ++ type_name@compiler/ast(head.type) ++ "', which cannot be "
+          ++ comparison_word(ordering) ++ reason),
+        missing() => fields_blocker(ctx, ordering, lead, owner, tail, visiting)
+      }
+  }
+}
+
+fn comparison_failure(ctx: context, ordering: bool, at: pos@compiler/ast, t: ty@compiler/ast,
+  operators: bytes) -> int {
+  match comparison_blocker(ctx, ordering, t, []) {
+    missing() => 0,
+    found(reason) => fail@compiler/report(at, "values of type '" ++ type_name@compiler/ast(t)
+      ++ "' cannot be " ++ comparison_word(ordering) ++ " with " ++ operators ++ reason)
+  }
+}
+
+fn check_ordering(ctx: context, left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast, right_type: ty@compiler/ast)
   -> ty@compiler/ast {
-  if not is_ordered(ordered, left_type) {
-    fail@compiler/report(left.at, "left operand must be int or bytes but is " ++ type_name@compiler/ast(left_type)
-      ++ ordered_hint(left_type))
-  } else {
-    expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
-    t_bool()
-  }
+  comparison_failure(ctx, true, left.at, left_type, "'<', '<=', '>' or '>='");
+  expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
+  t_bool()
 }
 
 fn check_logic(left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast, right_type: ty@compiler/ast) -> ty@compiler/ast {
@@ -327,29 +409,11 @@ fn check_logic(left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@
   t_bool()
 }
 
-fn is_compared_by_content(ordered: list[bytes], t: ty@compiler/ast) -> bool {
-  match t {
-    t_int() => true,
-    t_bool() => true,
-    t_never() => true,
-    t_entity() => true,
-    t_bytes() => true,
-    t_record(name, args) => false,
-    t_union(name, args) => false,
-    t_world(name) => false,
-    t_param(name) => has_item(ordered, name)
-  }
-}
-
-fn check_equality(ordered: list[bytes], left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast, right_type: ty@compiler/ast)
+fn check_equality(ctx: context, left: expr@compiler/ast, right: expr@compiler/ast, left_type: ty@compiler/ast, right_type: ty@compiler/ast)
   -> ty@compiler/ast {
-  if not is_compared_by_content(ordered, left_type) {
-    fail@compiler/report(left.at, "values of type '" ++ type_name@compiler/ast(left_type)
-      ++ "' cannot be compared with '==' or '!='" ++ ordered_hint(left_type))
-  } else {
-    expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
-    t_bool()
-  }
+  comparison_failure(ctx, false, left.at, left_type, "'==' or '!='");
+  expect_type(right.at, "right operand", compared_type(left_type, right_type), right_type);
+  t_bool()
 }
 
 fn typed_call(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes, type_args: list[ty@compiler/ast],
@@ -430,25 +494,34 @@ fn typed_function_call(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@c
         let start = call_bindings(ctx, e.at, name, value, explicit, expected);
         let checked = typed_args(ctx, env, name, args, value.params, value.type_params, start);
         let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
-        check_ordered_args(ctx.ordered, e.at, name, value.type_params, value.ordered, type_args);
+        check_constrained_args(ctx, e.at, name, value, value.type_params, type_args);
         typed(type: substituted@compiler/ast(value.ret, checked.bindings),
           value: rebuilt(e, call_kind(ctx, e.at, name, value, type_args, checked.value)))
       }
   }
 }
 
-fn check_ordered_args(ordered_here: list[bytes], at: pos@compiler/ast, name: bytes, params: list[bytes],
-  ordered: list[bytes], args: list[ty@compiler/ast]) -> int {
+fn check_constrained_arg(ctx: context, at: pos@compiler/ast, name: bytes, param: bytes,
+  ordering: bool, arg: ty@compiler/ast) -> int {
+  match comparison_blocker(ctx, ordering, arg, []) {
+    missing() => 0,
+    found(reason) => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to be "
+      ++ constraint_for(ordering) ++ ", but it is '" ++ type_name@compiler/ast(arg) ++ "'" ++ reason)
+  }
+}
+
+fn check_constrained_args(ctx: context, at: pos@compiler/ast, name: bytes,
+  s: signature@compiler/builtins, params: list[bytes], args: list[ty@compiler/ast]) -> int {
   match params {
     nil() => 0,
     cons(param, later_params) => match args {
       nil() => 0,
       cons(arg, later_args) => {
-        if has_item(ordered, param) and not is_ordered(ordered_here, arg) {
-          fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to be ordered, but it is '"
-            ++ type_name@compiler/ast(arg) ++ "'" ++ ordered_hint(arg))
+        if has_item(s.ordered, param) { check_constrained_arg(ctx, at, name, param, true, arg) }
+        else if has_item(s.equatable, param) {
+          check_constrained_arg(ctx, at, name, param, false, arg)
         } else { 0 };
-        check_ordered_args(ordered_here, at, name, later_params, ordered, later_args)
+        check_constrained_args(ctx, at, name, s, later_params, later_args)
       }
     }
   }

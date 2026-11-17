@@ -279,7 +279,7 @@ fn main() -> int { 1 + true }
 right operand must be int but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. Ordering takes two `int` or two `bytes`, and with anything else on its left it says `left operand must be int or bytes but is ...`. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -296,16 +296,34 @@ operand of 'not' must be bool but is int
 ### values of type ... cannot be compared
 
 ```qdx
-record point { x: int, y: int }
+record box[T] { value: T }
 
-fn main() -> int { if point(x: 1, y: 2) == point(x: 1, y: 2) { 1 } else { 0 } }
+fn same[T](a: box[T], b: box[T]) -> bool { a == b }
+
+fn main() -> int { 0 }
 ```
 
 ```error
-values of type 'point' cannot be compared with '==' or '!='
+values of type 'box[T]' cannot be compared with '==' or '!=': its field 'value' has type 'T', which cannot be compared; declare it as 'T: equatable'
 ```
 
-`==` and `!=` work on `int`, `bool`, `entity` and `bytes`. Compare records and unions by their fields, or with a function you write. On a type parameter they need `T: ordered`, and the message ends with `declare it as 'T: ordered'`.
+`==` and `!=` work on every type except a world, a type parameter without `equatable` or `ordered`, and a record or union with a field of such a type. The message follows the fields down to the one that blocks the comparison, and ends with the fix when there is one.
+
+### values of type ... cannot be ordered
+
+```qdx
+record entry { points: int, seen: bool }
+
+fn main() -> int {
+  if entry(points: 1, seen: true) < entry(points: 2, seen: false) { 1 } else { 0 }
+}
+```
+
+```error
+values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': its field 'seen' has type 'bool', which cannot be ordered
+```
+
+`<`, `<=`, `>` and `>=` work on `int`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
 
 ### condition of 'if' must be bool
 
@@ -759,9 +777,9 @@ fn main() -> int { if smaller(true, false) { 1 } else { 0 } }
 'smaller' needs 'T' to be ordered, but it is 'bool'
 ```
 
-An ordered type parameter takes `int`, `bytes`, or the calling function's own ordered parameter. When the caller passes one of its type parameters that is not ordered, the message ends with `declare it as 'T: ordered'`.
+An ordered type parameter takes any type that `<` works on: see [values of type ... cannot be ordered](#values-of-type--cannot-be-ordered). An equatable one takes any type that `==` works on, and the message then says `to be equatable`. When the caller passes one of its own type parameters without the constraint, the message ends with the declaration to add.
 
-### ... cannot ask for an ordered type parameter
+### ... cannot put a constraint on a type parameter
 
 ```qdx
 union box[T: ordered] { box_of(value: T) }
@@ -770,10 +788,10 @@ fn main() -> int { 0 }
 ```
 
 ```error
-'box' cannot ask for an ordered type parameter: only a function can
+'box' cannot put a constraint on a type parameter: only a function can
 ```
 
-A record or union only holds its values. The functions that compare them ask for `ordered`.
+A record or union only holds its values. The functions that compare them ask for `ordered` or `equatable`.
 
 ### unknown constraint
 
@@ -784,7 +802,7 @@ fn main() -> int { first(0) }
 ```
 
 ```error
-unknown constraint 'sortable' (the only one is 'ordered')
+unknown constraint 'sortable' (the constraints are 'ordered' and 'equatable')
 ```
 
 ### component ... cannot take type parameters

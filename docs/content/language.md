@@ -163,8 +163,8 @@ From loosest to tightest:
 | `or` | `bool` | `bool` |
 | `and` | `bool` | `bool` |
 | `not` | `bool` | `bool` |
-| `==` `!=` | two values of one type: `int`, `bool`, `entity` or `bytes` | `bool` |
-| `<` `<=` `>` `>=` | two `int` or two `bytes` | `bool` |
+| `==` `!=` | two values of one type that can be [compared](#comparing-values) | `bool` |
+| `<` `<=` `>` `>=` | two values of one type that has an [order](#comparing-values) | `bool` |
 | `+` `-` | `int` | `int` |
 | `++` | two `bytes`, or two lists of one type | the same |
 | `*` `/` `%` | `int` | `int` |
@@ -172,9 +172,6 @@ From loosest to tightest:
 | `.field` | a record | the field's type |
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
-
-Bytes are compared by content. `<` orders them byte by byte, each byte a value from 0 to 255, and a shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`.
-`==` and `!=` are not available for records or unions.
 
 ```qdx
 fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
@@ -194,6 +191,37 @@ fn main() -> int {
 
 ```status
 3
+```
+
+### Comparing values
+
+`==` and `!=` ask whether two values are the same, and `<`, `<=`, `>` and `>=` put them in order. Both sides have one type, and the right side takes its type from the left, so `items == []` needs nothing more.
+
+| Type | Same when | Order |
+| --- | --- | --- |
+| `int` | Same number | By value |
+| `bool` | Same value | None |
+| `entity` | Same entity | None |
+| `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
+| a record | Every field is the same | Field by field, in declared order |
+| a union, or a list | Same case and every field is the same | By case, in declared order, then field by field. For a list, item by item, with a shorter list that starts the longer one first. |
+| a world | Cannot be compared | None |
+
+A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share, and the same stack whatever their depth.
+
+```qdx
+record point { x: int, y: int }
+
+fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+
+fn main() -> int {
+  count(point(x: 1, y: 9) == point(x: 1, y: 9)) + count(point(x: 1, y: 9) < point(x: 2, y: 0))
+    + count([1, 2] < [1, 3]) + count([1] < [1, 2])
+}
+```
+
+```status
+4
 ```
 
 `++` appends: `a ++ b` is the bytes of `a` followed by the bytes of `b`. It sits on the same level as `+` and `-`, and nothing is converted for it: a number goes through `int_to_text` first. A chain such as `a ++ b ++ c` is made in one piece: its parts are evaluated left to right, then copied once each into one new block.
@@ -343,9 +371,14 @@ fn main() -> int {
 3
 ```
 
-A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter is ordered.
+A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter written as `T: ordered` can only be `int`, `bytes`, or another function's ordered parameter. In return, the function can use `==`, `!=`, `<`, `<=`, `>` and `>=` on its `T` values, and each copy of the function compares the way its type does: `int` by value, `bytes` by content. The compiler checks this at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot ask for an ordered parameter.
+A function's type parameter can carry one of two constraints:
+
+- `T: equatable` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
+- `T: ordered` takes any type that has an order, and lets the function use all six comparisons. An ordered type is always equatable.
+
+Each copy of the function compares the way its type does, as [comparing values](#comparing-values) describes. The compiler checks the constraint at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot put a constraint on their type parameters.
 
 ```qdx
 fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
@@ -359,7 +392,7 @@ fn main() -> int {
 5
 ```
 
-`ordered` is the only constraint. There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
+`equatable` and `ordered` are the only constraints. There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
 A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
 
@@ -547,7 +580,7 @@ record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
 union       = "union" name [ type-params ] "{" case { "," case } "}" ;
 type-params = "[" name { "," name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
-fn-type-param  = name [ ":" "ordered" ] ;
+fn-type-param  = name [ ":" ( "ordered" | "equatable" ) ] ;
 type-args   = "[" type { "," type } "]" ;
 case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
