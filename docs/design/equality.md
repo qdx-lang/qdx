@@ -1,6 +1,6 @@
 # Equality
 
-Status: proposed, 17 November 2026. Nothing here is built. `testing.md` depends on it: a test's claim can show where two values differ only if `==` works on them.
+Status: steps 1 and 2 of the order of work are built, 17 November 2026, and documented under `docs/content/`. Steps 3 and 4 are not. `testing.md` depends on it: a test's claim can show where two values differ only if `==` works on them.
 
 ## Requirements
 
@@ -77,7 +77,7 @@ A record, a union and `list[T]` have `==` and `!=` when every field type has the
 A union or record declared `pub opaque` is public, but its cases and fields are not. Other directories can name the type, pass it on and call the functions its directory makes `pub`. They cannot make its cases, read its fields or `match` on it.
 
 ```text
-pub opaque union map[K, V] compared as map_entries {
+pub opaque union map[K, V] ordered as map_entries {
   empty_map(),
   map_node(key: K, value: V, height: int, left: map[K, V], right: map[K, V])
 }
@@ -116,7 +116,7 @@ The requirement belongs in the signature, because a qdx signature always states 
   - **Lists** compare item by item, and a shorter list that starts the longer one comes first, the rule bytes already follow.
 
   Rust's and Haskell's derived ordering and MoonBit's `derive(Compare)` use the same rules.
-- **Opaque types.** `ordered as f` on the declaration, in the same form as `compared as`: `a < b` means `f(a) < f(b)`. Without the clause, the type is not ordered. When a type has both clauses, `ordered as f` must use the same `f` as `compared as`, so that `<`, `==` and `>` never disagree.
+- **Opaque types.** `ordered as f` on the declaration, in place of `compared as f`: `a == b` means `f(a) == f(b)` and `a < b` means `f(a) < f(b)`. A type gives at most one of the two clauses. One function then decides both `==` and `<`, so they can never disagree, with no rule needed to keep them in step. Without `ordered as`, the type is not ordered.
 - **`bool` stays unordered.** A union with a `bool` field, such as the compiler's `const_value`, is therefore not ordered, and `values_order` stays written by hand.
 
 ### D6. The words (requirement 2)
@@ -153,7 +153,7 @@ A failing claim on two maps therefore prints entries and the first entry that di
 ### D9. Comparison is total and does not depend on depth (requirements 1 and 2)
 
 - **Never fails at runtime.** `==` cannot crash, raise or run out of stack. Every refusal happens at compile time.
-- **Constant stack.** The compiler writes one equality routine per type, as it writes one copy routine per type for regions. It keeps pending pairs of addresses in scratch memory above the heap and zeroes that memory afterwards, as region evacuation does. Its stack use does not depend on the depth of a value or the order of its fields.
+- **Constant stack.** The compiler writes one equality routine per type, as it writes one copy routine per type for regions. It keeps pending pairs of addresses in a scratch area of its own, outside the heap, because a view function may allocate on the heap during a comparison. Its stack use does not depend on the depth of a value or the order of its fields.
 - **Same address.** Two equal addresses are equal without being read. Values never change, so this is always correct, and it makes comparing values that share structure cheap: the results of `++`, versions of a map, versions of a world.
 - **Always ends.** No value can contain itself, so every comparison ends.
 - **Views run in a region.** Comparing through `compared as` builds the view values. The comparison returns a `bool`, so the compiler runs it inside a region, and the memory the views used is given back at once.
@@ -163,18 +163,17 @@ A failing claim on two maps therefore prints entries and the first entry that di
 | Situation | Message |
 | --- | --- |
 | A type with a field that has no `==` | `values of type 'scores' cannot be compared: its field 'by_name' is a 'map', which has no ==` |
-| An opaque type without `compared as` | `values of type 'map' cannot be compared: it is opaque and its directory gives no 'compared as'` |
+| An opaque type without a view | `values of type 'map' cannot be compared with '==' or '!=': it is opaque and its directory gives no 'compared as' or 'ordered as'` |
 | A type parameter without the constraint | `values of type 'T' cannot be compared; declare it as 'T: equatable'` |
 | Ordering a type with an unordered field | `values of type 'entry' cannot be ordered: its field 'seen' is a 'bool', which has no order` |
-| Ordering an opaque type without `ordered as` | `values of type 'map' cannot be ordered: it is opaque and its directory gives no 'ordered as'` |
-| `ordered as` and `compared as` disagree | `'map' must use one function for 'compared as' and 'ordered as'` |
-| A bad `compared as` function | `'compared as' needs a function of this directory taking one 'map[K, V]' and returning a type with ==` |
+| Ordering an opaque type with only `compared as` | `values of type 'stack[int]' cannot be ordered with '<', '<=', '>' or '>=': it is opaque and its directory gives 'compared as' but no 'ordered as'` |
+| A bad `compared as` function | `'compared as' needs a function of this directory with no constraints, taking one 'map[K, V]' and returning a type with ==` |
 | Making an opaque type elsewhere | `the cases of 'map' are not visible outside std` |
 
 ## Effects on existing code
 
 - **`std/map.qdx`:**
-  - `map` becomes `pub opaque` with `compared as map_entries`.
+  - `map` becomes `pub opaque` with `ordered as map_entries`.
   - It gains `pub record map_entry[K, V] { key: K, value: V }` and `pub fn map_entries`, which gives the entries in key order.
   - `map_height` stays public as a documented observation of the tree, or becomes private. Its only use outside is a test of balance.
   - Programs that `match` on a map stop compiling. The library page already tells them not to.
@@ -191,6 +190,7 @@ The compiler cannot use a feature in the same change that adds it, so each step 
 
 1. Structural `==` and ordering for records, unions and lists, using the scratch-memory routine, and `T: equatable`. Reseed.
 2. Opaque records and unions, `compared as` and `ordered as`, with the views run inside a region. Reseed.
+   - As built, the comparison scratch area lives outside the heap: a view function allocates on the heap during a comparison, so scratch memory above `r15` would be overwritten. The area is mapped from the kernel and grown with `mremap`, and entries are addressed by offset.
 3. Use them:
    - make `map` opaque with `map_entry` and `map_entries`, and move `in_key_order` onto them
    - give `has_item` `T: equatable`

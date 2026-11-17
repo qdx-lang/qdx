@@ -30,7 +30,8 @@ fn type_entries(tokens: list[token@compiler/lex], public: bool, program_module: 
       let with_this = if len(name) == 0 { kinds } else {
         with_type_entry(kinds, word, name, public, module_of@compiler/names(head.at.file), program_module)
       };
-      type_entries(tail, word == "pub", program_module, with_this)
+      type_entries(tail, word == "pub" or (public and ident_of(head) == opaque_word),
+        program_module, with_this)
     }
   }
 }
@@ -181,19 +182,58 @@ fn typed_names_loop(ctx: type_names, tokens: list[token@compiler/lex], closer: b
   }
 }
 
-fn parse_record(ctx: type_names, tokens: list[token@compiler/lex], keyword: bytes, public: bool)
-  -> got_record {
+record got_view { value: maybe[view_clause@compiler/ast], rest: list[token@compiler/lex] }
+
+const compared_word = "compared"
+
+const ordered_word = "ordered"
+
+const as_word = "as"
+
+fn is_word(tokens: list[token@compiler/lex], word: bytes) -> bool {
+  ident_of(first(tokens)) == word
+}
+
+fn view_wording(ordered: bool) -> bytes {
+  if ordered { ordered_word ++ " " ++ as_word } else { compared_word ++ " " ++ as_word }
+}
+
+fn parse_view(ctx: type_names, tokens: list[token@compiler/lex], opaque: bool) -> got_view {
+  let compared = is_word(tokens, compared_word);
+  let ordered = is_word(tokens, ordered_word);
+  if not compared and not ordered { got_view(value: missing(), rest: tokens) }
+  else if not opaque {
+    fail@compiler/report(first(tokens).at, "'" ++ view_wording(ordered)
+      ++ "' is only for an opaque type; a plain type is compared by its fields")
+  } else {
+    let word = expect_ident(tokens);
+    if not is_word(word.rest, as_word) {
+      expected(word.rest, "'" ++ as_word ++ "' after '" ++ word.value ++ "'")
+    } else {
+      let function = expect_ident(after(word.rest));
+      got_view(
+        value: found(value: view_clause@compiler/ast(at: first(tokens).at,
+          function: identity_here(ctx, function.value, false), ordered: ordered)),
+        rest: function.rest)
+    }
+  }
+}
+
+fn parse_record(ctx: type_names, tokens: list[token@compiler/lex], keyword: bytes, public: bool,
+  opaque: bool) -> got_record {
   let name = expect_ident(expect_kw(tokens, keyword));
   let params = parse_type_params(name.rest);
   only_functions_constrain(first(tokens).at, name.value, params);
   if len(params.values) > 0 and keyword == "component" {
     fail@compiler/report(first(tokens).at, "component '" ++ name.value ++ "' cannot take type parameters")
   } else { 0 };
+  let view = parse_view(ctx, params.rest, opaque);
   let fields = parse_typed_names(with_type_params(ctx, params.values),
-    expect_sym(params.rest, "{"), "}");
+    expect_sym(view.rest, "{"), "}");
   got_record(
     value: record_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
-      params: params.values, fields: fields.values),
+      params: params.values, fields: fields.values,
+      hidden: hiding@compiler/ast(opaque: opaque, view: view.value)),
     rest: fields.rest)
 }
 
@@ -216,15 +256,18 @@ fn cases_loop(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -
   }
 }
 
-fn parse_union(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -> got_union {
+fn parse_union(ctx: type_names, tokens: list[token@compiler/lex], public: bool, opaque: bool)
+  -> got_union {
   let name = expect_ident(expect_kw(tokens, "union"));
   let params = parse_type_params(name.rest);
   only_functions_constrain(first(tokens).at, name.value, params);
-  let cases = cases_loop(with_type_params(ctx, params.values), expect_sym(params.rest, "{"),
+  let view = parse_view(ctx, params.rest, opaque);
+  let cases = cases_loop(with_type_params(ctx, params.values), expect_sym(view.rest, "{"),
     public);
   got_union(
     value: union_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
-      params: params.values, cases: cases.values),
+      params: params.values, cases: cases.values,
+      hidden: hiding@compiler/ast(opaque: opaque, view: view.value)),
     rest: cases.rest)
 }
 
@@ -363,34 +406,45 @@ fn parse_items(ctx: type_names, tokens: list[token@compiler/lex], later: list[li
     }
   }
   else if is_kw(tokens, "pub") {
-    if starts_item(after(tokens)) { parse_item(ctx, after(tokens), later, true) }
+    if is_word(after(tokens), opaque_word) {
+      let kind = after(after(tokens));
+      if is_kw(kind, "record") or is_kw(kind, "union") { parse_item(ctx, kind, later, true, true) }
+      else { expected(kind, "'record' or 'union' after 'opaque'") }
+    }
+    else if starts_item(after(tokens)) { parse_item(ctx, after(tokens), later, true, false) }
     else {
       expected(after(tokens),
         "'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub'")
     }
   }
-  else if starts_item(tokens) { parse_item(ctx, tokens, later, false) }
+  else if is_word(tokens, opaque_word) {
+    fail@compiler/report(first(tokens).at,
+      "'opaque' needs 'pub' before it: a private type is already hidden outside its directory")
+  }
+  else if starts_item(tokens) { parse_item(ctx, tokens, later, false, false) }
   else { expected(tokens, "'fn', 'record', 'union', 'component', 'world' or 'const'") }
 }
 
-fn parse_item(ctx: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]], public: bool)
-  -> program@compiler/ast {
+const opaque_word = "opaque"
+
+fn parse_item(ctx: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]], public: bool,
+  opaque: bool) -> program@compiler/ast {
   if is_kw(tokens, "fn") {
     let one = parse_func(ctx, tokens, public);
     marked_public(with_func(parse_items(ctx, one.rest, later), one.value), one.value.name, public)
   }
   else if is_kw(tokens, "record") {
-    let one = parse_record(ctx, tokens, "record", public);
+    let one = parse_record(ctx, tokens, "record", public, opaque);
     marked_public(with_record(parse_items(ctx, one.rest, later), one.value), one.value.name,
       public)
   }
   else if is_kw(tokens, "component") {
-    let one = parse_record(ctx, tokens, "component", public);
+    let one = parse_record(ctx, tokens, "component", public, false);
     marked_public(with_component(parse_items(ctx, one.rest, later), one.value), one.value.name,
       public)
   }
   else if is_kw(tokens, "union") {
-    let one = parse_union(ctx, tokens, public);
+    let one = parse_union(ctx, tokens, public, opaque);
     marked_public(with_union(parse_items(ctx, one.rest, later), one.value), one.value.name,
       public)
   }

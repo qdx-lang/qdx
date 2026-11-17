@@ -34,6 +34,8 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 
 **Modules.** Every declaration has an identity, which is the text the rest of the compiler knows it by. In the program's own directory it is the bare name. Anywhere else it is the name with its directory, in the form a program writes: `joined@std`, `step@engine/physics`. The prelude and the world runtime are modules too, with names no source file can write, so their helpers cannot be reached. The parser gives each declaration and each type its identity as it reads them, knowing each file's directory from its path. Between parsing and checking, `compiler/resolve` rewrites every name in every body to an identity: a name with an address must be `pub` in that directory, and a bare name is looked up in the file's directory, then among the library's `pub` names, then among the built-ins. From there on the compiler works on identities alone, and two directories' names can never collide. When a message is written, the address of the library is left out, so a name reads the way the program wrote it.
 
+**Opaque types.** The resolver treats the cases of a `pub opaque` union as private, so another directory cannot name them. A case or record can also be reached without a name, through the type its position expects, or by `match` and `.field`. The checker therefore knows the directory of the function it is checking, and refuses making, matching or reading the fields of an opaque type from any other directory. A `compared as` or `ordered as` function is checked once against its type, and the checked tree records it for the type. A comparison that reaches the type then needs a copy of the function for each set of type arguments, though no source code calls it, so the search for generic copies adds those calls itself.
+
 **Directories do not depend on each other.** With every name resolved, the resolver knows for each use of a name which directory it is in and which directory declares it. A use of a function, constant, record, union, case or world in another directory, in a body, a signature or a field, makes the first directory depend on the second. If any directory can reach itself that way, the program is rejected, and the message lists each step around the circle with the name that makes it. The prelude and the world runtime are left out, because a program cannot write their names.
 
 **Constants** are worked out first inside the checker. Each constant's expression has the constants it names put in, is checked like any expression, and is computed to a literal. Then every use of a constant in a function body, where no parameter, `let` or pattern of that name is in scope, is replaced by that literal, so the checker and the code generator never see a constant.
@@ -81,19 +83,25 @@ A shared block is copied once, and blocks below the mark are never touched. The 
 
 **Comparisons.** A comparison of two records, unions or lists calls one shared routine with the two values and the address of a step routine for their type. The compiler writes a step routine for each type a comparison can reach, as it writes copy routines for regions.
 
-- **Pending pairs:** the shared routine keeps the pairs still to compare in scratch memory just above the heap, three words each: the step routine, then the two values. It takes the newest pair first.
+- **Pending pairs:** the shared routine keeps the pairs still to compare in a scratch area of their own, three words each: the step routine, then the two values. It takes the newest pair first.
 - **Same word:** a pair whose two words are equal is equal, without being read. That covers equal numbers and two references to one block, which is always right because values never change.
 - **Step routines:**
   - For `int`, `bool` and `entity`, the step compares the two words.
   - For `bytes`, it compares the common length byte by byte, then the lengths.
   - For a union, it compares the case numbers first.
   - For a record, or a union whose cases are the same, it adds a pair for each field, last field first, so the first field is compared first.
+  - For an opaque type with a view, it calls the view function on both values and adds the pair of results.
 - **Result:** the first step that finds a difference gives -1 or 1. If none does, the result is 0.
-- **Memory:** the scratch area grows the heap's reservation when it needs to, never moves `r15`, and is zeroed up to the highest point it reached before the routine returns, as allocation expects.
+
+The scratch area is not part of the heap, because a view function allocates on the heap while a comparison runs. It is mapped from the kernel on first use, one page, and doubled with `mremap` whenever it is full, so it can move. Entries are therefore addressed by their offset from its start.
+
+- **Start slots:** the start of the scratch area, its size and the offset where a new comparison begins are kept in three words below the start of the heap and the profile counters, under `r13`.
+- **Nested comparisons:** before a step calls a view function, it saves its registers and moves that starting offset to its own top. A comparison inside the view function then stacks its entries above the outer ones and leaves them alone.
+- **Implicit region:** a comparison that can reach a view runs inside a region the compiler adds, so the views' memory is given back when it ends.
 
 Machine stack use is the same whatever the depth of the values.
 
-**Start of the heap.** Before calling `main`, the start routine pushes the heap's current end, so it sits one word below the stack pointer the kernel left, in `r13`. `heap_size()` subtracts it from `r15`. It is a size, not an address, so it is the same on every run.
+**Start of the heap.** Before calling `main`, the start routine pushes the heap's current end, so it sits one word below the stack pointer the kernel left, in `r13`. `heap_size()` subtracts it from `r15`. It is a size, not an address, so it is the same on every run. Below it come the profile counters' address, which is zero without `--profile-regions`, and the three start slots of the comparison scratch area, all zero at first.
 
 **Region profile.** With `--profile-regions`, the start routine first takes four words per region from the heap, then pushes the start of the heap and the counters' address, which sits two words below `r13`. The counters are taken before the start of the heap is noted, so `heap_size()` does not count them. Nothing frees them, because every region's mark is above them. Each region, when it ends, adds to its counters through that address. After `main` returns, the start routine writes one line per region with two small routines, one for text and one for a number in decimal, and exits with `main`'s result. The counters of a region are found at layout time from its position in the source, so code generation needs no running count.
 

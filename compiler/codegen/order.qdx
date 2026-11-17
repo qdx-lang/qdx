@@ -28,11 +28,21 @@ fn sign_from_flags() -> code {
   seq5(set_cl_if_greater(), set_al_if_less(), sub_cl_al(), movsx_rax_cl(), ret())
 }
 
+const scratch_start_slot = -(3 * word)
+
+const scratch_size_slot = -(4 * word)
+
+const scratch_top_slot = -(5 * word)
+
+fn scratch_slots() -> code { seq3(push_zero(), push_zero(), push_zero()) }
+
 fn order_routine() -> code {
-  let setup = seq4(mov_rbx_r15(), mov_r12_r15(), mov_r10_r15(), c_call(to: to_order_push()));
+  let setup = seq5(push_rbx(), push_r12(), mov_rbx_from_start_slot(scratch_top_slot),
+    mov_r12_rbx(), c_call(to: to_order_push()));
   let test_size = size(cmp_r12_rbx()) + conditional_jump_size;
-  let pop_entry = seq4(sub_r12_imm8(order_entry_size), mov_rdx_at_r12(),
-    mov_rax_at_r12_plus(order_left_disp), mov_rcx_at_r12_plus(order_right_disp));
+  let pop_entry = seq5(sub_r12_imm8(order_entry_size), mov_r11_from_start_slot(scratch_start_slot),
+    mov_rdx_at_r11_r12(), mov_rax_at_r11_r12_plus(order_left_disp),
+    mov_rcx_at_r11_r12_plus(order_right_disp));
   let same_end = test_size + size(pop_entry) + size(cmp_rax_rcx()) + conditional_jump_size;
   let skip_same = seq(cmp_rax_rcx(), jump_over(if_zero, -same_end));
   let step_end = same_end + size(call_rdx()) + size(test_rax_rax()) + conditional_jump_size;
@@ -41,23 +51,65 @@ fn order_routine() -> code {
     jmp_over(size(all_equal)));
   let test = seq(cmp_r12_rbx(),
     jump_over(if_zero, size(pop_entry) + size(skip_same) + size(step)));
-  let clear_scratch = seq7(push_rax(), mov_rdi_rbx(), mov_rcx_r10(), sub_rcx_rbx(), xor_eax_eax(),
-    rep_stosb(), pop_rax());
-  seq4(setup, seq5(test, pop_entry, skip_same, step, all_equal), clear_scratch, ret())
+  seq4(setup, seq5(test, pop_entry, skip_same, step, all_equal), seq(pop_r12(), pop_rbx()), ret())
+}
+
+fn scratch_growth() -> code {
+  let first = seq(
+    seq7(xor_edi_edi(), mov_esi_imm32(page_size@std/sys),
+      mov_edx_imm32(protect_read@std/sys + protect_write@std/sys),
+      mov_r10d_imm32(map_private@std/sys + map_anonymous@std/sys), mov_r8_minus_one(),
+      xor_r9d_r9d(), mov_eax_imm32(sys_mmap@std/sys)),
+    seq3(syscall(), mov_start_slot_from_rax(scratch_start_slot),
+      mov_start_slot_imm32(scratch_size_slot, page_size@std/sys)));
+  let doubled = seq(
+    seq5(mov_rdi_from_start_slot(scratch_start_slot), lea_rdx_rsi_twice(),
+      mov_r10d_imm32(remap_may_move@std/sys), mov_eax_imm32(sys_mremap@std/sys), syscall()),
+    seq(mov_start_slot_from_rax(scratch_start_slot), mov_start_slot_from_rdx(scratch_size_slot)));
+  seq7(push_rax(), push_rcx(), push_rdx(), mov_rsi_from_start_slot(scratch_size_slot),
+    test_rsi_rsi(), jump_over(if_not_zero, size(first) + jump_size),
+    seq5(first, jmp_over(size(doubled)), doubled, pop_rdx(), seq(pop_rcx(), pop_rax())))
 }
 
 fn order_push_routine() -> code {
-  let grow = seq(
-    seq7(push_rax(), push_rcx(), push_rdx(), add_rdi_imm32(page_size@std/sys - 1),
-      and_rdi_imm32(-page_size@std/sys), mov_eax_imm32(sys_brk), syscall()),
-    seq4(mov_r14_rax(), pop_rdx(), pop_rcx(), pop_rax()));
-  let room = seq3(lea_rdi_r12_plus(order_entry_size), cmp_rdi_r14(),
+  let grow = scratch_growth();
+  let room = seq3(lea_rdi_r12_plus(order_entry_size), cmp_rdi_start_slot(scratch_size_slot),
     jump_over(if_below_or_equal, size(grow)));
-  let store = seq4(mov_at_r12_from_rdx(), mov_at_r12_plus_from_rax(order_left_disp),
-    mov_at_r12_plus_from_rcx(order_right_disp), add_r12_imm8(order_entry_size));
-  let raise = mov_r10_r12();
-  let highest = seq3(cmp_r12_r10(), jump_over(if_below_or_equal, size(raise)), raise);
-  seq5(room, grow, store, highest, ret())
+  let store = seq5(mov_r11_from_start_slot(scratch_start_slot), mov_at_r11_r12_from_rdx(),
+    mov_at_r11_r12_plus_from_rax(order_left_disp),
+    mov_at_r11_r12_plus_from_rcx(order_right_disp), add_r12_imm8(order_entry_size));
+  seq4(room, grow, store, ret())
+}
+
+fn viewed_step(v: view_shape@compiler/checked, t: ty@compiler/ast) -> code {
+  let view = c_call(to: to_function(name: view_label@compiler/checked(v, t)));
+  let saved = seq5(push_rbx(), push_r12(), push_start_slot(scratch_top_slot),
+    mov_start_slot_from_r12(scratch_top_slot), push_rcx());
+  let views = seq(
+    seq5(push_rax(), view, pop_words(1), mov_rcx_at_rsp_plus(0), mov_at_rsp_from_rax()),
+    seq5(push_rcx(), view, pop_words(1), mov_rcx_rax(), pop_rax()));
+  let restored = seq3(pop_start_slot(scratch_top_slot), pop_r12(), pop_rbx());
+  let pushed = seq4(lea_rdx_to(to_order_step(type: view_result@compiler/checked(v, t))),
+    c_call(to: to_order_push()), xor_eax_eax(), ret());
+  seq4(saved, views, restored, pushed)
+}
+
+fn reaches_view(shapes: shapes@compiler/checked, t: ty@compiler/ast, visiting: list[bytes]) -> bool {
+  let label = type_name@compiler/ast(t);
+  if has_item(visiting, label) { false } else {
+    match view_of@compiler/checked(shapes, t) {
+      found(v) => true,
+      missing() => any_reaches_view(shapes, field_types_of@compiler/checked(shapes, t),
+        cons(head: label, tail: visiting))
+    }
+  }
+}
+
+fn any_reaches_view(shapes: shapes@compiler/checked, types: list[ty@compiler/ast], visiting: list[bytes]) -> bool {
+  match types {
+    nil() => false,
+    cons(head, tail) => reaches_view(shapes, head, visiting) or any_reaches_view(shapes, tail, visiting)
+  }
 }
 
 fn scalar_step() -> code { seq(cmp_rax_rcx(), sign_from_flags()) }
@@ -123,6 +175,13 @@ fn union_step(cases: list[case_decl@compiler/ast]) -> code {
 }
 
 fn step_routine(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
+  match view_of@compiler/checked(shapes, t) {
+    found(v) => viewed_step(v, t),
+    missing() => structural_step(shapes, t)
+  }
+}
+
+fn structural_step(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
   match t {
     t_int() => scalar_step(),
     t_bool() => scalar_step(),
@@ -190,8 +249,11 @@ fn ordered_types(shapes: shapes@compiler/checked, pending: list[ty@compiler/ast]
     nil() => done,
     cons(head, tail) =>
       if has_type_named(done, head) { ordered_types(shapes, tail, done) } else {
-        ordered_types(shapes, shape_field_types(shape_of(shapes, head), tail),
-          cons(head: head, tail: done))
+        let next = match view_of@compiler/checked(shapes, head) {
+          found(v) => cons(head: view_result@compiler/checked(v, head), tail: tail),
+          missing() => shape_field_types(shape_of(shapes, head), tail)
+        };
+        ordered_types(shapes, next, cons(head: head, tail: done))
       }
   }
 }

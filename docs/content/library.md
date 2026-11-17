@@ -300,12 +300,12 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
-- **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`.
+- **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
 - **Permissions:** `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
 - **Sizes:** `word_size`, `page_size`, `byte_values`, and `longest_path`, the most bytes the kernel accepts in a path.
