@@ -38,12 +38,21 @@ From `tasks -- bench`, documented in `docs/content/tools.md`:
 
 A call to a small function such as `rotated(x, 7)` costs about 35 instructions. One rotation instruction does the same work.
 
+## Results
+
+| Step | `sha256_records` | `sha256_parameters` | `compiler_builds_tasks` |
+| --- | --- | --- | --- |
+| Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
+| Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
+
+The rotations saved 22,304,000 instructions in both SHA-256 versions, about 38 for each of the 590,400 rotations. The record version still costs 2.3 times the parameter version, which steps 6 and 7 are for.
+
 ## Order of work
 
 Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. The benchmarks and `tasks -- bench` are built.
 
 1. **Measuring, the rest:** counts per class of instruction, paired timing and the layout mode, as above. They come when a step needs them: the classes for step 4, timing for step 3.
-2. **Bit built-ins:** the four rotations are built. `std/sha256.qdx` uses them next. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` come when a program needs them, in the same form: a count modulo the width where there is one, a result defined for every input including 0, one instruction where the target has one, and a case whose expected values are worked out apart from qdx. `count_ones` and `leading_zeros` have no instruction in baseline x86-64, so they need a plain sequence until a target level is chosen at build time. Recognising the written shift-and-or form instead was rejected: LLVM's rotate matching needed repeated miscompile fixes, and in qdx it would need a proof that the count is between 1 and 31.
+2. **Bit built-ins:** the four rotations are built, and `std/sha256.qdx` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` come when a program needs them, in the same form: a count modulo the width where there is one, a result defined for every input including 0, one instruction where the target has one, and a case whose expected values are worked out apart from qdx. `count_ones` and `leading_zeros` have no instruction in baseline x86-64, so they need a plain sequence until a target level is chosen at build time. Recognising the written shift-and-or form instead was rejected: LLVM's rotate matching needed repeated miscompile fixes, and in qdx it would need a proof that the count is between 1 and 31.
 3. **The heap:** reserve address space with one `mmap` at start, instead of one `brk` per page, and make zeroing on region exit unnecessary.
 4. **The current emitter:** each expression compiled for where its value goes (destination-driven code generation), constants and locals as direct operands, a comparison fused with its branch, the top of the operand stack kept in registers, failure code for checks placed after the function, and no check where an operand is a constant that cannot fail.
 5. **An IR:** A-normal form with join points, lowered to blocks with parameters. Values never change, so this is already SSA without a construction algorithm.
