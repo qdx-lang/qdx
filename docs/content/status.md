@@ -106,6 +106,8 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- The heap doubles when it grows, instead of growing one page at a time, which makes allocating outside a region about 20% faster. A program the kernel will not give more memory now stops with `error: out of memory`; before, it went on and wrote past the end of its heap.
+- `tasks -- bench` counts each benchmark built by the committed and by the new compiler.
 - Added `tasks -- compare`, which times the benchmarks built by the committed and the new compiler against each other, and `run_program_measured` to the library.
 - `sha256` rotates with `rotate_right_32` and runs 40% fewer instructions.
 - Added the built-ins `rotate_right_32`, `rotate_left_32`, `rotate_right_64` and `rotate_left_64`, each one instruction. **Breaking:** their names are taken.

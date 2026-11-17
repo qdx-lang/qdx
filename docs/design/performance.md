@@ -45,6 +45,8 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
+Heap doubling saved few instructions but much time. CPU time new/old from `tasks -- compare`, with the 95% range: `allocation` 0.817 (0.808 to 0.827), `sha256_lists` 0.869 (0.857 to 0.880), `compiler_builds_tasks` 0.927 (0.915 to 0.952), `sha256_records` 0.983 (0.941 to 0.998). Page faults did not change: each page is still touched once.
+
 The rotations saved 22,304,000 instructions in both SHA-256 versions, about 38 for each of the 590,400 rotations. The record version still costs 2.3 times the parameter version, which steps 6 and 7 are for.
 
 ## Order of work
@@ -53,7 +55,7 @@ Each step is its own set of commits, measured on every benchmark, with the full 
 
 1. **Measuring, the rest:** paired timing is built as `tasks -- compare`. Counts per class of instruction come with step 4, and the layout mode when a time claim is smaller than the spread `compare` shows with no change, which is 2 to 5% today. Instruction counts overstate time saved in this code: a loop of 30 counted instructions runs at about 6 per cycle, because the processor fuses and eliminates much of the push and pop traffic.
 2. **Bit built-ins:** the four rotations are built, and `std/sha256.qdx` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` come when a program needs them, in the same form: a count modulo the width where there is one, a result defined for every input including 0, one instruction where the target has one, and a case whose expected values are worked out apart from qdx. `count_ones` and `leading_zeros` have no instruction in baseline x86-64, so they need a plain sequence until a target level is chosen at build time. Recognising the written shift-and-or form instead was rejected: LLVM's rotate matching needed repeated miscompile fixes, and in qdx it would need a proof that the count is between 1 and 31.
-3. **The heap:** reserve address space with one `mmap` at start, instead of one `brk` per page, and make zeroing on region exit unnecessary.
+3. **The heap:** built as doubling with `brk`, which needs no reserved size picked in advance, and with a stop on out of memory where the kernel's refusal used to be ignored. Zeroing on region exit stays for now. Without it, `sha256_records` counted half its instructions but ran only about 10% faster, since `rep stosb` clears many bytes per cycle, and the other benchmarks did not change. Steps 7 and 8 remove most of the records those regions hold, so it is measured again after them. Dropping it means `raw_alloc` and new bytes must clear what they rely on being zero.
 4. **The current emitter:** each expression compiled for where its value goes (destination-driven code generation), constants and locals as direct operands, a comparison fused with its branch, the top of the operand stack kept in registers, failure code for checks placed after the function, and no check where an operand is a constant that cannot fail.
 5. **An IR:** A-normal form with join points, lowered to blocks with parameters. Values never change, so this is already SSA without a construction algorithm.
 6. **Inlining with two rules and no constant:** a function with one call site, and a call whose callee's code is no larger than the call sequence it replaces, both measured by the emitter.

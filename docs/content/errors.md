@@ -1496,6 +1496,14 @@ Raised by the built-ins that take a position or a byte value. The position is th
 
 Check the index against `len` or `arg_count()` first.
 
+### out of memory
+
+```text
+error: out of memory
+```
+
+Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Keep less: wrap work in a [region]({{< relref "language#regions" >}}) so its memory is given back.
+
 ### Messages from the library
 
 A library function that cannot do what it was asked calls `panic`. These messages have no position.
