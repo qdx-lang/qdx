@@ -19,7 +19,7 @@ bootstrap/qdx run examples/scores -- examples/scores/scores.txt
 Or compile a program directory or file to a standalone executable:
 
 ```sh
-bootstrap/qdx examples/scores -o scores
+bootstrap/qdx build examples/scores -o scores
 ```
 
 ## Repository

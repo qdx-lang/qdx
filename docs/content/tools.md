@@ -10,7 +10,7 @@ The whole toolchain is one file, `bootstrap/qdx`, and the source next to it. Eve
 ### Compile
 
 ```sh
-bootstrap/qdx <program> -o <output>
+bootstrap/qdx build <program> -o <output>
 ```
 
 Compiles one program and writes an executable to `output`. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
@@ -26,11 +26,11 @@ Compiles the program and starts the result at once, from memory, without writing
 ### Profile regions
 
 ```sh
-bootstrap/qdx --profile-regions <program> -o <output>
+bootstrap/qdx build --profile-regions <program> -o <output>
 bootstrap/qdx run --profile-regions <program> [-- <argument>...]
 ```
 
-`--profile-regions` comes right after `qdx` or `qdx run`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+`--profile-regions` comes right after `qdx build` or `qdx run`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
 
 ```text
 game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
@@ -44,7 +44,7 @@ A region whose "kept" is close to its "bytes used" copies most of what it makes,
 ### Build the tests
 
 ```sh
-bootstrap/qdx --tests <program> -o <output>
+bootstrap/qdx build --tests <program> -o <output>
 ```
 
 Compiles the program's [tests]({{< relref "language#tests" >}}) into an executable. It holds the tests declared in the program's own directory, and what they reach; `main` is not needed. Tests in other directories the program uses are left out.
@@ -112,12 +112,20 @@ With no program, it runs the tests of every directory in the workspace that decl
   HANG game/score.qdx:14:1 slow_function never_finishes
   ```
 
+### Clean
+
+```sh
+bootstrap/qdx clean
+```
+
+Removes everything in `build/` in the directory it runs in, except `build/libs/`, where libraries will be kept. It removes nothing when there is no `build/`.
+
 ### Exit status
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The executable was written. |
-| 1 | An error, with one line on standard error. This covers a mistake in the source, a file that cannot be read or written, and a command line in neither form. |
+| 0 | The command did what it was asked: the executable was written, or `build/` was cleaned. |
+| 1 | An error, with one line on standard error. This covers a mistake in the source, a file that cannot be read or written, and a command line in none of the forms above, after which it prints them all. |
 
 ### The standard library
 

@@ -1,6 +1,6 @@
 # The qdx tool and libraries
 
-Status: not built. The module system and `embed`, the earlier steps of this design, are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
+Status: partly built. The module system, `embed` and the qdx commands are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
 
 ## Requirements
 
@@ -20,20 +20,7 @@ These messages work but could say more:
 
 ## The qdx commands
 
-### Commands
-
-```text
-qdx run <program> [-- <argument>...]   build in memory and run
-qdx build <program> -o <output>        build an executable
-qdx test [<root or directory>]         run test declarations, the whole workspace when none is given
-qdx clean                              remove build outputs, keep build/libs/
-```
-
-`--profile-regions` works with `run` and `build` as today. With `qdx build`, the compiler builds itself as an ordinary program: `qdx build compiler -o build/qdx1`.
-
-### Tests
-
-Designed in `testing.md`.
+`run`, `build`, `test` and `clean` are built and documented in `docs/content/tools.md`. What is left is the tests' later steps, in `testing.md`, and the tasks below.
 
 ### Tasks particular to this repository
 
@@ -89,7 +76,7 @@ qdx verify                check every library in build/libs/ against its pin
 
 ## Order of work
 
-1. The commands and tests, in the order given in `testing.md`. `build.qdx` becomes `tasks/`.
+1. `build.qdx` becomes `tasks/`.
 2. Libraries.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
