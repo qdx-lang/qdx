@@ -49,11 +49,16 @@ In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the
 | `int_to_text(value: int)` | `bytes` | The number in decimal, with `-` in front if negative. | |
 | `text_to_int(text: bytes)` | `int` | The number written in `text` as decimal digits. Stops the program on any other byte, including `-`. | |
 | `little_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, lowest first. | |
+| `big_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, highest first, as network formats and SHA-256 write numbers. | |
+| `hex_of(data: bytes)` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
+| `quoted(text: bytes)` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
 
 ```qdx
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
+  print("big_endian: " ++ hex_of(big_endian(2, 258)) ++ "\n");
+  print("quoted: " ++ quoted("a\tb\x01") ++ "\n");
   print("slice: " ++ slice("hello", 1, 4) ++ "\n");
   print("byte_at: " ++ int_to_text(byte_at("A", 0)) ++ "\n");
   print("byte: " ++ byte(65) ++ "\n");
@@ -67,6 +72,8 @@ fn main() -> int {
 ```
 
 ```output
+big_endian: 0102
+quoted: "a\tb\x01"
 slice: ell
 byte_at: 65
 byte: A
@@ -76,6 +83,26 @@ index_of_byte: 1
 int_to_text: -45
 text_to_int: 123
 with_byte_replaced: a+b+c
+```
+
+## Hashing
+
+In `std/sha256.qdx`.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `sha256(data: bytes)` | `bytes` | The 32-byte SHA-256 digest of `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
+
+A digest is compared with a published one as hexadecimal text:
+
+```qdx
+fn main() -> int {
+  print(hex_of(sha256("abc")) ++ "\n")
+}
+```
+
+```output
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
 ## Lists
