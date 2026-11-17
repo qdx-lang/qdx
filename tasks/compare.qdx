@@ -1,0 +1,190 @@
+const compare_directory = "build/compare"
+
+const committed_compiler = "bootstrap/qdx"
+
+const timed_rounds = 30
+
+const outside_share = 40
+
+const parts_per_unit = 1000000
+
+const microseconds_per_millisecond = 1000
+
+const shown_ratio_digits = 3
+
+record contestant { executable: bytes, arguments: list[bytes] }
+
+record round_result { old: program_usage, new: program_usage }
+
+fn plain_build(compiler: bytes, program: bytes, output: bytes) -> int {
+  if run_program(compiler, ["build", program, "-o", output], "", "") != 0 {
+    panic(compiler ++ " could not build " ++ program)
+  } else { 0 }
+}
+
+fn timed(name: bytes, c: contestant, expected: bytes) -> program_usage {
+  let output_path = compare_directory ++ "/" ++ name ++ ".out";
+  let usage = run_program_measured(c.executable, c.arguments, output_path, "");
+  if usage.status != 0 { panic(c.executable ++ " failed with status " ++ int_to_text(usage.status)) }
+  else if read_file(output_path) != expected {
+    panic(c.executable ++ " printed " ++ quoted(read_file(output_path)) ++ ", not " ++ quoted(expected))
+  } else { usage }
+}
+
+fn paired(name: bytes, old: contestant, new: contestant, expected: bytes, old_first: bool)
+  -> round_result {
+  if old_first {
+    let old_usage = timed(name, old, expected);
+    round_result(old: old_usage, new: timed(name, new, expected))
+  } else {
+    let new_usage = timed(name, new, expected);
+    round_result(old: timed(name, old, expected), new: new_usage)
+  }
+}
+
+fn rounds_from(name: bytes, old: contestant, new: contestant, expected: bytes, index: int,
+  done: list[round_result]) -> list[round_result] {
+  if index == timed_rounds { done } else {
+    rounds_from(name, old, new, expected, index + 1,
+      cons(head: paired(name, old, new, expected, index % 2 == 0), tail: done))
+  }
+}
+
+fn ratio_of(r: round_result) -> int {
+  if r.old.cpu_microseconds == 0 { panic("a run took less CPU time than the kernel measures") }
+  else { r.new.cpu_microseconds * parts_per_unit / r.old.cpu_microseconds }
+}
+
+fn ratios(results: list[round_result]) -> list[int] {
+  match results {
+    nil() => [],
+    cons(head, tail) => cons(head: ratio_of(head), tail: ratios(tail))
+  }
+}
+
+fn old_times(results: list[round_result]) -> list[int] {
+  match results {
+    nil() => [],
+    cons(head, tail) => cons(head: head.old.cpu_microseconds, tail: old_times(tail))
+  }
+}
+
+fn new_times(results: list[round_result]) -> list[int] {
+  match results {
+    nil() => [],
+    cons(head, tail) => cons(head: head.new.cpu_microseconds, tail: new_times(tail))
+  }
+}
+
+fn old_faults(results: list[round_result]) -> list[int] {
+  match results {
+    nil() => [],
+    cons(head, tail) => cons(head: head.old.minor_faults, tail: old_faults(tail))
+  }
+}
+
+fn new_faults(results: list[round_result]) -> list[int] {
+  match results {
+    nil() => [],
+    cons(head, tail) => cons(head: head.new.minor_faults, tail: new_faults(tail))
+  }
+}
+
+fn item_at(items: list[int], index: int) -> int {
+  match items {
+    nil() => panic("item_at: index is past the end"),
+    cons(head, tail) => if index == 0 { head } else { item_at(tail, index - 1) }
+  }
+}
+
+fn median(values: list[int]) -> int {
+  let ordered = sorted(values);
+  let count = len(ordered);
+  (item_at(ordered, (count - 1) / 2) + item_at(ordered, count / 2)) / 2
+}
+
+fn outer_rank(count: int, index: int, coefficient: int, below: int, all_outcomes: int) -> int {
+  if (below + coefficient) * outside_share > all_outcomes { index } else {
+    outer_rank(count, index + 1, coefficient * (count - index) / (index + 1), below + coefficient,
+      all_outcomes)
+  }
+}
+
+fn interval_rank(count: int) -> int {
+  let rank = outer_rank(count, 0, 1, 0, 1 << count);
+  if rank == 0 { panic("too few rounds for an interval") } else { rank }
+}
+
+fn padded(text: bytes, width: int) -> bytes {
+  if len(text) >= width { text } else { padded("0" ++ text, width) }
+}
+
+fn ratio_text(parts: int) -> bytes {
+  let thousandths = parts_per_unit / microseconds_per_millisecond;
+  int_to_text(parts / parts_per_unit) ++ "."
+    ++ padded(int_to_text(parts % parts_per_unit / thousandths), shown_ratio_digits)
+}
+
+fn milliseconds_text(microseconds: int) -> bytes {
+  int_to_text(microseconds / microseconds_per_millisecond) ++ "."
+    ++ padded(int_to_text(microseconds % microseconds_per_millisecond), shown_ratio_digits) ++ " ms"
+}
+
+fn compared(name: bytes, old: contestant, new: contestant, expected: bytes) -> int {
+  timed(name, old, expected);
+  timed(name, new, expected);
+  let results = rounds_from(name, old, new, expected, 0, []);
+  let ordered = sorted(ratios(results));
+  let rank = interval_rank(timed_rounds);
+  print(name ++ " new/old " ++ ratio_text(median(ordered)) ++ " (95%: "
+    ++ ratio_text(item_at(ordered, rank - 1)) ++ " to "
+    ++ ratio_text(item_at(ordered, timed_rounds - rank)) ++ "), old "
+    ++ milliseconds_text(median(old_times(results))) ++ " "
+    ++ int_to_text(median(old_faults(results))) ++ " faults, new "
+    ++ milliseconds_text(median(new_times(results))) ++ " "
+    ++ int_to_text(median(new_faults(results))) ++ " faults\n");
+  0
+}
+
+fn compared_programs(remaining: list[benchmark]) -> int {
+  match remaining {
+    nil() => 0,
+    cons(head, tail) => {
+      let old = compare_directory ++ "/" ++ head.name ++ ".old";
+      let new = compare_directory ++ "/" ++ head.name ++ ".new";
+      plain_build(committed_compiler, head.program, old);
+      plain_build(built_compiler, head.program, new);
+      compared(head.name, contestant(executable: old, arguments: head.arguments),
+        contestant(executable: new, arguments: head.arguments), head.expected);
+      compared_programs(tail)
+    }
+  }
+}
+
+fn compared_compilers() -> int {
+  compared("compiler_builds_tasks",
+    contestant(executable: committed_compiler,
+      arguments: ["build", "tasks", "-o", compare_directory ++ "/tasks.old"]),
+    contestant(executable: built_compiler,
+      arguments: ["build", "tasks", "-o", compare_directory ++ "/tasks.new"]), "")
+}
+
+fn pinned_to_this_cpu() -> int {
+  let found_cpu = raw_alloc(word_size@std/sys);
+  kernel_call@std/sys(sys_getcpu@std/sys, raw_addr(found_cpu), 0, 0);
+  let cpu = raw_word(raw_addr(found_cpu));
+  let mask = raw_alloc((cpu / word_bits@std/sys + 1) * word_size@std/sys);
+  raw_store(raw_addr(mask) + cpu / word_bits@std/sys * word_size@std/sys,
+    1 << (cpu % word_bits@std/sys));
+  if kernel_call@std/sys(sys_sched_setaffinity@std/sys, 0, len(mask), raw_addr(mask)) < 0 {
+    panic("cannot keep this program on one processor")
+  } else { cpu }
+}
+
+fn compared_all() -> int {
+  build_compiler();
+  make_directory(compare_directory);
+  pinned_to_this_cpu();
+  compared_programs(benchmarks());
+  compared_compilers()
+}

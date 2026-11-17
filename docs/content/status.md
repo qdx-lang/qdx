@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `tasks -- compare`, which times the benchmarks built by the committed and the new compiler against each other, and `run_program_measured` to the library.
 - `sha256` rotates with `rotate_right_32` and runs 40% fewer instructions.
 - Added the built-ins `rotate_right_32`, `rotate_left_32`, `rotate_right_64` and `rotate_left_64`, each one instruction. **Breaking:** their names are taken.
 - Added `tasks -- bench`, which counts the instructions of the benchmarks in `tasks/benchmarks/`.

@@ -193,11 +193,28 @@ Each benchmark must print what it is expected to, or the task stops. The benchma
 
 The counts are exact, so a change to the compiler or the library that changes one is real, however small. They are not times; [the count]({{< relref "#count-instructions" >}}) says what they miss.
 
+`compare` measures time. It builds the compiler from the working tree, then builds each benchmark twice, with the committed `bootstrap/qdx` and with the new compiler, and times the two against each other:
+
+```sh
+bootstrap/qdx run tasks -- compare
+```
+
+```text
+allocation new/old 1.010 (95%: 0.991 to 1.024), old 22.939 ms 15633 faults, new 22.926 ms 15633 faults
+```
+
+- **Rounds:** 30, the number Georges, Buytaert and Eeckhout recommend. Each round runs both programs, the old one first in even rounds and the new one first in odd rounds, so neither always runs on a warmer machine. One run of each before the rounds is not counted.
+- **Time:** the processor time the kernel reports for the run, in the program and in the kernel, not the time on the clock. The task keeps itself, and so every program it starts, on the processor it started on.
+- **The result:** the median of the 30 ratios of new to old, and the range that holds the true median with 95% confidence, read from the ordered ratios by the binomial distribution. A change is real only when that range leaves out 1.000. Each side's median time and median count of first-touched pages follow.
+
+Run it before reseeding: once the new compiler is committed, both sides are the same. With no change to the compiler, every range should hold 1.000.
+
 | File | Holds |
 | --- | --- |
 | `tasks/main.qdx` | The choice of task and the count of checks. |
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
 | `tasks/bench.qdx` | The benchmarks, their expected output and the run that counts them. |
+| `tasks/compare.qdx` | The paired timing of the committed and the new compiler's builds. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library page. |
 
