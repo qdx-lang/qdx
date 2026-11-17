@@ -1091,6 +1091,21 @@ a claim is comparisons and calls joined with 'and'; move anything else into a le
 
 The claim has one shape so a failure can be reported part by part. Branches and other work go in a `let` before it, or in a function.
 
+### a claim's parts are joined by 'and' without parentheses
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test grouped { double(1) == 2 and (double(2) == 4 and double(3) == 6) }
+
+fn main() -> int { 0 }
+```
+
+```error
+a claim's parts are joined by 'and' without parentheses; remove the parentheses
+```
+
+The parts of a claim are what stands between its `and`s, as written. Parentheses around some of them would make that group one part, and a failure inside it could not say which comparison failed. `and` gives the same result however it is grouped, so the parentheses add nothing.
+
 ### a test's claim is its value
 
 ```qdx

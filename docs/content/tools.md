@@ -59,7 +59,7 @@ game/score.qdx:9:1 checked_score negative_scores_stop stops "negative score"
 Run with a test's name, it runs that test alone:
 
 - **A value test that holds** exits with 0 and prints nothing.
-- **A value test that fails** exits with 1 and prints a report: the test, the claim as written, the part that failed when the claim has several, and what the failing comparison found. Values are written in qdx syntax, so an expected value can be copied from them. An opaque type shows through its view, and a world version as its tick and entity count.
+- **A value test that fails** exits with 1 and prints a report: the test, the claim quoted from the source with each line break or run of spaces made one space, the part that failed when the claim has several, and what the failing comparison found. Values are written in qdx syntax, so an expected value can be copied from them. An opaque type shows through its view, and a world version as its tick and entity count.
 - **A failing call**, with or without `not`, reports what it `returned`.
 - **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
 

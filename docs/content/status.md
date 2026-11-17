@@ -104,6 +104,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- A failing test's report quotes the claim from the source, so numbers keep their spelling, as in `0xFF` and `'a'`. **Breaking:** a claim can no longer put parentheses around a group of its `and` parts.
 - Added the bit operators `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>`, and hexadecimal literals such as `0xFF`. Mixing a bit operator with arithmetic or with a different bit operator needs parentheses. `&&` and `||` now say to write `and` and `or`, and `\x` escapes accept lower-case digits.
 - `did you mean` now also suggests a type, and a name a world declaration makes, from a directory the program uses.
 - A message about a file outside the program's own directory writes that directory's names without their address, as the file does.
