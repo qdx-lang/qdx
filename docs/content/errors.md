@@ -13,6 +13,8 @@ file.qdx:2:7: error: right operand must be int but is bool
 
 On this page the file name is left out of each message.
 
+A message writes each name the way the file it points at would: a name from another directory with its address, as in `box@shapes`, and a name from the file's own directory or the standard library without one.
+
 ## Reading the source
 
 ### unexpected character
