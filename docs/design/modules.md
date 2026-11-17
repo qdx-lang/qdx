@@ -1,6 +1,6 @@
 # The qdx tool and libraries
 
-Status: partly built. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
+Status: partly built. The module system, `embed`, the qdx commands, `tasks/` and the messages left over from the module system are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
 
 ## Requirements
 
@@ -10,11 +10,6 @@ In order of importance, unchanged from the module system:
 2. The model must suit coding agents first and people second.
 3. It must cost few tokens.
 4. It must keep the file tree clean.
-
-## Left over from the module system
-
-These messages work but could say more:
-- **`did you mean`:** not yet suggested for world-generated or program-root `pub` names, or for bare types.
 
 ## The qdx commands
 
@@ -57,7 +52,6 @@ qdx verify                check every library in build/libs/ against its pin
 
 ## Order of work
 
-1. The messages left over from the module system.
-2. Libraries.
+1. Libraries, after the hash in `std` (open question 2).
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
