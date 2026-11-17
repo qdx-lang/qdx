@@ -151,7 +151,7 @@ fn main() -> int { round_score(1, 2) }
 - **Where:** a test can stand only after a function's body, or after another test of the same function. That function is its subject. Since qdx has no comments, a function's tests are also its documentation, and moving or deleting a function takes its tests with it.
 - **Name:** a test's name shares the directory's names with its functions, so it must be unique there. Name it after the rule, as above. A test cannot be called.
 - **Body:** a block of `let`s, then the claim, which is the block's value and must be a `bool`.
-- **The claim:** comparisons and calls, joined with `and`, each call optionally after `not`. There is no `or`, `if` or `match` in it: write one test for each case, and put any other work in a `let` or a function. `expect` cannot be used in a test.
+- **The claim:** comparisons and calls, joined with `and` without parentheses around any group of them, each call optionally after `not`. There is no `or`, `if` or `match` in it: write one test for each case, and put any other work in a `let` or a function. `expect` cannot be used in a test.
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
 - **Arguments:** a test cannot use `arg`, `arg_count` or `raw_args`, directly or through any function it calls, so its result never depends on the command line.
 
