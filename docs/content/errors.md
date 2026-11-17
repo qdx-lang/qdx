@@ -160,7 +160,7 @@ fn main() -> float { 1 }
 unknown type 'float' (known types: int, bool, bytes, never, entity and declared records, unions and worlds)
 ```
 
-Use one of the five built-in types or declare a record, union, component or world with that name.
+Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types: `unknown type 'point'; did you mean point@shapes?`.
 
 ## Names
 
@@ -228,7 +228,7 @@ fn main() -> int { nowhere(1) }
 unknown function 'nowhere'
 ```
 
-Nothing with that name is declared in the file's own directory or `pub` in the standard library. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, the message ends with `did you mean step@engine/physics?`.
+Nothing with that name is declared in the file's own directory or `pub` in the standard library. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `did you mean step@engine/physics?`.
 
 ### unknown record or union case
 
