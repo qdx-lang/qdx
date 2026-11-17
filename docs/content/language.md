@@ -39,7 +39,7 @@ Nothing is converted automatically from one type to another. The one exception i
 
 ## Literals
 
-An `int` literal is decimal digits. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two digits from `0`-`9` and `A`-`F`.
+An `int` literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0x8000000000000000` is the smallest `int`. A decimal literal must fit as it is written. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
 
 ```qdx
 fn main() -> int { len("a\tb\n\\\"\x41") }
@@ -222,13 +222,43 @@ From loosest to tightest:
 | `not` | `bool` | `bool` |
 | `==` `!=` | two values of one type that can be [compared](#comparing-values) | `bool` |
 | `<` `<=` `>` `>=` | two values of one type that has an [order](#comparing-values) | `bool` |
+| `&` `\|` `^` `<<` `>>` `>>>` | `int` | `int` |
 | `+` `-` | `int` | `int` |
 | `++` | two `bytes`, or two lists of one type | the same |
 | `*` `/` `%` | `int` | `int` |
-| `-` before a value | `int` | `int` |
+| `-` `~` before a value | `int` | `int` |
 | `.field` | a record | the field's type |
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
+
+The bit operators work on the 64 bits of an `int`:
+
+| Operator | Result |
+| --- | --- |
+| `a & b` | each bit set in both |
+| `a \| b` | each bit set in either |
+| `a ^ b` | each bit set in exactly one |
+| `~a` | each bit flipped, the same as `a ^ -1` |
+| `a << n` | the bits moved left by `n`, with zeros coming in: `a` times 2 to the `n`, wrapped |
+| `a >> n` | the bits moved right by `n`, with copies of the sign bit coming in: `a` divided by 2 to the `n`, rounded down |
+| `a >>> n` | the bits moved right by `n`, with zeros coming in |
+
+A shift by `n` is `n` shifts by one, so a count of 64 or more gives 0, or -1 for a negative `a` under `>>`. A negative count stops the program with an error.
+
+A bit operator has no order with arithmetic or with a different bit operator, so mixing them needs parentheses: `(x >> 4) & 15`, not `x >> 4 & 15`. `&`, `|` and `^` chain with themselves, as in `a | b | c`, and group from the left. Shifts do not chain. Comparisons come after all of them, so `x & 1 == 0` is `(x & 1) == 0`.
+
+```qdx
+fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+
+fn main() -> int {
+  count((12 & 10) == 8) + count((12 | 10) == 14) + count((12 ^ 10) == 6) + count(~0 == -1)
+    + count(1 << 64 == 0) + count(-7 >> 1 == -4) + count(-1 >>> 60 == 15) + count(0xff == 255)
+}
+```
+
+```status
+8
+```
 
 ```qdx
 fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
@@ -591,7 +621,7 @@ The compiler also provides the `raw_` functions, which work on memory and the op
 
 **Order.** Evaluation is strict and left to right: operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
 
-**Numbers.** `+`, `-` and `*` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero stops the program with an error. The smallest `int` divided by -1 gives the smallest `int`.
+**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `int` divided by -1 gives the smallest `int`.
 
 ```qdx
 fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
@@ -609,7 +639,7 @@ fn main() -> int {
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
-**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero and `panic` end it with status 1 after writing a message to standard error.
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero, a negative shift count and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library.
 
@@ -621,12 +651,12 @@ Square brackets mean optional, braces mean repeated zero or more times, a bar se
 letter  = "a" ... "z" | "A" ... "Z" | "_" ;
 digit   = "0" ... "9" ;
 name    = letter { letter | digit } ;
-integer = digit { digit } ;
+integer = digit { digit } | "0x" hex { hex } ;
 bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
 escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
 character = "'" ( any byte except "'", "\" and line end | character-escape ) "'" ;
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
-hex     = digit | "A" ... "F" ;
+hex     = digit | "a" ... "f" | "A" ... "F" ;
 
 program     = { [ "pub" ] ( function | constant | record | union | component | world )
               | "pub" "opaque" ( record | union ) } ;
@@ -657,11 +687,13 @@ expression     = or ;
 or             = and { "or" and } ;
 and            = not { "and" not } ;
 not            = "not" not | comparison ;
-comparison     = additive [ compare additive ] ;
+comparison     = operands [ compare operands ] ;
+operands       = additive | unary bits unary { bits unary } ;
+bits           = "&" | "|" | "^" | "<<" | ">>" | ">>>" ;
 compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
-unary          = "-" unary | access ;
+unary          = ( "-" | "~" ) unary | access ;
 access         = primary { "." name } ;
 primary        = integer | bytes | character | "true" | "false" | reference
                | call | make | if | match | region | block | list

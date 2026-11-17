@@ -251,9 +251,13 @@ fn main() -> int { byte_at("abc", 1) - 'a' + len("abc") }
 
 The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `a < b and b < c`.
 
+## Bit operators and their order
+
+`&`, `|`, `^`, `~`, `<<` and `>>` are the usual bit operators on `int`, and `>>>` moves bits right with zeros coming in, as in Java. Languages disagree on where these go among the other operators: `a + b << c` is `(a + b) << c` in C and Rust but `a + (b << c)` in Go. qdx gives them no order with arithmetic or with each other, so `x >> 4 & 15` is refused and written `(x >> 4) & 15`. Unlike C, `x & 1 == 0` means `(x & 1) == 0`. A shift by 64 or more gives 0 instead of being undefined or using only the low bits.
+
 ## Hexadecimal, fractions and digit separators
 
-Numbers are decimal whole numbers. There is no `0xFF`, no `1.5` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
+Numbers are whole numbers, written in decimal or as `0xFF`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1, as in Java. There is no `1.5`, no `0b101` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
 
 ## import, modules and private
 

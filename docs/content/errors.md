@@ -27,7 +27,19 @@ fn main() -> int { 1 # 2 }
 unexpected character '#'
 ```
 
-The character is not part of the language. Common causes are `&&`, `||`, `!`, `#`, `[` and `]`. See [coming from other languages]({{< relref "differences" >}}).
+The character is not part of the language. Common causes are `!`, `#`, `$` and `?`. See [coming from other languages]({{< relref "differences" >}}).
+
+### '&&' is written 'and'
+
+```qdx
+fn main() -> int { if true && false { 1 } else { 0 } }
+```
+
+```error
+'&&' is written 'and'
+```
+
+The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "language#operators" >}}) and take `int`.
 
 ### a number cannot be followed directly by a letter
 
@@ -39,7 +51,31 @@ fn main() -> int { 12abc }
 a number cannot be followed directly by a letter
 ```
 
-Put a space or an operator between them. Names cannot start with a digit, and there are no number suffixes or hexadecimal literals.
+Put a space or an operator between them. Names cannot start with a digit, and there are no number suffixes. A hexadecimal literal starts with `0x` in lower case, so `0X10` gives this message too.
+
+### 0x must be followed by hexadecimal digits
+
+```qdx
+fn main() -> int { 0x }
+```
+
+```error
+0x must be followed by hexadecimal digits (0-9, a-f or A-F)
+```
+
+Write at least one digit after `0x`, as in `0xFF`.
+
+### has more than 16 hexadecimal digits
+
+```qdx
+fn main() -> int { 0x10000000000000000 }
+```
+
+```error
+number 0x10000000000000000 has more than 16 hexadecimal digits and does not fit in 64 bits
+```
+
+A hexadecimal literal gives the 64 bits of an `int`, so it holds at most 16 digits. Leading zeros count too.
 
 ### number does not fit in 64 bits
 
@@ -51,7 +87,7 @@ fn main() -> int { 9223372036854775808 }
 number 9223372036854775808 does not fit in 64 bits
 ```
 
-The largest literal is 9223372036854775807. The smallest `int` is written `0 - 9223372036854775807 - 1`.
+The largest decimal literal is 9223372036854775807. The smallest `int` is written `0x8000000000000000`.
 
 ### a bytes literal must end on the line it starts on
 
@@ -97,10 +133,34 @@ fn main() -> int { len("\x4") }
 ```
 
 ```error
-\x must be followed by two hexadecimal digits (0-9, A-F)
+\x must be followed by two hexadecimal digits (0-9, a-f or A-F)
 ```
 
-Write exactly two digits, with letters in upper case: `\x04`, `\xFF`.
+Write exactly two digits: `\x04`, `\xff`.
+
+### have no order between them
+
+```qdx
+fn main() -> int { 1 + 2 & 3 }
+```
+
+```error
+'+' and '&' have no order between them: write (a + b) & c or a + (b & c)
+```
+
+A bit operator next to arithmetic, or next to a different bit operator, needs parentheses to say which comes first. The message shows both ways. `&`, `|` and `^` can repeat without parentheses, as in `a | b | c`.
+
+### does not chain
+
+```qdx
+fn main() -> int { 1 << 2 << 3 }
+```
+
+```error
+'<<' does not chain: write (a << b) << c or a << (b << c)
+```
+
+A shift takes one shift after another only with parentheses. Usually one shift by the sum is meant: `1 << (2 + 3)`.
 
 ### expected ... but found ...
 
@@ -293,7 +353,19 @@ fn main() -> int { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is int
 ```
 
-`not` takes a `bool`, and `-` before a value takes an `int`.
+`not` takes a `bool`, and `-` before a value takes an `int`. `~` takes an `int` too; on a `bool` it says `'~' works on int, not bool: for truth values write 'not'`.
+
+### works on int, not bool
+
+```qdx
+fn main() -> int { if true & false { 1 } else { 0 } }
+```
+
+```error
+'&' works on int, not bool: for truth values write 'and'
+```
+
+The bit operators take `int`. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
 
 ### values of type ... cannot be compared
 
@@ -1189,6 +1261,22 @@ constant 'share' divides by zero
 
 `%` by zero gives the same message.
 
+### constant ... shifts by a negative count
+
+```qdx
+const step = 0 - 1
+
+const moved = 1 << step
+
+fn main() -> int { moved }
+```
+
+```error
+constant 'moved' shifts by a negative count
+```
+
+`<<`, `>>` and `>>>` take a count of 0 or more. A count of 64 or more is allowed and gives 0, or -1 for a negative value under `>>`.
+
 ### cannot embed ...
 
 ```qdx
@@ -1357,6 +1445,20 @@ fn main() -> int { average(17, 0) }
 ```
 
 Raised by `/` and `%` when the right side is zero. The position is the operator in the source. Check the divisor before dividing.
+
+### shift count is negative
+
+```qdx
+fn moved(value: int, by: int) -> int { value << by }
+
+fn main() -> int { moved(1, 0 - 3) }
+```
+
+```stops
+1:46: error: shift count is negative
+```
+
+Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of 64 or more does not stop: it gives 0, or -1 for a negative value under `>>`.
 
 ### outside the bytes, outside the arguments, outside 0 to 255
 

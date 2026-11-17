@@ -30,6 +30,8 @@ fn closed_const_expr(consts: map[bytes, const_decl@compiler/ast], c: const_decl@
       found(found) => located(e.at, const_value_of(consts, found, visiting))
     },
     e_neg(operand) => expr(at: e.at, kind: e_neg(operand: closed_const_expr(consts, c, operand, visiting))),
+    e_complement(operand) =>
+      expr(at: e.at, kind: e_complement(operand: closed_const_expr(consts, c, operand, visiting))),
     e_not(operand) => expr(at: e.at, kind: e_not(operand: closed_const_expr(consts, c, operand, visiting))),
     e_binary(op, left, right) => expr(at: e.at, kind: e_binary(op: op,
       left: closed_const_expr(consts, c, left, visiting),
@@ -162,8 +164,67 @@ fn binary_value(c: const_decl@compiler/ast, at: pos@compiler/ast, op: binop@comp
     op_gt() => cv_bool(value: values_order(a, b) > 0),
     op_ge() => cv_bool(value: values_order(a, b) >= 0),
     op_and() => cv_bool(value: bool_of(a) and bool_of(b)),
-    op_or() => cv_bool(value: bool_of(a) or bool_of(b))
+    op_or() => cv_bool(value: bool_of(a) or bool_of(b)),
+    op_bit_and() => cv_int(value: bits_of(int_of(a), int_of(b), both_bits())),
+    op_bit_or() => cv_int(value: bits_of(int_of(a), int_of(b), either_bit())),
+    op_bit_xor() => cv_int(value: bits_xor(int_of(a), int_of(b))),
+    op_shift_left() => cv_int(value: shifted_left(int_of(a), shift_count(c, at, b))),
+    op_shift_right() => cv_int(value: shifted_right(int_of(a), shift_count(c, at, b))),
+    op_shift_right_zero() => cv_int(value: shifted_right_zero(int_of(a), shift_count(c, at, b)))
   }
+}
+
+union bit_rule { both_bits(), either_bit(), one_bit() }
+
+const word_bits = word_bits@std/sys
+
+fn low_bit(value: int) -> int { (value % 2 + 2) % 2 }
+
+fn combined_bit(a: int, b: int, rule: bit_rule) -> int {
+  match rule {
+    both_bits() => a * b,
+    either_bit() => if a + b > 0 { 1 } else { 0 },
+    one_bit() => (a + b) % 2
+  }
+}
+
+fn bits_from(a: int, b: int, rule: bit_rule, index: int, place: int, result: int) -> int {
+  if index == word_bits { result } else {
+    let bit_a = low_bit(a);
+    let bit_b = low_bit(b);
+    bits_from((a - bit_a) / 2, (b - bit_b) / 2, rule, index + 1, place * 2,
+      result + combined_bit(bit_a, bit_b, rule) * place)
+  }
+}
+
+fn bits_of(a: int, b: int, rule: bit_rule) -> int { bits_from(a, b, rule, 0, 1, 0) }
+
+fn bits_xor(a: int, b: int) -> int { bits_of(a, b, one_bit()) }
+
+fn shift_count(c: const_decl@compiler/ast, at: pos@compiler/ast, v: const_value) -> int {
+  if int_of(v) < 0 { fail@compiler/report(at, "constant '" ++ c.name ++ "' shifts by a negative count") }
+  else { int_of(v) }
+}
+
+fn power_of_two(count: int) -> int { if count == 0 { 1 } else { 2 * power_of_two(count - 1) } }
+
+fn shifted_left(value: int, count: int) -> int {
+  if count >= word_bits { 0 } else { value * power_of_two(count) }
+}
+
+fn shifted_right(value: int, count: int) -> int {
+  if count >= word_bits - 1 { if value < 0 { -1 } else { 0 } }
+  else {
+    let divisor = power_of_two(count);
+    let quotient = value / divisor;
+    if value < 0 and quotient * divisor != value { quotient - 1 } else { quotient }
+  }
+}
+
+fn shifted_right_zero(value: int, count: int) -> int {
+  if count == 0 or value >= 0 { shifted_right(value, count) }
+  else if count >= word_bits { 0 }
+  else { shifted_right(value, count) + power_of_two(word_bits - count) }
 }
 
 fn evaluated(c: const_decl@compiler/ast, e: expr@compiler/ast) -> const_value {
@@ -173,6 +234,7 @@ fn evaluated(c: const_decl@compiler/ast, e: expr@compiler/ast) -> const_value {
     e_bytes(text) => cv_bytes(text: text),
     e_var(name) => panic("a checked constant kept a name"),
     e_neg(operand) => cv_int(value: -int_of(evaluated(c, operand))),
+    e_complement(operand) => cv_int(value: bits_xor(int_of(evaluated(c, operand)), -1)),
     e_not(operand) => cv_bool(value: not bool_of(evaluated(c, operand))),
     e_binary(op, left, right) =>
       binary_value(c, right.at, op, evaluated(c, left), evaluated(c, right)),
@@ -213,6 +275,7 @@ fn resolved_expr(values: map[bytes, const_value], bound: list[bytes], e: expr@co
     e_bytes(text) => e,
     e_var(name) => resolved_name(values, bound, e, name),
     e_neg(operand) => expr(at: e.at, kind: e_neg(operand: resolved_expr(values, bound, operand))),
+    e_complement(operand) => expr(at: e.at, kind: e_complement(operand: resolved_expr(values, bound, operand))),
     e_not(operand) => expr(at: e.at, kind: e_not(operand: resolved_expr(values, bound, operand))),
     e_binary(op, left, right) => expr(at: e.at, kind: e_binary(op: op,
       left: resolved_expr(values, bound, left), right: resolved_expr(values, bound, right))),
