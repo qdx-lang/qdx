@@ -31,6 +31,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly.
 - Compile-and-run from memory, with arguments.
 - A profile of every region's memory use, with `--profile-regions`.
+- An exact count of the instructions a program runs, with `--count-instructions`.
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -105,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `qdx build --count-instructions` and `qdx run --count-instructions`, which build a program that writes how many instructions it ran.
 - `sha256` hashes each block inside a region and keeps no list per round, so it holds memory for one block at a time and runs about a third of the instructions it did.
 - Added `sha256`, `hex_of`, `big_endian` and `quoted` to the standard library. Test reports and listings now write escapes such as `\x0a` with lower-case digits.
 - A failing test's report quotes the claim from the source, so numbers keep their spelling, as in `0xFF` and `'a'`. **Breaking:** a claim can no longer put parentheses around a group of its `and` parts.

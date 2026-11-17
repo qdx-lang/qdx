@@ -32,7 +32,7 @@ fn disp_of(env: map[bytes, int], wanted: bytes) -> int {
 }
 
 fn gen_bytes_literal(text: bytes) -> code {
-  let data = raw(imm64(len(text)) ++ text ++ "\x00");
+  let data = inline_data(imm64(len(text)) ++ text ++ "\x00");
   let load_size = size(lea_rax_rip_plus(0));
   seq3(jmp_over(size(data)), data, lea_rax_rip_plus(-(size(data) + load_size)))
 }
@@ -364,13 +364,15 @@ fn gen_funcs(shapes: shapes@compiler/checked, profile: bool, funcs: list[func@co
   }
 }
 
-fn entry_code(root: bytes, sites: list[bytes]) -> code {
+fn entry_code(root: bytes, sites: list[bytes], counting: bool) -> code {
   let profiled = len(sites) > 0;
   let make_counters = if profiled {
     seq6(mov_eax_imm32(word * site_counter_count * len(sites)),
       c_call(to: to_alloc()), mov_rcx_rax(), push_r15(), push_rcx(), scratch_slots())
-  } else { seq3(push_r15(), push_zero(), scratch_slots()) };
+  } else if counting { seq4(push_r15(), push_zero(), scratch_slots(), push_zero()) }
+  else { seq3(push_r15(), push_zero(), scratch_slots()) };
   let report = if profiled { seq3(push_rax(), profile_report(sites, 0), pop_rax()) }
+    else if counting { count_report() }
     else { c_empty() };
   seq6(mov_r13_rsp(),
     seq5(xor_edi_edi(), mov_eax_imm32(sys_brk), syscall(), mov_r15_rax(), mov_r14_rax()),
@@ -391,16 +393,18 @@ fn runtime_error_code() -> code {
     mov_edi_imm32(status_failure), mov_eax_imm32(sys_exit), syscall())
 }
 
-pub fn gen_program(prog: program@compiler/checked, profile: bool) -> bytes {
+pub fn gen_program(prog: program@compiler/checked, profile: bool, counting: bool) -> bytes {
   let funcs = reachable_parts(region_parts(prog.shapes,
     order_parts(prog.shapes, gen_funcs(prog.shapes, profile, prog.funcs))),
     to_function(name: prog.root));
   let sites = profiled_sites(funcs);
-  let parts = [
-    part(to: to_entry(), body: entry_code(prog.root, sites)),
+  let runtime = [
     part(to: to_alloc(), body: alloc_code()),
     part(to: to_new_bytes(), body: new_bytes_code()),
     part(to: to_runtime_error(), body: runtime_error_code())
-  ] ++ profile_parts(sites, funcs);
+  ];
+  let parts = cons(head: part(to: to_entry(), body: entry_code(prog.root, sites, counting)),
+    tail: counted_if(counting, runtime)
+      ++ report_parts(len(sites) > 0 or counting, counted_if(counting, funcs)));
   joined(parts_pieces(layout(table: addresses(parts, 0, empty_map()), sites: sites), parts, 0), "")
 }

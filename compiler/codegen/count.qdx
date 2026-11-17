@@ -1,0 +1,122 @@
+const count_slot = -(6 * word)
+
+const flags_saved = "\x9C"
+
+const flags_restored = "\x9D"
+
+fn counted_by_one() -> bytes { flags_saved ++ "\x49\xFF\x45" ++ imm8(count_slot) ++ flags_restored }
+
+fn counted_by_rcx() -> bytes { flags_saved ++ "\x49\x01\x4D" ++ imm8(count_slot) ++ flags_restored }
+
+fn uncounted_by_rcx() -> bytes { flags_saved ++ "\x49\x29\x4D" ++ imm8(count_slot) ++ flags_restored }
+
+fn count_to_rax() -> code { raw("\x49\x8B\x45" ++ imm8(count_slot)) }
+
+fn before_leaf(c: code) -> bytes {
+  match c {
+    c_empty() => "",
+    c_raw(data) => if len(data) == 0 { "" } else { counted_by_one() },
+    c_data(data) => "",
+    c_repeat(data) => counted_by_rcx(),
+    c_seq(total, first, second) => panic("a sequence is not a leaf"),
+    c_call(to) => counted_by_one(),
+    c_rip(prefix, to) => counted_by_one(),
+    c_relative(prefix, distance) => counted_by_one(),
+    c_site(prefix, site, counter, suffix) => counted_by_one(),
+    c_jump_to_body_start() => counted_by_one()
+  }
+}
+
+fn after_leaf(c: code) -> bytes {
+  match c {
+    c_empty() => "",
+    c_raw(data) => "",
+    c_data(data) => "",
+    c_repeat(data) => uncounted_by_rcx(),
+    c_seq(total, first, second) => panic("a sequence is not a leaf"),
+    c_call(to) => "",
+    c_rip(prefix, to) => "",
+    c_relative(prefix, distance) => "",
+    c_site(prefix, site, counter, suffix) => "",
+    c_jump_to_body_start() => ""
+  }
+}
+
+record walked { old: int, new: int, starts: map[int, int] }
+
+fn leaf_walked(c: code, w: walked) -> walked {
+  if size(c) == 0 { w } else {
+    walked(old: w.old + size(c), new: w.new + len(before_leaf(c)) + size(c) + len(after_leaf(c)),
+      starts: with_entry(w.starts, w.old, w.new))
+  }
+}
+
+fn walked_over(c: code, w: walked) -> walked {
+  match c {
+    c_seq(total, first, second) => walked_over(second, walked_over(first, w)),
+    c_empty() => leaf_walked(c, w),
+    c_raw(data) => leaf_walked(c, w),
+    c_data(data) => leaf_walked(c, w),
+    c_repeat(data) => leaf_walked(c, w),
+    c_call(to) => leaf_walked(c, w),
+    c_rip(prefix, to) => leaf_walked(c, w),
+    c_relative(prefix, distance) => leaf_walked(c, w),
+    c_site(prefix, site, counter, suffix) => leaf_walked(c, w),
+    c_jump_to_body_start() => leaf_walked(c, w)
+  }
+}
+
+fn new_start(starts: map[int, int], old: int) -> int {
+  match value_of(starts, old) {
+    missing() => panic("a jump lands inside an instruction"),
+    found(value) => value
+  }
+}
+
+fn moved_jump(starts: map[int, int], old: int, prefix: bytes, old_target: int) -> code {
+  let jump_end = new_start(starts, old) + len(counted_by_one()) + len(prefix) + imm32_size;
+  c_relative(prefix: prefix, distance: new_start(starts, old_target) - jump_end)
+}
+
+fn counted_leaf(c: code, at: code) -> code {
+  seq3(raw(before_leaf(c)), at, raw(after_leaf(c)))
+}
+
+fn counted_code(c: code, starts: map[int, int], old: int) -> code {
+  match c {
+    c_seq(total, first, second) => seq(counted_code(first, starts, old),
+      counted_code(second, starts, old + size(first))),
+    c_relative(prefix, distance) =>
+      counted_leaf(c, moved_jump(starts, old, prefix, old + size(c) + distance)),
+    c_jump_to_body_start() => counted_leaf(c, moved_jump(starts, old, "\xE9", size(prologue()))),
+    c_empty() => c,
+    c_raw(data) => counted_leaf(c, c),
+    c_data(data) => c,
+    c_repeat(data) => counted_leaf(c, c),
+    c_call(to) => counted_leaf(c, c),
+    c_rip(prefix, to) => counted_leaf(c, c),
+    c_site(prefix, site, counter, suffix) => counted_leaf(c, c)
+  }
+}
+
+fn counted_body(body: code) -> code {
+  let w = walked_over(body, walked(old: 0, new: 0, starts: empty_map()));
+  counted_code(body, with_entry(w.starts, w.old, w.new), 0)
+}
+
+fn counted_parts(parts: list[part]) -> list[part] {
+  match parts {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: part(to: head.to, body: counted_body(head.body)), tail: counted_parts(tail))
+  }
+}
+
+fn counted_if(counting: bool, parts: list[part]) -> list[part] {
+  if counting { counted_parts(parts) } else { parts }
+}
+
+fn count_report() -> code {
+  seq6(push_rax(), text_to_stderr("instructions "), count_to_rax(),
+    c_call(to: to_write_number()), text_to_stderr("\n"), pop_rax())
+}

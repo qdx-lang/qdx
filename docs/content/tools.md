@@ -41,6 +41,21 @@ The position is the `region` keyword. A region inside another counts toward the 
 
 A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
 
+### Count instructions
+
+```sh
+bootstrap/qdx build --count-instructions <program> -o <output>
+bootstrap/qdx run --count-instructions <program> [-- <argument>...]
+```
+
+`--count-instructions` comes right after `qdx build` or `qdx run`, and cannot be given with `--profile-regions`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
+
+```text
+instructions 6
+```
+
+The program does the same as without the flag and gives the same output and exit status, only more slowly. The count is the same on every run with the same arguments and input, and on every machine, so a change to the compiler or the program shows exactly what it saved or cost, however small. It is not a time: it does not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error writes no count.
+
 ### Build the tests
 
 ```sh
