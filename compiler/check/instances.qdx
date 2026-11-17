@@ -1,0 +1,242 @@
+record instance { at: pos@compiler/ast, name: bytes, args: list[ty@compiler/ast] }
+
+record generic { type_params: list[bytes], value: func@compiler/checked }
+
+fn calls_in_expr(e: expr@compiler/checked, acc: list[instance]) -> list[instance] {
+  match e.kind {
+    k_int(value) => acc,
+    k_bool(value) => acc,
+    k_bytes(text) => acc,
+    k_var(name) => acc,
+    k_neg(operand) => calls_in_expr(operand, acc),
+    k_not(operand) => calls_in_expr(operand, acc),
+    k_binary(op, left, right) => calls_in_expr(right, calls_in_expr(left, acc)),
+    k_compare(op, compared, left, right) => calls_in_expr(right, calls_in_expr(left, acc)),
+    k_if(cond, then_block, else_block) =>
+      calls_in_block(else_block, calls_in_block(then_block, calls_in_expr(cond, acc))),
+    k_call(name, type_args, args) => calls_in_exprs(args,
+      if len(type_args) == 0 { acc }
+      else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
+    k_builtin(which, args) => calls_in_exprs(args, acc),
+    k_world(op, name, component_index, layout, args) => calls_in_exprs(args, acc),
+    k_make(tagged, case_index, fields) => calls_in_fields(fields, acc),
+    k_block(body) => calls_in_block(body, acc),
+    k_get(target, index) => calls_in_expr(target, acc),
+    k_region(body, kept) => calls_in_block(body, acc),
+    k_switch(scrutinee, arms) => calls_in_arms(arms, calls_in_expr(scrutinee, acc))
+  }
+}
+
+fn calls_in_exprs(exprs: list[expr@compiler/checked], acc: list[instance]) -> list[instance] {
+  match exprs {
+    nil() => acc,
+    cons(head, tail) => calls_in_exprs(tail, calls_in_expr(head, acc))
+  }
+}
+
+fn calls_in_fields(fields: list[placed@compiler/checked], acc: list[instance])
+  -> list[instance] {
+  match fields {
+    nil() => acc,
+    cons(head, tail) => calls_in_fields(tail, calls_in_expr(head.value, acc))
+  }
+}
+
+fn calls_in_arms(arms: list[arm@compiler/checked], acc: list[instance]) -> list[instance] {
+  match arms {
+    nil() => acc,
+    cons(head, tail) => calls_in_arms(tail, calls_in_expr(head.body, acc))
+  }
+}
+
+fn calls_in_stmts(stmts: list[stmt@compiler/checked], acc: list[instance]) -> list[instance] {
+  match stmts {
+    nil() => acc,
+    cons(head, tail) => calls_in_stmts(tail, match head {
+      s_bind(name, value) => calls_in_expr(value, acc),
+      s_run(value) => calls_in_expr(value, acc)
+    })
+  }
+}
+
+fn calls_in_block(b: block@compiler/checked, acc: list[instance]) -> list[instance] {
+  calls_in_expr(b.result, calls_in_stmts(b.stmts, acc))
+}
+
+fn expr_substituted(e: expr@compiler/checked, b: map[bytes, ty@compiler/ast])
+  -> expr@compiler/checked {
+  expr(at: e.at, kind: match e.kind {
+    k_int(value) => e.kind,
+    k_bool(value) => e.kind,
+    k_bytes(text) => e.kind,
+    k_var(name) => e.kind,
+    k_neg(operand) => k_neg(operand: expr_substituted(operand, b)),
+    k_not(operand) => k_not(operand: expr_substituted(operand, b)),
+    k_binary(op, left, right) =>
+      k_binary(op: op, left: expr_substituted(left, b), right: expr_substituted(right, b)),
+    k_compare(op, compared, left, right) => k_compare(op: op,
+      compared: substituted@compiler/ast(compared, b),
+      left: expr_substituted(left, b), right: expr_substituted(right, b)),
+    k_if(cond, then_block, else_block) => k_if(cond: expr_substituted(cond, b),
+      then_block: block_substituted(then_block, b), else_block: block_substituted(else_block, b)),
+    k_call(name, type_args, args) => k_call(name: name,
+      type_args: all_substituted@compiler/ast(type_args, b), args: exprs_substituted(args, b)),
+    k_builtin(which, args) => k_builtin(which: which, args: exprs_substituted(args, b)),
+    k_world(op, name, component_index, layout, args) => k_world(op: op, name: name,
+      component_index: component_index, layout: layout, args: exprs_substituted(args, b)),
+    k_make(tagged, case_index, fields) => k_make(tagged: tagged, case_index: case_index,
+      fields: fields_placed(fields, b)),
+    k_block(body) => k_block(body: block_substituted(body, b)),
+    k_get(target, index) => k_get(target: expr_substituted(target, b), index: index),
+    k_region(body, kept) =>
+      k_region(body: block_substituted(body, b), kept: substituted@compiler/ast(kept, b)),
+    k_switch(scrutinee, arms) =>
+      k_switch(scrutinee: expr_substituted(scrutinee, b), arms: arms_substituted(arms, b))
+  })
+}
+
+fn exprs_substituted(exprs: list[expr@compiler/checked], b: map[bytes, ty@compiler/ast])
+  -> list[expr@compiler/checked] {
+  match exprs {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: expr_substituted(head, b), tail: exprs_substituted(tail, b))
+  }
+}
+
+fn fields_placed(fields: list[placed@compiler/checked], b: map[bytes, ty@compiler/ast])
+  -> list[placed@compiler/checked] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: placed(slot: head.slot, value: expr_substituted(head.value, b)),
+      tail: fields_placed(tail, b))
+  }
+}
+
+fn arms_substituted(arms: list[arm@compiler/checked], b: map[bytes, ty@compiler/ast])
+  -> list[arm@compiler/checked] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: arm(case_index: head.case_index, binders: head.binders,
+        body: expr_substituted(head.body, b)),
+      tail: arms_substituted(tail, b))
+  }
+}
+
+fn stmts_substituted(stmts: list[stmt@compiler/checked], b: map[bytes, ty@compiler/ast])
+  -> list[stmt@compiler/checked] {
+  match stmts {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      s_bind(name, value) => s_bind(name: name, value: expr_substituted(value, b)),
+      s_run(value) => s_run(value: expr_substituted(value, b))
+    }, tail: stmts_substituted(tail, b))
+  }
+}
+
+fn block_substituted(body: block@compiler/checked, b: map[bytes, ty@compiler/ast])
+  -> block@compiler/checked {
+  block(stmts: stmts_substituted(body.stmts, b), result: expr_substituted(body.result, b))
+}
+
+fn is_generic(f: generic) -> bool { len(f.type_params) != 0 }
+
+fn generic_table(funcs: list[generic], table: map[bytes, generic]) -> map[bytes, generic] {
+  match funcs {
+    nil() => table,
+    cons(head, tail) => generic_table(tail,
+      if is_generic(head) { with_entry(table, head.value.name, head) } else { table })
+  }
+}
+
+fn func_named(generics: map[bytes, generic], name: bytes) -> generic {
+  match value_of(generics, name) {
+    missing() => panic("a generic call names no declared function"),
+    found(value) => value
+  }
+}
+
+record instances_seen { labels: map[bytes, instance], order: list[instance] }
+
+fn with_instance(seen: instances_seen, site: instance) -> instances_seen {
+  instances_seen(
+    labels: with_entry(seen.labels, instance_label@compiler/ast(site.name, site.args), site),
+    order: cons(head: site, tail: seen.order))
+}
+
+fn instance_func(f: generic, args: list[ty@compiler/ast]) -> func@compiler/checked {
+  let b = bindings_of@compiler/ast(f.type_params, args);
+  func(name: instance_label@compiler/ast(f.value.name, args), params: f.value.params,
+    body: block_substituted(f.value.body, b))
+}
+
+fn has_label(seen: instances_seen, label: bytes) -> bool {
+  match value_of(seen.labels, label) {
+    missing() => false,
+    found(value) => true
+  }
+}
+
+fn has_instance_of(instances: list[instance], name: bytes) -> bool {
+  match instances {
+    nil() => false,
+    cons(head, tail) => head.name == name or has_instance_of(tail, name)
+  }
+}
+
+fn instances_needed(generics: map[bytes, generic], sites: list[instance], path: list[instance],
+  done: instances_seen) -> instances_seen {
+  match sites {
+    nil() => done,
+    cons(head, tail) =>
+      instances_needed(generics, tail, path, one_instance(generics, head, path, done))
+  }
+}
+
+fn one_instance(generics: map[bytes, generic], site: instance, path: list[instance],
+  done: instances_seen) -> instances_seen {
+  if has_label(done, instance_label@compiler/ast(site.name, site.args)) { done }
+  else if has_instance_of(path, site.name) {
+    fail@compiler/report(site.at, "'" ++ site.name
+      ++ "' calls itself with other type arguments; pass its type parameters on unchanged")
+  } else {
+    let body = instance_func(func_named(generics, site.name), site.args).body;
+    instances_needed(generics, calls_in_block(body, []),
+      cons(head: site, tail: path), with_instance(done, site))
+  }
+}
+
+fn calls_in_funcs(funcs: list[generic], acc: list[instance]) -> list[instance] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => calls_in_funcs(tail,
+      if is_generic(head) { acc } else { calls_in_block(head.value.body, acc) })
+  }
+}
+
+fn concrete_funcs(funcs: list[generic]) -> list[func@compiler/checked] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) =>
+      if is_generic(head) { concrete_funcs(tail) }
+      else { cons(head: head.value, tail: concrete_funcs(tail)) }
+  }
+}
+
+fn instance_funcs(generics: map[bytes, generic], instances: list[instance],
+  later: list[func@compiler/checked]) -> list[func@compiler/checked] {
+  match instances {
+    nil() => later,
+    cons(head, tail) => instance_funcs(generics, tail,
+      cons(head: instance_func(func_named(generics, head.name), head.args), tail: later))
+  }
+}
+
+fn funcs_with_instances(funcs: list[generic]) -> list[func@compiler/checked] {
+  let generics = generic_table(funcs, empty_map());
+  let none_seen = instances_seen(labels: empty_map(), order: []);
+  let needed = instances_needed(generics, calls_in_funcs(funcs, []), [], none_seen);
+  instance_funcs(generics, needed.order, concrete_funcs(funcs))
+}

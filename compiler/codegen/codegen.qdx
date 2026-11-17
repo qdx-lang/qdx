@@ -1,0 +1,379 @@
+record fn_info {
+  shapes: shapes@compiler/checked, self_name: bytes, self_param_disps: list[int], profile: bool
+}
+
+const word = word_size@std/sys
+
+const saved_words_above_frame_base = 2
+
+const union_tag_words = 1
+
+const record_tag_words = 0
+
+const bytes_length_size = word
+
+const bytes_terminator_size = 1
+
+const sys_brk = 12
+
+const sys_exit = 60
+
+fn local_disp(depth: int) -> int { -(word * (depth + 1)) }
+
+fn pop_words(count: int) -> code {
+  if count == 0 { c_empty() } else { add_rsp_imm32(word * count) }
+}
+
+fn disp_of(env: map[bytes, int], wanted: bytes) -> int {
+  match value_of(env, wanted) {
+    missing() => panic("a name reached code generation without a place"),
+    found(value) => value
+  }
+}
+
+fn gen_bytes_literal(text: bytes) -> code {
+  let data = raw(imm64(len(text)) ++ text ++ "\x00");
+  let load_size = size(lea_rax_rip_plus(0));
+  seq3(jmp_over(size(data)), data, lea_rax_rip_plus(-(size(data) + load_size)))
+}
+
+fn tag_words(tagged: bool) -> int { if tagged { union_tag_words } else { record_tag_words } }
+
+fn store_tag(tagged: bool, case_index: int) -> code {
+  if tagged { seq(mov_ecx_imm32(case_index), mov_rax_plus_from_rcx(0)) }
+  else { c_empty() }
+}
+
+fn pop_into(disps: list[int]) -> code {
+  match disps {
+    nil() => c_empty(),
+    cons(head, tail) => seq3(pop_rax(), mov_frame_from_rax(head), pop_into(tail))
+  }
+}
+
+fn load_fields(subject: int, index: int, count: int) -> code {
+  if index == count { c_empty() } else {
+    seq4(mov_rax_from_frame(subject),
+      mov_rax_from_rax_plus(word * (union_tag_words + index)),
+      push_rax(),
+      load_fields(subject, index + 1, count))
+  }
+}
+
+fn bind_fields(env: map[bytes, int], depth: int, binders: list[bytes]) -> map[bytes, int] {
+  match binders {
+    nil() => env,
+    cons(head, tail) => bind_fields(with_entry(env, head, local_disp(depth)), depth + 1, tail)
+  }
+}
+
+fn gen_builtin_body(at: pos@compiler/ast, which: machine_op@compiler/builtins) -> code {
+  match which {
+    m_halt() => seq3(pop_rdi(), mov_eax_imm32(sys_exit), syscall()),
+    m_expect() => seq4(pop_rax(), test_rax_rax(),
+      stop_unless(if_not_zero, at, "expect: the condition is false"), xor_eax_eax()),
+    m_len() => seq(pop_rax(), mov_rax_from_rax_plus(0)),
+    m_raw_alloc() => seq(pop_rax(), c_call(to: to_new_bytes())),
+    m_raw_addr() => seq(pop_rax(), add_rax_imm8(bytes_length_size)),
+    m_raw_peek() => seq(pop_rax(), movzx_eax_byte_at_rax()),
+    m_raw_poke() => seq3(pop_rax(), pop_rcx(), mov_byte_at_rcx_al()),
+    m_raw_word() => seq(pop_rax(), mov_rax_from_rax_plus(0)),
+    m_raw_kernel_call() => seq(seq3(pop_r9(), pop_r8(), pop_r10()),
+      seq5(pop_rdx(), pop_rsi(), pop_rdi(), pop_rax(), syscall())),
+    m_raw_args() => mov_rax_r13(),
+    m_raw_store() => seq3(pop_rax(), pop_rcx(), mov_word_at_rcx_rax()),
+    m_raw_copy() => seq5(pop_rcx(), pop_rdi(), pop_rsi(), rep_movsb(), xor_eax_eax()),
+    m_heap_size() => seq(mov_rax_r15(), sub_rax_heap_start()),
+    m_byte() => gen_byte(at),
+    m_byte_at() => gen_byte_at(at),
+    m_slice() => gen_slice(at),
+    m_arg_count() => gen_arg_count(),
+    m_arg() => gen_arg(at),
+    m_no_entity() => mov_rax_imm64(-1)
+  }
+}
+
+fn bool_value(value: bool) -> int { if value { 1 } else { 0 } }
+
+fn gen_expr(f: fn_info, env: map[bytes, int], depth: int, tail: bool, e: expr@compiler/checked)
+  -> code {
+  match e.kind {
+    k_int(value) => mov_rax_imm64(value),
+    k_bool(value) => mov_rax_imm64(bool_value(value)),
+    k_bytes(text) => gen_bytes_literal(text),
+    k_var(name) => mov_rax_from_frame(disp_of(env, name)),
+    k_neg(operand) => seq(gen_expr(f, env, depth, false, operand), neg_rax()),
+    k_not(operand) => seq(gen_expr(f, env, depth, false, operand), xor_rax_1()),
+    k_binary(op, left, right) => gen_binary(f, env, depth, e.at, op, left, right),
+    k_compare(op, compared, left, right) => gen_compare(f, env, depth, op, compared, left, right),
+    k_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
+    k_call(name, type_args, args) =>
+      gen_function_call(f, env, depth, tail, instance_label@compiler/ast(name, type_args), args),
+    k_builtin(which, args) =>
+      seq(gen_pushed(f, env, depth, args), gen_builtin_body(e.at, which)),
+    k_world(op, name, component_index, layout, args) => seq(gen_pushed(f, env, depth, args),
+      gen_world_op(e.at, name, op, component_index, layout)),
+    k_make(tagged, case_index, fields) => gen_make(f, env, depth, tagged, case_index, fields),
+    k_block(body) => gen_block(f, env, depth, tail, body),
+    k_get(target, index) =>
+      seq(gen_expr(f, env, depth, false, target), mov_rax_from_rax_plus(word * index)),
+    k_region(body, kept) => gen_region(f, env, depth, e.at, body, kept),
+    k_switch(scrutinee, arms) => gen_match(f, env, depth, tail, scrutinee, arms)
+  }
+}
+
+fn gen_division(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  left: expr@compiler/checked, right: expr@compiler/checked, wants_remainder: bool) -> code {
+  let report = stop_with(at, "division by zero");
+  let divide = if wants_remainder { seq3(cqo(), idiv_rcx(), mov_rax_rdx()) }
+    else { seq(cqo(), idiv_rcx()) };
+  let wrapped_result = if wants_remainder { xor_eax_eax() } else { neg_rax() };
+  let by_minus_one = seq(wrapped_result, jmp_over(size(divide)));
+  let minus_one = -1;
+  seq3(gen_operands(f, env, depth, left, right),
+    seq3(test_rcx_rcx(), jump_over(if_not_zero, size(report)), report),
+    seq4(cmp_rcx_imm8(minus_one), jump_over(if_not_zero, size(by_minus_one)), by_minus_one,
+      divide))
+}
+
+fn gen_binary(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  op: arith_op@compiler/checked, left: expr@compiler/checked, right: expr@compiler/checked)
+  -> code {
+  match op {
+    arith_and() => gen_short_circuit(f, env, depth, if_zero, left, right),
+    arith_or() => gen_short_circuit(f, env, depth, if_not_zero, left, right),
+    arith_add() => seq(gen_operands(f, env, depth, left, right), add_rax_rcx()),
+    arith_sub() => seq(gen_operands(f, env, depth, left, right), sub_rax_rcx()),
+    arith_mul() => seq(gen_operands(f, env, depth, left, right), imul_rax_rcx()),
+    arith_append() =>
+      gen_append(f, env, depth, appended_pieces(left, appended_pieces(right, []))),
+    arith_div() => gen_division(f, env, depth, at, left, right, false),
+    arith_mod() => gen_division(f, env, depth, at, left, right, true)
+  }
+}
+
+const bytes_order_function =
+  "bytes_order" ++ address_mark@compiler/names ++ prelude_name@compiler/names
+
+fn gen_compare(f: fn_info, env: map[bytes, int], depth: int, op: compare_op@compiler/checked,
+  compared: ty@compiler/ast, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
+  if same_type@compiler/ast(compared, t_bytes()) {
+    seq3(gen_call(f, env, depth, bytes_order_function, [left, right]), mov_ecx_imm32(0),
+      compare(condition_of(op)))
+  } else {
+    seq(gen_operands(f, env, depth, left, right), compare(condition_of(op)))
+  }
+}
+
+fn condition_of(op: compare_op@compiler/checked) -> bytes {
+  match op {
+    cmp_eq() => if_equal,
+    cmp_ne() => if_not_equal,
+    cmp_lt() => if_less,
+    cmp_le() => if_less_or_equal,
+    cmp_gt() => if_greater,
+    cmp_ge() => if_greater_or_equal
+  }
+}
+
+fn gen_operands(f: fn_info, env: map[bytes, int], depth: int, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
+  seq5(gen_expr(f, env, depth, false, left), push_rax(),
+    gen_expr(f, env, depth + 1, false, right), mov_rcx_rax(), pop_rax())
+}
+
+fn gen_short_circuit(f: fn_info, env: map[bytes, int], depth: int, when_decided: bytes, left: expr@compiler/checked,
+  right: expr@compiler/checked) -> code {
+  let right_code = gen_expr(f, env, depth, false, right);
+  seq4(gen_expr(f, env, depth, false, left), test_rax_rax(),
+    jump_over(when_decided, size(right_code)), right_code)
+}
+
+fn gen_if(f: fn_info, env: map[bytes, int], depth: int, tail: bool, cond: expr@compiler/checked, then_block: block@compiler/checked,
+  else_block: block@compiler/checked) -> code {
+  let else_code = gen_block(f, env, depth, tail, else_block);
+  let then_code = seq(gen_block(f, env, depth, tail, then_block), jmp_over(size(else_code)));
+  seq5(gen_expr(f, env, depth, false, cond), test_rax_rax(),
+    jump_over(if_zero, size(then_code)), then_code, else_code)
+}
+
+fn gen_function_call(f: fn_info, env: map[bytes, int], depth: int, tail: bool, label: bytes,
+  args: list[expr@compiler/checked]) -> code {
+  if tail and label == f.self_name { gen_self_tail_call(f, env, depth, args) }
+  else { gen_call(f, env, depth, label, args) }
+}
+
+fn gen_pushed(f: fn_info, env: map[bytes, int], depth: int, values: list[expr@compiler/checked]) -> code {
+  match values {
+    nil() => c_empty(),
+    cons(head, tail) => seq3(gen_expr(f, env, depth, false, head), push_rax(),
+      gen_pushed(f, env, depth + 1, tail))
+  }
+}
+
+fn gen_call(f: fn_info, env: map[bytes, int], depth: int, name: bytes, args: list[expr@compiler/checked]) -> code {
+  seq3(gen_pushed(f, env, depth, args), c_call(to: to_function(name: name)),
+    pop_words(len(args)))
+}
+
+fn gen_self_tail_call(f: fn_info, env: map[bytes, int], depth: int, args: list[expr@compiler/checked]) -> code {
+  seq4(gen_pushed(f, env, depth, args),
+    pop_into(reversed(f.self_param_disps)),
+    mov_rsp_rbp(), c_jump_to_body_start())
+}
+
+fn placed_values(fields: list[placed@compiler/checked]) -> list[expr@compiler/checked] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value, tail: placed_values(tail))
+  }
+}
+
+fn gen_make(f: fn_info, env: map[bytes, int], depth: int, tagged: bool, case_index: int,
+  fields: list[placed@compiler/checked]) -> code {
+  seq5(gen_pushed(f, env, depth, placed_values(fields)),
+    mov_eax_imm32(word * (tag_words(tagged) + len(fields))),
+    c_call(to: to_alloc()),
+    stored_fields(tag_words(tagged), reversed(fields)),
+    store_tag(tagged, case_index))
+}
+
+fn stored_fields(first_slot: int, last_first: list[placed@compiler/checked]) -> code {
+  match last_first {
+    nil() => c_empty(),
+    cons(head, tail) => seq3(pop_rcx(), mov_rax_plus_from_rcx(word * (first_slot + head.slot)),
+      stored_fields(first_slot, tail))
+  }
+}
+
+fn gen_match(f: fn_info, env: map[bytes, int], depth: int, tail: bool, scrutinee: expr@compiler/checked,
+  arms: list[arm@compiler/checked]) -> code {
+  seq4(gen_expr(f, env, depth, false, scrutinee), push_rax(),
+    gen_arms(f, env, depth + 1, tail, local_disp(depth), arms),
+    pop_words(1))
+}
+
+fn gen_arms(f: fn_info, env: map[bytes, int], depth: int, tail: bool, subject: int,
+  arms: list[arm@compiler/checked]) -> code {
+  match arms {
+    nil() => c_empty(),
+    cons(head, later) => match later {
+      nil() => gen_arm(f, env, depth, tail, subject, head),
+      cons(next, rest) => {
+        let later_code = gen_arms(f, env, depth, tail, subject, later);
+        let arm_code = seq(gen_arm(f, env, depth, tail, subject, head),
+          jmp_over(size(later_code)));
+        seq6(mov_rax_from_frame(subject), mov_rax_from_rax_plus(0),
+          cmp_rax_imm32(head.case_index),
+          jump_over(if_not_zero, size(arm_code)),
+          arm_code, later_code)
+      }
+    }
+  }
+}
+
+fn gen_arm(f: fn_info, env: map[bytes, int], depth: int, tail: bool, subject: int, a: arm@compiler/checked)
+  -> code {
+  let count = len(a.binders);
+  seq3(load_fields(subject, 0, count),
+    gen_expr(f, bind_fields(env, depth, a.binders), depth + count, tail, a.body),
+    pop_words(count))
+}
+
+fn gen_block(f: fn_info, env: map[bytes, int], depth: int, tail: bool, b: block@compiler/checked) -> code {
+  gen_stmts(f, env, depth, depth, tail, b.stmts, b.result)
+}
+
+fn gen_stmts(f: fn_info, env: map[bytes, int], block_depth: int, depth: int, tail: bool,
+  stmts: list[stmt@compiler/checked], result: expr@compiler/checked) -> code {
+  match stmts {
+    nil() => seq(gen_expr(f, env, depth, tail, result), pop_words(depth - block_depth)),
+    cons(head, later) => match head {
+      s_bind(name, value) => {
+        let env_with_local = with_entry(env, name, local_disp(depth));
+        seq3(gen_expr(f, env, depth, false, value), push_rax(),
+          gen_stmts(f, env_with_local, block_depth, depth + 1, tail, later, result))
+      },
+      s_run(value) => seq(gen_expr(f, env, depth, false, value),
+        gen_stmts(f, env, block_depth, depth, tail, later, result))
+    }
+  }
+}
+
+fn prologue() -> code { seq(push_rbp(), mov_rbp_rsp()) }
+
+fn epilogue() -> code { seq3(mov_rsp_rbp(), pop_rbp(), ret()) }
+
+fn param_disps(count: int, index: int) -> list[int] {
+  if index == count { [] } else {
+    cons(head: word * (saved_words_above_frame_base + (count - 1 - index)),
+      tail: param_disps(count, index + 1))
+  }
+}
+
+fn param_locals(env: map[bytes, int], params: list[bytes], disps: list[int])
+  -> map[bytes, int] {
+  match params {
+    nil() => env,
+    cons(head, tail) => match disps {
+      nil() => env,
+      cons(disp, later) => param_locals(with_entry(env, head, disp), tail, later)
+    }
+  }
+}
+
+fn gen_func(shapes: shapes@compiler/checked, profile: bool, f: func@compiler/checked) -> code {
+  let disps = param_disps(len(f.params), 0);
+  let info = fn_info(shapes: shapes, self_name: f.name, self_param_disps: disps,
+    profile: profile);
+  seq3(prologue(), gen_block(info, param_locals(empty_map(), f.params, disps), 0, true, f.body),
+    epilogue())
+}
+
+fn gen_funcs(shapes: shapes@compiler/checked, profile: bool, funcs: list[func@compiler/checked])
+  -> list[part] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: part(to: to_function(name: head.name), body: gen_func(shapes, profile, head)),
+      tail: gen_funcs(shapes, profile, tail))
+  }
+}
+
+fn entry_code(sites: list[bytes]) -> code {
+  let profiled = len(sites) > 0;
+  let make_counters = if profiled {
+    seq5(mov_eax_imm32(word * site_counter_count * len(sites)),
+      c_call(to: to_alloc()), mov_rcx_rax(), push_r15(), push_rcx())
+  } else { push_r15() };
+  let report = if profiled { seq3(push_rax(), profile_report(sites, 0), pop_rax()) }
+    else { c_empty() };
+  seq6(mov_r13_rsp(),
+    seq5(xor_edi_edi(), mov_eax_imm32(sys_brk), syscall(), mov_r15_rax(), mov_r14_rax()),
+    make_counters, c_call(to: to_function(name: "main")), report,
+    seq3(mov_rdi_rax(), mov_eax_imm32(sys_exit), syscall()))
+}
+
+fn alloc_code() -> code {
+  let grow = seq7(lea_rdi_r15_plus(page_size@std/sys - 1),
+    and_rdi_imm32(-page_size@std/sys),
+    mov_eax_imm32(sys_brk), push_rcx(), syscall(), pop_rcx(), mov_r14_rax());
+  seq7(mov_rcx_r15(), add_r15_rax(), cmp_r15_r14(),
+    jump_over(if_below_or_equal, size(grow)), grow, mov_rax_rcx(), ret())
+}
+
+fn runtime_error_code() -> code {
+  seq6(mov_edi_imm32(fd_stderr@std/sys), mov_eax_imm32(sys_write@std/sys), syscall(),
+    mov_edi_imm32(status_failure), mov_eax_imm32(sys_exit), syscall())
+}
+
+pub fn gen_program(prog: program@compiler/checked, profile: bool) -> bytes {
+  let funcs = region_parts(prog.shapes, gen_funcs(prog.shapes, profile, prog.funcs));
+  let sites = profiled_sites(funcs);
+  let parts = [
+    part(to: to_entry(), body: entry_code(sites)),
+    part(to: to_alloc(), body: alloc_code()),
+    part(to: to_new_bytes(), body: new_bytes_code()),
+    part(to: to_runtime_error(), body: runtime_error_code())
+  ] ++ profile_parts(sites, funcs);
+  joined(parts_pieces(layout(table: addresses(parts, 0, empty_map()), sites: sites), parts, 0), "")
+}

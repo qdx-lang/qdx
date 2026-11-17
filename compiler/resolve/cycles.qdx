@@ -1,0 +1,228 @@
+record use { from: bytes, to: bytes, name: bytes, at: pos@compiler/ast }
+
+record walk { r: resolver, from: bytes, uses: map[bytes, use] }
+
+fn is_outside_the_rule(module: bytes) -> bool { is_privileged_address@compiler/names(module) }
+
+fn with_use(w: walk, identity: bytes, at: pos@compiler/ast) -> walk {
+  match value_of(w.r.places, identity) {
+    missing() => w,
+    found(declared) =>
+      if declared.module == w.from or is_outside_the_rule(declared.module) { w }
+      else {
+        let seen = use(from: w.from, to: declared.module,
+          name: bare_name@compiler/names(identity), at: at);
+        walk(r: w.r, from: w.from,
+          uses: with_first_entry(w.uses, w.from ++ "\n" ++ declared.module, seen))
+      }
+  }
+}
+
+fn uses_in_type(w: walk, at: pos@compiler/ast, t: ty@compiler/ast) -> walk {
+  match t {
+    t_record(name, args) => uses_in_types(with_use(w, name, at), at, args),
+    t_union(name, args) => uses_in_types(with_use(w, name, at), at, args),
+    t_world(name) => with_use(w, name, at),
+    t_int() => w,
+    t_bool() => w,
+    t_bytes() => w,
+    t_never() => w,
+    t_entity() => w,
+    t_param(name) => w
+  }
+}
+
+fn uses_in_types(w: walk, at: pos@compiler/ast, types: list[ty@compiler/ast]) -> walk {
+  match types {
+    nil() => w,
+    cons(head, tail) => uses_in_types(uses_in_type(w, at, head), at, tail)
+  }
+}
+
+fn uses_in_expr(w: walk, bound: list[bytes], e: expr@compiler/ast) -> walk {
+  match e.kind {
+    e_int(value) => w,
+    e_bool(value) => w,
+    e_bytes(text) => w,
+    e_var(name) => if has_item(bound, name) { w } else { with_use(w, name, e.at) },
+    e_neg(operand) => uses_in_expr(w, bound, operand),
+    e_not(operand) => uses_in_expr(w, bound, operand),
+    e_binary(op, left, right) => uses_in_expr(uses_in_expr(w, bound, left), bound, right),
+    e_if(cond, then_block, else_block) => uses_in_block(
+      uses_in_block(uses_in_expr(w, bound, cond), bound, then_block), bound, else_block),
+    e_call(name, type_args, args) =>
+      uses_in_exprs(uses_in_types(with_use(w, name, e.at), e.at, type_args), bound, args),
+    e_make(name, type_args, inits) =>
+      uses_in_inits(uses_in_types(with_use(w, name, e.at), e.at, type_args), bound, inits),
+    e_field(target, name) => uses_in_expr(w, bound, target),
+    e_match(scrutinee, arms) => uses_in_arms(uses_in_expr(w, bound, scrutinee), bound, arms),
+    e_block(body) => uses_in_block(w, bound, body),
+    e_region(body) => uses_in_block(w, bound, body),
+    e_list(items) => uses_in_exprs(w, bound, items)
+  }
+}
+
+fn uses_in_exprs(w: walk, bound: list[bytes], exprs: list[expr@compiler/ast]) -> walk {
+  match exprs {
+    nil() => w,
+    cons(head, tail) => uses_in_exprs(uses_in_expr(w, bound, head), bound, tail)
+  }
+}
+
+fn uses_in_inits(w: walk, bound: list[bytes], inits: list[init@compiler/ast]) -> walk {
+  match inits {
+    nil() => w,
+    cons(head, tail) => uses_in_inits(uses_in_expr(w, bound, head.value), bound, tail)
+  }
+}
+
+fn uses_in_arms(w: walk, bound: list[bytes], arms: list[arm@compiler/ast]) -> walk {
+  match arms {
+    nil() => w,
+    cons(head, tail) =>
+      uses_in_arms(uses_in_expr(w, head.binders ++ bound, head.body), bound, tail)
+  }
+}
+
+fn uses_in_block(w: walk, bound: list[bytes], b: block@compiler/ast) -> walk {
+  uses_in_stmts(w, bound, b.stmts, b.result)
+}
+
+fn uses_in_annotation(w: walk, at: pos@compiler/ast, annotation: maybe[ty@compiler/ast])
+  -> walk {
+  match annotation {
+    missing() => w,
+    found(value) => uses_in_type(w, at, value)
+  }
+}
+
+fn uses_in_stmts(w: walk, bound: list[bytes], stmts: list[stmt@compiler/ast],
+  result: expr@compiler/ast) -> walk {
+  match stmts {
+    nil() => uses_in_expr(w, bound, result),
+    cons(head, tail) => match head {
+      s_let(at, name, annotation, value) => uses_in_stmts(
+        uses_in_expr(uses_in_annotation(w, at, annotation), bound, value),
+        cons(head: name, tail: bound), tail, result),
+      s_expr(value) => uses_in_stmts(uses_in_expr(w, bound, value), bound, tail, result)
+    }
+  }
+}
+
+fn walk_from(w: walk, at: pos@compiler/ast) -> walk {
+  walk(r: w.r, from: module_of@compiler/names(at.file), uses: w.uses)
+}
+
+fn uses_in_funcs(w: walk, funcs: list[func@compiler/ast]) -> walk {
+  match funcs {
+    nil() => w,
+    cons(head, tail) => {
+      let here = walk_from(w, head.at);
+      let signature = uses_in_types(here, head.at,
+        cons(head: head.ret, tail: param_types@compiler/ast(head.params)));
+      uses_in_funcs(uses_in_block(signature, param_names@compiler/ast(head.params), head.body),
+        tail)
+    }
+  }
+}
+
+fn uses_in_consts(w: walk, consts: list[const_decl@compiler/ast]) -> walk {
+  match consts {
+    nil() => w,
+    cons(head, tail) => uses_in_consts(uses_in_expr(walk_from(w, head.at), [], head.value), tail)
+  }
+}
+
+fn uses_in_records(w: walk, records: list[record_decl@compiler/ast]) -> walk {
+  match records {
+    nil() => w,
+    cons(head, tail) => uses_in_records(
+      uses_in_types(walk_from(w, head.at), head.at, param_types@compiler/ast(head.fields)), tail)
+  }
+}
+
+fn uses_in_cases(w: walk, cases: list[case_decl@compiler/ast]) -> walk {
+  match cases {
+    nil() => w,
+    cons(head, tail) => uses_in_cases(
+      uses_in_types(w, head.at, param_types@compiler/ast(head.fields)), tail)
+  }
+}
+
+fn uses_in_unions(w: walk, unions: list[union_decl@compiler/ast]) -> walk {
+  match unions {
+    nil() => w,
+    cons(head, tail) => uses_in_unions(uses_in_cases(walk_from(w, head.at), head.cases), tail)
+  }
+}
+
+fn uses_of_components(w: walk, at: pos@compiler/ast, components: list[bytes]) -> walk {
+  match components {
+    nil() => w,
+    cons(head, tail) => uses_of_components(with_use(w, head, at), at, tail)
+  }
+}
+
+fn uses_in_worlds(w: walk, worlds: list[world_decl@compiler/ast]) -> walk {
+  match worlds {
+    nil() => w,
+    cons(head, tail) => uses_in_worlds(
+      uses_of_components(walk_from(w, head.at), head.at, head.components), tail)
+  }
+}
+
+fn in_key_order(uses: map[bytes, use], later: list[use]) -> list[use] {
+  match uses {
+    empty_map() => later,
+    map_node(_, value, _, left, right) =>
+      in_key_order(left, cons(head: value, tail: in_key_order(right, later)))
+  }
+}
+
+fn route(all: list[use], from: bytes, to: bytes, visited: list[bytes]) -> maybe[list[use]] {
+  route_through(all, all, from, to, visited)
+}
+
+fn route_through(all: list[use], candidates: list[use], from: bytes, to: bytes,
+  visited: list[bytes]) -> maybe[list[use]] {
+  match candidates {
+    nil() => missing(),
+    cons(head, tail) =>
+      if head.from != from or has_item(visited, head.to) {
+        route_through(all, tail, from, to, visited)
+      } else if head.to == to { found(value: [head]) }
+      else {
+        match route(all, head.to, to, cons(head: head.to, tail: visited)) {
+          found(rest) => found(value: cons(head: head, tail: rest)),
+          missing() => route_through(all, tail, from, to, visited)
+        }
+      }
+  }
+}
+
+fn steps_text(steps: list[use]) -> bytes {
+  match steps {
+    nil() => "",
+    cons(head, tail) => "\n  " ++ head.from ++ " uses '" ++ head.name ++ "' from " ++ head.to
+      ++ " at " ++ position_text@compiler/report(head.at) ++ steps_text(tail)
+  }
+}
+
+fn check_each_use(all: list[use], remaining: list[use]) -> int {
+  match remaining {
+    nil() => 0,
+    cons(head, tail) => match route(all, head.to, head.from, [head.to]) {
+      missing() => check_each_use(all, tail),
+      found(back) => fail@compiler/report(head.at, "directories depend on each other:"
+        ++ steps_text(cons(head: head, tail: back)))
+    }
+  }
+}
+
+fn check_no_cycles(r: resolver, prog: program@compiler/ast) -> int {
+  let start = walk(r: r, from: r.program_module, uses: empty_map());
+  let found = uses_in_worlds(uses_in_unions(uses_in_records(uses_in_consts(
+    uses_in_funcs(start, prog.funcs), prog.consts), prog.records), prog.unions), prog.worlds);
+  let all = in_key_order(found.uses, []);
+  check_each_use(all, all)
+}

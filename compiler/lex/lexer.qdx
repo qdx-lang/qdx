@@ -1,4 +1,4 @@
-union token_kind {
+pub union token_kind {
   tk_int(value: int),
   tk_bytes(text: bytes),
   tk_ident(name: bytes),
@@ -8,20 +8,21 @@ union token_kind {
   tk_end()
 }
 
-record token { kind: token_kind, at: pos }
-
+pub record token { kind: token_kind, at: pos@compiler/ast }
 
 record lexed { kind: token_kind, next: int }
 
-fn position_text(at: pos) -> bytes {
-  at.file ++ ":" ++ int_to_text(at.line) ++ ":" ++ int_to_text(at.col)
+pub fn address_path_of(t: token) -> bytes {
+  match t.kind {
+    tk_address(path) => path,
+    tk_int(value) => "",
+    tk_bytes(text) => "",
+    tk_ident(name) => "",
+    tk_keyword(word) => "",
+    tk_symbol(text) => "",
+    tk_end() => ""
+  }
 }
-
-fn fail(at: pos, message: bytes) -> never {
-  panic(position_text(at) ++ ": error: " ++ shown(message))
-}
-
-fn fail_program(message: bytes) -> never { panic("error: " ++ message) }
 
 const first_line = 1
 
@@ -65,11 +66,11 @@ fn ident_end(src: bytes, i: int) -> int {
   if i < len(src) and is_ident_char(byte_at(src, i)) { ident_end(src, i + 1) } else { i }
 }
 
-fn digits_value(at: pos, text: bytes, index: int, value: int) -> int {
+fn digits_value(at: pos@compiler/ast, text: bytes, index: int, value: int) -> int {
   if index == len(text) { value } else {
     let digit = byte_at(text, index) - '0';
     if value > (max_int - digit) / 10 {
-      fail(at, "number " ++ text ++ " does not fit in 64 bits")
+      fail@compiler/report(at, "number " ++ text ++ " does not fit in 64 bits")
     } else {
       digits_value(at, text, index + 1, value * 10 + digit)
     }
@@ -90,19 +91,19 @@ fn escaped(c: int) -> int {
   else { -1 }
 }
 
-fn escape_length(at: pos, src: bytes, j: int) -> int {
+fn escape_length(at: pos@compiler/ast, src: bytes, j: int) -> int {
   if byte_at(src, j + 1) == 'x' {
     if j + 3 < len(src) and hex_value(byte_at(src, j + 2)) >= 0
       and hex_value(byte_at(src, j + 3)) >= 0 { 4 }
-    else { fail(at, "\\x must be followed by two hexadecimal digits (0-9, A-F)") }
+    else { fail@compiler/report(at, "\\x must be followed by two hexadecimal digits (0-9, A-F)") }
   }
   else if escaped(byte_at(src, j + 1)) >= 0 { 2 }
-  else { fail(at, "unknown escape '\\" ++ slice(src, j + 1, j + 2) ++ "'") }
+  else { fail@compiler/report(at, "unknown escape '\\" ++ slice(src, j + 1, j + 2) ++ "'") }
 }
 
-fn bytes_literal_end(at: pos, src: bytes, j: int) -> int {
+fn bytes_literal_end(at: pos@compiler/ast, src: bytes, j: int) -> int {
   if j >= len(src) or byte_at(src, j) == '\n' {
-    fail(at, "a bytes literal must end on the line it starts on")
+    fail@compiler/report(at, "a bytes literal must end on the line it starts on")
   }
   else if byte_at(src, j) == '"' { j + 1 }
   else if byte_at(src, j) == '\\' and j + 1 < len(src) {
@@ -117,11 +118,11 @@ fn character_escaped(c: int) -> int {
   if c == '\'' { '\'' } else if c == '"' { -1 } else { escaped(c) }
 }
 
-fn character_escape_length(at: pos, src: bytes, j: int) -> int {
-  if j + 1 >= len(src) { fail(at, one_byte_message) }
+fn character_escape_length(at: pos@compiler/ast, src: bytes, j: int) -> int {
+  if j + 1 >= len(src) { fail@compiler/report(at, one_byte_message) }
   else if byte_at(src, j + 1) == 'x' { escape_length(at, src, j) }
   else if character_escaped(byte_at(src, j + 1)) >= 0 { 2 }
-  else { fail(at, "unknown escape '\\" ++ slice(src, j + 1, j + 2) ++ "'") }
+  else { fail@compiler/report(at, "unknown escape '\\" ++ slice(src, j + 1, j + 2) ++ "'") }
 }
 
 fn character_value(src: bytes, i: int) -> int {
@@ -130,15 +131,15 @@ fn character_value(src: bytes, i: int) -> int {
   else { character_escaped(byte_at(src, i + 1)) }
 }
 
-fn lex_character(at: pos, src: bytes, i: int) -> lexed {
+fn lex_character(at: pos@compiler/ast, src: bytes, i: int) -> lexed {
   let start = i + 1;
   if start >= len(src) or byte_at(src, start) == '\'' or byte_at(src, start) == '\n' {
-    fail(at, one_byte_message)
+    fail@compiler/report(at, one_byte_message)
   } else {
     let width = if byte_at(src, start) == '\\' { character_escape_length(at, src, start) }
       else { 1 };
     let close = start + width;
-    if close >= len(src) or byte_at(src, close) != '\'' { fail(at, one_byte_message) }
+    if close >= len(src) or byte_at(src, close) != '\'' { fail@compiler/report(at, one_byte_message) }
     else { lexed(kind: tk_int(value: character_value(src, start)), next: close + 1) }
   }
 }
@@ -169,15 +170,15 @@ fn unescaped(src: bytes, start: int, end: int) -> bytes {
 }
 
 fn address_end(src: bytes, i: int) -> int {
-  if i < len(src) and (is_ident_char(byte_at(src, i)) or byte_at(src, i) == '/') {
+  if i < len(src) and continues_address@compiler/names(byte_at(src, i)) {
     address_end(src, i + 1)
   } else { i }
 }
 
-fn checked_address(at: pos, path: bytes) -> bytes {
+fn checked_address(at: pos@compiler/ast, path: bytes) -> bytes {
   if segments_are_names(path, 0, 0) { path }
   else {
-    fail(at, "an address is a directory path of lowercase names after '@', as in "
+    fail@compiler/report(at, "an address is a directory path of lowercase names after '@', as in "
       ++ "step@engine/physics")
   }
 }
@@ -203,11 +204,11 @@ fn lowercase_from(path: bytes, index: int, end: int) -> bool {
   }
 }
 
-fn lex_token(at: pos, src: bytes, i: int, c: int) -> lexed {
+fn lex_token(at: pos@compiler/ast, src: bytes, i: int, c: int) -> lexed {
   if is_digit(c) {
     let j = digits_end(src, i);
     if j < len(src) and is_ident_start(byte_at(src, j)) {
-      fail(at, "a number cannot be followed directly by a letter")
+      fail@compiler/report(at, "a number cannot be followed directly by a letter")
     } else {
       lexed(kind: tk_int(value: digits_value(at, slice(src, i, j), 0, 0)), next: j)
     }
@@ -233,11 +234,11 @@ fn lex_token(at: pos, src: bytes, i: int, c: int) -> lexed {
   else if is_one_char_symbol(c) {
     lexed(kind: tk_symbol(text: slice(src, i, i + 1)), next: i + 1)
   }
-  else { fail(at, "unexpected character '" ++ slice(src, i, i + 1) ++ "'") }
+  else { fail@compiler/report(at, "unexpected character '" ++ slice(src, i, i + 1) ++ "'") }
 }
 
 fn lex(file: bytes, src: bytes, i: int, line: int, col: int, acc: list[token]) -> list[token] {
-  let at = pos(file: file, line: line, col: col);
+  let at = pos@compiler/ast(file: file, line: line, col: col);
   if i >= len(src) { cons(head: token(kind: tk_end(), at: at), tail: acc) } else {
     let c = byte_at(src, i);
     if c == '\n' { lex(file, src, i + 1, line + 1, first_col, acc) }
@@ -250,6 +251,6 @@ fn lex(file: bytes, src: bytes, i: int, line: int, col: int, acc: list[token]) -
   }
 }
 
-fn tokenize(file: bytes, src: bytes) -> list[token] {
+pub fn tokenize(file: bytes, src: bytes) -> list[token] {
   reversed(lex(file, src, 0, first_line, first_col, []))
 }

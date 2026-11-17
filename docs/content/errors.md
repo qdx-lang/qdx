@@ -879,6 +879,23 @@ fn main() -> int { opened().code }
 
 Another directory could call `opened` but could not name what it returns. Mark the type `pub` too, or keep the function private.
 
+### directories depend on each other
+
+The three directories `tests/modules/cycle_a`, `cycle_b` and `cycle_c` in the repository use each other in a circle: `a` calls a function of `b`, `b` uses a record of `c`, and `c` calls a function of `a`.
+
+```qdx
+fn main() -> int { start@tests/modules/cycle_a(1) }
+```
+
+```error
+directories depend on each other:
+tests/modules/cycle_a uses 'step' from tests/modules/cycle_b at tests/modules/cycle_a/a.qdx:1:35
+tests/modules/cycle_b uses 'carry' from tests/modules/cycle_c at tests/modules/cycle_b/b.qdx:5:1
+tests/modules/cycle_c uses 'finish' from tests/modules/cycle_a at tests/modules/cycle_c/c.qdx:3:40
+```
+
+No directory may depend on itself, directly or through others. Each line names one use that makes a step. Move what both sides need into a directory of its own that both use, or move the declarations into one directory.
+
 ### expected 'fn', ... after 'pub'
 
 ```qdx

@@ -90,6 +90,8 @@ arena/                 a program
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without meeting, because every reference from one to the other carries the path.
+- No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
+- The library's Linux numbers and raw-address helpers are in `std/sys`, a directory of its own, and are written with that address: `page_size@std/sys`. See the [library]({{< relref "library#the-system-layer" >}}).
 
 To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`.
 

@@ -5,6 +5,8 @@ weight: 5
 
 Every function a program can call without an address: the ones the compiler provides, and the `pub` names of the standard library in `std/`. The standard library is ordinary qdx source, and the compiler adds it to every program.
 
+The directory `std/sys` is a separate part of the library that holds the Linux numbers and the functions that work on raw addresses. Its names always take an address, as in `page_size@std/sys`. See [the system layer](#the-system-layer).
+
 A built-in's name cannot be declared again. A library name can: a program's own `sorted` wins in its directory, and the library's is then written `sorted@std`. What the library's files declare without `pub` is private to it.
 
 ## Built in
@@ -85,6 +87,7 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 | `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `sorted(items: list[T])` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
 | `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
+| `has_item(items: list[T], item: T)` | `bool` | Whether some item equals `item`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `same_texts(a: list[bytes], b: list[bytes])` | `bool` | Equal items in the same order. | |
 | `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |
 
@@ -94,6 +97,7 @@ fn main() -> int {
   print("joined: " ++ joined(fruit, ", ") ++ "\n");
   print("sorted: " ++ joined(sorted(fruit), ", ") ++ "\n");
   print("reversed: " ++ joined(reversed(fruit), ", ") ++ "\n");
+  print("has_item: " ++ bool_text(has_item(fruit, "fig")) ++ "\n");
   print("same_texts: " ++ bool_text(same_texts(fruit, lines("pear\napple\nfig\n"))) ++ "\n");
   print("lines: " ++ joined(lines("one\ntwo\n"), " | ") ++ "\n")
 }
@@ -105,6 +109,7 @@ fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 joined: pear, apple, fig
 sorted: apple, fig, pear
 reversed: fig, apple, pear
+has_item: true
 same_texts: true
 lines: one | two
 ```
@@ -133,6 +138,7 @@ Start from `empty_map()`. Build `map_node` values only through `with_entry`, whi
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `with_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
+| `with_first_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `value_of(m: map[K, V], key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
 | `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. | |
 
@@ -147,8 +153,11 @@ fn shown(points: maybe[int]) -> bytes {
 fn main() -> int {
   let empty: map[bytes, int] = empty_map();
   let scores = with_entry(with_entry(with_entry(empty, "mira", 17), "ines", 9), "mira", 20);
+  let first_kept = with_first_entry(with_first_entry(scores, "ines", 1), "tomas", 4);
   print("mira: " ++ shown(value_of(scores, "mira")) ++ "\n");
   print("tomas: " ++ shown(value_of(scores, "tomas")) ++ "\n");
+  print("ines, first kept: " ++ shown(value_of(first_kept, "ines")) ++ "\n");
+  print("tomas, first kept: " ++ shown(value_of(first_kept, "tomas")) ++ "\n");
   print("empty: " ++ shown(value_of(empty, "mira")) ++ "\n")
 }
 ```
@@ -156,6 +165,8 @@ fn main() -> int {
 ```output
 mira: 20
 tomas: none
+ines, first kept: 9
+tomas, first kept: 4
 empty: none
 ```
 
@@ -170,25 +181,39 @@ In `std/io.qdx`.
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
 | `read_file(path: bytes)` | `bytes` | The whole content of a file. Stops the program if it cannot be opened. |
 | `write_file(path: bytes, content: bytes, mode: int)` | `int` | Replaces the file at `path` with `content`, with the given permissions. Stops the program if it cannot be created. |
-| `files_equal(a: bytes, b: bytes)` | `bool` | Whether two files have the same content. |
 | `make_directory(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
 | `file_names(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
+| `is_file(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
+| `is_directory(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
+| `directory_part(path: bytes)` | `bytes` | `path` up to and including its last `/`. Empty if it has none. |
+| `after_last_slash(path: bytes, index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
+| `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
-For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program.
+For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program. `status_failure` is the exit status 1 that `panic` ends with.
 
 ```qdx
+fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
+
 fn main() -> int {
   let path = "build/tests/library_page_note.txt";
   write_file(path, "kept\n", mode_plain);
   print(read_file(path));
   put(byte_at("!", 0));
-  print("\n")
+  print("\n");
+  print("is_file: " ++ shown(is_file(path)) ++ "\n");
+  print("is_directory: " ++ shown(is_directory(directory_part(path))) ++ "\n");
+  print("directory_part: " ++ directory_part(path) ++ "\n");
+  print("after_last_slash: " ++ slice(path, after_last_slash(path, len(path)), len(path)) ++ "\n")
 }
 ```
 
 ```output
 kept
 !
+is_file: true
+is_directory: true
+directory_part: build/tests/
+after_last_slash: library_page_note.txt
 ```
 
 ```qdx
@@ -256,27 +281,38 @@ fn main() -> int { print(one_byte(65) ++ "\n") }
 A
 ```
 
-## Kernel numbers
+## The system layer
 
-In `std/sys.qdx`. Each is a [constant]({{< relref "language#constants" >}}) holding the number Linux uses on x86-64.
+In `std/sys/`, a directory of its own. A program writes each of these names with the address `@std/sys`. It uses nothing from the rest of the library.
+
+```qdx
+fn main() -> int {
+  let message = "written by the kernel\n";
+  kernel_call@std/sys(sys_write@std/sys, fd_stdout@std/sys, raw_addr(message), len(message));
+  0
+}
+```
+
+```output
+written by the kernel
+```
+
+Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
-- **Exit statuses:** `status_failure`, `status_of_signal_base`.
+- **Exit statuses:** `status_of_signal_base`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`.
-- **Permissions:** `mode_plain`, `mode_executable`, `mode_directory`.
+- **Permissions:** `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
 - **Sizes:** `word_size`, `page_size`, `byte_values`, and `longest_path`, the most bytes the kernel accepts in a path.
 
-## For starting a program by hand
-
-Three functions are `pub` because the compiler's `run` command starts a program from memory with them. They work on raw addresses.
+Two functions prepare what the kernel takes when a program starts another. The compiler's `run` command starts a program from memory with them.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 | `pointer_array(items: list[bytes])` | `bytes` | The addresses of the items, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 | `environment_addr()` | `int` | The address of this program's environment, to hand on to a program it starts. |
