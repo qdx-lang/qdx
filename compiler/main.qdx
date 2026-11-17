@@ -1,8 +1,11 @@
 fn usage() -> never {
   panic("usage: qdx [--profile-regions] <program> -o <output>\n"
     ++ "       qdx run [--profile-regions] <program> [-- <argument>...]\n"
+    ++ "       qdx --tests <program> -o <output>\n"
     ++ "A program is a directory or one .qdx file, named from the workspace.")
 }
+
+const tests_flag = "--tests"
 
 const profile_flag = "--profile-regions"
 
@@ -20,6 +23,8 @@ const world_runtime_source = embed("runtime/world.qdx")
 
 const prelude_source = embed("runtime/prelude.qdx")
 
+const test_runtime_source = embed("runtime/tests.qdx")
+
 fn trimmed_program(path: bytes) -> bytes {
   if starts_at(path, "./", 0) { trimmed_program(slice(path, 2, len(path))) }
   else if len(path) > 1 and ends_with(path, "/") { trimmed_program(slice(path, 0, len(path) - 1)) }
@@ -36,20 +41,35 @@ fn with_world_runtime(files: list[list[token@compiler/lex]], prog: program@compi
   }
 }
 
-fn compiled(program_path: bytes, profile: bool) -> bytes {
+fn compiled(program_path: bytes, profile: bool, tests: bool) -> bytes {
   let source = loaded_program_at@compiler/workspace(program_path,
     tokenize@compiler/lex(prelude_name@compiler/names, prelude_source));
-  let parsed = with_world_runtime(source.files,
-    parse_program@compiler/parse(source.files, source.module), source.module);
+  let files = if tests {
+    cons(head: tokenize@compiler/lex(test_runtime_name@compiler/names, test_runtime_source),
+      tail: source.files)
+  } else { source.files };
+  let parsed = with_world_runtime(files, parse_program@compiler/parse(files, source.module),
+    source.module);
   let named = with_names_resolved@compiler/resolve(parsed, source.module);
-  let checked = check_program@compiler/check(named, program_suggestions@compiler/resolve(named));
+  let tests_of: maybe[bytes] = if tests { found(value: source.module) } else { missing() };
+  let checked = check_program@compiler/check(named, program_suggestions@compiler/resolve(named),
+    tests_of);
   elf_image@compiler/elf(gen_program@compiler/codegen(checked, profile))
+}
+
+fn tests_command() -> int {
+  let program_at = 2;
+  if arg_count() != program_at + 3 or arg(program_at + 1) != "-o" { usage() } else {
+    write_file(arg(program_at + 2), compiled(trimmed_program(arg(program_at)), false, true),
+      mode_executable);
+    0
+  }
 }
 
 fn compile_command() -> int {
   let program_at = after_flag(1);
   if arg_count() != program_at + 3 or arg(program_at + 1) != "-o" { usage() } else {
-    write_file(arg(program_at + 2), compiled(trimmed_program(arg(program_at)), flag_at(1)),
+    write_file(arg(program_at + 2), compiled(trimmed_program(arg(program_at)), flag_at(1), false),
       mode_executable);
     0
   }
@@ -61,7 +81,7 @@ fn run_command() -> int {
   if program_at >= arg_count() or (has_arguments and arg(program_at + 1) != "--") { usage() }
   else {
     let program_name = trimmed_program(arg(program_at));
-    let image = compiled(program_name, flag_at(2));
+    let image = compiled(program_name, flag_at(2), false);
     let fd = kernel_call@std/sys(sys_memfd_create@std/sys, raw_addr("qdx run"), 0, 0);
     if fd < 0 { panic("cannot hold the compiled program in memory") } else {
       write_fully(fd, raw_addr(image), len(image));
@@ -75,5 +95,7 @@ fn run_command() -> int {
 }
 
 fn main() -> int {
-  if arg_count() > 1 and arg(1) == "run" { run_command() } else { compile_command() }
+  if arg_count() > 1 and arg(1) == "run" { run_command() }
+  else if arg_count() > 1 and arg(1) == tests_flag { tests_command() }
+  else { compile_command() }
 }

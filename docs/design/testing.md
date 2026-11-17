@@ -1,6 +1,6 @@
 # Testing
 
-Status: partly built, 17 November 2026. `test` declarations, their rules and the leaving out of tests from executables are built and documented in `docs/content/language.md` under Tests. Running them is not, and is what remains below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: partly built, 17 November 2026. `test` declarations and their rules are documented in `docs/content/language.md` under Tests, and the test executable built with `--tests`, with its listing and reports, in `docs/content/tools.md`. The runner and the first-difference view of large values are not, and are what remains below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements
 
@@ -37,25 +37,9 @@ Findings about agents:
 
 ## Decisions
 
-### Reports (R8, R15)
-
-On failure of a value claim, the generated code reports:
-- the test's position, subject and name
-- the claim's source text
-- the first failing part
-- the value of each operand of that part
-
-A stop claim fails when the body returns, or stops with another message, and the report says which.
-
-Values are printed in qdx syntax, so an expected value can be copied into the test as written: `point(x: 3, y: 4)`, `[1, 3]`, `"a\n"`. The compiler writes one print routine for each type a claim compares, as it already writes a copy routine for each type a region keeps and a comparison routine for each type it compares.
-
-How a value prints follows how it compares, so a report shows what `==` looked at:
-- **A plain type** prints in qdx syntax.
-- **An opaque type with `compared as f` or `ordered as f`** prints as `f` of its value: two failing maps show their entries, not two trees.
-- **An opaque type without a view** prints its type name and nothing more. It has no `==`, so it can only appear as part of something else.
-- **A world version** prints its tick and its live entity count. The report then names the first entity and component where the two versions differ.
-
 ### Large values in reports (R8, R9, R16)
+
+Today a failing comparison prints both sides in full, as `docs/content/tools.md` describes.
 
 A fixed print limit would be a number picked by feel, and printing a long list in full breaks R9. So a failing comparison reports where the two sides first differ, found by the same walk `==` makes:
 - **Records, and union values with the same case:** the walk goes into the fields in declared order.
@@ -77,7 +61,7 @@ Both full values are written to the failing test's kept directory as `left.txt` 
 - The process starts in a new empty directory that belongs to that test, with an empty environment and no input. A file the test writes lands there. A passing test's directory is deleted. A failing test's directory is kept, and the report gives its path.
 - Data a test needs comes from `embed` in a constant. It is read when the program is compiled and is part of the code, so it counts towards the test's dependencies.
 - The language has no clock and no randomness, and tests cannot read the command line, so determinism needs nothing more.
-- The test entry point picks the test to run from its first argument. Tests cannot read arguments, so the entry point's use of them never reaches a test.
+- A stop test passes when the process exits with 1 and the stop's message matches: the text after `error: ` for a runtime error, or the whole line that `panic` wrote. Otherwise the runner reports what was written.
 
 ### Output (R8, R9, R10, R13)
 
@@ -135,8 +119,8 @@ A fixed time limit would be a number picked by feel. Instead, `qdx test` handles
 
 The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed.
 
-1. Compiler: the test entry point, value claims with print routines, and stop claims. Reseed.
-2. `qdx test`: one process per test, the test's own directory, the report, selection, and the SIGINT and SIGTERM handling. Reseed.
+1. `qdx test`: builds with `--tests`, one process per test, the test's own directory, the summary, selection, and the SIGINT and SIGTERM handling. Reseed.
+2. Reports show the first difference of large values, with both full values written to the failing test's directory. Reseed.
 3. Move the tests of `std`, `engine` and the compiler's own functions into declarations. Keep the tests of the language in the compiler suite.
 4. Later: cached results, then mutation runs.
 

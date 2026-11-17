@@ -31,6 +31,13 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 - **The claim uses the subject:** the `let`s whose values come from the subject, directly or through earlier such `let`s, are followed in order, and the claim must read one of them or call the subject itself.
 - **Arguments:** after every body is checked, the functions each test calls are followed until one uses an argument built-in or none is left.
 
+**Test builds.** With `--tests`, the compiler adds the test runtime, `runtime/tests.qdx`, which shows values and writes reports. After checking, it rewrites each test of the program's directory:
+- **Value tests:** the claim becomes a check of each part in turn. A comparison keeps its two sides in locals, compares them, and on failure calls the runtime with the test's header, the claim and the part as text, and both sides shown.
+- **Source text:** the compiler keeps no source text, so the claim's text is written back out from the syntax tree.
+- **Stop tests:** the body's value is kept, and reaching the end reports that it returned.
+- **The entry point:** a generated function replaces `main` as the place the executable starts. With no argument it prints the listing. With one, it compares the argument with each test's name and calls that test.
+- **Printers:** after the generic copies are made, the compiler writes one function for each type a report shows, as it writes comparison routines. A record or union prints its cases and fields, a list goes through a helper that calls itself last so a long list needs no stack, and an opaque type prints through its view.
+
 **Only what main reaches.** After code generation, the compiler follows every call and address in the generated code from `main` and leaves out each part nothing reaches. Tests, unused library functions and routines no comparison needs never reach an executable.
 
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.

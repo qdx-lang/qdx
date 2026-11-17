@@ -15,7 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
-- `test` declarations after a function, checked on every compile.
+- `test` declarations after a function, checked on every compile, and a test executable built with `--tests` that lists the tests and runs one, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
@@ -52,7 +52,7 @@ These are intended, and nothing below works today.
 **The language**
 
 - Freeing memory outside regions. A value kept from before a region is never freed.
-- Running `test` declarations. They are checked when compiling, but nothing runs them yet.
+- A test runner: `qdx test`, which runs each test in its own process and prints a summary. Today a test executable built with `--tests` runs one named test at a time.
 - Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
@@ -104,6 +104,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `qdx --tests <program> -o <output>`, which builds the program's tests into an executable that lists them, or runs the one it is given and reports a failure with the claim and the values it compared.
 - Added `test` declarations: `test name { claim }` after a function, or `test name stops "message" { ... }`. Each is checked when compiling and must call its function and use the result. Running them is not there yet.
 - An executable holds only `main` and what it reaches, so unused library functions and every test are left out.
 - `==` and `!=` compare two world versions by their contents: tick, entities, components and the result of the last step. A version that is no longer kept is equal only to itself. A record or union that holds a world can now be compared too.
