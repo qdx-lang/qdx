@@ -104,6 +104,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- The compiler suite moved from `tests/` into case files in `tasks/cases/`, each holding a program and what the compiler must do with it, run in a workspace of its own. The tests of `std` and the engine's fixed-point numbers moved next to their functions as `test` declarations, and the build runs them with `qdx test`.
 - Added `qdx test <program> [<test or function>]`, which runs each test in its own process and empty directory, prints only failures and a count, and reports a test that hangs when it is interrupted.
 - Added `run_image` and `run_outcome` to `std/process.qdx`, and the numbers for directories, signals and polling to `std/sys`.
 - Added `qdx --tests <program> -o <output>`, which builds the program's tests into an executable that lists them, or runs the one it is given and reports a failure with the claim and the values it compared.

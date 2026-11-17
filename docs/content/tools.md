@@ -131,19 +131,12 @@ Do this after any change to `compiler/` or `std/`, and commit the new binary wit
 
 ## The tests
 
-Tests are small qdx programs in five directories, each with a listing file beside it.
+The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-| Directory | Listing | A test passes when |
-| --- | --- | --- |
-| `tests/accept/` | `tests/accept.expect` | The program compiles, and running it gives the listed exit status and output. |
-| `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
-| `tests/stops/` | `tests/stops.expect` | The program compiles, and running it exits with status 1 after writing exactly the listed line to standard error. |
-| `tests/declared/` | `tests/declared.expect` | Built with `--tests`, the program lists its tests, or runs the named one; or `qdx test` runs them. Either way with the listed exit status and output. |
-| `tests/engine/` | `tests/engine.expect` | The same as accept, for programs that use the engine through `@engine`. |
+- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions of `std` and `engine`. The build runs `qdx test std` and `qdx test engine`, and each counts as one check that passes only when every test in it does.
+- **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
-Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
-
-These directories are being replaced by cases: files in `tasks/cases/` that hold a program and what is expected of it together. Both run in the build until every test has moved.
+To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.
 
 ### Cases
 
@@ -168,18 +161,13 @@ main.qdx:2:7: error: right operand must be int but is bool
 
 The build writes each case's files into an empty `build/cases/<case>/`, runs the compiler under test there, and compares the exit status and both outputs. The case's directory is its workspace, so its messages name its own files, as `main.qdx:2:7`. A case's name, its path under `tasks/cases/` without `.case`, states the rule it checks.
 
-`tests/run/` has no listing. Its programs are used by checks written in `build.qdx` itself: one runs a program through `qdx run` with arguments, and one compiles a program with `--profile-regions` and compares its report line for line.
+| Directory | Holds |
+| --- | --- |
+| `tasks/cases/language/` | What the compiler accepts, rejects and makes programs do, and what stops a program and where. |
+| `tasks/cases/tools/` | The commands themselves: `qdx test`'s reports and selection, `run` with arguments, region profiles. |
+| `tasks/cases/libraries/` | Shared libraries that cases name with `uses`. They are not cases themselves. |
 
-A listing has one line per test: the test's name, which is its file name without `.qdx`, then what is expected.
-
-```text
-main_result_is_exit_status 42
-int_to_text_writes_decimal_digits 0 1203 -45 0
-```
-
-In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A declared listing has the program, then the test's name, `-` for the listing, or `runner` for `qdx test` (with `:` and a name to pass one), the exit status, and everything the test executable writes to standard output and then standard error, with each line end shown as `|`. A program may have several lines. A listing must name exactly the programs in its directory.
-
-To add a test: write the smallest program that shows one rule, name the file after the rule, add its line to the listing, and run the build.
+To add a case: write the smallest program that shows one rule, write by hand what the compiler must do with it, name the file after the rule, and run the build. The build never writes expected output itself.
 
 ## Examples on these pages
 

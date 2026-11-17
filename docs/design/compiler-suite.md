@@ -1,6 +1,6 @@
 # The compiler suite
 
-Status: partly built, 17 November 2026. The case format and the harness run in the build, beside the old listings. The conversion and what follows it are not built. It replaces the open question about `qdx test` with no program in `testing.md`, and gives the "compiler tests" part of `tasks/` in `modules.md` its form.
+Status: mostly built, 17 November 2026. The cases, their harness and the conversion are done. `qdx test` with no program, and the move into `tasks/`, are not. It replaces the open question about `qdx test` with no program in `testing.md`, and gives the "compiler tests" part of `tasks/` in `modules.md` its form.
 
 ## The problem
 
@@ -47,13 +47,9 @@ qdx has no comments, so the Go, Rust, Zig and LLVM way of writing an expectation
 
 The format is Go's txtar, which the `go` command's own tests have used since 2018: text before the first marker is the header, and each `-- path --` line starts a file. It needs no escaping, has no possible syntax errors, and diffs cleanly. A case file ends in `.case`, so it is never a module.
 
-### Built: the case format and the harness
+### Built: the cases and the conversion
 
-The shape of a case, how the build runs it, and shared libraries with `uses` are built and documented in `docs/content/tools.md` under Cases. Every kind of check is one shape: running, rejecting, stopping, arguments (`qdx run main.qdx -- first second`), region profiles (`qdx run --profile-regions main.qdx`), several directories, and test runs (`qdx test main.qdx moved`).
-
-### Where cases live, and their names
-
-Cases move to `tasks/cases/`, grouped by what they check: `language/`, `library/`, `engine/`, `tools/`, `libraries/`. A case's file name states the rule, as test names do now: `main_result_is_exit_status.case`. `tests/` is removed.
+The case format, the harness, shared libraries, the layout of `tasks/cases/`, and the move of the library's tests into `test` declarations are built and documented in `docs/content/tools.md` under The tests. `tests/` is gone.
 
 ### `qdx test` with no program
 
@@ -68,19 +64,10 @@ Once no `.qdx` file is a case, the rule needs nothing more: `qdx test` with no p
 
 The same format could test a user's program from outside, by running it with arguments and comparing its output, as testscript does for Go tools. No program in this repository needs that yet. If one does, the format and the harness can move from `tasks/` into `qdx test` as they are.
 
-## Migration (requirement 5)
-
-A one-time program converts every listed test into a case. It takes the program from the `.qdx` file, and the exit status and output from the hand-written listing line. Where a listing gives only part of a message, as `tests/reject.expect` does, it checks that the compiler's actual line contains the listed text before recording the whole line, so no expectation is taken from the compiler unchecked. Paths in expected messages are rewritten from `tests/<group>/<name>.qdx` to the case's own file name.
-
-Some listed tests check a library function, not the language: `contains_finds_a_part_anywhere`, `map_finds_each_key_it_was_given`, and the engine's fixed-point tests. Those are tests of code, so they become `test` declarations next to the function they check, which is step 3 of `testing.md`, not cases.
-
-Some programs depend on where they used to run: they write under `build/tests/`, or embed a file beside them. The conversion leaves such a program unconverted and says so, and each is fixed by hand: it writes in its own workspace, and an embedded file becomes one of the case's files.
-
 ## Order of work
 
-1. Convert every listing, and the hand-written checks, into cases under `tasks/cases/`, and the tests of library functions into `test` declarations. Remove `tests/`.
-2. `qdx test` with no program.
-3. `build.qdx` becomes `tasks/`, as `modules.md` plans, taking the harness and the cases with it.
+1. `qdx test` with no program.
+2. `build.qdx` becomes `tasks/`, as `modules.md` plans, taking the harness and the cases with it.
 
 ## Sources
 
