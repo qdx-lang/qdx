@@ -342,12 +342,20 @@ fn compound_blocker(ctx: context, ordering: bool, t: ty@compiler/ast, visiting: 
     let inner = cons(head: label, tail: visiting);
     match declared_named(ctx, base_name(t)) {
       found(d) => match d {
-        d_record(decl) => fields_blocker(ctx, ordering, "its field", "",
-          fields_substituted@compiler/ast(decl.fields, bindings_of@compiler/ast(decl.params, type_args_of(t))),
-          inner),
-        d_union(decl) => cases_blocker(ctx, ordering,
-          cases_substituted@compiler/ast(decl.cases, bindings_of@compiler/ast(decl.params, type_args_of(t))),
-          inner),
+        d_record(decl) =>
+          if decl.hidden.opaque { opaque_blocker(ctx, ordering, decl.hidden, t, inner) }
+          else {
+            fields_blocker(ctx, ordering, "its field", "",
+              fields_substituted@compiler/ast(decl.fields, bindings_of@compiler/ast(decl.params, type_args_of(t))),
+              inner)
+          },
+        d_union(decl) =>
+          if decl.hidden.opaque { opaque_blocker(ctx, ordering, decl.hidden, t, inner) }
+          else {
+            cases_blocker(ctx, ordering,
+              cases_substituted@compiler/ast(decl.cases, bindings_of@compiler/ast(decl.params, type_args_of(t))),
+              inner)
+          },
         d_builtin_type() => missing(),
         d_builtin_function(sig) => missing(),
         d_world(decl) => scalar_blocker(false),
@@ -357,6 +365,95 @@ fn compound_blocker(ctx: context, ordering: bool, t: ty@compiler/ast, visiting: 
       },
       missing() => panic("a compared type names no declaration")
     }
+  }
+}
+
+fn opaque_blocker(ctx: context, ordering: bool, hidden: hiding@compiler/ast, t: ty@compiler/ast,
+  visiting: list[bytes]) -> maybe[bytes] {
+  match hidden.view {
+    missing() => found(value: ": it is opaque and its directory gives no 'compared as' or 'ordered as'"),
+    found(v) =>
+      if ordering and not v.ordered {
+        found(value: ": it is opaque and its directory gives 'compared as' but no 'ordered as'")
+      } else {
+        match function_signature(ctx, v.function) {
+          missing() => missing(),
+          found(sig) => {
+            let result = substituted@compiler/ast(sig.ret,
+              bindings_of@compiler/ast(sig.type_params, type_args_of(t)));
+            match comparison_blocker(ctx, ordering, result, visiting) {
+              missing() => missing(),
+              found(reason) => found(value: ": its view '" ++ bare_name@compiler/names(v.function)
+                ++ "' gives '" ++ type_name@compiler/ast(result) ++ "', which cannot be "
+                ++ comparison_word(ordering) ++ reason)
+            }
+          }
+        }
+      }
+  }
+}
+
+fn view_misfit(v: view_clause@compiler/ast, expected: ty@compiler/ast) -> never {
+  fail@compiler/report(v.at, "'" ++ view_wording(v) ++ "' needs a function of this directory with no constraints, taking one '"
+    ++ type_name@compiler/ast(expected) ++ "' and returning a type with "
+    ++ (if v.ordered { "an order" } else { "==" }))
+}
+
+fn check_view(ctx: context, v: view_clause@compiler/ast, label: bytes, params: list[bytes],
+  is_union: bool) -> view_shape@compiler/checked {
+  let own = params_as_types(params);
+  let declared_type = declared_type_of(is_union, label, own);
+  match function_signature(ctx, v.function) {
+    missing() => fail@compiler/report(v.at, "'" ++ view_wording(v) ++ "' names '"
+      ++ bare_name@compiler/names(v.function) ++ "', which is not a function of this directory"),
+    found(sig) => {
+      let theirs = params_as_types(sig.type_params);
+      let wanted = declared_type_of(is_union, label, theirs);
+      let fits = len(sig.type_params) == len(params) and len(sig.ordered) == 0
+        and len(sig.equatable) == 0 and len(sig.params) == 1
+        and same_type@compiler/ast(first_type(sig.params), wanted);
+      if not fits { view_misfit(v, declared_type) } else { 0 };
+      let assumed = if v.ordered { with_constraints(ctx, sig.type_params, []) }
+        else { with_constraints(ctx, [], sig.type_params) };
+      match comparison_blocker(assumed, v.ordered, sig.ret, [label]) {
+        found(reason) => view_misfit(v, declared_type),
+        missing() => view_shape@compiler/checked(function: v.function, params: sig.type_params,
+          result: sig.ret)
+      }
+    }
+  }
+}
+
+fn declared_type_of(is_union: bool, label: bytes, args: list[ty@compiler/ast]) -> ty@compiler/ast {
+  if is_union { t_union(name: label, args: args) } else { t_record(name: label, args: args) }
+}
+
+fn first_type(types: list[ty@compiler/ast]) -> ty@compiler/ast {
+  match types {
+    nil() => t_never(),
+    cons(head, tail) => head
+  }
+}
+
+fn record_views(ctx: context, records: list[record_decl@compiler/ast], views: map[bytes, view_shape@compiler/checked])
+  -> map[bytes, view_shape@compiler/checked] {
+  match records {
+    nil() => views,
+    cons(head, tail) => record_views(ctx, tail, match head.hidden.view {
+      missing() => views,
+      found(v) => with_entry(views, head.name, check_view(ctx, v, head.name, head.params, false))
+    })
+  }
+}
+
+fn union_views(ctx: context, unions: list[union_decl@compiler/ast], views: map[bytes, view_shape@compiler/checked])
+  -> map[bytes, view_shape@compiler/checked] {
+  match unions {
+    nil() => views,
+    cons(head, tail) => union_views(ctx, tail, match head.hidden.view {
+      missing() => views,
+      found(v) => with_entry(views, head.name, check_view(ctx, v, head.name, head.params, true))
+    })
   }
 }
 
@@ -579,6 +676,8 @@ record checked_inits {
 fn typed_make(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes, explicit: list[ty@compiler/ast],
   inits: list[init@compiler/ast], expected: maybe[ty@compiler/ast]) -> typed {
   let target = make_target(ctx, e.at, name);
+  check_representation_visible(ctx, e.at, if target.tagged { "cases" } else { "fields" },
+    base_name(target.type), target.home, target.hidden);
   let start = start_bindings(ctx, e.at, name, target, explicit, expected);
   let checked = typed_inits(ctx, env, name, inits, target, [], start);
   check_all_given(e.at, name, target.fields, init_names(inits));
@@ -724,9 +823,16 @@ fn no_fields_in(target: expr@compiler/ast, t: ty@compiler/ast) -> never {
 
 fn field_of(ctx: context, at: pos@compiler/ast, target: expr@compiler/ast, t: ty@compiler/ast, name: bytes) -> found_field {
   match t {
-    t_record(record_name, args) => match field_position(fields_of(ctx, record_name, args), name, 0) {
-      found(found) => found,
-      missing() => fail@compiler/report(at, "record '" ++ type_name@compiler/ast(t) ++ "' has no field '" ++ name ++ "'")
+    t_record(record_name, args) => {
+      match record_named(ctx, record_name) {
+        found(decl) =>
+          check_representation_visible(ctx, at, "fields", record_name, decl.at, decl.hidden),
+        missing() => 0
+      };
+      match field_position(fields_of(ctx, record_name, args), name, 0) {
+        found(found) => found,
+        missing() => fail@compiler/report(at, "record '" ++ type_name@compiler/ast(t) ++ "' has no field '" ++ name ++ "'")
+      }
     },
     t_int() => no_fields_in(target, t),
     t_bool() => no_fields_in(target, t),
@@ -745,7 +851,11 @@ fn not_a_union(scrutinee: expr@compiler/ast, t: ty@compiler/ast) -> never {
 
 fn union_of(ctx: context, scrutinee: expr@compiler/ast, t: ty@compiler/ast) -> matched {
   match t {
-    t_union(name, args) => matched(name: type_name@compiler/ast(t), cases: cases_of(ctx, name, args)),
+    t_union(name, args) => {
+      let decl = union_named(ctx, name);
+      check_representation_visible(ctx, scrutinee.at, "cases", name, decl.at, decl.hidden);
+      matched(name: type_name@compiler/ast(t), cases: cases_of(ctx, name, args))
+    },
     t_int() => not_a_union(scrutinee, t),
     t_bool() => not_a_union(scrutinee, t),
     t_bytes() => not_a_union(scrutinee, t),

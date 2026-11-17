@@ -928,6 +928,78 @@ expected 'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub' bu
 
 `pub` goes only before a top-level declaration.
 
+## Opaque types
+
+### the cases of ... are not visible outside ...
+
+```qdx
+fn main() -> int {
+  match no_bag@tests/modules/sealed() { empty_bag() => 0, bag_node(name, rest) => 1 }
+}
+```
+
+```error
+the cases of 'bag@tests/modules/sealed' are not visible outside tests/modules/sealed, because it is opaque
+```
+
+An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making an opaque record or reading one of its fields. Use the functions its directory makes `pub`.
+
+### ... is opaque and its directory gives no 'compared as'
+
+```qdx
+fn main() -> int {
+  if secret_of@tests/modules/sealed(1) == secret_of@tests/modules/sealed(1) { 1 } else { 0 }
+}
+```
+
+```error
+values of type 'secret@tests/modules/sealed' cannot be compared with '==' or '!=': it is opaque and its directory gives no 'compared as' or 'ordered as'
+```
+
+An opaque type is compared only the way its directory says. Without `compared as` or `ordered as`, it cannot be compared at all. With `compared as` but not `ordered as`, it can be compared but not ordered, and the message ends with `gives 'compared as' but no 'ordered as'`.
+
+### 'compared as' needs a function ...
+
+```qdx
+pub opaque record reading compared as wrong { value: int }
+
+fn wrong(a: int) -> int { a }
+
+fn main() -> int { 0 }
+```
+
+```error
+'compared as' needs a function of this directory with no constraints, taking one 'reading' and returning a type with ==
+```
+
+The function after `compared as` or `ordered as` takes one value of the type, has the same type parameters as the type with no constraints, and returns a type that can be compared, or ordered for `ordered as`. When the name is not a function of the directory at all, the message is `'compared as' names 'nothing', which is not a function of this directory`.
+
+### 'compared as' is only for an opaque type
+
+```qdx
+pub record reading compared as value_of_reading { value: int }
+
+fn value_of_reading(r: reading) -> int { r.value }
+
+fn main() -> int { 0 }
+```
+
+```error
+'compared as' is only for an opaque type; a plain type is compared by its fields
+```
+
+### 'opaque' needs 'pub'
+
+```qdx
+opaque record reading { value: int }
+
+fn main() -> int { 0 }
+```
+
+```error
+'opaque' needs 'pub' before it: a private type is already hidden outside its directory
+```
+
 ## Constants
 
 ### constant ... must be made of literals, other constants and operators

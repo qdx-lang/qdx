@@ -15,6 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, by their contents.
+- Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
 - Components and worlds, declared in the language.
@@ -101,6 +102,8 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added opaque types: `pub opaque record` and `pub opaque union` hide their cases and fields from other directories. An opaque type is compared through a function of its directory, named with `compared as` or `ordered as`, or not at all.
+- Added `sys_mremap` and `remap_may_move` to `std/sys`.
 - `==` and `!=` work on records, unions and lists, and compare their contents. `<`, `<=`, `>` and `>=` order them field by field, and lists item by item. A type that holds a world, or a `bool` for ordering, is refused with a message naming the field. `sorted` takes a list of records whose fields are ordered.
 - A type parameter can be declared `T: equatable`, which allows `==` and `!=` on it. `T: ordered` still allows all six comparisons.
 - The right side of a comparison takes its type from the left, so `items == []` compiles.

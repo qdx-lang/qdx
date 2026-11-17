@@ -95,6 +95,26 @@ arena/                 a program
 
 To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`.
 
+### Opaque types
+
+A record or union declared `pub opaque` can be named, passed on and returned by other directories, but only its own directory can make its cases, read its fields or `match` on it. Other directories use the functions it makes `pub`. This is how a type keeps a rule about its contents, such as a tree that must stay balanced: no other code can build one by hand.
+
+```text
+pub opaque union bag ordered as bag_entries { empty_bag(), bag_node(name: bytes, rest: bag) }
+
+pub fn bag_entries(b: bag) -> list[entry] { ... }
+```
+
+Two values of an opaque type can hold the same thing in different layouts, so comparing their layouts would give the wrong answer. An opaque type therefore says how it is compared, after its name and type parameters:
+
+- `compared as f`: `a == b` means `f(a) == f(b)`. The type has no order.
+- `ordered as f`: the same, and `a < b` means `f(a) < f(b)`.
+- Neither: the type cannot be compared at all.
+
+`f` is a function of the same directory, with no constraints and the same type parameters as the type, taking one value of the type. Its result must be comparable, or ordered for `ordered as`. The meaning holds everywhere, inside the type's own directory too. A record or list that holds an opaque value compares that field through `f` as well. The values `f` makes for a comparison are given back as soon as it ends.
+
+`opaque`, `compared` and `as` are not reserved: they mean this only in these places.
+
 ## Functions
 
 A function names each parameter with its type, and its result type after `->`. The body is a block, and the block's value is the result. There is no `return`. Arguments are passed by position.
@@ -205,6 +225,7 @@ fn main() -> int {
 | `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
 | a record | Every field is the same | Field by field, in declared order |
 | a union, or a list | Same case and every field is the same | By case, in declared order, then field by field. For a list, item by item, with a shorter list that starts the longer one first. |
+| an [opaque type](#opaque-types) | Through its view, if it gives one | Through its view, if it gives `ordered as` |
 | a world | Cannot be compared | None |
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share, and the same stack whatever their depth.
@@ -570,14 +591,16 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "A" ... "F" ;
 
-program     = { [ "pub" ] ( function | constant | record | union | component | world ) } ;
+program     = { [ "pub" ] ( function | constant | record | union | component | world )
+              | "pub" "opaque" ( record | union ) } ;
 address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
 function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block ;
-record      = "record" name [ type-params ] "{" [ typed-names ] "}" ;
-union       = "union" name [ type-params ] "{" case { "," case } "}" ;
+record      = "record" name [ type-params ] [ view ] "{" [ typed-names ] "}" ;
+union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
+view        = ( "compared" | "ordered" ) "as" name ;
 type-params = "[" name { "," name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
 fn-type-param  = name [ ":" ( "ordered" | "equatable" ) ] ;
