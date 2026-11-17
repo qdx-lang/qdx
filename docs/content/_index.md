@@ -24,7 +24,7 @@ The language is at an early stage. [Status]({{< relref "status" >}}) says exactl
 | Use the engine | [Engine]({{< relref "engine" >}}) |
 | Work on the compiler itself | [Internals]({{< relref "internals" >}}) |
 
-## How far to trust these pages
+## Checked examples
 
 Every complete program on these pages is compiled and run each time the project is built, and the result shown next to it is compared with what it actually produced. A page that disagrees with the compiler fails the build.
 

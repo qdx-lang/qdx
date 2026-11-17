@@ -53,7 +53,7 @@ bootstrap/qdx run answer.qdx
 echo $?
 ```
 
-## When the compiler says no
+## Compile errors
 
 The compiler stops at the first mistake and reports it as a file, a line, a column and a sentence.
 
@@ -83,7 +83,7 @@ mira 17
 tomas 16
 ```
 
-## Check the checkout
+## Build and test the repository
 
 This rebuilds the compiler from its own source, confirms it reproduces itself, and runs every test, including every example on these pages.
 
@@ -95,6 +95,6 @@ The last line counts the tests that passed and failed.
 
 ## What to read next
 
-[The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is the faster way in.
+[The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is shorter and lists what differs.
 
 To see how real programs are written, read the source in the repository. `std/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parser.qdx` is a larger one: it turns tokens into a syntax tree.

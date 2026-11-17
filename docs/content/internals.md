@@ -32,7 +32,7 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 
 **The parser** is recursive descent, with one function per rule of the [grammar]({{< relref "language#grammar" >}}). Nothing is mutated: each function takes the remaining tokens and returns a record of what it read and the tokens after it. Before parsing, it scans every file for `record`, `component`, `union` and `world` followed by a name, which gives it the full set of type names in advance.
 
-**Modules.** Every declaration has an identity, which is the text the rest of the compiler knows it by. In the program's own directory it is the bare name. Anywhere else it is the name with its directory, in the form a program writes: `joined@std`, `step@engine/physics`. The prelude and the world runtime are modules too, with names no source file can write, so their helpers cannot be reached. The parser gives each declaration and each type its identity as it reads them, knowing each file's directory from its path. Between parsing and checking, `compiler/resolve` rewrites every name in every body to an identity: a name with an address must be `pub` in that directory, and a bare name is looked up in the file's directory, then among the library's `pub` names, then among the built-ins. From there on the compiler works on identities alone, and two directories' names can never meet. When a message is written, the address of the library is left out, so a name reads the way the program wrote it.
+**Modules.** Every declaration has an identity, which is the text the rest of the compiler knows it by. In the program's own directory it is the bare name. Anywhere else it is the name with its directory, in the form a program writes: `joined@std`, `step@engine/physics`. The prelude and the world runtime are modules too, with names no source file can write, so their helpers cannot be reached. The parser gives each declaration and each type its identity as it reads them, knowing each file's directory from its path. Between parsing and checking, `compiler/resolve` rewrites every name in every body to an identity: a name with an address must be `pub` in that directory, and a bare name is looked up in the file's directory, then among the library's `pub` names, then among the built-ins. From there on the compiler works on identities alone, and two directories' names can never collide. When a message is written, the address of the library is left out, so a name reads the way the program wrote it.
 
 **Directories do not depend on each other.** With every name resolved, the resolver knows for each use of a name which directory it is in and which directory declares it. A use of a function, constant, record, union, case or world in another directory, in a body, a signature or a field, makes the first directory depend on the second. If any directory can reach itself that way, the program is rejected, and the message lists each step around the circle with the name that makes it. The prelude and the world runtime are left out, because a program cannot write their names.
 
@@ -103,14 +103,14 @@ The build makes three compilers from the same source, each with the command `<co
 
 **Changing the language takes two steps.** The bootstrap compiler has to be able to compile the compiler's own source, so the compiler cannot start using a feature in the same change that adds it. To add something the compiler or the library will use:
 
-1. Teach the compiler the feature, without using it anywhere in `compiler/` or `std/`. Build, reseed, commit.
+1. Add the feature to the compiler, without using it anywhere in `compiler/` or `std/`. Build, reseed, commit.
 2. Use it. Build, reseed, commit.
 
 Removing a feature goes the other way: stop using it and reseed, then remove it and reseed. A feature that only other programs will use needs one step.
 
-**If the binary is lost.** The git tag `ocaml-seed` marks the last commit at which the compiler could be built without itself, from an earlier version written in OCaml. Building from there and walking forward through the commits, reseeding at each, is the way back. That path has not been exercised.
+**If the binary is lost.** The git tag `ocaml-seed` marks the last commit at which the compiler could be built without itself, from an earlier version written in OCaml. Building from there and walking forward through the commits, reseeding at each, recovers it. This has never been tried.
 
-## What earns a test
+## When to add a test
 
 A test exists to protect one rule of the language, the library or the engine, and its name states the rule: `subtraction_groups_left_to_right`, `match_must_cover_every_case`.
 
@@ -120,7 +120,7 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 
 [Tools]({{< relref "tools#the-tests" >}}) describes the layout of the tests and how to add one.
 
-## Why the rules are what they are
+## Reasons for the rules
 
 **Nothing is changed after it is made.** The engine must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple when values cannot change. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
 
@@ -130,10 +130,10 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 
 **Every match is complete.** A `match` that could skip a case would let a new case be added without anyone revisiting the code that handles the union. Requiring every case turns that into a list of compile errors.
 
-**No comments.** A comment can drift from the code it describes, and nothing checks it. Names are checked.
+**No comments.** A comment can stop matching the code it describes, and nothing checks it. Names are checked.
 
 **No automatic conversions.** Mixing a number with text or a truth value is almost always a mistake, so each conversion is a visible function call.
 
 **Everything is built here.** The compiler writes machine code and the executable format itself, the library talks to the kernel itself, and the build is a qdx program. Nothing outside the repository can change how a program behaves.
 
-These choices have costs today: code is longer than it would be with loops and function values, building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are simply not done yet.
+These choices have costs today: code is longer than it would be with loops and function values, building long text or long lists the obvious way can be slow, and memory is not reclaimed during a run outside regions and the engine's own stores. [Status]({{< relref "status" >}}) separates the costs that are meant to stay from the ones that are not done yet.

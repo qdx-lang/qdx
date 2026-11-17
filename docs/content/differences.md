@@ -3,7 +3,7 @@ title: Coming from other languages
 weight: 3
 ---
 
-qdx leaves out many things you may reach for by habit. This page lists them, each with what to write instead. If you write qdx the way you would write another language, these are the mistakes you will make.
+qdx leaves out many features that other languages have. This page lists them, each with what to write instead. These are the usual mistakes when qdx is written like another language.
 
 ## A loop
 
@@ -59,7 +59,7 @@ fn main() -> int { after_round(player(points: 10, rounds: 1), 7).points }
 
 ## A comment
 
-There are none: no `//`, no `#`, no `/* */`. Say it with a name. A number that needs explaining becomes a [constant]({{< relref "language#constants" >}}) or a function.
+There are none: no `//`, no `#`, no `/* */`. Use a name instead. A number that needs explaining becomes a [constant]({{< relref "language#constants" >}}) or a function.
 
 ```qdx
 const points_for_a_double = 2
@@ -226,7 +226,7 @@ There are no tuples. Declare a record and return that. See [more than one result
 
 ## A constant or a global
 
-There are no global variables. A fixed value known when the program is compiled is declared with `const`: see [constants]({{< relref "language#constants" >}}). A value that changes during a run travels as a parameter.
+There are no global variables. A fixed value known when the program is compiled is declared with `const`: see [constants]({{< relref "language#constants" >}}). A value that changes during a run is passed as a parameter.
 
 ```qdx
 const dice_sides = 6
