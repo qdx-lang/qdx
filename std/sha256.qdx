@@ -6,8 +6,6 @@ const sha256_word_mask = (1 << sha256_word_bits) - 1
 
 const sha256_block_bytes = 64
 
-const sha256_block_words = sha256_block_bytes / sha256_word_bytes
-
 const sha256_length_bytes = 8
 
 const sha256_end_marker = 0x80
@@ -31,7 +29,11 @@ fn sha256_round_constants() -> list[int] {
 }
 
 pub fn sha256(data: bytes) -> bytes {
-  sha256_digest(sha256_blocks(sha256_padded(data), 0, sha256_initial(), sha256_round_constants()))
+  let constants = sha256_round_constants();
+  let whole = len(data) - len(data) % sha256_block_bytes;
+  let tail = sha256_padded_tail(slice(data, whole, len(data)), len(data));
+  let after_whole = sha256_blocks(data, 0, whole, sha256_initial(), constants);
+  sha256_digest(sha256_blocks(tail, 0, len(tail), after_whole, constants))
 }
 test sha256_of_one_block_matches_the_standard {
   hex_of(sha256("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -47,38 +49,63 @@ test sha256_of_two_full_blocks_matches_the_standard {
   hex_of(sha256("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))
     == "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1"
 }
+test sha256_of_the_longest_one_block_message_fills_it_exactly {
+  hex_of(sha256("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
+}
+test sha256_of_a_whole_block_pads_into_a_block_of_its_own {
+  hex_of(sha256("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
+}
 
 fn sha256_zeros(count: int) -> bytes { if count == 0 { "" } else { "\x00" ++ sha256_zeros(count - 1) } }
 
-fn sha256_padded(data: bytes) -> bytes {
-  let used = (len(data) + 1 + sha256_length_bytes) % sha256_block_bytes;
+fn sha256_padded_tail(tail: bytes, data_length: int) -> bytes {
+  let used = (len(tail) + 1 + sha256_length_bytes) % sha256_block_bytes;
   let zeros = (sha256_block_bytes - used) % sha256_block_bytes;
-  data ++ byte(sha256_end_marker) ++ sha256_zeros(zeros)
-    ++ big_endian(sha256_length_bytes, len(data) * bits_per_byte@std/sys)
+  tail ++ byte(sha256_end_marker) ++ sha256_zeros(zeros)
+    ++ big_endian(sha256_length_bytes, data_length * bits_per_byte@std/sys)
 }
 
-fn sha256_word_at(data: bytes, at: int, count: int, value: int) -> int {
+fn sha256_blocks(data: bytes, at: int, end: int, s: sha256_state, constants: list[int]) -> sha256_state {
+  if at == end { s }
+  else { sha256_blocks(data, at + sha256_block_bytes, end, region { sha256_block(data, at, s, constants) }, constants) }
+}
+
+fn sha256_block(data: bytes, at: int, s: sha256_state, constants: list[int]) -> sha256_state {
+  sha256_added(s, sha256_rounds(constants, s.a, s.b, s.c, s.d, s.e, s.f, s.g, s.h,
+    sha256_word(data, at, 0), sha256_word(data, at, 1), sha256_word(data, at, 2), sha256_word(data, at, 3),
+    sha256_word(data, at, 4), sha256_word(data, at, 5), sha256_word(data, at, 6), sha256_word(data, at, 7),
+    sha256_word(data, at, 8), sha256_word(data, at, 9), sha256_word(data, at, 10), sha256_word(data, at, 11),
+    sha256_word(data, at, 12), sha256_word(data, at, 13), sha256_word(data, at, 14), sha256_word(data, at, 15)))
+}
+
+fn sha256_word(data: bytes, block_at: int, index: int) -> int {
+  sha256_word_from(data, block_at + index * sha256_word_bytes, sha256_word_bytes, 0)
+}
+
+fn sha256_word_from(data: bytes, at: int, count: int, value: int) -> int {
   if count == 0 { value }
-  else { sha256_word_at(data, at + 1, count - 1, (value << bits_per_byte@std/sys) | byte_at(data, at)) }
+  else { sha256_word_from(data, at + 1, count - 1, (value << bits_per_byte@std/sys) | byte_at(data, at)) }
 }
 
-fn sha256_words_of(data: bytes, at: int, count: int) -> list[int] {
-  if count == 0 { [] }
-  else {
-    cons(head: sha256_word_at(data, at, sha256_word_bytes, 0),
-      tail: sha256_words_of(data, at + sha256_word_bytes, count - 1))
+fn sha256_rounds(constants: list[int], a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int,
+  w0: int, w1: int, w2: int, w3: int, w4: int, w5: int, w6: int, w7: int,
+  w8: int, w9: int, w10: int, w11: int, w12: int, w13: int, w14: int, w15: int) -> sha256_state {
+  match constants {
+    nil() => sha256_state(a: a, b: b, c: c, d: d, e: e, f: f, g: g, h: h),
+    cons(constant, later) => {
+      let first = (h + sha256_big_sigma1(e) + sha256_choose(e, f, g) + constant + w0) & sha256_word_mask;
+      let second = (sha256_big_sigma0(a) + sha256_majority(a, b, c)) & sha256_word_mask;
+      let next_word = (sha256_small_sigma1(w14) + w9 + sha256_small_sigma0(w1) + w0) & sha256_word_mask;
+      sha256_rounds(later, (first + second) & sha256_word_mask, a, b, c, (d + first) & sha256_word_mask, e, f, g,
+        w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15, next_word)
+    }
   }
 }
 
 fn sha256_rotated(x: int, by: int) -> int {
   ((x >>> by) | (x << (sha256_word_bits - by))) & sha256_word_mask
-}
-
-fn sha256_sum(values: list[int]) -> int {
-  match values {
-    nil() => 0,
-    cons(head, tail) => (head + sha256_sum(tail)) & sha256_word_mask
-  }
 }
 
 fn sha256_small_sigma0(x: int) -> int { sha256_rotated(x, 7) ^ sha256_rotated(x, 18) ^ (x >>> 3) }
@@ -93,50 +120,12 @@ fn sha256_choose(x: int, y: int, z: int) -> int { (x & y) ^ (~x & z) }
 
 fn sha256_majority(x: int, y: int, z: int) -> int { (x & y) ^ (x & z) ^ (y & z) }
 
-fn sha256_back(newest_first: list[int], steps: int) -> int {
-  match newest_first {
-    nil() => panic("sha256: the schedule is shorter than a block"),
-    cons(head, tail) => if steps == 0 { head } else { sha256_back(tail, steps - 1) }
-  }
-}
-
-fn sha256_schedule(newest_first: list[int], remaining: int) -> list[int] {
-  if remaining == 0 { reversed(newest_first) } else {
-    let next = sha256_sum([sha256_small_sigma1(sha256_back(newest_first, 1)), sha256_back(newest_first, 6),
-      sha256_small_sigma0(sha256_back(newest_first, 14)), sha256_back(newest_first, 15)]);
-    sha256_schedule(cons(head: next, tail: newest_first), remaining - 1)
-  }
-}
-
-fn sha256_round(s: sha256_state, constant: int, word: int) -> sha256_state {
-  let first = sha256_sum([s.h, sha256_big_sigma1(s.e), sha256_choose(s.e, s.f, s.g), constant, word]);
-  let second = sha256_sum([sha256_big_sigma0(s.a), sha256_majority(s.a, s.b, s.c)]);
-  sha256_state(a: sha256_sum([first, second]), b: s.a, c: s.b, d: s.c, e: sha256_sum([s.d, first]),
-    f: s.e, g: s.f, h: s.g)
-}
-
-fn sha256_rounds(s: sha256_state, constants: list[int], words: list[int]) -> sha256_state {
-  match constants {
-    nil() => s,
-    cons(constant, later_constants) => match words {
-      nil() => panic("sha256: fewer words than rounds"),
-      cons(word, later_words) => sha256_rounds(sha256_round(s, constant, word), later_constants, later_words)
-    }
-  }
-}
+fn sha256_word_sum(x: int, y: int) -> int { (x + y) & sha256_word_mask }
 
 fn sha256_added(s: sha256_state, t: sha256_state) -> sha256_state {
-  sha256_state(a: sha256_sum([s.a, t.a]), b: sha256_sum([s.b, t.b]), c: sha256_sum([s.c, t.c]),
-    d: sha256_sum([s.d, t.d]), e: sha256_sum([s.e, t.e]), f: sha256_sum([s.f, t.f]),
-    g: sha256_sum([s.g, t.g]), h: sha256_sum([s.h, t.h]))
-}
-
-fn sha256_blocks(data: bytes, at: int, s: sha256_state, constants: list[int]) -> sha256_state {
-  if at == len(data) { s } else {
-    let words = sha256_schedule(reversed(sha256_words_of(data, at, sha256_block_words)),
-      len(constants) - sha256_block_words);
-    sha256_blocks(data, at + sha256_block_bytes, sha256_added(s, sha256_rounds(s, constants, words)), constants)
-  }
+  sha256_state(a: sha256_word_sum(s.a, t.a), b: sha256_word_sum(s.b, t.b), c: sha256_word_sum(s.c, t.c),
+    d: sha256_word_sum(s.d, t.d), e: sha256_word_sum(s.e, t.e), f: sha256_word_sum(s.f, t.f),
+    g: sha256_word_sum(s.g, t.g), h: sha256_word_sum(s.h, t.h))
 }
 
 fn sha256_digest(s: sha256_state) -> bytes {

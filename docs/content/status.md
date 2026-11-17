@@ -105,6 +105,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- `sha256` hashes each block inside a region and keeps no list per round, so it holds memory for one block at a time and runs about a third of the instructions it did.
 - Added `sha256`, `hex_of`, `big_endian` and `quoted` to the standard library. Test reports and listings now write escapes such as `\x0a` with lower-case digits.
 - A failing test's report quotes the claim from the source, so numbers keep their spelling, as in `0xFF` and `'a'`. **Breaking:** a claim can no longer put parentheses around a group of its `and` parts.
 - Added the bit operators `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>`, and hexadecimal literals such as `0xFF`. Mixing a bit operator with arithmetic or with a different bit operator needs parentheses. `&&` and `||` now say to write `and` and `or`, and `\x` escapes accept lower-case digits.
