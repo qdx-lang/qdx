@@ -56,7 +56,7 @@ The compiler cannot use a feature in the same change that adds it, so each compi
 
 1. Reports show the first difference of large values, with both full values written to the failing test's directory. Reseed.
 2. Move the tests of `std`, `engine` and the compiler's own functions into declarations. Keep the tests of the language in the compiler suite.
-3. `qdx test` with no program, after step 2 of `compiler-suite.md`.
+3. `qdx test` with no program, after step 1 of `compiler-suite.md`.
 4. Later: cached results, then mutation runs.
 
 ## Sources

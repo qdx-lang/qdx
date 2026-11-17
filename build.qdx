@@ -134,6 +134,219 @@ fn check_stop_group(t: tally) -> tally {
   check_stop_lines(listing, check_listing("tests/stops", "tests/stops.expect", listing, t))
 }
 
+const cases_directory = "tasks/cases"
+
+const libraries_name = "libraries"
+
+const case_ending = ".case"
+
+const case_workspaces = "build/cases/"
+
+record case_file { path: bytes, content: bytes }
+
+record parsed_case { header: list[bytes], files: list[case_file] }
+
+fn is_marker(line: bytes) -> bool {
+  starts_at(line, "-- ", 0) and ends_with(line, " --") and len(line) > len("-- --")
+}
+
+fn marker_path(line: bytes) -> bytes { slice(line, len("-- "), len(line) - len(" --")) }
+
+fn joined_lines(collected: list[bytes]) -> bytes {
+  match collected {
+    nil() => "",
+    cons(head, tail) => joined(reversed(collected), "\n") ++ "\n"
+  }
+}
+
+fn case_files(rest: list[bytes], path: bytes, collected: list[bytes], done: list[case_file])
+  -> list[case_file] {
+  match rest {
+    nil() => reversed(cons(head: case_file(path: path, content: joined_lines(collected)), tail: done)),
+    cons(head, tail) =>
+      if is_marker(head) {
+        case_files(tail, marker_path(head), [],
+          cons(head: case_file(path: path, content: joined_lines(collected)), tail: done))
+      } else { case_files(tail, path, cons(head: head, tail: collected), done) }
+  }
+}
+
+fn header_lines(rest: list[bytes], header: list[bytes]) -> parsed_case {
+  match rest {
+    nil() => parsed_case(header: reversed(header), files: []),
+    cons(head, tail) =>
+      if is_marker(head) {
+        match case_files(tail, marker_path(head), [], []) {
+          nil() => parsed_case(header: reversed(header), files: []),
+          cons(first, later) => parsed_case(header: reversed(header), files: cons(head: first, tail: later))
+        }
+      } else { header_lines(tail, cons(head: head, tail: header)) }
+  }
+}
+
+fn words_of(text: bytes) -> list[bytes] {
+  if len(text) == 0 { [] } else {
+    let at = index_of_byte(text, ' ', 0);
+    if at == len(text) { [text] }
+    else { cons(head: slice(text, 0, at), tail: words_of(slice(text, at + 1, len(text)))) }
+  }
+}
+
+fn file_named(files: list[case_file], path: bytes) -> bytes {
+  match files {
+    nil() => "",
+    cons(head, tail) => if head.path == path { head.content } else { file_named(tail, path) }
+  }
+}
+
+fn is_expectation(path: bytes) -> bool { path == "stdout" or path == "stderr" }
+
+fn made_parents(path: bytes, at: int) -> int {
+  let end = index_of_byte(path, '/', at);
+  if end >= len(path) { 0 } else {
+    make_directory(slice(path, 0, end));
+    made_parents(path, end + 1)
+  }
+}
+
+fn written_files(directory: bytes, files: list[case_file]) -> int {
+  match files {
+    nil() => 0,
+    cons(head, tail) => {
+      if is_expectation(head.path) { 0 } else {
+        made_parents(directory ++ "/" ++ head.path, 0);
+        write_file(directory ++ "/" ++ head.path, head.content, mode_plain)
+      };
+      written_files(directory, tail)
+    }
+  }
+}
+
+fn removed_entries(directory: bytes, names: list[bytes]) -> int {
+  match names {
+    nil() => 0,
+    cons(head, tail) => { removed_tree(directory ++ "/" ++ head); removed_entries(directory, tail) }
+  }
+}
+
+fn removed_tree(path: bytes) -> int {
+  if is_directory(path) {
+    removed_entries(path, file_names(path));
+    kernel_call@std/sys(sys_rmdir@std/sys, raw_addr(path), 0, 0)
+  } else if is_file(path) { kernel_call@std/sys(sys_unlink@std/sys, raw_addr(path), 0, 0) }
+  else { 0 }
+}
+
+fn with_final_line_end(text: bytes) -> bytes {
+  if len(text) == 0 or ends_with(text, "\n") { text } else { text ++ "\n" }
+}
+
+fn library_files(names: list[bytes]) -> list[case_file] {
+  match names {
+    nil() => [],
+    cons(head, tail) => header_lines(lines(read_file(cases_directory ++ "/" ++ libraries_name ++ "/"
+      ++ head ++ case_ending)), []).files ++ library_files(tail)
+  }
+}
+
+record case_header { command: list[bytes], exit: int, uses: list[bytes], fault: bytes }
+
+fn first_or(items: list[bytes], otherwise: bytes) -> bytes {
+  match items {
+    nil() => otherwise,
+    cons(head, tail) => head
+  }
+}
+
+fn after_first(items: list[bytes]) -> list[bytes] {
+  match items {
+    nil() => [],
+    cons(head, tail) => tail
+  }
+}
+
+fn header_fault(reason: bytes) -> case_header {
+  case_header(command: [], exit: 0, uses: [], fault: reason)
+}
+
+const most_header_lines = 3
+
+fn header_of(header: list[bytes]) -> case_header {
+  let command = words_of(first_or(header, ""));
+  let exit_line = words_of(first_or(after_first(header), ""));
+  let uses_line = words_of(first_or(after_first(after_first(header)), ""));
+  if len(header) > most_header_lines { header_fault("a header has at most three lines") }
+  else if first_or(command, "") != "qdx" { header_fault("the first line must be a qdx command") }
+  else if len(exit_line) != 2 or first_or(exit_line, "") != "exit" {
+    header_fault("the second line must be exit and a status")
+  }
+  else if len(uses_line) > 0 and first_or(uses_line, "") != "uses" {
+    header_fault("the third line, if there is one, must be uses and library names")
+  }
+  else {
+    case_header(command: after_first(command), exit: text_to_int(first_or(after_first(exit_line), "")),
+      uses: after_first(uses_line), fault: "")
+  }
+}
+
+fn check_case(compiler: int, name: bytes, t: tally) -> tally {
+  let parsed = header_lines(lines(read_file(cases_directory ++ "/" ++ name ++ case_ending)), []);
+  let h = header_of(parsed.header);
+  if len(h.fault) > 0 { failed(t, name, h.fault) } else {
+    let workspace = case_workspaces ++ name;
+    removed_tree(workspace);
+    made_parents(workspace ++ "/", 0);
+    written_files(workspace, library_files(h.uses));
+    written_files(workspace, parsed.files);
+    match run_image(compiler, h.command, workspace, workspace ++ ".stdout", workspace ++ ".stderr") {
+      interrupted() => halt(status_failure),
+      exited(status) => {
+        let printed = with_final_line_end(read_file(workspace ++ ".stdout"));
+        let written = with_final_line_end(read_file(workspace ++ ".stderr"));
+        if status != h.exit {
+          failed(t, name, "exit status " ++ int_to_text(status) ++ ", expected " ++ int_to_text(h.exit)
+            ++ "; wrote: " ++ printed ++ written)
+        } else if printed != with_final_line_end(file_named(parsed.files, "stdout")) {
+          failed(t, name, "printed: " ++ printed)
+        } else if written != with_final_line_end(file_named(parsed.files, "stderr")) {
+          failed(t, name, "wrote: " ++ written)
+        } else { passed(t) }
+      }
+    }
+  }
+}
+
+fn case_names(directory: bytes, prefix: bytes, entries: list[bytes]) -> list[bytes] {
+  match entries {
+    nil() => [],
+    cons(head, tail) => {
+      let path = directory ++ "/" ++ head;
+      let here: list[bytes] = if is_directory(path) {
+        if len(prefix) == 0 and head == libraries_name { [] }
+        else { case_names(path, prefix ++ head ++ "/", file_names(path)) }
+      } else if ends_with(head, case_ending) {
+        [prefix ++ slice(head, 0, len(head) - len(case_ending))]
+      } else { [] };
+      here ++ case_names(directory, prefix, tail)
+    }
+  }
+}
+
+fn checked_cases(compiler: int, names: list[bytes], t: tally) -> tally {
+  match names {
+    nil() => t,
+    cons(head, tail) => checked_cases(compiler, tail, check_case(compiler, head, t))
+  }
+}
+
+fn check_case_group(t: tally) -> tally {
+  if not is_directory(cases_directory) { t } else {
+    let compiler = kernel_call@std/sys(sys_open@std/sys, raw_addr(built_compiler),
+      open_read_only@std/sys, 0);
+    checked_cases(compiler, case_names(cases_directory, "", file_names(cases_directory)), t)
+  }
+}
+
 const runner_word = "runner"
 
 fn declared_output(path: bytes) -> bytes { with_byte_replaced(read_file(path), '\n', '|') }
@@ -463,8 +676,8 @@ fn run_tests() -> tally {
   make_directory("build/tests");
   let reject = lines(read_file("tests/reject.expect"));
   let language = check_accept_group("tests/accept", tally(passed: 0, failed: 0));
-  let rejected = check_declared_group(check_stop_group(check_reject_lines(reject,
-    check_listing("tests/reject", "tests/reject.expect", reject, language))));
+  let rejected = check_case_group(check_declared_group(check_stop_group(check_reject_lines(reject,
+    check_listing("tests/reject", "tests/reject.expect", reject, language)))));
   let examples = check_scores_example(check_directory_program(
     check_accept_group("tests/engine", check_region_profile(check_run_command(rejected)))));
   check_names_are_documented(check_doc_pages(file_names(pages_directory), examples))
