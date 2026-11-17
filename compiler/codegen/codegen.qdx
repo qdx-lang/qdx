@@ -128,9 +128,21 @@ fn gen_expr(f: fn_info, env: map[bytes, int], depth: int, tail: bool, e: expr@co
 
 fn gen_division(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
   left: expr@compiler/checked, right: expr@compiler/checked, wants_remainder: bool) -> code {
-  let report = stop_with(at, "division by zero");
   let divide = if wants_remainder { seq3(cqo(), idiv_rcx(), mov_rax_rdx()) }
     else { seq(cqo(), idiv_rcx()) };
+  let minus_one = -1;
+  match constant_of(right) {
+    found(divisor) => if divisor != 0 and divisor != minus_one {
+      seq3(gen_expr(f, env, depth, false, left), mov_rcx_imm64(divisor), divide)
+    } else { gen_checked_division(f, env, depth, at, left, right, wants_remainder, divide) },
+    missing() => gen_checked_division(f, env, depth, at, left, right, wants_remainder, divide)
+  }
+}
+
+fn gen_checked_division(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  left: expr@compiler/checked, right: expr@compiler/checked, wants_remainder: bool, divide: code)
+  -> code {
+  let report = stop_with(at, "division by zero");
   let wrapped_result = if wants_remainder { xor_eax_eax() } else { neg_rax() };
   let by_minus_one = seq(wrapped_result, jmp_over(size(divide)));
   let minus_one = -1;
@@ -156,14 +168,26 @@ fn gen_binary(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast
     arith_bit_and() => seq(gen_operands(f, env, depth, left, right), and_rax_rcx()),
     arith_bit_or() => seq(gen_operands(f, env, depth, left, right), or_rax_rcx()),
     arith_bit_xor() => seq(gen_operands(f, env, depth, left, right), xor_rax_rcx()),
-    arith_shift_left() => gen_shift(f, env, depth, at, left, right, shl_rax_cl(), xor_eax_eax()),
-    arith_shift_right() => gen_shift(f, env, depth, at, left, right, sar_rax_cl(), sar_rax_to_sign()),
-    arith_shift_right_zero() => gen_shift(f, env, depth, at, left, right, shr_rax_cl(), xor_eax_eax())
+    arith_shift_left() => gen_shift(f, env, depth, at, left, right, shift_left_kind, xor_eax_eax()),
+    arith_shift_right() => gen_shift(f, env, depth, at, left, right, shift_right_kind, sar_rax_to_sign()),
+    arith_shift_right_zero() => gen_shift(f, env, depth, at, left, right, shift_right_zero_kind, xor_eax_eax())
   }
 }
 
 fn gen_shift(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked, shift: code, past_width: code) -> code {
+  left: expr@compiler/checked, right: expr@compiler/checked, kind: bytes, past_width: code) -> code {
+  match constant_of(right) {
+    found(count) =>
+      if count >= 0 and count <= sign_bit_index { seq(gen_expr(f, env, depth, false, left), shift_rax_by(kind, count)) }
+      else if count > sign_bit_index { seq(gen_expr(f, env, depth, false, left), past_width) }
+      else { gen_checked_shift(f, env, depth, at, left, right, kind, past_width) },
+    missing() => gen_checked_shift(f, env, depth, at, left, right, kind, past_width)
+  }
+}
+
+fn gen_checked_shift(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  left: expr@compiler/checked, right: expr@compiler/checked, kind: bytes, past_width: code) -> code {
+  let shift = shift_rax_by_cl(kind);
   let report = stop_with(at, "shift count is negative");
   let outside = seq4(test_rcx_rcx(), jump_over(if_not_negative, size(report)), report,
     seq(past_width, jmp_over(size(shift))));
@@ -206,8 +230,58 @@ fn condition_of(op: compare_op@compiler/checked) -> bytes {
 }
 
 fn gen_operands(f: fn_info, env: map[bytes, int], depth: int, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
-  seq5(gen_expr(f, env, depth, false, left), push_rax(),
-    gen_expr(f, env, depth + 1, false, right), mov_rcx_rax(), pop_rax())
+  match rcx_loaded(env, right) {
+    found(load_right) => seq(gen_expr(f, env, depth, false, left), load_right),
+    missing() => match rcx_loaded(env, left) {
+      found(load_left) => seq3(gen_expr(f, env, depth, false, right), load_left, xchg_rax_rcx()),
+      missing() => seq5(gen_expr(f, env, depth, false, left), push_rax(),
+        gen_expr(f, env, depth + 1, false, right), mov_rcx_rax(), pop_rax())
+    }
+  }
+}
+
+fn rcx_loaded(env: map[bytes, int], e: expr@compiler/checked) -> maybe[code] {
+  match e.kind {
+    k_int(value) => found(value: mov_rcx_imm64(value)),
+    k_bool(value) => found(value: mov_rcx_imm64(bool_value(value))),
+    k_var(name) => found(value: mov_rcx_from_frame(disp_of(env, name))),
+    k_bytes(text) => missing(),
+    k_neg(operand) => missing(),
+    k_not(operand) => missing(),
+    k_binary(op, left, right) => missing(),
+    k_compare(op, compared, left, right) => missing(),
+    k_if(cond, then_block, else_block) => missing(),
+    k_call(name, type_args, args) => missing(),
+    k_builtin(which, args) => missing(),
+    k_world(op, name, component_index, layout, args) => missing(),
+    k_make(tagged, case_index, fields) => missing(),
+    k_block(body) => missing(),
+    k_get(target, index) => missing(),
+    k_region(body, kept) => missing(),
+    k_switch(scrutinee, arms) => missing()
+  }
+}
+
+fn constant_of(e: expr@compiler/checked) -> maybe[int] {
+  match e.kind {
+    k_int(value) => found(value: value),
+    k_bool(value) => missing(),
+    k_var(name) => missing(),
+    k_bytes(text) => missing(),
+    k_neg(operand) => missing(),
+    k_not(operand) => missing(),
+    k_binary(op, left, right) => missing(),
+    k_compare(op, compared, left, right) => missing(),
+    k_if(cond, then_block, else_block) => missing(),
+    k_call(name, type_args, args) => missing(),
+    k_builtin(which, args) => missing(),
+    k_world(op, name, component_index, layout, args) => missing(),
+    k_make(tagged, case_index, fields) => missing(),
+    k_block(body) => missing(),
+    k_get(target, index) => missing(),
+    k_region(body, kept) => missing(),
+    k_switch(scrutinee, arms) => missing()
+  }
 }
 
 fn gen_short_circuit(f: fn_info, env: map[bytes, int], depth: int, when_decided: bytes, left: expr@compiler/checked,
