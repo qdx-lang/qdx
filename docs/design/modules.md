@@ -62,9 +62,8 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 
 ## Order of work
 
-1. Bitwise operators on `int` in the language: and, or, xor, shifts, and a right shift that does not copy the sign bit. SHA-256, ChaCha20, X25519 and DEFLATE are built on them.
-2. SHA-256 in `std`, tested against the published NIST vectors.
-3. Libraries from local paths, with `qdx.lock`.
-4. GitHub sources: DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
+1. SHA-256 in `std`, built on the bit operators and tested against the published NIST vectors.
+2. Libraries from local paths, with `qdx.lock`.
+3. GitHub sources: DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
