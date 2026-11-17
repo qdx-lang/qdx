@@ -15,6 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
+- `test` declarations after a function, checked on every compile.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
@@ -51,7 +52,7 @@ These are intended, and nothing below works today.
 **The language**
 
 - Freeing memory outside regions. A value kept from before a region is never freed.
-- `test` declarations in source files.
+- Running `test` declarations. They are checked when compiling, but nothing runs them yet.
 - Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
@@ -103,6 +104,8 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `test` declarations: `test name { claim }` after a function, or `test name stops "message" { ... }`. Each is checked when compiling and must call its function and use the result. Running them is not there yet.
+- An executable holds only `main` and what it reaches, so unused library functions and every test are left out.
 - `==` and `!=` compare two world versions by their contents: tick, entities, components and the result of the last step. A version that is no longer kept is equal only to itself. A record or union that holds a world can now be compared too.
 - `map` is an opaque type. Two maps are equal when they hold the same entries, in whatever order the entries went in. Added `map_entry` and `map_entries`. **Breaking:** a program can no longer `match` on a map or make `map_node`; `empty_map()` is now a function, so a call like `let m: map[bytes, int] = empty_map();` is unchanged.
 - `has_item` takes any equatable item type. **Breaking:** `same_texts` is gone. Write `a == b`.

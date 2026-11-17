@@ -54,7 +54,7 @@ The compiler adds the standard library to every program. It reads it from the di
 
 ### What it writes
 
-One static, position-independent 64-bit executable for Linux on x86-64, with no symbol or section tables. It needs no other file to run.
+One static, position-independent 64-bit executable for Linux on x86-64, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach: functions nothing calls, and every [test]({{< relref "language#tests" >}}), are checked but left out.
 
 ## The build
 

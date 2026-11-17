@@ -282,7 +282,7 @@ fn parse_func(ctx: type_names, tokens: list[token@compiler/lex], public: bool) -
     value: func(at: first(tokens).at, name: identity_here(ctx, name.value, public),
       type_params: type_params.values,
       ordered: type_params.ordered, equatable: type_params.equatable, params: params.values,
-      ret: ret.value, body: body.value),
+      ret: ret.value, body: body.value, test: missing()),
     rest: body.rest)
 }
 
@@ -343,6 +343,57 @@ fn parse_const(ctx: type_names, tokens: list[token@compiler/lex], public: bool) 
   let value = parse_expr(ctx, expect_sym(name.rest, "="));
   got_const(value: const_decl(at: first(tokens).at, name: identity_here(ctx, name.value, public),
     value: value.value), rest: value.rest)
+}
+
+record got_text { value: bytes, rest: list[token@compiler/lex] }
+
+fn expect_text(tokens: list[token@compiler/lex], what: bytes) -> got_text {
+  match first(tokens).kind {
+    tk_bytes(text) => got_text(value: text, rest: after(tokens)),
+    tk_int(value) => expected(tokens, what),
+    tk_ident(name) => expected(tokens, what),
+    tk_keyword(word) => expected(tokens, what),
+    tk_symbol(text) => expected(tokens, what),
+    tk_address(path) => expected(tokens, what),
+    tk_end() => expected(tokens, what)
+  }
+}
+
+const test_word = "test"
+
+const stops_word = "stops"
+
+record got_funcs { values: list[func@compiler/ast], rest: list[token@compiler/lex] }
+
+fn parse_test(ctx: type_names, tokens: list[token@compiler/lex], subject: bytes) -> got_func {
+  let name = expect_ident(after(tokens));
+  let stops = if is_word(name.rest, stops_word) {
+    let message = expect_text(after(name.rest), "the message the test stops with");
+    got_view_message(value: found(value: message.value), rest: message.rest)
+  } else { got_view_message(value: missing(), rest: name.rest) };
+  let body = parse_block(ctx, stops.rest);
+  got_func(
+    value: func(at: first(tokens).at, name: identity_here(ctx, name.value, false),
+      type_params: [], ordered: [], equatable: [], params: [], ret: t_bool(), body: body.value,
+      test: found(value: test_of@compiler/ast(subject: subject, stops: stops.value))),
+    rest: body.rest)
+}
+
+record got_view_message { value: maybe[bytes], rest: list[token@compiler/lex] }
+
+fn parse_tests(ctx: type_names, tokens: list[token@compiler/lex], subject: bytes) -> got_funcs {
+  if not is_word(tokens, test_word) { got_funcs(values: [], rest: tokens) } else {
+    let one = parse_test(ctx, tokens, subject);
+    let more = parse_tests(ctx, one.rest, subject);
+    got_funcs(values: cons(head: one.value, tail: more.values), rest: more.rest)
+  }
+}
+
+fn with_funcs_parsed(p: program@compiler/ast, funcs: list[func@compiler/ast]) -> program@compiler/ast {
+  match funcs {
+    nil() => p,
+    cons(head, tail) => with_funcs_parsed(with_func(p, head), tail)
+  }
 }
 
 fn expect_int(tokens: list[token@compiler/lex], what: bytes) -> got_int {
@@ -417,6 +468,9 @@ fn parse_items(ctx: type_names, tokens: list[token@compiler/lex], later: list[li
         "'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub'")
     }
   }
+  else if is_word(tokens, test_word) {
+    fail@compiler/report(first(tokens).at, "a test follows the function it checks")
+  }
   else if is_word(tokens, opaque_word) {
     fail@compiler/report(first(tokens).at,
       "'opaque' needs 'pub' before it: a private type is already hidden outside its directory")
@@ -431,7 +485,9 @@ fn parse_item(ctx: type_names, tokens: list[token@compiler/lex], later: list[lis
   opaque: bool) -> program@compiler/ast {
   if is_kw(tokens, "fn") {
     let one = parse_func(ctx, tokens, public);
-    marked_public(with_func(parse_items(ctx, one.rest, later), one.value), one.value.name, public)
+    let tests = parse_tests(ctx, one.rest, one.value.name);
+    marked_public(with_func(with_funcs_parsed(parse_items(ctx, tests.rest, later), tests.values),
+      one.value), one.value.name, public)
   }
   else if is_kw(tokens, "record") {
     let one = parse_record(ctx, tokens, "record", public, opaque);
