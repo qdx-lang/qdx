@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- An operator whose operand is a number or a name no longer goes through the stack, and a shift by a written count or a division by a written number other than 0 and -1 is not tested. Programs run up to 27% fewer instructions.
 - The heap doubles when it grows, instead of growing one page at a time, which makes allocating outside a region about 20% faster. A program the kernel will not give more memory now stops with `error: out of memory`; before, it went on and wrote past the end of its heap.
 - `tasks -- bench` counts each benchmark built by the committed and by the new compiler.
 - Added `tasks -- compare`, which times the benchmarks built by the committed and the new compiler against each other, and `run_program_measured` to the library.

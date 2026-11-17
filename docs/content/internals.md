@@ -78,7 +78,9 @@ Each leaf says what its bytes are, so a pass over the tree can tell them apart:
 
 The code generator does not allocate registers or optimise. Every expression leaves its value in `rax`, and everything else goes on the stack.
 
-**Operators.** A binary operator evaluates its left side, pushes it, evaluates its right side, moves it to `rcx`, pops the left side back into `rax`, and applies the operation.
+**Operators.** A binary operator evaluates its left side, pushes it, evaluates its right side, moves it to `rcx`, pops the left side back into `rax`, and applies the operation. When the right side is a number, a truth value or a name, it is loaded straight into `rcx` after the left side, with no push. When only the left side is one of those, the right side is evaluated first, the left side is loaded into `rcx`, and the two registers are swapped. Loading a number or a name cannot fail and has no effect, so the order cannot be seen.
+
+A shift by a written count from 0 to 63 is one instruction with the count in it, and a written count of 64 or more gives its result with no shift. Division and remainder by a written number other than 0 and -1 need neither test. Every other count and divisor is tested as below.
 
 **Calls.** The calling convention is the compiler's own and is not compatible with C. The caller pushes the arguments left to right, calls, and removes them afterwards. The result comes back in `rax`. Argument number `i` of `n`, counted from 0, is at `rbp + 16 + 8 * (n - 1 - i)`.
 
