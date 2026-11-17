@@ -103,6 +103,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- A name declared twice now says where the earlier declaration is.
 - The build program moved from `build.qdx` to the `tasks/` directory. Run it with `bootstrap/qdx run tasks -- check`, or `-- seed` to reseed.
 - Added `qdx build` and `qdx clean`. **Breaking:** `qdx <program> -o <output>` is now `qdx build <program> -o <output>`, and `qdx --tests` and `qdx --profile-regions` are now `qdx build --tests` and `qdx build --profile-regions`.
 - A failing comparison of values that hold lists, nested values or several lines of text reports the path to the first difference and the two values there, and writes both in full to `left.txt` and `right.txt`.
