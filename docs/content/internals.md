@@ -36,7 +36,8 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 - **Source text:** the compiler keeps no source text, so the claim's text is written back out from the syntax tree.
 - **Stop tests:** the body's value is kept, and reaching the end reports that it returned.
 - **The entry point:** a generated function replaces `main` as the place the executable starts. With no argument it prints the listing. With one, it compares the argument with each test's name and calls that test.
-- **Printers:** after the generic copies are made, the compiler writes one function for each type a report shows, as it writes comparison routines. A record or union prints its cases and fields, a list goes through a helper that calls itself last so a long list needs no stack, and an opaque type prints through its view.
+- **Printers:** after the generic copies are made, the compiler writes one function for each type a report shows, as it writes comparison routines. Each turns a value into a shape, a small union declared in the test runtime: an atom such as a number, text, a named node with its fields, or a list of items. A record or union gives a node, a list goes through a helper that calls itself last so a long list needs no stack, and an opaque type shows through its view.
+- **Reports:** the runtime alone turns shapes into text. It decides whether a value is flat, and for values that are not, walks both shapes together to the first point where they differ, so the generated code holds no report logic.
 
 **The test runner.** `qdx test` builds the test executable in memory and keeps it in a memory file, as `run` does, then runs it once for the listing and once for each test with `run_image`.
 - **Starting a test:** the new process sends its output to files named from the runner's directory, then moves into the test's directory and starts the executable from the memory file, with an empty environment.

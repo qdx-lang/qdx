@@ -38,7 +38,8 @@ fn show_label(t: ty@compiler/ast) -> bytes { "<show " ++ type_name@compiler/ast(
 fn items_label(t: ty@compiler/ast) -> bytes { "<show items " ++ type_name@compiler/ast(t) ++ ">" }
 
 fn shown_at(at: pos@compiler/ast, t: ty@compiler/ast, value: expr@compiler/checked) -> expr@compiler/checked {
-  if is_never(t) { text_at(at, "") } else { call_at(at, show_label(t), [value]) }
+  if is_never(t) { call_at(at, test_runtime("qdx_shown_atom"), [text_at(at, "")]) }
+  else { call_at(at, show_label(t), [value]) }
 }
 
 fn claim_parts(written: expr@compiler/ast, value: expr@compiler/checked, later: list[claim_part]) -> list[claim_part] {
@@ -266,32 +267,22 @@ fn field_local(index: int) -> bytes { "<field " ++ int_to_text(index) ++ ">" }
 
 record printer { funcs: list[func@compiler/checked], needs: list[ty@compiler/ast] }
 
-fn appended(at: pos@compiler/ast, pieces: list[expr@compiler/checked]) -> expr@compiler/checked {
-  match pieces {
-    nil() => text_at(at, ""),
-    cons(head, tail) => match tail {
-      nil() => head,
-      cons(next, later) => made_at(at, k_binary(op: arith_append(), left: head, right: appended(at, tail)))
-    }
-  }
-}
-
-fn field_pieces(at: pos@compiler/ast, fields: list[param@compiler/ast], values: list[expr@compiler/checked], first: bool)
-  -> list[expr@compiler/checked] {
-  match fields {
-    nil() => [],
-    cons(head, tail) => match values {
-      nil() => [],
-      cons(value, later) => [text_at(at, (if first { "" } else { ", " }) ++ head.name ++ ": "),
-        shown_at(at, head.type, value)] ++ field_pieces(at, tail, later, false)
-    }
-  }
-}
-
-fn made_text(at: pos@compiler/ast, name: bytes, fields: list[param@compiler/ast], values: list[expr@compiler/checked])
+fn field_shapes(at: pos@compiler/ast, fields: list[param@compiler/ast], values: list[expr@compiler/checked])
   -> expr@compiler/checked {
-  appended(at, [text_at(at, bare_name@compiler/names(name) ++ "(")] ++ field_pieces(at, fields, values, true)
-    ++ [text_at(at, ")")])
+  match fields {
+    nil() => made_at(at, k_make(tagged: true, case_index: 0, fields: [])),
+    cons(head, tail) => match values {
+      nil() => made_at(at, k_make(tagged: true, case_index: 0, fields: [])),
+      cons(value, later) => call_at(at, test_runtime("qdx_field_of"),
+        [text_at(at, head.name), shown_at(at, head.type, value), field_shapes(at, tail, later)])
+    }
+  }
+}
+
+fn made_shape(at: pos@compiler/ast, name: bytes, fields: list[param@compiler/ast], values: list[expr@compiler/checked])
+  -> expr@compiler/checked {
+  call_at(at, test_runtime("qdx_show_node"), [text_at(at, bare_name@compiler/names(name)),
+    field_shapes(at, fields, values)])
 }
 
 fn record_values(at: pos@compiler/ast, fields: list[param@compiler/ast], index: int) -> list[expr@compiler/checked] {
@@ -322,7 +313,7 @@ fn case_arms(at: pos@compiler/ast, cases: list[case_decl@compiler/ast], index: i
     cons(head, tail) => {
       let locals = field_locals(head.fields, 0);
       cons(head: arm@compiler/checked(case_index: index, binders: locals,
-        body: made_text(at, head.name, head.fields, local_values(at, locals))),
+        body: made_shape(at, head.name, head.fields, local_values(at, locals))),
         tail: case_arms(at, tail, index + 1))
     }
   }
@@ -364,7 +355,7 @@ fn shape_printer(shapes: shapes@compiler/checked, at: pos@compiler/ast, t: ty@co
         };
         if hidden { opaque_printer(at, t, name) } else {
           printer(funcs: [printer_func(show_label(t), [value_local],
-            made_text(at, name, fields, record_values(at, fields, 0)))],
+            made_shape(at, name, fields, record_values(at, fields, 0)))],
             needs: param_types@compiler/ast(fields))
         }
       },
@@ -383,12 +374,13 @@ fn shape_printer(shapes: shapes@compiler/checked, at: pos@compiler/ast, t: ty@co
             needs: field_types_of@compiler/checked(shapes, t))
         }
       },
-      t_int() => runtime_printer(at, t, test_runtime("qdx_show_int"), []),
-      t_bool() => runtime_printer(at, t, test_runtime("qdx_show_bool"), []),
-      t_bytes() => runtime_printer(at, t, test_runtime("qdx_show_bytes"), []),
-      t_entity() => runtime_printer(at, t, test_runtime("qdx_show_entity"), []),
-      t_world(name) => runtime_printer(at, t, world_runtime("qdx_world_shown"),
-        [text_at(at, bare_name@compiler/names(name))]),
+      t_int() => runtime_printer(at, t, test_runtime("qdx_show_int")),
+      t_bool() => runtime_printer(at, t, test_runtime("qdx_show_bool")),
+      t_bytes() => runtime_printer(at, t, test_runtime("qdx_show_bytes")),
+      t_entity() => runtime_printer(at, t, test_runtime("qdx_show_entity")),
+      t_world(name) => printer(funcs: [printer_func(show_label(t), [value_local],
+        call_at(at, test_runtime("qdx_shown_atom"), [call_at(at, world_runtime("qdx_world_shown"),
+          [var_at(at, value_local), text_at(at, bare_name@compiler/names(name))])]))], needs: []),
       t_never() => printer(funcs: [], needs: []),
       t_param(name) => panic("a type parameter reached a test report")
     }
@@ -397,12 +389,13 @@ fn shape_printer(shapes: shapes@compiler/checked, at: pos@compiler/ast, t: ty@co
 
 fn opaque_printer(at: pos@compiler/ast, t: ty@compiler/ast, name: bytes) -> printer {
   printer(funcs: [printer_func(show_label(t), [value_local],
-    text_at(at, bare_name@compiler/names(name) ++ "(...)"))], needs: [])
+    call_at(at, test_runtime("qdx_shown_atom"), [text_at(at, bare_name@compiler/names(name) ++ "(...)")]))],
+    needs: [])
 }
 
-fn runtime_printer(at: pos@compiler/ast, t: ty@compiler/ast, runtime: bytes, extra: list[expr@compiler/checked]) -> printer {
-  printer(funcs: [printer_func(show_label(t), [value_local],
-    call_at(at, runtime, cons(head: var_at(at, value_local), tail: extra)))], needs: [])
+fn runtime_printer(at: pos@compiler/ast, t: ty@compiler/ast, runtime: bytes) -> printer {
+  printer(funcs: [printer_func(show_label(t), [value_local], call_at(at, runtime, [var_at(at, value_local)]))],
+    needs: [])
 }
 
 fn printers(shapes: shapes@compiler/checked, at: pos@compiler/ast, pending: list[ty@compiler/ast],

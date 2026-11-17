@@ -59,7 +59,15 @@ game/score.qdx:9:1 checked_score negative_scores_stop stops "negative score"
 Run with a test's name, it runs that test alone:
 
 - **A value test that holds** exits with 0 and prints nothing.
-- **A value test that fails** exits with 1 and prints a report: the test, the claim as written, the part that failed when the claim has several, and both sides of a failing comparison in qdx syntax, so an expected value can be copied from it. An opaque type prints through its view, and a world version as its tick and entity count.
+- **A value test that fails** exits with 1 and prints a report: the test, the claim as written, the part that failed when the claim has several, and what the failing comparison found. Values are written in qdx syntax, so an expected value can be copied from them. An opaque type shows through its view, and a world version as its tick and entity count.
+- **A failing call**, with or without `not`, reports what it `returned`.
+- **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
+
+#### Values in reports
+
+A report's size depends on what differs, not on how large the values are. No length limit decides this; the shape of the values does.
+
+- **Flat values** are a number, a truth value, an entity, a world version, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
 
   ```text
   FAIL game/score.qdx:6:1 round_score a_double_scores_twice_the_sum
@@ -68,8 +76,18 @@ Run with a test's name, it runs that test alone:
     right: 24
   ```
 
-  A failing call, with or without `not`, reports what it `returned`.
-- **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
+- **Other values**, those holding a list, a nested record or union, or text of several lines, are walked on both sides together, the way `==` walks them, to the first point where they differ. The report gives the path to that point and both values there:
+
+  ```text
+  FAIL game/route.qdx:11:1 square nested_parts_give_their_path
+    claim: square() == route(name: "sq", points: [point(x: 0, y: 0), point(x: 1, y: 1)])
+    differs at .points[1].y: left 0, right 1
+  ```
+
+  - **Paths:** `.name` is a field, `[2]` an item of a list, and `line 3` the line of a text where it first differs. A difference at the value itself prints `differs:` with no path.
+  - **Values at that point** are shown one level deep, with deeper parts as `name(...)`, `[...]` and `"..."`. A list that has run out shows as `has no item`. Text shows the whole line holding the first difference, with its line end.
+  - **Files:** both full values are written to the directory the test runs in, as `left.txt` and `right.txt`, so nothing needs a re-run to see them. A value that is text is written as it is, so the two files can be compared line by line. For a `stops` test that returned such a value, `returned:` shows it one level deep and the full value goes to `returned.txt`.
+  - **Values that show the same** but are not equal, such as two worlds with the same tick and entity count but different contents, print `differs only in parts a report cannot show`, and no files.
 - **An unknown name** stops with `no test named` and the name.
 
 The runner below builds this executable itself; it is shown here because its reports are what the runner prints.
@@ -84,7 +102,7 @@ Builds the program's tests, then runs each one, or only the one named, or only t
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
-- **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A file it writes lands there. A passing test's directory is deleted; a failing test's is kept, and the report ends with `files:` and its path when the test left anything in it.
+- **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A file it writes lands there. A passing test's directory is deleted; a failing test's is kept, and the report ends with `files:` and its path when the test or its report left anything in it.
 - **Passing.** A value test passes when it exits with 0. A `stops` test passes when the program stops with status 1 and the first line it wrote to standard error carries the expected message: the text after `error: ` for a runtime error, or the whole line that `panic` wrote.
 - **Output.** Nothing is printed for a passing test. Each failure prints its report, in source order. A test that stopped on its own prints how: the line it wrote, or the signal that ended it. The last line counts the tests: `12 passed`, or `2 failed, 10 passed`.
 - **Exit status.** 0 when every test passed, 1 otherwise.
