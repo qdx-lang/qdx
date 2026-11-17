@@ -88,7 +88,7 @@ tomas 16
 This rebuilds the compiler from its own source, confirms it reproduces itself, and runs every test, including every example on these pages.
 
 ```sh
-bootstrap/qdx run build.qdx
+bootstrap/qdx run tasks -- check
 ```
 
 The last line counts the tests that passed and failed.

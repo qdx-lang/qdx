@@ -224,4 +224,4 @@ fn main() -> int {
 
 To keep code and checks apart, put the code in a directory of its own with `pub` on the declarations to check, and put the checking `main` in a separate file or directory that calls them with their address.
 
-To test that a program stops with the right message, run it as another process with `run_program` and read what it wrote. The repository's own build program, `build.qdx`, tests the compiler this way.
+To test that a program stops with the right message, run it as another process with `run_program` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.

@@ -56,7 +56,7 @@ These are intended, and nothing below works today.
 
 **The toolchain**
 
-- A `tasks/` program in place of `build.qdx`, and pinned libraries in `build/libs/` with `qdx.lock`.
+- Pinned libraries in `build/libs/` with `qdx.lock`.
 - A compiler that reports more than one error at a time.
 - Commands that describe the language from the tool itself: its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
@@ -103,6 +103,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- The build program moved from `build.qdx` to the `tasks/` directory. Run it with `bootstrap/qdx run tasks -- check`, or `-- seed` to reseed.
 - Added `qdx build` and `qdx clean`. **Breaking:** `qdx <program> -o <output>` is now `qdx build <program> -o <output>`, and `qdx --tests` and `qdx --profile-regions` are now `qdx build --tests` and `qdx build --profile-regions`.
 - A failing comparison of values that hold lists, nested values or several lines of text reports the path to the first difference and the two values there, and writes both in full to `left.txt` and `right.txt`.
 - `qdx test` with no program runs the tests of every directory in the workspace that declares any, and reports a directory that does not compile as a failure without stopping the others. An interrupted run still names the test that was running.

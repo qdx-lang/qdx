@@ -1,0 +1,205 @@
+const source_ending = ".qdx"
+
+fn sources_in(directory: bytes) -> list[bytes] {
+  source_paths(directory, file_names(directory))
+}
+
+fn source_paths(directory: bytes, names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) =>
+      if ends_with(head, source_ending) {
+        cons(head: directory ++ "/" ++ head, tail: source_paths(directory, tail))
+      } else {
+        source_paths(directory, tail)
+      }
+  }
+}
+
+fn library_sources() -> list[bytes] { sources_in("std") ++ sources_in("std/sys") }
+
+record doc_block { kind: bytes, body: bytes }
+
+union doc_blocks { no_doc_blocks(), doc_block_then(first: doc_block, rest: doc_blocks) }
+
+record fenced { block: doc_block, after: list[bytes] }
+
+const fence = "```"
+
+const pages_directory = "docs/content"
+
+const page_ending = ".md"
+
+fn is_fence(line: bytes) -> bool { starts_at(line, fence, 0) }
+
+fn no_doc_block() -> doc_block { doc_block(kind: "", body: "") }
+
+fn doc_blocks_in(remaining: list[bytes]) -> doc_blocks {
+  match remaining {
+    nil() => no_doc_blocks(),
+    cons(head, tail) =>
+      if is_fence(head) {
+        let read = fenced_block(slice(head, len(fence), len(head)), tail, "");
+        doc_block_then(first: read.block, rest: doc_blocks_in(read.after))
+      } else {
+        doc_blocks_in(tail)
+      }
+  }
+}
+
+fn fenced_block(kind: bytes, remaining: list[bytes], body: bytes) -> fenced {
+  match remaining {
+    nil() => panic("a documentation page has an unclosed code block of kind " ++ kind),
+    cons(head, tail) =>
+      if is_fence(head) { fenced(block: doc_block(kind: kind, body: body), after: tail) }
+      else { fenced_block(kind, tail, body ++ head ++ "\n") }
+  }
+}
+
+fn is_doc_program(kind: bytes) -> bool { kind == "qdx" }
+
+fn is_doc_expectation(kind: bytes) -> bool {
+  kind == "output" or kind == "status" or kind == "error" or kind == "stops"
+}
+
+fn expectation_after(rest: doc_blocks) -> doc_block {
+  match rest {
+    no_doc_blocks() => no_doc_block(),
+    doc_block_then(first, later) =>
+      if is_doc_expectation(first.kind) { first } else { no_doc_block() }
+  }
+}
+
+fn has_every_line(text: bytes, wanted: list[bytes]) -> bool {
+  match wanted {
+    nil() => true,
+    cons(head, tail) => contains(text, head) and has_every_line(text, tail)
+  }
+}
+
+fn first_line(text: bytes) -> bytes { slice(text, 0, index_of_byte(text, '\n', 0)) }
+
+fn check_doc_run(label: bytes, program: bytes, expected: doc_block, t: tally) -> tally {
+  if len(expected.kind) == 0 { passed(t) } else {
+    let status = run_program(program, [], program ++ ".out",
+      program ++ ".stderr");
+    let output = read_file(program ++ ".out");
+    let errors = read_file(program ++ ".stderr");
+    let seen = "status " ++ int_to_text(status) ++ ", printed: " ++ output ++ errors;
+    if expected.kind == "output" {
+      if status == 0 and output == expected.body { passed(t) }
+      else { failed(t, label, seen) }
+    }
+    else if expected.kind == "status" {
+      if status == text_to_int(first_line(expected.body)) { passed(t) }
+      else { failed(t, label, seen) }
+    }
+    else if status == status_failure and has_every_line(errors, lines(expected.body)) {
+      passed(t)
+    }
+    else { failed(t, label, seen) }
+  }
+}
+
+fn check_doc_program(page: bytes, number: int, written: doc_block, expected: doc_block,
+  t: tally) -> tally {
+  let stem = slice(page, 0, len(page) - len(page_ending));
+  let program = test_output("doc_" ++ stem ++ "_" ++ int_to_text(number));
+  let source = program ++ source_ending;
+  let label = page ++ " program " ++ int_to_text(number);
+  write_file(source, written.body, mode_plain);
+  if expected.kind == "error" {
+    if compile_test(source, program) == 0 {
+      failed(t, label, "compiled, but the page says the compiler rejects it")
+    }
+    else if not has_every_line(read_file(program ++ ".err"), lines(expected.body)) {
+      failed(t, label, "wrong message: " ++ read_file(program ++ ".err"))
+    }
+    else { passed(t) }
+  }
+  else if compile_test(source, program) != 0 {
+    failed(t, label, "did not compile: " ++ read_file(program ++ ".err"))
+  }
+  else { check_doc_run(label, program, expected, t) }
+}
+
+fn check_doc_blocks(page: bytes, blocks: doc_blocks, number: int, t: tally) -> tally {
+  match blocks {
+    no_doc_blocks() => t,
+    doc_block_then(first, rest) =>
+      if is_doc_program(first.kind) {
+        check_doc_blocks(page, rest, number + 1,
+          check_doc_program(page, number, first, expectation_after(rest), t))
+      } else {
+        check_doc_blocks(page, rest, number, t)
+      }
+  }
+}
+
+fn check_doc_pages(pages: list[bytes], t: tally) -> tally {
+  match pages {
+    nil() => t,
+    cons(head, tail) =>
+      if not ends_with(head, page_ending) { check_doc_pages(tail, t) } else {
+        let text = read_file(pages_directory ++ "/" ++ head);
+        check_doc_pages(tail, check_doc_blocks(head, doc_blocks_in(lines(text)), 1, t))
+      }
+  }
+}
+
+fn functions_missing_from(page: bytes, source: list[bytes], missing: list[bytes]) -> list[bytes] {
+  match source {
+    nil() => missing,
+    cons(head, tail) =>
+      if starts_at(head, "pub fn ", 0) {
+        let name = slice(head, len("pub fn "), function_name_end(head));
+        functions_missing_from(page, tail, missing_unless(page, "`" ++ name ++ "(", name, missing))
+      }
+      else if starts_at(head, "pub const ", 0) {
+        let name = slice(head, len("pub const "), index_of_byte(head, ' ', len("pub const ")));
+        functions_missing_from(page, tail, missing_unless(page, "`" ++ name ++ "`", name, missing))
+      }
+      else { functions_missing_from(page, tail, missing) }
+  }
+}
+
+fn function_name_end(line: bytes) -> int {
+  let parameters = index_of_byte(line, '(', 0);
+  let type_parameters = index_of_byte(line, '[', 0);
+  if type_parameters < parameters { type_parameters } else { parameters }
+}
+
+fn missing_unless(page: bytes, written: bytes, name: bytes, missing: list[bytes]) -> list[bytes] {
+  if contains(page, written) { missing } else { cons(head: name, tail: missing) }
+}
+
+fn builtins_missing_from(page: bytes, source: list[bytes], missing: list[bytes]) -> list[bytes] {
+  match source {
+    nil() => missing,
+    cons(head, tail) =>
+      if not contains(head, "builtin_signature(\"") {
+        builtins_missing_from(page, tail, missing)
+      } else {
+        let name_start = index_of_byte(head, '"', 0) + 1;
+        let name = slice(head, name_start, index_of_byte(head, '"', name_start));
+        if contains(page, "`" ++ name ++ "(") { builtins_missing_from(page, tail, missing) }
+        else { builtins_missing_from(page, tail, cons(head: name, tail: missing)) }
+      }
+  }
+}
+
+fn library_functions_missing(page: bytes, files: list[bytes], missing: list[bytes]) -> list[bytes] {
+  match files {
+    nil() => missing,
+    cons(head, tail) => library_functions_missing(page, tail,
+      functions_missing_from(page, lines(read_file(head)), missing))
+  }
+}
+
+fn check_names_are_documented(t: tally) -> tally {
+  let page = read_file(pages_directory ++ "/library.md");
+  let missing = builtins_missing_from(page, lines(read_file("compiler/builtins/builtins.qdx")),
+    library_functions_missing(page, library_sources(), []));
+  if len(missing) == 0 { passed(t) }
+  else { failed(t, "library.md", "does not name: " ++ joined(sorted(missing), ", ")) }
+}

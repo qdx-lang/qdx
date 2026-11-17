@@ -1,6 +1,6 @@
 # The qdx tool and libraries
 
-Status: partly built. The module system, `embed` and the qdx commands are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
+Status: partly built. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
 
 ## Requirements
 
@@ -20,24 +20,7 @@ These messages work but could say more:
 
 ## The qdx commands
 
-`run`, `build`, `test` and `clean` are built and documented in `docs/content/tools.md`. What is left is the tests' later steps, in `testing.md`, and the tasks below.
-
-### Tasks particular to this repository
-
-`build.qdx` becomes a root named `tasks/`, an ordinary program, in the pattern Rust projects call `xtask`:
-
-```text
-tasks/
-  main.qdx            picks the task from its first argument
-  bootstrap.qdx       the three compiler stages, the byte-for-byte check, the reseed
-  docs.qdx            the code blocks in docs/content and the names in library.md
-  suite.qdx           the harness that runs the compiler suite's cases
-  cases/              the cases, as .case files, as docs/content/tools.md describes
-```
-
-`bootstrap/qdx run tasks -- check` and `bootstrap/qdx run tasks -- seed` replace `bootstrap/qdx run build.qdx [-- seed]`. The qdx tool knows nothing about `tasks`.
-
-The cases and their harness already exist, in `tasks/cases/` and `build.qdx`. Moving `build.qdx` into `tasks/` takes the harness with it.
+Built: `run`, `build`, `test` and `clean`, and the `tasks/` build program, documented in `docs/content/tools.md`. The tests' later steps are in `testing.md`.
 
 ## Libraries
 
@@ -76,7 +59,7 @@ qdx verify                check every library in build/libs/ against its pin
 
 ## Order of work
 
-1. `build.qdx` becomes `tasks/`.
+1. The messages left over from the module system.
 2. Libraries.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
