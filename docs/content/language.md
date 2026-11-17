@@ -610,6 +610,12 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |
+| `rotate_right_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. The result is never negative and fits in 32 bits. |
+| `rotate_left_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. The result is never negative and fits in 32 bits. |
+| `rotate_right_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. |
+| `rotate_left_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. |
+
+A rotation takes any count, negative or large, modulo its width, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `((x >>> n) | (x << (32 - n))) & 0xffffffff`, needs `n` from 1 to 31 and costs several operations.
 
 Each world declaration adds its own functions, listed on [the engine]({{< relref "engine#what-a-world-declaration-makes" >}}) page.
 
