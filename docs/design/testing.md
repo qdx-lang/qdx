@@ -169,7 +169,7 @@ A fixed time limit would be a number picked by feel. Instead, `qdx test` handles
 
 ### What stays outside
 
-- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They stay data in `tasks/compiler_tests.qdx`, as `modules.md` says. Before moving them, the accept listing gets an expected standard error, so the 10 tests that run themselves as a second process shrink to the line that stops.
+- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They stay data in `tasks/compiler_tests.qdx`, as `modules.md` says, including the `tests/stops/` group.
 - **Doc pages.** The `output`, `status`, `error` and `stops` blocks stay as they are.
 - **Printed output as a claim.** There is none. Code that prints returns its text to a function that prints it, and the test checks that text. This pushes printing to the edges of a program.
 - **Promotion.** Expected values are not written by the tool. A failure shows the actual value in copyable form, so writing it in is one deliberate edit.
@@ -193,21 +193,45 @@ A fixed time limit would be a number picked by feel. Instead, `qdx test` handles
 - **Mutation runs (R2).** `qdx test --mutants <directory> <function>` changes one operator, comparison or branch at a time in the checked tree of that function, runs its tests, and lists the changes no test caught. Attachment says which tests to run. This is the built-in form of the rule "name the change that would make the test fail".
 - **Generated inputs.** Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. They need their own design.
 
-## Open questions
+### Large values in reports (R8, R9, R16)
 
-1. **Large values in reports.** A failing comparison of a long list prints it in full. Printing only the first differing part of each side would keep reports short without a fixed limit, but it needs a definition for each kind of type.
-2. **Tests for world declarations.** A world's generated functions have no written declaration to attach tests to. Today, tests of world behaviour are compiler tests. Whether a program's own tests of its world need a subject is open.
+A fixed print limit would be a number picked by feel, and printing a long list in full breaks R9. So a failing comparison reports where the two sides first differ, found by the same walk `==` makes:
+- **Records, and union values with the same case:** the walk goes into the fields in declared order.
+- **Lists:** item by item.
+- **Bytes:** at the first differing byte, it shows the line holding it on each side.
+
+The report gives the path to that point and both values there, one level deep, with deeper parts shown as `name(...)`. One level is the least that shows what differs, so it is not a tuning number:
+
+```text
+claim: sorted([3, 1, 3]) == [1, 3, 3]
+differs at [2]: left has no item, right has 3
+```
+
+Both full values are written to the failing test's kept directory as `left.txt` and `right.txt`, so nothing needs a re-run to see them (R8). The report's size depends on what differs, not on how big the values are.
+
+### Tests that use a world (R2)
+
+A world's generated functions are written by the compiler, so testing them tests the language; those tests stay in the compiler suite. A program tests its own rules, which are ordinary functions that take or return a world, so they have a subject like any other:
+
+```text
+test moving_adds_the_velocity_to_the_position {
+  let w = arena_step(arena_new(), [mover(0, 3)]);
+  let e = arena_spawned(w, 0);
+  arena_get_position(arena_step(w, [moved(w, e)]), e).x == 3
+}
+```
+
+Each test runs in its own process, so a world made in one test never reaches another.
 
 ## Order of work
 
 The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed.
 
-1. Add expected standard error to the accept listing, and shrink the tests that run themselves.
-2. Compiler: parse tests after functions, check the claim rules, the subject rule and the argument rule, and leave out of production builds what `main` does not reach. Reseed.
-3. Compiler: the test entry point, value claims with print routines, and stop claims. Reseed.
-4. `qdx test`: one process per test, the test's own directory, the report, selection, and the SIGINT and SIGTERM handling. Reseed.
-5. Move the tests of `std`, `engine` and the compiler's own functions into declarations. Keep the tests of the language in the compiler suite.
-6. Later: cached results, then mutation runs.
+1. Compiler: parse tests after functions, check the claim rules, the subject rule and the argument rule, and leave out of production builds what `main` does not reach. Reseed.
+2. Compiler: the test entry point, value claims with print routines, and stop claims. Reseed.
+3. `qdx test`: one process per test, the test's own directory, the report, selection, and the SIGINT and SIGTERM handling. Reseed.
+4. Move the tests of `std`, `engine` and the compiler's own functions into declarations. Keep the tests of the language in the compiler suite.
+5. Later: cached results, then mutation runs.
 
 ## Sources
 
