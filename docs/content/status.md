@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- The rotations and `byte_at` take their arguments in registers, and a rotation by a written count is one instruction.
 - A check that passes no longer jumps over its error message: each message moved to the end of the program.
 - An `if` whose condition is a comparison jumps on the comparison directly.
 - An operator whose operand is a number or a name no longer goes through the stack, and a shift by a written count or a division by a written number other than 0 and -1 is not tested. Programs run up to 27% fewer instructions.

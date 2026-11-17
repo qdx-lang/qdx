@@ -90,14 +90,70 @@ fn gen_builtin_body(at: pos@compiler/ast, which: machine_op@compiler/builtins) -
     m_arg_count() => gen_arg_count(),
     m_arg() => gen_arg(at),
     m_no_entity() => mov_rax_imm64(-1),
-    m_rotate_right_32() => seq3(pop_rcx(), pop_rax(), ror_eax_cl()),
-    m_rotate_left_32() => seq3(pop_rcx(), pop_rax(), rol_eax_cl()),
-    m_rotate_right_64() => seq3(pop_rcx(), pop_rax(), ror_rax_cl()),
-    m_rotate_left_64() => seq3(pop_rcx(), pop_rax(), rol_rax_cl())
+    m_rotate_right_32() => seq3(pop_rcx(), pop_rax(), rotate_rax_by_cl(false, rotate_right_kind)),
+    m_rotate_left_32() => seq3(pop_rcx(), pop_rax(), rotate_rax_by_cl(false, rotate_left_kind)),
+    m_rotate_right_64() => seq3(pop_rcx(), pop_rax(), rotate_rax_by_cl(true, rotate_right_kind)),
+    m_rotate_left_64() => seq3(pop_rcx(), pop_rax(), rotate_rax_by_cl(true, rotate_left_kind))
   }
 }
 
 fn bool_value(value: bool) -> int { if value { 1 } else { 0 } }
+
+fn arg_at(args: list[expr@compiler/checked], index: int) -> expr@compiler/checked {
+  match args {
+    nil() => panic("a built-in reached code generation without its arguments"),
+    cons(head, tail) => if index == 0 { head } else { arg_at(tail, index - 1) }
+  }
+}
+
+record rotation { wide: bool, kind: bytes }
+
+fn rotation_of(which: machine_op@compiler/builtins) -> maybe[rotation] {
+  match which {
+    m_rotate_right_32() => found(value: rotation(wide: false, kind: rotate_right_kind)),
+    m_rotate_left_32() => found(value: rotation(wide: false, kind: rotate_left_kind)),
+    m_rotate_right_64() => found(value: rotation(wide: true, kind: rotate_right_kind)),
+    m_rotate_left_64() => found(value: rotation(wide: true, kind: rotate_left_kind)),
+    m_halt() => missing(),
+    m_len() => missing(),
+    m_raw_alloc() => missing(),
+    m_raw_addr() => missing(),
+    m_raw_peek() => missing(),
+    m_raw_poke() => missing(),
+    m_raw_word() => missing(),
+    m_raw_kernel_call() => missing(),
+    m_raw_args() => missing(),
+    m_raw_store() => missing(),
+    m_raw_copy() => missing(),
+    m_heap_size() => missing(),
+    m_byte() => missing(),
+    m_byte_at() => missing(),
+    m_slice() => missing(),
+    m_arg_count() => missing(),
+    m_arg() => missing(),
+    m_no_entity() => missing(),
+    m_expect() => missing()
+  }
+}
+
+fn gen_rotation(f: fn_info, env: map[bytes, int], depth: int, r: rotation,
+  args: list[expr@compiler/checked]) -> code {
+  match constant_of(arg_at(args, 1)) {
+    found(count) => seq(gen_expr(f, env, depth, false, arg_at(args, 0)), rotate_rax_by(r.wide, r.kind, count)),
+    missing() => seq(gen_operands(f, env, depth, arg_at(args, 0), arg_at(args, 1)),
+      rotate_rax_by_cl(r.wide, r.kind))
+  }
+}
+
+fn gen_builtin(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  which: machine_op@compiler/builtins, args: list[expr@compiler/checked]) -> code {
+  match rotation_of(which) {
+    found(r) => gen_rotation(f, env, depth, r, args),
+    missing() => if which == m_byte_at() {
+      seq(gen_operands(f, env, depth, arg_at(args, 0), arg_at(args, 1)), byte_at_body(at))
+    } else { seq(gen_pushed(f, env, depth, args), gen_builtin_body(at, which)) }
+  }
+}
 
 fn gen_expr(f: fn_info, env: map[bytes, int], depth: int, tail: bool, e: expr@compiler/checked)
   -> code {
@@ -113,8 +169,7 @@ fn gen_expr(f: fn_info, env: map[bytes, int], depth: int, tail: bool, e: expr@co
     k_if(cond, then_block, else_block) => gen_if(f, env, depth, tail, cond, then_block, else_block),
     k_call(name, type_args, args) =>
       gen_function_call(f, env, depth, tail, instance_label@compiler/ast(name, type_args), args),
-    k_builtin(which, args) =>
-      seq(gen_pushed(f, env, depth, args), gen_builtin_body(e.at, which)),
+    k_builtin(which, args) => gen_builtin(f, env, depth, e.at, which, args),
     k_world(op, name, component_index, layout, args) => seq(gen_pushed(f, env, depth, args),
       gen_world_op(e.at, name, op, component_index, layout)),
     k_make(tagged, case_index, fields) => gen_make(f, env, depth, tagged, case_index, fields),
