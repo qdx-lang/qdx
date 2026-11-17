@@ -102,6 +102,8 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- `map` is an opaque type. Two maps are equal when they hold the same entries, in whatever order the entries went in. Added `map_entry` and `map_entries`. **Breaking:** a program can no longer `match` on a map or make `map_node`; `empty_map()` is now a function, so a call like `let m: map[bytes, int] = empty_map();` is unchanged.
+- `has_item` takes any equatable item type. **Breaking:** `same_texts` is gone. Write `a == b`.
 - Added opaque types: `pub opaque record` and `pub opaque union` hide their cases and fields from other directories. An opaque type is compared through a function of its directory, named with `compared as` or `ordered as`, or not at all.
 - Added `sys_mremap` and `remap_may_move` to `std/sys`.
 - `==` and `!=` work on records, unions and lists, and compare their contents. `<`, `<=`, `>` and `>=` order them field by field, and lists item by item. A type that holds a world, or a `bool` for ordering, is refused with a message naming the field. `sorted` takes a list of records whose fields are ordered.

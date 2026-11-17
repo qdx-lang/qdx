@@ -1,6 +1,6 @@
 # Equality
 
-Status: steps 1 and 2 of the order of work are built, 17 November 2026, and documented under `docs/content/`. Steps 3 and 4 are not. `testing.md` depends on it: a test's claim can show where two values differ only if `==` works on them.
+Status: steps 1 to 3 of the order of work are built, 17 November 2026, and documented under `docs/content/`. Step 4, `==` on world versions, is not. `testing.md` depends on it: a test's claim can show where two values differ only if `==` works on them.
 
 ## Requirements
 
@@ -78,10 +78,12 @@ A union or record declared `pub opaque` is public, but its cases and fields are 
 
 ```text
 pub opaque union map[K, V] ordered as map_entries {
-  empty_map(),
+  map_leaf(),
   map_node(key: K, value: V, height: int, left: map[K, V], right: map[K, V])
 }
 ```
+
+As built, the empty case is the private `map_leaf()`, and `empty_map` is a `pub` generic function that returns it. Programs start a map the way they did before.
 
 This also enforces the rule the library page states today only in words: "Build `map_node` values only through `with_entry`."
 
@@ -179,7 +181,7 @@ A failing claim on two maps therefore prints entries and the first entry that di
   - Programs that `match` on a map stop compiling. The library page already tells them not to.
 - **`compiler/resolve/cycles.qdx`:** `in_key_order` matches on `empty_map` and `map_node` to walk the tree. It changes to use `map_entries`. This is the one place in the repository that depends on the map's representation.
 - **`compiler/check/consts.qdx`:** `values_equal` is replaced by `==`. `values_order` stays, because `const_value` holds a `bool` (D5).
-- **`compiler/ast/types.qdx`:** `same_type` compares two types by their printed names. Structural `==` on `ty` gives the same answer as long as printing is one-to-one. When step 3 is built, check that and replace it.
+- **`compiler/ast/types.qdx`:** `same_type` compared two types by their printed names. Printing is one-to-one: a record, a union and a world cannot share a name, a type parameter cannot be named after a type, and the built-in types have fixed names. Every call is therefore replaced by `==`, and the code generator's `has_type_named` by `has_item`.
 - **`std/list.qdx`:** `has_item` takes `T: equatable`. `same_texts` is removed: write `a == b`.
 - **Docs:** `language.md`, `differences.md` ("Comparing records with =="), `errors.md`, `library.md` and `status.md` change. "Reasons for the rules" in `internals.md` gains an entry: equality is structural because values never change, and opaque types state their own equality.
 - **Generated code:** every value is still one word. Records and unions still carry no type in memory. The routines are chosen at compile time from the checked tree, as copy routines are.
