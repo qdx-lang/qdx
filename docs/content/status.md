@@ -35,7 +35,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes: slicing, joining, comparing, searching, numbers to and from text.
+- Bytes: slicing, joining, comparing, searching, numbers to and from text, hexadecimal text, and bytes literals.
+- SHA-256.
 - Lists of bytes: sorting, joining, splitting into lines.
 - Files, directories, command-line arguments, and running other programs.
 
@@ -104,6 +105,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `sha256`, `hex_of`, `big_endian` and `quoted` to the standard library. Test reports and listings now write escapes such as `\x0a` with lower-case digits.
 - A failing test's report quotes the claim from the source, so numbers keep their spelling, as in `0xFF` and `'a'`. **Breaking:** a claim can no longer put parentheses around a group of its `and` parts.
 - Added the bit operators `&`, `|`, `^`, `~`, `<<`, `>>` and `>>>`, and hexadecimal literals such as `0xFF`. Mixing a bit operator with arithmetic or with a different bit operator needs parentheses. `&&` and `||` now say to write `and` and `or`, and `\x` escapes accept lower-case digits.
 - `did you mean` now also suggests a type, and a name a world declaration makes, from a directory the program uses.
