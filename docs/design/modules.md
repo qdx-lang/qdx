@@ -15,7 +15,6 @@ In order of importance, unchanged from the module system:
 
 These messages work but could say more:
 - **`did you mean`:** not yet suggested for world-generated or program-root `pub` names, or for bare types.
-- **`@path`:** messages print it even when the short name alone would not collide.
 
 ## The qdx commands
 
