@@ -52,12 +52,11 @@ These are intended, and nothing below works today.
 **The language**
 
 - Freeing memory outside regions. A value kept from before a region is never freed.
-- `qdx test` with no program, to run the tests of every directory in the workspace.
 - Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
 
-- The `build`, `test` and `clean` subcommands, a `tasks/` program in place of `build.qdx`, and pinned libraries in `build/libs/` with `qdx.lock`.
+- The `build` and `clean` subcommands, a `tasks/` program in place of `build.qdx`, and pinned libraries in `build/libs/` with `qdx.lock`.
 - A compiler that reports more than one error at a time.
 - Commands that describe the language from the tool itself: its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
@@ -104,6 +103,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- `qdx test` with no program runs the tests of every directory in the workspace that declares any, and reports a directory that does not compile as a failure without stopping the others. An interrupted run still names the test that was running.
 - The compiler suite moved from `tests/` into case files in `tasks/cases/`, each holding a program and what the compiler must do with it, run in a workspace of its own. The tests of `std` and the engine's fixed-point numbers moved next to their functions as `test` declarations, and the build runs them with `qdx test`.
 - Added `qdx test <program> [<test or function>]`, which runs each test in its own process and empty directory, prints only failures and a count, and reports a test that hangs when it is interrupted.
 - Added `run_image` and `run_outcome` to `std/process.qdx`, and the numbers for directories, signals and polling to `std/sys`.

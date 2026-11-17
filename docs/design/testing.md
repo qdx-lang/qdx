@@ -1,12 +1,11 @@
 # Testing
 
-Status: mostly built, 17 November 2026. `test` declarations, the test executable and `qdx test <program>` are documented in `docs/content/language.md` under Tests and in `docs/content/tools.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: mostly built, 17 November 2026. `test` declarations, the test executable and `qdx test`, with or without a program, are documented in `docs/content/language.md` under Tests and in `docs/content/tools.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements still to meet
 
 - **R8.** A failure report is enough to fix the problem without re-running or opening another file.
 - **R9.** Output grows with the number of failures, not with the number of tests or the size of values.
-- **R12.** One test, one function's tests, one directory or the whole workspace can be run on its own.
 - **R16.** Everything is in-house, and no number is picked by feel.
 
 ## Findings that still apply
@@ -36,13 +35,9 @@ Both full values are written to the failing test's directory as `left.txt` and `
 
 ### What stays outside
 
-- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They are the compiler suite's cases, designed in `compiler-suite.md`, not `test` declarations. A world's generated functions are the language's own too; a program's tests check its own functions that use a world.
+- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They are the compiler suite's cases in `tasks/cases/`, not `test` declarations. A world's generated functions are the language's own too; a program's tests check its own functions that use a world.
 - **Doc pages.** The `output`, `status`, `error` and `stops` blocks stay as they are.
 - **Printed output as a claim.** There is none. Code that prints returns its text to a function that prints it, and the test checks that text.
-
-## `qdx test` with no program (R12)
-
-Designed in `compiler-suite.md`: once the compiler suite's cases are data and not `.qdx` files, every directory that declares tests is real code, and `qdx test` with no program runs all of them.
 
 ## Later steps, designed for now
 
@@ -55,8 +50,7 @@ Designed in `compiler-suite.md`: once the compiler suite's cases are data and no
 The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed.
 
 1. Reports show the first difference of large values, with both full values written to the failing test's directory. Reseed.
-2. `qdx test` with no program, as step 1 of `compiler-suite.md`.
-3. Later: cached results, then mutation runs.
+2. Later: cached results, then mutation runs.
 
 ## Sources
 
