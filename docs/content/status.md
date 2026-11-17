@@ -3,7 +3,7 @@ title: Status
 weight: 10
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 17 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 18 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
