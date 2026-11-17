@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added `tasks -- bench`, which counts the instructions of the benchmarks in `tasks/benchmarks/`.
 - Added `qdx build --count-instructions` and `qdx run --count-instructions`, which build a program that writes how many instructions it ran.
 - `sha256` hashes each block inside a region and keeps no list per round, so it holds memory for one block at a time and runs about a third of the instructions it did.
 - Added `sha256`, `hex_of`, `big_endian` and `quoted` to the standard library. Test reports and listings now write escapes such as `\x0a` with lower-case digits.

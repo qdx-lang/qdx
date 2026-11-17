@@ -172,10 +172,32 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
+`bench` builds the compiler the same way, then builds each benchmark with `--count-instructions`, runs it with fixed arguments, and prints how many instructions it ran:
+
+```sh
+bootstrap/qdx run tasks -- bench
+```
+
+```text
+sha256_lists 181034910
+sha256_records 98735145
+sha256_parameters 55382756
+allocation 107111601
+compiler_builds_tasks 153977710
+```
+
+Each benchmark must print what it is expected to, or the task stops. The benchmarks are in `tasks/benchmarks/`:
+- **`sha256_lists`, `sha256_records`, `sha256_parameters`:** SHA-256 of 64 KB written three ways, with a list per round, with a state record and a window record, and with every word as a parameter, which is the library's version. Each directory but the last holds its own `sha256`, which takes the place of the library's.
+- **`allocation`:** a million 8-field records made outside any region.
+- **`compiler_builds_tasks`:** the compiler, built with the count, building `tasks`.
+
+The counts are exact, so a change to the compiler or the library that changes one is real, however small. They are not times; [the count]({{< relref "#count-instructions" >}}) says what they miss.
+
 | File | Holds |
 | --- | --- |
 | `tasks/main.qdx` | The choice of task and the count of checks. |
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
+| `tasks/bench.qdx` | The benchmarks, their expected output and the run that counts them. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library page. |
 
