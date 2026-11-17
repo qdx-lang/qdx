@@ -161,16 +161,91 @@ fn parse_not(ctx: type_names, tokens: list[token@compiler/lex]) -> got_expr {
 }
 
 fn parse_comparison(ctx: type_names, tokens: list[token@compiler/lex]) -> got_expr {
-  let left = parse_additive(ctx, tokens);
+  let left = parse_operands(ctx, tokens);
   match comparison_op(first(left.rest)) {
     missing() => left,
     found(op) => binary(first(left.rest).at, op, left,
-      parse_additive(ctx, after(left.rest)))
+      parse_operands(ctx, after(left.rest)))
   }
 }
 
-fn parse_additive(ctx: type_names, tokens: list[token@compiler/lex]) -> got_expr {
-  additive_loop(ctx, parse_multiplicative(ctx, tokens))
+fn bits_op(t: token@compiler/lex) -> maybe[binop@compiler/ast] {
+  let text = symbol_of(t);
+  if text == "&" { found(value: op_bit_and()) }
+  else if text == "|" { found(value: op_bit_or()) }
+  else if text == "^" { found(value: op_bit_xor()) }
+  else if text == "<<" { found(value: op_shift_left()) }
+  else if text == ">>" { found(value: op_shift_right()) }
+  else if text == ">>>" { found(value: op_shift_right_zero()) }
+  else { missing() }
+}
+
+fn is_shift(op: binop@compiler/ast) -> bool {
+  op == op_shift_left() or op == op_shift_right() or op == op_shift_right_zero()
+}
+
+fn arithmetic_op(t: token@compiler/lex) -> maybe[binop@compiler/ast] {
+  match additive_op(t) {
+    found(value) => found(value: value),
+    missing() => multiplicative_op(t)
+  }
+}
+
+fn no_order(at: pos@compiler/ast, earlier: binop@compiler/ast, later: binop@compiler/ast) -> never {
+  let one = op_symbol@compiler/ast(earlier);
+  let two = op_symbol@compiler/ast(later);
+  let readings = ": write (a " ++ one ++ " b) " ++ two ++ " c or a " ++ one ++ " (b " ++ two ++ " c)";
+  if earlier == later { fail@compiler/report(at, "'" ++ one ++ "' does not chain" ++ readings) }
+  else { fail@compiler/report(at, "'" ++ one ++ "' and '" ++ two ++ "' have no order between them" ++ readings) }
+}
+
+fn top_op(e: expr@compiler/ast) -> binop@compiler/ast {
+  match e.kind {
+    e_binary(op, left, right) => op,
+    e_int(value) => panic("arithmetic without an operator"),
+    e_bool(value) => panic("arithmetic without an operator"),
+    e_bytes(text) => panic("arithmetic without an operator"),
+    e_var(name) => panic("arithmetic without an operator"),
+    e_neg(operand) => panic("arithmetic without an operator"),
+    e_complement(operand) => panic("arithmetic without an operator"),
+    e_not(operand) => panic("arithmetic without an operator"),
+    e_if(cond, then_block, else_block) => panic("arithmetic without an operator"),
+    e_call(name, type_args, args) => panic("arithmetic without an operator"),
+    e_make(name, type_args, inits) => panic("arithmetic without an operator"),
+    e_field(target, name) => panic("arithmetic without an operator"),
+    e_match(scrutinee, arms) => panic("arithmetic without an operator"),
+    e_block(body) => panic("arithmetic without an operator"),
+    e_region(body) => panic("arithmetic without an operator"),
+    e_list(items) => panic("arithmetic without an operator")
+  }
+}
+
+fn parse_operands(ctx: type_names, tokens: list[token@compiler/lex]) -> got_expr {
+  let operand = parse_unary(ctx, tokens);
+  match bits_op(first(operand.rest)) {
+    found(op) => bits_loop(ctx, operand, op),
+    missing() => {
+      let arithmetic = additive_loop(ctx, multiplicative_loop(ctx, operand));
+      match bits_op(first(arithmetic.rest)) {
+        missing() => arithmetic,
+        found(op) => no_order(first(arithmetic.rest).at, top_op(arithmetic.value), op)
+      }
+    }
+  }
+}
+
+fn bits_loop(ctx: type_names, left: got_expr, op: binop@compiler/ast) -> got_expr {
+  let joined = binary(first(left.rest).at, op, left, parse_unary(ctx, after(left.rest)));
+  let next = first(joined.rest);
+  match bits_op(next) {
+    found(next_op) =>
+      if next_op == op and not is_shift(op) { bits_loop(ctx, joined, op) }
+      else { no_order(next.at, op, next_op) },
+    missing() => match arithmetic_op(next) {
+      found(next_op) => no_order(next.at, op, next_op),
+      missing() => joined
+    }
+  }
 }
 
 fn additive_loop(ctx: type_names, left: got_expr) -> got_expr {
@@ -198,6 +273,11 @@ fn parse_unary(ctx: type_names, tokens: list[token@compiler/lex]) -> got_expr {
     let operand = parse_unary(ctx, after(tokens));
     got_expr(
       value: expr(at: first(tokens).at, kind: e_neg(operand: operand.value)),
+      rest: operand.rest)
+  } else if is_sym(tokens, "~") {
+    let operand = parse_unary(ctx, after(tokens));
+    got_expr(
+      value: expr(at: first(tokens).at, kind: e_complement(operand: operand.value)),
       rest: operand.rest)
   } else {
     field_access_loop(parse_primary(ctx, tokens))
