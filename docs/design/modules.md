@@ -7,6 +7,7 @@ Status: partially built, 17 November 2026. Steps 1 and 2 have landed and their r
 | Step | Status | Notes |
 | --- | --- | --- |
 | Step 1: the module system | Built (17 Nov 2026) | Documented in `docs/content/language.md`, `errors.md`, `tools.md`, `library.md`, `patterns.md`, `engine.md`, `internals.md`, `differences.md`, `start.md`, and `status.md`. Minor diagnostic polish deferred: `did you mean` for world-generated/program-root `pub` names and bare types, duplicate-location wording, and omitting `@path` on non-colliding error messages. |
+| Step 1b: layering | Built (17 Nov 2026) | No two directories may depend on each other, checked in the resolver. `std/sys` split from `std`, and the compiler split into one directory per stage with a separate checked tree. Documented in `docs/content/language.md`, `errors.md`, `library.md`, `internals.md` and `status.md`. |
 | Step 2: `embed` | Built (16 Nov 2026) | Documented in `docs/content/language.md` and `errors.md`. `build.qdx` will switch to `qdx build compiler -o build/qdx1` in Step 3. |
 | Step 3: the qdx commands, and tests | Not started | `qdx build`, `qdx test`, `qdx clean`, `test` declarations, and `build.qdx` -> `tasks/` remain to be built. |
 | Step 4: libraries | Not started | `qdx get`, `qdx update`, `qdx verify`, `qdx.lock`, `build/libs/`, and SHA-256 in `std` remain to be built. |
@@ -50,6 +51,12 @@ Built on 17 November 2026, and documented under `docs/content/`.
 - The fields of a `pub` record and the cases of a `pub` union are public with it. There is no visibility for single fields or cases.
 - A world's generated functions and unions take the world's visibility.
 - A `pub` declaration may not mention a private type in its parameters, its result or its fields. A value of a type the user cannot name would be unusable.
+
+### Layering
+
+- No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field.
+- The rule needs no declaration: the addresses already say every dependency, so the compiler finds a cycle from the code alone. A per-directory list of allowed dependencies was rejected, because it would repeat the addresses.
+- The prelude and the world runtime are outside the rule, because a program cannot write their names.
 
 ### Names and addresses
 

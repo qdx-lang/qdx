@@ -1,0 +1,144 @@
+const world_store_header_words = 69
+
+const world_ring_entry_words = 4
+
+const most_kept_versions =
+  (page_size@std/sys / word_size@std/sys - 1 - world_store_header_words) / world_ring_entry_words
+
+const most_world_components = 63
+
+const most_component_fields = byte_values@std/sys - 1
+
+fn world_union_decls(worlds: list[world_decl@compiler/ast], later: list[union_decl@compiler/ast])
+  -> list[union_decl@compiler/ast] {
+  match worlds {
+    nil() => later,
+    cons(head, tail) => world_unions@compiler/builtins(head, world_union_decls(tail, later))
+  }
+}
+
+fn declare_world_functions(symbols: map[bytes, symbol], w: world_decl@compiler/ast,
+  signatures: list[signature@compiler/builtins]) -> map[bytes, symbol] {
+  match signatures {
+    nil() => symbols,
+    cons(head, tail) => {
+      let s = symbol(declared: d_function(sig: head), from_world: found(value: w.name));
+      declare_world_functions(declared_once(symbols, w.at, head.name, s), w, tail)
+    }
+  }
+}
+
+fn declare_worlds(symbols: map[bytes, symbol], worlds: list[world_decl@compiler/ast])
+  -> map[bytes, symbol] {
+  match worlds {
+    nil() => symbols,
+    cons(head, tail) => {
+      let with_world = declared_once(symbols, head.at, head.name, plain(d_world(decl: head)));
+      let with_unions = declare_unions(with_world, world_unions@compiler/builtins(head, []),
+        found(value: head.name));
+      declare_worlds(declare_world_functions(with_unions, head,
+        world_signatures_of@compiler/builtins(head, [])), tail)
+    }
+  }
+}
+
+fn component_field_count(ctx: context, component_name: bytes) -> int {
+  match record_fields(ctx, component_name) {
+    found(fields) => len(fields),
+    missing() => panic("a world names a component that is not a record")
+  }
+}
+
+fn field_counts_of(ctx: context, components: list[bytes]) -> bytes {
+  match components {
+    nil() => "",
+    cons(head, tail) => byte(component_field_count(ctx, head)) ++ field_counts_of(ctx, tail)
+  }
+}
+
+fn world_layout_of(ctx: context, world_name: bytes) -> world_layout@compiler/checked {
+  match world_named(ctx, world_name) {
+    missing() => panic("a world operation names no declared world"),
+    found(w) => world_layout(kept_versions: w.kept_versions,
+      field_counts: field_counts_of(ctx, w.components))
+  }
+}
+
+fn is_component_field_type(t: ty@compiler/ast) -> bool {
+  match t {
+    t_int() => true,
+    t_bool() => true,
+    t_entity() => true,
+    t_bytes() => false,
+    t_never() => false,
+    t_record(name, args) => false,
+    t_union(name, args) => false,
+    t_world(name) => false,
+    t_param(name) => false
+  }
+}
+
+fn check_component_fields(r: record_decl@compiler/ast, fields: list[param@compiler/ast]) -> int {
+  match fields {
+    nil() => 0,
+    cons(head, tail) =>
+      if not is_component_field_type(head.type) {
+        fail@compiler/report(r.at, "field '" ++ head.name ++ "' of component '" ++ r.name
+          ++ "' is " ++ type_name@compiler/ast(head.type) ++ "; a component holds int, bool and entity")
+      } else {
+        check_component_fields(r, tail)
+      }
+  }
+}
+
+fn check_components(records: list[record_decl@compiler/ast], components: list[bytes]) -> int {
+  match records {
+    nil() => 0,
+    cons(head, tail) => {
+      if not has_item(components, head.name) { 0 }
+      else if len(head.fields) > most_component_fields {
+        fail@compiler/report(head.at, "component '" ++ head.name ++ "' has more than "
+          ++ int_to_text(most_component_fields) ++ " fields")
+      }
+      else { check_component_fields(head, head.fields) };
+      check_components(tail, components)
+    }
+  }
+}
+
+fn check_world_components(w: world_decl@compiler/ast, names: list[bytes],
+  components: list[bytes], seen: list[bytes]) -> int {
+  match names {
+    nil() => 0,
+    cons(head, tail) =>
+      if not has_item(components, head) {
+        fail@compiler/report(w.at, "world '" ++ w.name ++ "' names '" ++ head
+          ++ "', which is not a component")
+      } else if has_item(seen, head) {
+        fail@compiler/report(w.at, "world '" ++ w.name ++ "' names '" ++ head
+          ++ "' more than once")
+      } else {
+        check_world_components(w, tail, components, cons(head: head, tail: seen))
+      }
+  }
+}
+
+fn check_worlds(worlds: list[world_decl@compiler/ast], components: list[bytes]) -> int {
+  match worlds {
+    nil() => 0,
+    cons(head, tail) => {
+      if head.kept_versions < 1 {
+        fail@compiler/report(head.at, "world '" ++ head.name ++ "' must keep at least 1 version")
+      } else if head.kept_versions > most_kept_versions {
+        fail@compiler/report(head.at, "world '" ++ head.name ++ "' can keep at most "
+          ++ int_to_text(most_kept_versions) ++ " versions")
+      } else if len(head.components) > most_world_components {
+        fail@compiler/report(head.at, "world '" ++ head.name ++ "' has more than "
+          ++ int_to_text(most_world_components) ++ " components")
+      } else {
+        check_world_components(head, head.components, components, [])
+      };
+      check_worlds(tail, components)
+    }
+  }
+}

@@ -1,0 +1,171 @@
+pub union builtin {
+  b_code(op: machine_op),
+  b_embed(),
+  b_world(op: world_op, world_name: bytes, component_index: int)
+}
+
+pub union machine_op {
+  m_halt(), m_len(), m_raw_alloc(), m_raw_addr(), m_raw_peek(), m_raw_poke(), m_raw_word(),
+  m_raw_kernel_call(), m_raw_args(), m_raw_store(), m_raw_copy(), m_heap_size(), m_byte(),
+  m_byte_at(), m_slice(), m_arg_count(), m_arg(), m_no_entity(), m_expect()
+}
+
+pub union world_op {
+  w_new(), w_tick(), w_count(), w_alive(), w_step(), w_restore(), w_spawned(), w_rejected(),
+  w_has(), w_get()
+}
+
+pub record signature {
+  name: bytes, type_params: list[bytes], ordered: list[bytes], params: list[ty@compiler/ast],
+  ret: ty@compiler/ast, builtin: maybe[builtin]
+}
+
+pub const list_type_name = "list"
+
+pub fn list_of_type(item: ty@compiler/ast) -> ty@compiler/ast {
+  t_union(name: list_type_name, args: [item])
+}
+
+fn builtin_signature(name: bytes, which: builtin, params: list[ty@compiler/ast],
+  ret: ty@compiler/ast) -> signature {
+  signature(name: name, type_params: [], ordered: [], params: params, ret: ret,
+    builtin: found(value: which))
+}
+
+pub fn builtin_signatures(later: list[signature]) -> list[signature] {
+  let two_ints: list[ty@compiler/ast] = [t_int(), t_int()];
+  let number_and_six_arguments: list[ty@compiler/ast] = [
+    t_int(), t_int(), t_int(), t_int(), t_int(), t_int(), t_int()
+  ];
+  [
+    builtin_signature("raw_kernel_call", code(m_raw_kernel_call()), number_and_six_arguments,
+      t_int()),
+    builtin_signature("halt", code(m_halt()), [t_int()], t_never()),
+    builtin_signature("expect", code(m_expect()), [t_bool()], t_int()),
+    builtin_signature("len", code(m_len()), [t_bytes()], t_int()),
+    builtin_signature("raw_alloc", code(m_raw_alloc()), [t_int()], t_bytes()),
+    builtin_signature("raw_addr", code(m_raw_addr()), [t_bytes()], t_int()),
+    builtin_signature("raw_peek", code(m_raw_peek()), [t_int()], t_int()),
+    builtin_signature("raw_poke", code(m_raw_poke()), two_ints, t_int()),
+    builtin_signature("raw_word", code(m_raw_word()), [t_int()], t_int()),
+    builtin_signature("raw_args", code(m_raw_args()), [], t_int()),
+    builtin_signature("raw_store", code(m_raw_store()), two_ints, t_int()),
+    builtin_signature("raw_copy", code(m_raw_copy()), [t_int(), t_int(), t_int()], t_int()),
+    builtin_signature("heap_size", code(m_heap_size()), [], t_int())
+  ] ++ bytes_signatures(later)
+}
+
+fn code(op: machine_op) -> builtin { b_code(op: op) }
+
+fn bytes_signatures(later: list[signature]) -> list[signature] {
+  [
+    builtin_signature("byte", code(m_byte()), [t_int()], t_bytes()),
+    builtin_signature("byte_at", code(m_byte_at()), [t_bytes(), t_int()], t_int()),
+    builtin_signature("slice", code(m_slice()), [t_bytes(), t_int(), t_int()], t_bytes()),
+    builtin_signature("arg_count", code(m_arg_count()), [], t_int()),
+    builtin_signature("arg", code(m_arg()), [t_int()], t_bytes()),
+    builtin_signature("no_entity", code(m_no_entity()), [], t_entity()),
+    builtin_signature("embed", b_embed(), [t_bytes()], t_bytes())
+  ] ++ later
+}
+
+fn world_name_of(w: world_decl@compiler/ast, suffix: bytes) -> bytes {
+  with_suffix@compiler/names(w.name, suffix)
+}
+
+fn field(name: bytes, t: ty@compiler/ast) -> list[param@compiler/ast] {
+  [param(name: name, type: t)]
+}
+
+fn two_fields(first: bytes, first_type: ty@compiler/ast, second: bytes,
+  second_type: ty@compiler/ast) -> list[param@compiler/ast] {
+  cons(head: param(name: first, type: first_type), tail: field(second, second_type))
+}
+
+fn generated_case(w: world_decl@compiler/ast, name: bytes, fields: list[param@compiler/ast])
+  -> case_decl@compiler/ast {
+  case_decl(at: w.at, name: name, fields: fields)
+}
+
+fn component_change_cases(w: world_decl@compiler/ast, components: list[bytes])
+  -> list[case_decl@compiler/ast] {
+  match components {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: generated_case(w, world_name_of(w, "set_" ++ bare_name@compiler/names(head)),
+        two_fields("target", t_entity(), "value", t_record(name: head, args: []))),
+      tail: cons(
+        head: generated_case(w, world_name_of(w, "remove_" ++ bare_name@compiler/names(head)),
+          field("target", t_entity())),
+        tail: component_change_cases(w, tail)))
+  }
+}
+
+fn part_cases(w: world_decl@compiler/ast, components: list[bytes])
+  -> list[case_decl@compiler/ast] {
+  match components {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: generated_case(w, world_name_of(w, "with_" ++ bare_name@compiler/names(head)),
+        field("value", t_record(name: head, args: []))),
+      tail: part_cases(w, tail))
+  }
+}
+
+fn generated_list_of(w: world_decl@compiler/ast, item: bytes) -> ty@compiler/ast {
+  list_of_type(t_union(name: world_name_of(w, item), args: []))
+}
+
+pub fn world_unions(w: world_decl@compiler/ast, later: list[union_decl@compiler/ast])
+  -> list[union_decl@compiler/ast] {
+  let change = union_decl@compiler/ast(at: w.at, name: world_name_of(w, "change"), params: [],
+    cases: cons(
+      head: generated_case(w, world_name_of(w, "spawn"),
+        field("parts", generated_list_of(w, "part"))),
+      tail: cons(head: generated_case(w, world_name_of(w, "destroy"), field("target", t_entity())),
+        tail: component_change_cases(w, w.components))));
+  let part = union_decl@compiler/ast(at: w.at, name: world_name_of(w, "part"), params: [],
+    cases: part_cases(w, w.components));
+  cons(head: change, tail: cons(head: part, tail: later))
+}
+
+fn world_signature(w: world_decl@compiler/ast, suffix: bytes, op: world_op, component_index: int,
+  params: list[ty@compiler/ast], ret: ty@compiler/ast) -> signature {
+  signature(name: world_name_of(w, suffix), type_params: [], ordered: [], params: params, ret: ret,
+    builtin: found(value: b_world(op: op, world_name: w.name,
+      component_index: component_index)))
+}
+
+fn component_signatures(w: world_decl@compiler/ast, components: list[bytes], index: int,
+  later: list[signature]) -> list[signature] {
+  match components {
+    nil() => later,
+    cons(head, tail) => {
+      let version_and_entity = [t_world@compiler/ast(name: w.name), t_entity()];
+      [
+        world_signature(w, "has_" ++ bare_name@compiler/names(head), w_has(), index,
+          version_and_entity, t_bool()),
+        world_signature(w, "get_" ++ bare_name@compiler/names(head), w_get(), index,
+          version_and_entity, t_record(name: head, args: []))
+      ] ++ component_signatures(w, tail, index + 1, later)
+    }
+  }
+}
+
+pub fn world_signatures_of(w: world_decl@compiler/ast, later: list[signature])
+  -> list[signature] {
+  let version = t_world@compiler/ast(name: w.name);
+  let one_version = [version];
+  let no_component = 0;
+  [
+    world_signature(w, "new", w_new(), no_component, [], version),
+    world_signature(w, "tick", w_tick(), no_component, one_version, t_int()),
+    world_signature(w, "count", w_count(), no_component, one_version, t_int()),
+    world_signature(w, "alive", w_alive(), no_component, [version, t_entity()], t_bool()),
+    world_signature(w, "step", w_step(), no_component,
+      [version, generated_list_of(w, "change")], version),
+    world_signature(w, "restore", w_restore(), no_component, one_version, version),
+    world_signature(w, "spawned", w_spawned(), no_component, [version, t_int()], t_entity()),
+    world_signature(w, "rejected", w_rejected(), no_component, one_version, t_int())
+  ] ++ component_signatures(w, w.components, 0, later)
+}

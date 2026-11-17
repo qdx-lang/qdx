@@ -1,17 +1,17 @@
-fn gen_region(f: fn_info, env: map[bytes, int], depth: int, at: pos, body: block, kept: ty)
-  -> code {
-  let site = position_text(at);
+fn gen_region(f: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
+  body: block@compiler/checked, kept: ty@compiler/ast) -> code {
+  let site = position_text@compiler/report(at);
   let leave = if f.profile {
-    seq5(region_profile_entry(site), push_rdx(), region_exit(f.ctx, kept), pop_rdx(),
+    seq5(region_profile_entry(site), push_rdx(), region_exit(f.shapes, kept), pop_rdx(),
       region_profile_kept(site))
   } else {
-    region_exit(f.ctx, kept)
+    region_exit(f.shapes, kept)
   };
   seq5(mov_rax_r15(), push_rax(), gen_block(f, env, depth + 1, false, body), pop_rdx(), leave)
 }
 
-fn region_exit(ctx: context, result: ty) -> code {
-  if moves_blocks(ctx, result) {
+fn region_exit(shapes: shapes@compiler/checked, result: ty@compiler/ast) -> code {
+  if moves_blocks(shapes, result) {
     seq(lea_rcx_to(to_copy(type: result)), c_call(to: to_evacuate()))
   } else {
     heap_reset_to_rdx()
@@ -23,21 +23,21 @@ fn heap_reset_to_rdx() -> code {
     mov_r15_rdx()), pop_rax())
 }
 
-fn moves_blocks(ctx: context, t: ty) -> bool {
+fn moves_blocks(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> bool {
   match t {
     t_int() => false,
     t_bool() => false,
     t_bytes() => true,
     t_never() => false,
     t_entity() => false,
-    t_record(name, args) => fields_count(shape_of(ctx, t)) > 0,
+    t_record(name, args) => fields_count(shape_of(shapes, t)) > 0,
     t_union(name, args) => true,
     t_world(name) => false,
     t_param(name) => panic("a type parameter reached a region copy")
   }
 }
 
-fn fields_count(shape: list[list[param]]) -> int {
+fn fields_count(shape: list[list[param@compiler/ast]]) -> int {
   match shape {
     nil() => 0,
     cons(head, tail) => len(head) + fields_count(tail)
@@ -46,12 +46,12 @@ fn fields_count(shape: list[list[param]]) -> int {
 
 const bytes_block_rounding = bytes_length_size + bytes_terminator_size + (word - 1)
 
-fn copy_routine(ctx: context, t: ty) -> code {
+fn copy_routine(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
   let copy_block = seq7(push_rax(), push_rcx(), mov_rsi_rax(), mov_rdi_r11(), rep_movsb(),
     pop_rcx(), pop_rax());
   let record_block = seq7(mov_rdx_r11(), sub_rdx_r10(), lea_rsi_to(to_scan(type: t)),
     mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), sub_rax_rbx(), mov_r8_plus_rax_from_rdx());
-  let fresh = seq4(block_size_in_rcx(ctx, t), copy_block, record_block,
+  let fresh = seq4(block_size_in_rcx(shapes, t), copy_block, record_block,
     seq(add_r11_rcx(), mov_rax_rdx()));
   let found = seq(mov_rax_rdx(), ret());
   let inside = seq(seq5(mov_rcx_rax(), sub_rcx_rbx(), mov_rdx_r8_plus_rcx(), test_rdx_rdx(),
@@ -61,7 +61,7 @@ fn copy_routine(ctx: context, t: ty) -> code {
     ret())
 }
 
-fn block_size_in_rcx(ctx: context, t: ty) -> code {
+fn block_size_in_rcx(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
   match t {
     t_int() => panic("an int reached a region copy"),
     t_bool() => panic("a bool reached a region copy"),
@@ -69,14 +69,14 @@ fn block_size_in_rcx(ctx: context, t: ty) -> code {
       and_rcx_imm8(-word)),
     t_never() => panic("never reached a region copy"),
     t_entity() => panic("an entity reached a region copy"),
-    t_record(name, args) => mov_ecx_imm32(word * fields_count(shape_of(ctx, t))),
+    t_record(name, args) => mov_ecx_imm32(word * fields_count(shape_of(shapes, t))),
     t_world(name) => panic("a world version reached a region copy"),
     t_param(name) => panic("a type parameter reached a region copy"),
-    t_union(name, args) => seq(mov_rdx_at_rax(), case_sizes_in_rcx(cases_of(ctx, name, args), 0))
+    t_union(name, args) => seq(mov_rdx_at_rax(), case_sizes_in_rcx(cases_of@compiler/checked(shapes, name, args), 0))
   }
 }
 
-fn case_sizes_in_rcx(cases: list[case_decl], index: int) -> code {
+fn case_sizes_in_rcx(cases: list[case_decl@compiler/ast], index: int) -> code {
   match cases {
     nil() => c_empty(),
     cons(head, tail) => {
@@ -93,11 +93,11 @@ fn case_sizes_in_rcx(cases: list[case_decl], index: int) -> code {
   }
 }
 
-fn scan_routine(ctx: context, t: ty) -> code {
-  seq4(push_rdx(), scan_body(ctx, t), pop_rdx(), ret())
+fn scan_routine(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
+  seq4(push_rdx(), scan_body(shapes, t), pop_rdx(), ret())
 }
 
-fn scan_body(ctx: context, t: ty) -> code {
+fn scan_body(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> code {
   match t {
     t_int() => panic("an int reached a region scan"),
     t_bool() => panic("a bool reached a region scan"),
@@ -108,32 +108,32 @@ fn scan_body(ctx: context, t: ty) -> code {
     t_world(name) => panic("a world version reached a region scan"),
     t_param(name) => panic("a type parameter reached a region scan"),
     t_record(name, args) => {
-      let fields = shape_of(ctx, t);
-      seq(scan_fields_of(ctx, fields, record_tag_words),
+      let fields = shape_of(shapes, t);
+      seq(scan_fields_of(shapes, fields, record_tag_words),
         mov_eax_imm32(word * fields_count(fields)))
     },
     t_union(name, args) => seq3(mov_rdx_at_rsp(), mov_rax_at_rdx(),
-      case_scans(ctx, cases_of(ctx, name, args), 0))
+      case_scans(shapes, cases_of@compiler/checked(shapes, name, args), 0))
   }
 }
 
-fn scan_fields_of(ctx: context, shape: list[list[param]], tag_words: int) -> code {
+fn scan_fields_of(shapes: shapes@compiler/checked, shape: list[list[param@compiler/ast]], tag_words: int) -> code {
   match shape {
     nil() => c_empty(),
-    cons(head, tail) => scanned_fields(ctx, head, tag_words, 0)
+    cons(head, tail) => scanned_fields(shapes, head, tag_words, 0)
   }
 }
 
-fn case_scans(ctx: context, cases: list[case_decl], index: int) -> code {
+fn case_scans(shapes: shapes@compiler/checked, cases: list[case_decl@compiler/ast], index: int) -> code {
   match cases {
     nil() => c_empty(),
     cons(head, tail) => {
-      let this_scan = seq(scanned_fields(ctx, head.fields, union_tag_words, 0),
+      let this_scan = seq(scanned_fields(shapes, head.fields, union_tag_words, 0),
         mov_eax_imm32(word * (union_tag_words + len(head.fields))));
       match tail {
         nil() => this_scan,
         cons(next, later) => {
-          let rest = case_scans(ctx, tail, index + 1);
+          let rest = case_scans(shapes, tail, index + 1);
           let this_case = seq(this_scan, jmp_over(size(rest)));
           seq4(cmp_rax_imm32(index), jump_over(if_not_zero, size(this_case)), this_case, rest)
         }
@@ -142,19 +142,19 @@ fn case_scans(ctx: context, cases: list[case_decl], index: int) -> code {
   }
 }
 
-fn scanned_fields(ctx: context, fields: list[param], tag_words: int, index: int) -> code {
+fn scanned_fields(shapes: shapes@compiler/checked, fields: list[param@compiler/ast], tag_words: int, index: int) -> code {
   match fields {
     nil() => c_empty(),
     cons(head, tail) => {
       let disp = word * (tag_words + index);
-      let this_field = if moves_blocks(ctx, head.type) {
+      let this_field = if moves_blocks(shapes, head.type) {
         seq5(mov_rdx_at_rsp(), mov_rax_from_rdx_plus(disp),
           c_call(to: to_copy(type: head.type)), mov_rdx_at_rsp(),
           mov_rdx_plus_from_rax(disp))
       } else {
         c_empty()
       };
-      seq(this_field, scanned_fields(ctx, tail, tag_words, index + 1))
+      seq(this_field, scanned_fields(shapes, tail, tag_words, index + 1))
     }
   }
 }
@@ -176,18 +176,18 @@ fn evacuate_routine() -> code {
   seq5(setup, root, scan, move_down, clear_rest)
 }
 
-fn has_type_named(types: list[ty], t: ty) -> bool {
+fn has_type_named(types: list[ty@compiler/ast], t: ty@compiler/ast) -> bool {
   match types {
     nil() => false,
-    cons(head, tail) => same_type(head, t) or has_type_named(tail, t)
+    cons(head, tail) => same_type@compiler/ast(head, t) or has_type_named(tail, t)
   }
 }
 
-fn with_type(types: list[ty], t: ty) -> list[ty] {
+fn with_type(types: list[ty@compiler/ast], t: ty@compiler/ast) -> list[ty@compiler/ast] {
   if has_type_named(types, t) { types } else { cons(head: t, tail: types) }
 }
 
-fn types_to_copy(c: code, acc: list[ty]) -> list[ty] {
+fn types_to_copy(c: code, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match c {
     c_empty() => acc,
     c_raw(data) => acc,
@@ -199,7 +199,7 @@ fn types_to_copy(c: code, acc: list[ty]) -> list[ty] {
   }
 }
 
-fn with_type_to_copy(to: target, acc: list[ty]) -> list[ty] {
+fn with_type_to_copy(to: target, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match to {
     to_entry() => acc,
     to_alloc() => acc,
@@ -214,65 +214,65 @@ fn with_type_to_copy(to: target, acc: list[ty]) -> list[ty] {
   }
 }
 
-fn types_to_copy_in(parts: list[part], acc: list[ty]) -> list[ty] {
+fn types_to_copy_in(parts: list[part], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match parts {
     nil() => acc,
     cons(head, tail) => types_to_copy_in(tail, types_to_copy(head.body, acc))
   }
 }
 
-fn field_types_to_copy(ctx: context, fields: list[param], acc: list[ty]) -> list[ty] {
+fn field_types_to_copy(shapes: shapes@compiler/checked, fields: list[param@compiler/ast], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match fields {
     nil() => acc,
-    cons(head, tail) => field_types_to_copy(ctx, tail,
-      if moves_blocks(ctx, head.type) { cons(head: head.type, tail: acc) } else { acc })
+    cons(head, tail) => field_types_to_copy(shapes, tail,
+      if moves_blocks(shapes, head.type) { cons(head: head.type, tail: acc) } else { acc })
   }
 }
 
-fn shape_types_to_copy(ctx: context, shape: list[list[param]], acc: list[ty]) -> list[ty] {
+fn shape_types_to_copy(shapes: shapes@compiler/checked, shape: list[list[param@compiler/ast]], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match shape {
     nil() => acc,
-    cons(head, tail) => shape_types_to_copy(ctx, tail, field_types_to_copy(ctx, head, acc))
+    cons(head, tail) => shape_types_to_copy(shapes, tail, field_types_to_copy(shapes, head, acc))
   }
 }
 
-fn copied_types(ctx: context, pending: list[ty], done: list[ty]) -> list[ty] {
+fn copied_types(shapes: shapes@compiler/checked, pending: list[ty@compiler/ast], done: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
   match pending {
     nil() => done,
     cons(head, tail) =>
-      if has_type_named(done, head) { copied_types(ctx, tail, done) } else {
-        copied_types(ctx, shape_types_to_copy(ctx, shape_of(ctx, head), tail),
+      if has_type_named(done, head) { copied_types(shapes, tail, done) } else {
+        copied_types(shapes, shape_types_to_copy(shapes, shape_of(shapes, head), tail),
           cons(head: head, tail: done))
       }
   }
 }
 
-fn routine_parts(ctx: context, types: list[ty], later: list[part]) -> list[part] {
+fn routine_parts(shapes: shapes@compiler/checked, types: list[ty@compiler/ast], later: list[part]) -> list[part] {
   match types {
     nil() => later,
     cons(head, tail) => [
-      part(to: to_copy(type: head), body: copy_routine(ctx, head)),
-      part(to: to_scan(type: head), body: scan_routine(ctx, head))
-    ] ++ routine_parts(ctx, tail, later)
+      part(to: to_copy(type: head), body: copy_routine(shapes, head)),
+      part(to: to_scan(type: head), body: scan_routine(shapes, head))
+    ] ++ routine_parts(shapes, tail, later)
   }
 }
 
-fn region_parts(ctx: context, funcs: list[part]) -> list[part] {
-  match copied_types(ctx, types_to_copy_in(funcs, []), []) {
+fn region_parts(shapes: shapes@compiler/checked, funcs: list[part]) -> list[part] {
+  match copied_types(shapes, types_to_copy_in(funcs, []), []) {
     nil() => funcs,
     cons(head, tail) => cons(head: part(to: to_evacuate(), body: evacuate_routine()),
-      tail: routine_parts(ctx, cons(head: head, tail: tail), funcs))
+      tail: routine_parts(shapes, cons(head: head, tail: tail), funcs))
   }
 }
 
-fn case_fields(cases: list[case_decl]) -> list[list[param]] {
+fn case_fields(cases: list[case_decl@compiler/ast]) -> list[list[param@compiler/ast]] {
   match cases {
     nil() => nil(),
     cons(head, tail) => cons(head: head.fields, tail: case_fields(tail))
   }
 }
 
-fn shape_of(ctx: context, t: ty) -> list[list[param]] {
+fn shape_of(shapes: shapes@compiler/checked, t: ty@compiler/ast) -> list[list[param@compiler/ast]] {
   match t {
     t_int() => [],
     t_bool() => [],
@@ -281,7 +281,7 @@ fn shape_of(ctx: context, t: ty) -> list[list[param]] {
     t_entity() => [],
     t_world(name) => [],
     t_param(name) => panic("a type parameter reached a region shape"),
-    t_record(name, args) => [fields_of(ctx, name, args)],
-    t_union(name, args) => case_fields(cases_of(ctx, name, args))
+    t_record(name, args) => [fields_of@compiler/checked(shapes, name, args)],
+    t_union(name, args) => case_fields(cases_of@compiler/checked(shapes, name, args))
   }
 }

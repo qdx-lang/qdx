@@ -17,7 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
 - Components and worlds, declared in the language.
-- Modules: a directory is a module, names are private to it unless `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports.
+- Modules: a directory is a module, names are private to it unless `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
 - Errors reported with file, line and column. The compiler stops at the first.
 - A defined runtime error for division by zero.
 - Regions, which give back the memory a block used and keep only its value.
@@ -100,6 +100,9 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- No two directories may depend on each other, directly or through others. The compiler rejects a program whose directories use each other in a circle, and names each step. **Breaking:** two functions in different directories that call each other must move into one directory.
+- The library's Linux numbers and raw-address helpers moved to `std/sys`, a directory written with its address: `page_size@std/sys`, `kernel_call@std/sys(...)`. `status_failure`, `mode_plain`, `mode_executable` and `write_fully` stay bare. **Breaking:** the `sys_`, `fd_`, `open_`, `seek_`, `protect_` and `map_` numbers, `kernel_call`, `word_size`, `page_size`, `byte_values`, `longest_path`, `environment_addr` and `pointer_array` need `@std/sys`, and `files_equal` is gone: compare two `read_file` results with `==`.
+- Added `has_item`, `with_first_entry`, `is_file`, `is_directory`, `directory_part` and `after_last_slash` to the library.
 - Added modules. A directory is a module, and a program is a directory or one file. A declaration is private to its directory unless `pub` comes before it. A name from another directory is written with its path from the workspace: `step@engine/physics(w)`. A bare name is looked up in the file's own directory, then in the standard library. **Breaking:** the command line takes one program, as in `qdx run game`, and no longer lists files; the standard library is added by the compiler; `pub` is a reserved word; the engine's names need `@engine`; and the library's helper functions are private.
 - The names the library and the prelude declare are no longer taken. A program can declare its own `sorted`, `found` or `map`, and reaches the library's with `sorted@std`.
 
