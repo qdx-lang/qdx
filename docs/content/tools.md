@@ -80,12 +80,13 @@ Do this after any change to `compiler/` or `std/`, and commit the new binary wit
 
 ## The tests
 
-Tests are small qdx programs in three directories, each with a listing file beside it.
+Tests are small qdx programs in four directories, each with a listing file beside it.
 
 | Directory | Listing | A test passes when |
 | --- | --- | --- |
 | `tests/accept/` | `tests/accept.expect` | The program compiles, and running it gives the listed exit status and output. |
 | `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
+| `tests/stops/` | `tests/stops.expect` | The program compiles, and running it exits with status 1 after writing exactly the listed line to standard error. |
 | `tests/engine/` | `tests/engine.expect` | The same as accept, for programs that use the engine through `@engine`. |
 
 Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
@@ -99,7 +100,7 @@ main_result_is_exit_status 42
 int_to_text_writes_decimal_digits 0 1203 -45 0
 ```
 
-In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. A listing must name exactly the programs in its directory.
+In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A listing must name exactly the programs in its directory.
 
 To add a test: write the smallest program that shows one rule, name the file after the rule, add its line to the listing, and run the build.
 
