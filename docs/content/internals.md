@@ -86,7 +86,7 @@ A shift by a written count from 0 to 63 is one instruction with the count in it,
 
 **Locals.** A `let` evaluates its value and pushes it. The name then refers to a fixed position below `rbp`, known from how many values are already on the stack at that point. At the end of a block its locals are popped in one step.
 
-**if and match.** An `if` tests `rax` and jumps over the first branch when it is zero. A `match` pushes the value it is matching on. Each arm but the last compares the case number at the start of the value's block with its own and jumps to the next arm if they differ.
+**if and match.** An `if` tests `rax` and jumps over the first branch when it is zero. When the condition is a comparison, the `if` compares and jumps on the opposite condition at once, with no 0 or 1 made first. A comparison that may call a view function is the exception: it gives back the view's memory after comparing, which changes the flags. A `match` pushes the value it is matching on. Each arm but the last compares the case number at the start of the value's block with its own and jumps to the next arm if they differ.
 
 **Self tail calls.** The new arguments are evaluated and stored over the old ones, the stack is reset to the frame, and control jumps to the start of the function body.
 
