@@ -143,6 +143,31 @@ Tests are small qdx programs in five directories, each with a listing file besid
 
 Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
 
+These directories are being replaced by cases: files in `tasks/cases/` that hold a program and what is expected of it together. Both run in the build until every test has moved.
+
+### Cases
+
+A case is a `.case` file. It is not qdx source, so it is never part of a program. It starts with a header of two or three lines, then the files of the case, each after a line `-- path --`:
+
+```text
+qdx run main.qdx
+exit 1
+-- main.qdx --
+fn main() -> int {
+  1 + true
+}
+-- stderr --
+main.qdx:2:7: error: right operand must be int but is bool
+```
+
+- **The first line** is the `qdx` command to run, written as a person would type it, with words separated by single spaces.
+- **The second line** is `exit` and the status the command must end with.
+- **A third line** may name shared libraries, as in `uses shapes`. Each is a case file in `tasks/cases/libraries/` holding only files, which are copied in before the case's own.
+- **The files** make up the case's workspace and may be in directories: `-- shapes/shapes.qdx --` makes a module the case addresses as `@shapes`.
+- **`stdout` and `stderr`** are not written into the workspace. They are what the command must print and write, exactly. A missing one must be empty. A missing line end at the very end is not counted, on either side.
+
+The build writes each case's files into an empty `build/cases/<case>/`, runs the compiler under test there, and compares the exit status and both outputs. The case's directory is its workspace, so its messages name its own files, as `main.qdx:2:7`. A case's name, its path under `tasks/cases/` without `.case`, states the rule it checks.
+
 `tests/run/` has no listing. Its programs are used by checks written in `build.qdx` itself: one runs a program through `qdx run` with arguments, and one compiles a program with `--profile-regions` and compares its report line for line.
 
 A listing has one line per test: the test's name, which is its file name without `.qdx`, then what is expected.
