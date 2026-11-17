@@ -44,14 +44,27 @@ qdx verify                check every library in build/libs/ against its pin
 - No central registry at first. Sources are explicit, so a mistyped or invented library name cannot fetch someone else's code.
 - No build scripts and no optional features. Builds stay deterministic.
 
+### Sources
+
+- **A local path**, copied with what qdx has today.
+- **A GitHub repository at a commit**, fetched as the tarball `github.com/<owner>/<repo>/archive/<commit>.tar.gz`, which redirects to `codeload.github.com`. GitHub serves only HTTPS, so qdx carries the one TLS path GitHub uses, checked on 17 November 2026: TLS 1.3, X25519, and ChaCha20-Poly1305, which GitHub accepts besides AES-128-GCM. Then HTTP/1.1 with redirects, gzip decompression and tar reading. No other host and no other TLS options.
+
+### Trust
+
+Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SHA-256 over the library's files in path order. TLS is used only because GitHub requires it, and the server's certificate is not checked: that would need X.509 parsing and ECDSA over P-256 and P-384, about as much code as the rest, and it breaks when GitHub changes certificate authorities.
+
+- **Later fetches** of a pinned library must match its hash, so nothing on the network can change them.
+- **The first fetch** is trusted as it arrives, and its hash becomes the pin. On a hostile network this one download is open to tampering. This is accepted.
+
 ## Open questions
 
-1. Remote sources. A local path can be copied with what qdx has today. A git or https source needs the network, and https needs TLS. The in-house rule allows only operating-system interfaces, so either qdx implements these itself, which is large, or the first version takes local paths only. Proposal: local paths only until a real library needs more.
-2. The hash in `qdx.lock` must resist tampering, so it must be a cryptographic hash, which `std` would have to implement. Proposal: SHA-256 in `std`, written and tested before the libraries step.
-3. Whether a library can declare the oldest compiler it works with. Not needed until libraries come from outside this repository.
+1. Whether a library can declare the oldest compiler it works with. Not needed until libraries come from outside this repository.
 
 ## Order of work
 
-1. Libraries, after the hash in `std` (open question 2).
+1. Bitwise operators on `int` in the language: and, or, xor, shifts, and a right shift that does not copy the sign bit. SHA-256, ChaCha20, X25519 and DEFLATE are built on them.
+2. SHA-256 in `std`, tested against the published NIST vectors.
+3. Libraries from local paths, with `qdx.lock`.
+4. GitHub sources: DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
