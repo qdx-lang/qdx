@@ -45,6 +45,8 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
+Bytes compared by the comparison routines' own step, with `repe cmpsb`, instead of `bytes_order` in the prelude, which spent about 45 instructions a byte. Found while measuring step 6: every map in the compiler keys on names, so most of its time went there. `compiler_builds_tasks` ran 0.579 of its instructions, and the count still charges `repe cmpsb` once per byte.
+
 The IR round trip, step 5: every benchmark builds byte for byte as before. The compiler itself takes 5.3% longer (1.038 to 1.063) and about 340 more pages to build `tasks`, the price of lowering and raising every function before any pass pays for it.
 
 The left side of an operator kept in `rdx` while a right side that uses only `rax` and `rcx` runs, from step 4: instructions `sha256_parameters` 0.933, `sha256_records` 0.972, `sha256_lists` 0.987. CPU time `sha256_records` 0.931 (0.876 to 0.975), `sha256_parameters` 0.949 (0.910 to 0.996), and `sha256_lists` 1.010 (1.006 to 1.019), slower again with fewer instructions, as with the fused comparisons. A general register stack is not built: step 9 allocates registers on the IR and would replace it.
