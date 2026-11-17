@@ -44,12 +44,13 @@ tasks/
   main.qdx            picks the task from its first argument
   bootstrap.qdx       the three compiler stages, the byte-for-byte check, the reseed
   docs.qdx            the code blocks in docs/content and the names in library.md
-  compiler_tests.qdx  the reject messages, programs that must stop, the command line
+  suite.qdx           the harness that runs the compiler suite's cases
+  cases/              the cases, as .case files: see compiler-suite.md
 ```
 
 `bootstrap/qdx run tasks -- check` and `bootstrap/qdx run tasks -- seed` replace `bootstrap/qdx run build.qdx [-- seed]`. The qdx tool knows nothing about `tasks`.
 
-Tests about the compiler's own output, such as error messages and programs that stop with a message, stay data in `tasks/compiler_tests.qdx`'s suite, because they are not behaviour inside one program.
+Tests of the language, such as error messages and programs that stop with a message, are the compiler suite's cases, designed in `compiler-suite.md`.
 
 ## Libraries
 

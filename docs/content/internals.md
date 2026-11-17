@@ -38,6 +38,11 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 - **The entry point:** a generated function replaces `main` as the place the executable starts. With no argument it prints the listing. With one, it compares the argument with each test's name and calls that test.
 - **Printers:** after the generic copies are made, the compiler writes one function for each type a report shows, as it writes comparison routines. A record or union prints its cases and fields, a list goes through a helper that calls itself last so a long list needs no stack, and an opaque type prints through its view.
 
+**The test runner.** `qdx test` builds the test executable in memory and keeps it in a memory file, as `run` does, then runs it once for the listing and once for each test with `run_image`.
+- **Starting a test:** the new process sends its output to files named from the runner's directory, then moves into the test's directory and starts the executable from the memory file, with an empty environment.
+- **Waiting:** the runner blocks SIGINT and SIGTERM and turns them into a file descriptor, then waits on that and on a descriptor for the test's process together. Whichever becomes readable first decides: the test ended, or the runner was told to stop, in which case it kills the test and reports it as hanging.
+- **Judging:** the runner compares the exit status and, for a `stops` test, the stop's message.
+
 **Only what main reaches.** After code generation, the compiler follows every call and address in the generated code from `main` and leaves out each part nothing reaches. Tests, unused library functions and routines no comparison needs never reach an executable.
 
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.

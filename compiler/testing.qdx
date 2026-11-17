@@ -1,0 +1,219 @@
+record listed_test { position: bytes, subject: bytes, name: bytes, stops: maybe[bytes] }
+
+record split { before: bytes, after: bytes }
+
+fn split_at_space(text: bytes) -> split {
+  let at = index_of_byte(text, ' ', 0);
+  if at == len(text) { split(before: text, after: "") }
+  else { split(before: slice(text, 0, at), after: slice(text, at + 1, len(text))) }
+}
+
+const hex_base = 16
+
+const decimal_digits = 10
+
+fn hex_value(digit: int) -> int {
+  if digit >= 'A' { digit - 'A' + decimal_digits } else { digit - '0' }
+}
+
+fn unescaped(text: bytes, at: int, pieces: list[bytes]) -> list[bytes] {
+  if at >= len(text) { pieces }
+  else if byte_at(text, at) != '\\' { unescaped(text, at + 1, cons(head: byte(byte_at(text, at)), tail: pieces)) }
+  else {
+    let kind = byte_at(text, at + 1);
+    if kind == 'n' { unescaped(text, at + 2, cons(head: "\n", tail: pieces)) }
+    else if kind == 't' { unescaped(text, at + 2, cons(head: "\t", tail: pieces)) }
+    else if kind == 'x' {
+      unescaped(text, at + 4, cons(head: byte(hex_value(byte_at(text, at + 2)) * hex_base
+        + hex_value(byte_at(text, at + 3))), tail: pieces))
+    }
+    else { unescaped(text, at + 2, cons(head: byte(kind), tail: pieces)) }
+  }
+}
+
+fn unquoted(text: bytes) -> bytes {
+  joined(reversed(unescaped(slice(text, 1, len(text) - 1), 0, [])), "")
+}
+
+const stops_marker = "stops "
+
+fn listed_test_of(line: bytes) -> listed_test {
+  let position = split_at_space(line);
+  let subject = split_at_space(position.after);
+  let name = split_at_space(subject.after);
+  listed_test(position: position.before, subject: subject.before, name: name.before,
+    stops: if starts_at(name.after, stops_marker, 0) {
+      found(value: unquoted(slice(name.after, len(stops_marker), len(name.after))))
+    } else { missing() })
+}
+
+fn listed_tests(lines: list[bytes]) -> list[listed_test] {
+  match lines {
+    nil() => [],
+    cons(head, tail) => cons(head: listed_test_of(head), tail: listed_tests(tail))
+  }
+}
+
+fn selected(tests: list[listed_test], wanted: bytes) -> list[listed_test] {
+  match tests {
+    nil() => [],
+    cons(head, tail) =>
+      if len(wanted) == 0 or head.name == wanted or head.subject == wanted {
+        cons(head: head, tail: selected(tail, wanted))
+      } else { selected(tail, wanted) }
+  }
+}
+
+fn made_path_from(path: bytes, at: int) -> int {
+  let end = index_of_byte(path, '/', at);
+  make_directory(slice(path, 0, end));
+  if end >= len(path) { 0 } else { made_path_from(path, end + 1) }
+}
+
+fn removed_entries(directory: bytes, names: list[bytes]) -> int {
+  match names {
+    nil() => 0,
+    cons(head, tail) => {
+      removed_tree(directory ++ "/" ++ head);
+      removed_entries(directory, tail)
+    }
+  }
+}
+
+fn removed_tree(path: bytes) -> int {
+  if is_directory(path) {
+    removed_entries(path, file_names(path));
+    kernel_call@std/sys(sys_rmdir@std/sys, raw_addr(path), 0, 0)
+  } else if is_file(path) {
+    kernel_call@std/sys(sys_unlink@std/sys, raw_addr(path), 0, 0)
+  } else { 0 }
+}
+
+fn first_line_of(text: bytes) -> bytes { slice(text, 0, index_of_byte(text, '\n', 0)) }
+
+const error_marker = ": error: "
+
+fn stop_message(written: bytes) -> bytes {
+  let line = first_line_of(written);
+  if contains(line, error_marker) {
+    let at = index_after(line, error_marker, 0);
+    slice(line, at, len(line))
+  } else { line }
+}
+
+fn index_after(text: bytes, part: bytes, at: int) -> int {
+  if starts_at(text, part, at) { at + len(part) } else { index_after(text, part, at + 1) }
+}
+
+fn header_of(t: listed_test) -> bytes { "FAIL " ++ t.position ++ " " ++ t.subject ++ " " ++ t.name }
+
+fn how_it_stopped(status: int, written: bytes) -> bytes {
+  if status >= status_of_signal_base@std/sys {
+    "ended by signal " ++ int_to_text(status - status_of_signal_base@std/sys)
+  } else if len(written) == 0 { "exited with " ++ int_to_text(status) }
+  else { "stopped: " ++ first_line_of(written) }
+}
+
+fn indented_lines(label: bytes, text: bytes) -> bytes {
+  if len(text) == 0 { "" }
+  else { joined(prefixed(label, lines(text)), "") }
+}
+
+fn prefixed(label: bytes, items: list[bytes]) -> list[bytes] {
+  match items {
+    nil() => [],
+    cons(head, tail) => cons(head: "  " ++ label ++ ": " ++ head ++ "\n", tail: prefixed(label, tail))
+  }
+}
+
+fn failure_report(t: listed_test, status: int, printed: bytes, written: bytes) -> bytes {
+  if starts_at(printed, "FAIL ", 0) { printed ++ indented_lines("stderr", written) }
+  else {
+    let expectation = match t.stops {
+      found(message) => "  expected stop: " ++ quoted@compiler/ast(message) ++ "\n",
+      missing() => ""
+    };
+    header_of(t) ++ "\n" ++ expectation ++ "  " ++ how_it_stopped(status, written) ++ "\n"
+      ++ indented_lines("stdout", printed)
+  }
+}
+
+fn passed_test(t: listed_test, status: int, written: bytes) -> bool {
+  match t.stops {
+    missing() => status == 0,
+    found(message) => status == status_failure and stop_message(written) == message
+  }
+}
+
+record tally { passed: int, failed: int }
+
+fn files_line(directory: bytes) -> bytes {
+  if is_directory(directory) and len(file_names(directory)) > 0 { "  files: " ++ directory ++ "\n" }
+  else { "" }
+}
+
+fn ran_test(image: int, base: bytes, t: listed_test, so_far: tally) -> tally {
+  let directory = base ++ "/" ++ t.name;
+  let printed_path = base ++ "/" ++ t.name ++ ".out";
+  let written_path = base ++ "/" ++ t.name ++ ".err";
+  removed_tree(directory);
+  make_directory(directory);
+  match run_image(image, [t.name], directory, printed_path, written_path) {
+    interrupted() => {
+      print("HANG " ++ t.position ++ " " ++ t.subject ++ " " ++ t.name ++ "\n");
+      halt(status_failure)
+    },
+    exited(status) => {
+      let written = read_file(written_path);
+      if passed_test(t, status, written) {
+        removed_tree(directory);
+        tally(passed: so_far.passed + 1, failed: so_far.failed)
+      } else {
+        print(failure_report(t, status, read_file(printed_path), written) ++ files_line(directory));
+        tally(passed: so_far.passed, failed: so_far.failed + 1)
+      }
+    }
+  }
+}
+
+fn ran_tests(image: int, base: bytes, tests: list[listed_test], so_far: tally) -> tally {
+  match tests {
+    nil() => so_far,
+    cons(head, tail) => ran_tests(image, base, tail, ran_test(image, base, head, so_far))
+  }
+}
+
+const test_output_root = "build/test/"
+
+fn summary_of(t: tally) -> bytes {
+  if t.failed == 0 { int_to_text(t.passed) ++ " passed\n" }
+  else { int_to_text(t.failed) ++ " failed, " ++ int_to_text(t.passed) ++ " passed\n" }
+}
+
+fn tested(program: bytes, wanted: bytes) -> int {
+  let image = compiled(program, false, true);
+  let fd = kernel_call@std/sys(sys_memfd_create@std/sys, raw_addr("qdx test"), 0, 0);
+  if fd < 0 { panic("cannot hold the compiled tests in memory") } else { 0 };
+  write_fully(fd, raw_addr(image), len(image));
+  let base = test_output_root ++ program;
+  made_path_from(base, 0);
+  let listing_path = base ++ "/.listing";
+  match run_image(fd, [], base, listing_path, base ++ "/.listing.err") {
+    interrupted() => halt(status_failure),
+    exited(status) => 0
+  };
+  let tests = selected(listed_tests(lines(read_file(listing_path))), wanted);
+  if len(wanted) > 0 and len(tests) == 0 {
+    panic("no test or function named " ++ wanted ++ " in " ++ program)
+  } else { 0 };
+  let result = ran_tests(fd, base, tests, tally(passed: 0, failed: 0));
+  print(summary_of(result));
+  if result.failed == 0 { 0 } else { status_failure }
+}
+
+fn test_command() -> int {
+  let program_at = 2;
+  if arg_count() == program_at + 1 { tested(trimmed_program(arg(program_at)), "") }
+  else if arg_count() == program_at + 2 { tested(trimmed_program(arg(program_at)), arg(program_at + 1)) }
+  else { usage() }
+}
