@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **18 November 2026**
 
+- A function called from exactly one place is inlined there, and functions `main` cannot reach are not generated.
 - `==` and `<` on bytes compare with one machine instruction over the common length, instead of a loop in the prelude. The compiler runs 42% fewer instructions.
 - The compiler lowers every function to an intermediate form and back before generating code, where later optimising passes will work. Programs build exactly as before.
 - An operator keeps its left side in a register while a simple right side runs, instead of on the stack.

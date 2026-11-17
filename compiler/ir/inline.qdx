@@ -1,0 +1,339 @@
+const inlined_mark = "%inline"
+
+record inlining { candidates: map[bytes, ir_func] }
+
+record got_inlined_term { next: int, term: term }
+
+record got_inlined_value { next: int, value: value }
+
+fn call_label(name: bytes, type_args: list[ty@compiler/ast]) -> bytes {
+  instance_label@compiler/ast(name, type_args)
+}
+
+fn counted_call(counts: map[bytes, int], label: bytes) -> map[bytes, int] {
+  match value_of(counts, label) {
+    missing() => with_entry(counts, label, 1),
+    found(count) => with_entry(counts, label, count + 1)
+  }
+}
+
+fn funcs_by_label(funcs: list[ir_func], table: map[bytes, ir_func]) -> map[bytes, ir_func] {
+  match funcs {
+    nil() => table,
+    cons(head, tail) => funcs_by_label(tail, with_entry(table, head.name, head))
+  }
+}
+
+fn calls_itself(f: ir_func) -> bool { has_item(labels_in_term(f.body, []), f.name) }
+
+fn inlinable(context: inlining, label: bytes, active: list[bytes]) -> maybe[ir_func] {
+  match value_of(context.candidates, label) {
+    missing() => missing(),
+    found(f) => if has_item(active, label) { missing() } else { found(value: f) }
+  }
+}
+
+fn candidates_of(entries: list[map_entry[bytes, int]], table: map[bytes, ir_func], root: bytes,
+  chosen: map[bytes, ir_func]) -> map[bytes, ir_func] {
+  match entries {
+    nil() => chosen,
+    cons(head, tail) => candidates_of(tail, table, root,
+      if head.value != 1 or head.key == root { chosen } else {
+        match value_of(table, head.key) {
+          missing() => chosen,
+          found(f) => if calls_itself(f) { chosen } else { with_entry(chosen, head.key, f) }
+        }
+      })
+  }
+}
+
+fn renamed_atom(a: atom, renames: map[bytes, bytes]) -> atom {
+  match a.kind {
+    a_var(name) => match value_of(renames, name) {
+      found(new_name) => atom(at: a.at, kind: a_var(name: new_name)),
+      missing() => a
+    },
+    a_int(value) => a,
+    a_bool(value) => a,
+    a_bytes(text) => a
+  }
+}
+
+fn renamed_atoms(items: list[atom], renames: map[bytes, bytes]) -> list[atom] {
+  match items {
+    nil() => [],
+    cons(head, tail) => cons(head: renamed_atom(head, renames), tail: renamed_atoms(tail, renames))
+  }
+}
+
+fn renamed_placed(fields: list[placed_atom], renames: map[bytes, bytes]) -> list[placed_atom] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(head: placed_atom(slot: head.slot, value: renamed_atom(head.value, renames)),
+      tail: renamed_placed(tail, renames))
+  }
+}
+
+fn without_names(renames: map[bytes, bytes], names: list[bytes]) -> map[bytes, bytes] {
+  match names {
+    nil() => renames,
+    cons(head, tail) => without_names(with_entry(renames, head, head), tail)
+  }
+}
+
+fn renamed_arms(arms: list[ir_arm], renames: map[bytes, bytes], suffix: bytes) -> list[ir_arm] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: ir_arm(case_index: head.case_index, binders: head.binders,
+        body: renamed_term(head.body, without_names(renames, head.binders), suffix)),
+      tail: renamed_arms(tail, renames, suffix))
+  }
+}
+
+fn renamed_value(v: value, renames: map[bytes, bytes], suffix: bytes) -> value {
+  value(at: v.at, kind: match v.kind {
+    v_atom(a) => v_atom(a: renamed_atom(a, renames)),
+    v_neg(operand) => v_neg(operand: renamed_atom(operand, renames)),
+    v_not(operand) => v_not(operand: renamed_atom(operand, renames)),
+    v_binary(op, left, right) =>
+      v_binary(op: op, left: renamed_atom(left, renames), right: renamed_atom(right, renames)),
+    v_short(op, left, right) =>
+      v_short(op: op, left: renamed_atom(left, renames), right: renamed_term(right, renames, suffix)),
+    v_compare(op, compared, left, right) => v_compare(op: op, compared: compared,
+      left: renamed_atom(left, renames), right: renamed_atom(right, renames)),
+    v_if(cond, then_term, else_term) => v_if(cond: renamed_atom(cond, renames),
+      then_term: renamed_term(then_term, renames, suffix), else_term: renamed_term(else_term, renames, suffix)),
+    v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: renamed_atoms(args, renames)),
+    v_builtin(which, args) => v_builtin(which: which, args: renamed_atoms(args, renames)),
+    v_world(op, name, component_index, layout, args) => v_world(op: op, name: name,
+      component_index: component_index, layout: layout, args: renamed_atoms(args, renames)),
+    v_make(tagged, case_index, fields) =>
+      v_make(tagged: tagged, case_index: case_index, fields: renamed_placed(fields, renames)),
+    v_block(body) => v_block(body: renamed_term(body, renames, suffix)),
+    v_get(target, index) => v_get(target: renamed_atom(target, renames), index: index),
+    v_region(body, kept) => v_region(body: renamed_term(body, renames, suffix), kept: kept),
+    v_switch(scrutinee, arms) =>
+      v_switch(scrutinee: renamed_atom(scrutinee, renames), arms: renamed_arms(arms, renames, suffix))
+  })
+}
+
+fn renamed_steps(steps: list[step], renames: map[bytes, bytes], suffix: bytes, done: list[step],
+  result: value) -> term {
+  match steps {
+    nil() => term(steps: reversed(done), result: renamed_value(result, renames, suffix)),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let new_value = renamed_value(bound, renames, suffix);
+        let new_name = if made { name ++ suffix } else { name };
+        renamed_steps(tail, with_entry(renames, name, new_name), suffix,
+          cons(head: st_let(name: new_name, made: made, value: new_value), tail: done), result)
+      },
+      st_run(ran) => renamed_steps(tail, renames, suffix,
+        cons(head: st_run(value: renamed_value(ran, renames, suffix)), tail: done), result)
+    }
+  }
+}
+
+fn renamed_term(t: term, renames: map[bytes, bytes], suffix: bytes) -> term {
+  renamed_steps(t.steps, renames, suffix, [], t.result)
+}
+
+fn param_bindings(params: list[bytes], args: list[atom], suffix: bytes, done: list[step],
+  renames: map[bytes, bytes]) -> got_bindings {
+  match params {
+    nil() => got_bindings(steps: reversed(done), renames: renames),
+    cons(head, tail) => match args {
+      nil() => panic("a call reached inlining with too few arguments"),
+      cons(arg, later) => param_bindings(tail, later, suffix,
+        cons(head: st_let(name: head ++ suffix, made: false, value: value(at: arg.at, kind: v_atom(a: arg))),
+          tail: done),
+        with_entry(renames, head, head ++ suffix))
+    }
+  }
+}
+
+record got_bindings { steps: list[step], renames: map[bytes, bytes] }
+
+fn inlined_call(context: inlining, active: list[bytes], next: int, v: value, f: ir_func,
+  args: list[atom]) -> got_inlined_value {
+  let suffix = inlined_mark ++ int_to_text(next);
+  let bindings = param_bindings(f.params, args, suffix, [], empty_map());
+  let body = renamed_term(f.body, bindings.renames, suffix);
+  let inner = inlined_term(context, cons(head: f.name, tail: active), next + 1, body);
+  got_inlined_value(next: inner.next, value: value(at: v.at, kind: v_block(body:
+    term(steps: bindings.steps ++ inner.term.steps, result: inner.term.result))))
+}
+
+fn inlined_value(context: inlining, active: list[bytes], next: int, v: value) -> got_inlined_value {
+  match v.kind {
+    v_call(name, type_args, args) => match inlinable(context, call_label(name, type_args), active) {
+      found(f) => inlined_call(context, active, next, v, f, args),
+      missing() => got_inlined_value(next: next, value: v)
+    },
+    v_short(op, left, right) => {
+      let r = inlined_term(context, active, next, right);
+      got_inlined_value(next: r.next, value: value(at: v.at, kind: v_short(op: op, left: left, right: r.term)))
+    },
+    v_if(cond, then_term, else_term) => {
+      let t = inlined_term(context, active, next, then_term);
+      let f = inlined_term(context, active, t.next, else_term);
+      got_inlined_value(next: f.next,
+        value: value(at: v.at, kind: v_if(cond: cond, then_term: t.term, else_term: f.term)))
+    },
+    v_block(body) => {
+      let b = inlined_term(context, active, next, body);
+      got_inlined_value(next: b.next, value: value(at: v.at, kind: v_block(body: b.term)))
+    },
+    v_region(body, kept) => {
+      let b = inlined_term(context, active, next, body);
+      got_inlined_value(next: b.next, value: value(at: v.at, kind: v_region(body: b.term, kept: kept)))
+    },
+    v_switch(scrutinee, arms) => {
+      let a = inlined_arms(context, active, next, arms, []);
+      got_inlined_value(next: a.next, value: value(at: v.at, kind: v_switch(scrutinee: scrutinee, arms: a.arms)))
+    },
+    v_atom(a) => got_inlined_value(next: next, value: v),
+    v_neg(operand) => got_inlined_value(next: next, value: v),
+    v_not(operand) => got_inlined_value(next: next, value: v),
+    v_binary(op, left, right) => got_inlined_value(next: next, value: v),
+    v_compare(op, compared, left, right) => got_inlined_value(next: next, value: v),
+    v_builtin(which, args) => got_inlined_value(next: next, value: v),
+    v_world(op, name, component_index, layout, args) => got_inlined_value(next: next, value: v),
+    v_make(tagged, case_index, fields) => got_inlined_value(next: next, value: v),
+    v_get(target, index) => got_inlined_value(next: next, value: v)
+  }
+}
+
+record got_inlined_arms { next: int, arms: list[ir_arm] }
+
+fn inlined_arms(context: inlining, active: list[bytes], next: int, arms: list[ir_arm], done: list[ir_arm])
+  -> got_inlined_arms {
+  match arms {
+    nil() => got_inlined_arms(next: next, arms: reversed(done)),
+    cons(head, tail) => {
+      let b = inlined_term(context, active, next, head.body);
+      inlined_arms(context, active, b.next, tail,
+        cons(head: ir_arm(case_index: head.case_index, binders: head.binders, body: b.term), tail: done))
+    }
+  }
+}
+
+fn inlined_steps(context: inlining, active: list[bytes], next: int, steps: list[step], done: list[step],
+  result: value) -> got_inlined_term {
+  match steps {
+    nil() => {
+      let r = inlined_value(context, active, next, result);
+      got_inlined_term(next: r.next, term: term(steps: reversed(done), result: r.value))
+    },
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let v = inlined_value(context, active, next, bound);
+        inlined_steps(context, active, v.next, tail,
+          cons(head: st_let(name: name, made: made, value: v.value), tail: done), result)
+      },
+      st_run(ran) => {
+        let v = inlined_value(context, active, next, ran);
+        inlined_steps(context, active, v.next, tail, cons(head: st_run(value: v.value), tail: done), result)
+      }
+    }
+  }
+}
+
+fn inlined_term(context: inlining, active: list[bytes], next: int, t: term) -> got_inlined_term {
+  inlined_steps(context, active, next, t.steps, [], t.result)
+}
+
+fn inlined_func(context: inlining, reached: map[bytes, bool], f: ir_func) -> ir_func {
+  match value_of(reached, f.name) {
+    missing() => f,
+    found(yes) => match inlinable(context, f.name, []) {
+      found(same) => f,
+      missing() => ir_func(name: f.name, params: f.params, body: inlined_term(context, [f.name], 0, f.body).term)
+    }
+  }
+}
+
+fn inlined_funcs(context: inlining, reached: map[bytes, bool], funcs: list[ir_func]) -> list[ir_func] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => cons(head: inlined_func(context, reached, head), tail: inlined_funcs(context, reached, tail))
+  }
+}
+
+fn reached_from(table: map[bytes, ir_func], pending: list[bytes], seen: map[bytes, bool],
+  counting: bool, counts: map[bytes, int]) -> got_reached {
+  match pending {
+    nil() => got_reached(seen: seen, counts: counts),
+    cons(head, tail) => match value_of(seen, head) {
+      found(yes) => reached_from(table, tail, seen, counting, counts),
+      missing() => match value_of(table, head) {
+        missing() => reached_from(table, tail, with_entry(seen, head, true), counting, counts),
+        found(f) => {
+          let calls = labels_in_term(f.body, []);
+          reached_from(table, calls ++ tail, with_entry(seen, head, true), counting,
+            if counting { with_counts(calls, counts) } else { counts })
+        }
+      }
+    }
+  }
+}
+
+fn with_counts(labels: list[bytes], counts: map[bytes, int]) -> map[bytes, int] {
+  match labels {
+    nil() => counts,
+    cons(head, tail) => with_counts(tail, counted_call(counts, head))
+  }
+}
+
+fn labels_in_term(t: term, later: list[bytes]) -> list[bytes] {
+  labels_in_steps(t.steps, labels_in_value(t.result, later))
+}
+
+fn labels_in_steps(steps: list[step], later: list[bytes]) -> list[bytes] {
+  match steps {
+    nil() => later,
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => labels_in_value(bound, labels_in_steps(tail, later)),
+      st_run(ran) => labels_in_value(ran, labels_in_steps(tail, later))
+    }
+  }
+}
+
+fn labels_in_arms(arms: list[ir_arm], later: list[bytes]) -> list[bytes] {
+  match arms {
+    nil() => later,
+    cons(head, tail) => labels_in_term(head.body, labels_in_arms(tail, later))
+  }
+}
+
+fn labels_in_value(v: value, later: list[bytes]) -> list[bytes] {
+  match v.kind {
+    v_call(name, type_args, args) => cons(head: call_label(name, type_args), tail: later),
+    v_short(op, left, right) => labels_in_term(right, later),
+    v_if(cond, then_term, else_term) => labels_in_term(then_term, labels_in_term(else_term, later)),
+    v_block(body) => labels_in_term(body, later),
+    v_region(body, kept) => labels_in_term(body, later),
+    v_switch(scrutinee, arms) => labels_in_arms(arms, later),
+    v_atom(a) => later,
+    v_neg(operand) => later,
+    v_not(operand) => later,
+    v_binary(op, left, right) => later,
+    v_compare(op, compared, left, right) => later,
+    v_builtin(which, args) => later,
+    v_world(op, name, component_index, layout, args) => later,
+    v_make(tagged, case_index, fields) => later,
+    v_get(target, index) => later
+  }
+}
+
+record got_reached { seen: map[bytes, bool], counts: map[bytes, int] }
+
+pub fn with_single_calls_inlined(prog: ir_program) -> ir_program {
+  let table = funcs_by_label(prog.funcs, empty_map());
+  let found_reached = reached(prog, table, true);
+  let context = inlining(candidates: candidates_of(map_entries(found_reached.counts), table, prog.root,
+    empty_map()));
+  ir_program(shapes: prog.shapes, funcs: inlined_funcs(context, found_reached.seen, prog.funcs),
+    root: prog.root)
+}

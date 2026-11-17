@@ -45,6 +45,8 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
+Inlining functions called from one place, step 6, with unreached functions dropped before code generation: instructions `sha256_parameters` 0.893, `sha256_records` 0.949, `sha256_lists` 0.982. CPU time `sha256_parameters` 0.885 (0.870 to 0.899), `sha256_records` 0.897 (0.876 to 0.930). The compiler, which now runs both passes, builds `tasks` in 0.966 of the time (0.957 to 0.970), and an empty program in 0.899 of the instructions, since the unused library is no longer generated. Persistent maps keyed by names cost about a thousand instructions an operation, so the pass looks a call up in a table of only the functions it can inline. The second rule, a call whose callee's code is no larger than the call, is not built: the benchmarks' small helpers are each called from one place.
+
 Bytes compared by the comparison routines' own step, with `repe cmpsb`, instead of `bytes_order` in the prelude, which spent about 45 instructions a byte. Found while measuring step 6: every map in the compiler keys on names, so most of its time went there. `compiler_builds_tasks` ran 0.579 of its instructions, and the count still charges `repe cmpsb` once per byte.
 
 The IR round trip, step 5: every benchmark builds byte for byte as before. The compiler itself takes 5.3% longer (1.038 to 1.063) and about 340 more pages to build `tasks`, the price of lowering and raising every function before any pass pays for it.
