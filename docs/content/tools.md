@@ -138,10 +138,10 @@ One static, position-independent 64-bit executable for Linux on x86-64, with no 
 ## The build
 
 ```sh
-bootstrap/qdx run build.qdx
+bootstrap/qdx run tasks -- check
 ```
 
-`build.qdx` is the project's build program, written in qdx. It:
+`tasks/` is the project's build program, an ordinary qdx program that the qdx tool knows nothing about. Its first argument picks the task. `check`:
 
 1. Compiles the compiler three times, each build using the one before it.
 2. Stops unless the last two builds are identical, byte for byte.
@@ -149,13 +149,20 @@ bootstrap/qdx run build.qdx
 4. Compiles and runs every example on these pages and compares the results.
 5. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
-To replace `bootstrap/qdx` with the freshly built compiler after everything passes:
+`seed` does the same, then replaces `bootstrap/qdx` with the freshly built compiler if everything passed:
 
 ```sh
-bootstrap/qdx run build.qdx -- seed
+bootstrap/qdx run tasks -- seed
 ```
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
+
+| File | Holds |
+| --- | --- |
+| `tasks/main.qdx` | The choice of task and the count of checks. |
+| `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
+| `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
+| `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library page. |
 
 ## The tests
 

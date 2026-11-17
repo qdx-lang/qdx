@@ -7,7 +7,7 @@ A deterministic game engine driven from the command line, and **qdx**, the progr
 Build the compiler from source (three stages, verified byte-for-byte) and run the full test suite:
 
 ```sh
-bootstrap/qdx run build.qdx
+bootstrap/qdx run tasks -- check
 ```
 
 Run the example program:
@@ -31,8 +31,8 @@ bootstrap/qdx build examples/scores -o scores
 | `std/` | Standard library (`bytes`, `list`, `map`, `maybe`, `io`, `process`), with the Linux layer in `std/sys/`. |
 | `engine/` | Engine code (fixed-point arithmetic; worlds and entities are built into the language). |
 | `examples/` | Sample qdx programs. |
+| `tasks/` | The repository's build program: bootstrap check, tests and documentation checks. |
 | `tasks/cases/` | The compiler suite: one `.case` file per rule of the language, holding a program and what the compiler must do with it. Tests of library code sit next to that code as `test` declarations. |
-| `build.qdx` | Build, bootstrap-check, test and documentation runner. |
 | `docs/content/` | Documentation source. |
 
 ## Documentation
