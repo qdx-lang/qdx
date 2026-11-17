@@ -1,37 +1,19 @@
 # Testing
 
-Status: mostly built, 17 November 2026. `test` declarations, the test executable and `qdx test`, with or without a program, are documented in `docs/content/language.md` under Tests and in `docs/content/tools.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: mostly built, 17 November 2026. `test` declarations, the test executable, its reports and `qdx test`, with or without a program, are documented in `docs/content/language.md` under Tests and in `docs/content/tools.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements still to meet
 
-- **R8.** A failure report is enough to fix the problem without re-running or opening another file.
 - **R9.** Output grows with the number of failures, not with the number of tests or the size of values.
 - **R16.** Everything is in-house, and no number is picked by feel.
 
 ## Findings that still apply
 
-- Verbose test output is one of the largest token costs in agent loops. Several runners now have agent modes that print only failures and a summary. Microsoft's testfx RFC, Vitest's agent reporter and studies of SWE-bench trajectories all report reductions of 90% or more.
 - An agent under pressure to make tests pass will sometimes rewrite or weaken the tests instead (ImpossibleBench, and work on reward hacking). Expected values are therefore never written by the tool.
 - Mutation testing is the established check that a test can actually fail. Meta's ACH and recent agent workflows use surviving mutants as feedback.
 - Unison caches test results by the hashes of the code a test depends on, which is sound because its tests cannot do IO.
 
 ## Decisions
-
-### Large values in reports (R8, R9, R16)
-
-Today a failing comparison prints both sides in full. A fixed print limit would be a number picked by feel, so a failing comparison will instead report where the two sides first differ, found by the same walk `==` makes:
-- **Records, and union values with the same case:** the walk goes into the fields in declared order.
-- **Lists:** item by item.
-- **Bytes:** at the first differing byte, it shows the line holding it on each side.
-
-The report gives the path to that point and both values there, one level deep, with deeper parts shown as `name(...)`. One level is the least that shows what differs, so it is not a tuning number:
-
-```text
-claim: sorted([3, 1, 3]) == [1, 3, 3]
-differs at [2]: left has no item, right has 3
-```
-
-Both full values are written to the failing test's directory as `left.txt` and `right.txt`, so nothing needs a re-run to see them. The report's size depends on what differs, not on how big the values are.
 
 ### What stays outside
 
@@ -49,12 +31,11 @@ Both full values are written to the failing test's directory as `left.txt` and `
 
 The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed.
 
-1. Reports show the first difference of large values, with both full values written to the failing test's directory. Reseed.
-2. Later: cached results, then mutation runs.
+1. Cached results.
+2. Mutation runs.
 
 ## Sources
 
 - Unison test caching: <https://www.unison-lang.org/docs/usage-topics/testing>
-- Agent-oriented test output: <https://github.com/microsoft/testfx/issues/8824>, <https://pvrlabs.xyz/articles/coding-agent-test-output.html>
 - Tests rewritten to pass: <https://arxiv.org/pdf/2510.20270>
 - Mutation testing for agent-written tests: <https://arxiv.org/html/2501.12862v1>
