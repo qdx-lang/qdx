@@ -96,6 +96,34 @@ A value of type `arena` is one version of the world. Reading it always gives the
 - **Only the newest version can be stepped.** `arena_restore` goes back to an older version that is still kept, which is how a game rolls back. The versions after it are dropped permanently, even if later steps reach the same tick again.
 - **Each `arena_new()` has its own storage,** so a replay or a second view of the game is a second world. A world's storage lives until the program ends.
 
+### Comparing worlds
+
+`==` and `!=` compare two versions by their contents, so a replay can be checked against the game it replays. Two versions are equal when everything a program can read from them, or will get from stepping them, is the same:
+
+- **Ticks:** the same tick.
+- **Entities:** the same entities, alive and destroyed, with the same handles, which also fixes the handles the next spawns will get.
+- **Components:** the same components on each live entity, with the same values.
+- **The last step:** the same count of skipped changes, and the same entities spawned by it.
+
+A value left behind by a removed component or a destroyed entity cannot be read, so it does not count. Versions of one world share their unchanged storage, and shared parts are not read again, so comparing a version with a nearby one costs about what changed between them. A version that is no longer kept is equal only to itself, so comparing never stops the program. Worlds have no order.
+
+```qdx
+component position { x: int, y: int }
+
+world arena keeps 8 { position }
+
+fn replay() -> arena {
+  let first = arena_step(arena_new(), [arena_spawn(parts: [arena_with_position(value: position(x: 1, y: 2))])]);
+  arena_step(first, [arena_set_position(target: arena_spawned(first, 0), value: position(x: 3, y: 2))])
+}
+
+fn main() -> int { if replay() == replay() { 1 } else { 0 } }
+```
+
+```status
+1
+```
+
 ### A tick loop
 
 World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "language#regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:

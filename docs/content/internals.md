@@ -91,6 +91,10 @@ A shared block is copied once, and blocks below the mark are never touched. The 
   - For a union, it compares the case numbers first.
   - For a record, or a union whose cases are the same, it adds a pair for each field, last field first, so the first field is compared first.
   - For an opaque type with a view, it calls the view function on both values and adds the pair of results.
+  - For a world version, it calls `qdx_world_equal` in the world runtime.
+    - It compares the last step's results, the root's counts and free list, and every entity slot, then the component values of live entities that hold each component.
+    - A pool whose top page is the same in both versions is skipped.
+    - A version that is no longer kept is unequal to every other version.
 - **Result:** the first step that finds a difference gives -1 or 1. If none does, the result is 0.
 
 The scratch area is not part of the heap, because a view function allocates on the heap while a comparison runs. It is mapped from the kernel on first use, one page, and doubled with `mremap` whenever it is full, so it can move. Entries are therefore addressed by their offset from its start.
@@ -155,6 +159,14 @@ Output has to fit on one line of a listing, so a test whose natural output has s
 **No comments.** A comment can stop matching the code it describes, and nothing checks it. Names are checked.
 
 **No automatic conversions.** Mixing a number with text or a truth value is almost always a mistake, so each conversion is a visible function call.
+
+**A directory is a module, with no imports.** Programs are written by agents as well as people, and agents find code by searching text. The rules are chosen so that one search settles what a name means:
+- **Addresses:** a name from another directory carries that directory's path, so `rg "pub fn step" engine/physics/` finds its one definition.
+- **Collisions:** two directories cannot collide, because every reference between them carries a path and the file system keeps paths unique.
+- **The library:** a bare name looks in its own directory before the library, so adding a name to the library never breaks a program.
+- **Imports:** a wrong or missing import is one of the most common mistakes in generated code, and with no import statements there is none to get wrong.
+
+**Directories form layers.** No two directories may depend on each other. The compiler finds every dependency from the addresses alone, so a program declares nothing extra. A list of allowed dependencies per directory was rejected, because it would only repeat what the addresses already say.
 
 **Values are compared by contents.** Values never change, so a value has no identity apart from its contents, and two values with the same contents are the same value. `==` follows the fields with nothing written per type, and stopping at the first difference is what makes `<` field by field. A type whose layout is not its meaning, such as a balanced tree, hides its layout as an opaque type and names the one function it is compared through. Then no code outside it can tell two equal values apart. A comparison never fails while the program runs: everything that cannot be compared is refused when compiling.
 

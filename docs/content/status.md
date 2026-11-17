@@ -14,7 +14,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
-- `==` and `<` on records, unions and lists, by their contents.
+- `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
@@ -77,6 +77,7 @@ These are intended, and nothing below works today.
 - A loop paced against a real clock.
 - Drawing, input and sound.
 - Saving and loading a world.
+- A hash of a world, to compare versions made on different machines. `==` compares versions within one program.
 
 ## Undecided
 
@@ -102,6 +103,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- `==` and `!=` compare two world versions by their contents: tick, entities, components and the result of the last step. A version that is no longer kept is equal only to itself. A record or union that holds a world can now be compared too.
 - `map` is an opaque type. Two maps are equal when they hold the same entries, in whatever order the entries went in. Added `map_entry` and `map_entries`. **Breaking:** a program can no longer `match` on a map or make `map_node`; `empty_map()` is now a function, so a call like `let m: map[bytes, int] = empty_map();` is unchanged.
 - `has_item` takes any equatable item type. **Breaking:** `same_texts` is gone. Write `a == b`.
 - Added opaque types: `pub opaque record` and `pub opaque union` hide their cases and fields from other directories. An opaque type is compared through a function of its directory, named with `compared as` or `ordered as`, or not at all.
