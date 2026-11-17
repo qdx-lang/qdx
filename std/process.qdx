@@ -23,6 +23,90 @@ fn redirect(fd: int, path: bytes) -> int {
   }
 }
 
+pub union run_outcome { exited(status: int), interrupted() }
+
+const signal_set_size = 8
+
+const first_signal = 1
+
+fn signal_bit(signal: int) -> int { power_of_two(signal - first_signal) }
+
+fn power_of_two(exponent: int) -> int { if exponent == 0 { 1 } else { 2 * power_of_two(exponent - 1) } }
+
+fn watched_signals() -> bytes {
+  little_endian(signal_set_size,
+    signal_bit(signal_interrupt@std/sys) + signal_bit(signal_terminate@std/sys))
+}
+
+fn signal_mask_changed(how: int, mask: bytes) -> int {
+  raw_kernel_call(sys_rt_sigprocmask@std/sys, how, raw_addr(mask), 0, signal_set_size, 0, 0)
+}
+
+const poll_entry_size = 8
+
+const poll_events_offset = 4
+
+const poll_returned_offset = 6
+
+const wait_forever = -1
+
+fn poll_entries(first: int, second: int) -> bytes {
+  let entries = raw_alloc(2 * poll_entry_size);
+  watch_entry(raw_addr(entries), first);
+  watch_entry(raw_addr(entries) + poll_entry_size, second);
+  entries
+}
+
+fn watch_entry(at: int, fd: int) -> int {
+  raw_store(at, fd);
+  raw_poke(at + poll_events_offset, poll_readable@std/sys)
+}
+
+fn became_readable(entries: bytes, index: int) -> bool {
+  raw_peek(raw_addr(entries) + index * poll_entry_size + poll_returned_offset) != 0
+}
+
+pub fn run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes,
+  error_path: bytes) -> run_outcome {
+  let mask = watched_signals();
+  signal_mask_changed(signal_block@std/sys, mask);
+  let signals = raw_kernel_call(sys_signalfd4@std/sys, -1, raw_addr(mask), signal_set_size, 0, 0, 0);
+  let argv = pointer_array@std/sys(cons(head: directory, tail: arguments));
+  let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
+  if pid < 0 { panic("cannot start a new process") }
+  else if pid == 0 {
+    signal_mask_changed(signal_unblock@std/sys, mask);
+    image_as_child(image, argv, directory, output_path, error_path)
+  }
+  else {
+    let process = kernel_call@std/sys(sys_pidfd_open@std/sys, pid, 0, 0);
+    let entries = poll_entries(process, signals);
+    raw_kernel_call(sys_poll@std/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0);
+    let stopped_early = became_readable(entries, 1);
+    if stopped_early { kernel_call@std/sys(sys_kill@std/sys, pid, signal_kill@std/sys, 0) } else { 0 };
+    let status = exit_status_of(pid);
+    kernel_call@std/sys(sys_close@std/sys, process, 0, 0);
+    kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
+    if stopped_early { interrupted() } else {
+      signal_mask_changed(signal_unblock@std/sys, mask);
+      exited(status: status)
+    }
+  }
+}
+
+fn image_as_child(image: int, argv: bytes, directory: bytes, output_path: bytes, error_path: bytes)
+  -> never {
+  redirect(fd_stdout@std/sys, output_path);
+  redirect(fd_stderr@std/sys, error_path);
+  if kernel_call@std/sys(sys_chdir@std/sys, raw_addr(directory), 0, 0) < 0 {
+    panic("cannot enter " ++ directory)
+  } else { 0 };
+  let no_environment = pointer_array@std/sys([]);
+  raw_kernel_call(sys_execveat@std/sys, image, raw_addr(""), raw_addr(argv),
+    raw_addr(no_environment), at_empty_path@std/sys, 0);
+  panic("cannot run the program held in memory")
+}
+
 fn exit_status_of(pid: int) -> int {
   let status = raw_alloc(word_size@std/sys);
   kernel_call@std/sys(sys_wait4@std/sys, pid, raw_addr(status), 0);

@@ -72,7 +72,25 @@ Run with a test's name, it runs that test alone:
 - **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
 - **An unknown name** stops with `no test named` and the name.
 
-A runner that builds this, runs every test in its own process and prints a summary is not there yet.
+The runner below builds this executable itself; it is shown here because its reports are what the runner prints.
+
+### Run the tests
+
+```sh
+bootstrap/qdx test <program> [<test or function>]
+```
+
+Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named.
+
+- **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A file it writes lands there. A passing test's directory is deleted; a failing test's is kept, and the report ends with `files:` and its path when the test left anything in it.
+- **Passing.** A value test passes when it exits with 0. A `stops` test passes when the program stops with status 1 and the first line it wrote to standard error carries the expected message: the text after `error: ` for a runtime error, or the whole line that `panic` wrote.
+- **Output.** Nothing is printed for a passing test. Each failure prints its report, in source order. A test that stopped on its own prints how: the line it wrote, or the signal that ended it. The last line counts the tests: `12 passed`, or `2 failed, 10 passed`.
+- **Exit status.** 0 when every test passed, 1 otherwise.
+- **A test that never ends.** There is no time limit. Interrupting the runner with Ctrl-C, or ending it with SIGTERM as a tool's timeout does, kills the running test and prints which one it was, then exits with 1:
+
+  ```text
+  HANG game/score.qdx:14:1 slow_function never_finishes
+  ```
 
 ### Exit status
 
@@ -120,7 +138,7 @@ Tests are small qdx programs in five directories, each with a listing file besid
 | `tests/accept/` | `tests/accept.expect` | The program compiles, and running it gives the listed exit status and output. |
 | `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
 | `tests/stops/` | `tests/stops.expect` | The program compiles, and running it exits with status 1 after writing exactly the listed line to standard error. |
-| `tests/declared/` | `tests/declared.expect` | Built with `--tests`, the program lists its tests, or runs the named one, with the listed exit status and output. |
+| `tests/declared/` | `tests/declared.expect` | Built with `--tests`, the program lists its tests, or runs the named one; or `qdx test` runs them. Either way with the listed exit status and output. |
 | `tests/engine/` | `tests/engine.expect` | The same as accept, for programs that use the engine through `@engine`. |
 
 Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
@@ -134,7 +152,7 @@ main_result_is_exit_status 42
 int_to_text_writes_decimal_digits 0 1203 -45 0
 ```
 
-In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A declared listing has the program, then the test's name or `-` for the listing, the exit status, and everything the test executable writes to standard output and then standard error, with each line end shown as `|`. A program may have several lines. A listing must name exactly the programs in its directory.
+In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A declared listing has the program, then the test's name, `-` for the listing, or `runner` for `qdx test` (with `:` and a name to pass one), the exit status, and everything the test executable writes to standard output and then standard error, with each line end shown as `|`. A program may have several lines. A listing must name exactly the programs in its directory.
 
 To add a test: write the smallest program that shows one rule, name the file after the rule, add its line to the listing, and run the build.
 
