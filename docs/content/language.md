@@ -645,7 +645,7 @@ fn main() -> int {
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
-**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero, a negative shift count and `panic` end it with status 1 after writing a message to standard error.
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library.
 

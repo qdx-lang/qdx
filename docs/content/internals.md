@@ -96,7 +96,7 @@ The code generator does not allocate registers or optimise. Every expression lea
 | `r14` | The end of the memory the heap has been given. |
 | `r15` | The next free address on the heap. |
 
-**Allocation.** Making a record, a union value or new bytes calls one shared routine with a size. It returns `r15` and moves `r15` up. If that passes `r14`, it first asks the kernel to extend the heap to the next page boundary.
+**Allocation.** Making a record, a union value or new bytes calls one shared routine with a size. It returns `r15` and moves `r15` up. If that passes `r14`, it first asks the kernel with `brk` to double the heap, or to extend it to the page boundary past `r15` if doubling is not enough. Doubling keeps the number of system calls to the logarithm of the heap's size; one per page made allocating outside a region about 20% slower. The kernel maps the pages only when they are first touched, so a doubled heap uses no more memory than an exact one. If the kernel refuses the doubled size, the routine asks for the exact one, and if it refuses that too, the program stops with `error: out of memory`.
 
 **Regions.** A region pushes `r15` as its mark and runs its block. If the value is an `int`, a `bool`, `never` or a record with no fields, the heap is zeroed back to the mark and nothing is copied. Otherwise the region loads the address of the copy routine for the value's type and calls the evacuation routine.
 

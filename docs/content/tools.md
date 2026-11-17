@@ -172,21 +172,21 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-`bench` builds the compiler the same way, then builds each benchmark with `--count-instructions`, runs it with fixed arguments, and prints how many instructions it ran:
+`bench` builds the compiler the same way, then builds each benchmark with `--count-instructions` twice, with the committed `bootstrap/qdx` and with the new compiler, runs both with fixed arguments, and prints how many instructions each ran:
 
 ```sh
 bootstrap/qdx run tasks -- bench
 ```
 
 ```text
-sha256_lists 181034910
-sha256_records 98735145
-sha256_parameters 55382756
-allocation 107111601
-compiler_builds_tasks 153977710
+sha256_lists old 181034910 new 180978960 new/old 0.999
+sha256_records old 76431145 new 76431062 new/old 0.999
+sha256_parameters old 33078756 new 33078687 new/old 0.999
+allocation old 107111601 new 107002460 new/old 0.998
+compiler_builds_tasks old 178512069 new 178486910 new/old 0.999
 ```
 
-Each benchmark must print what it is expected to, or the task stops. The benchmarks are in `tasks/benchmarks/`:
+Both sides build the same source, so a difference comes from the compiler alone, even when a benchmark's own source has changed since the last run. Run it before reseeding, as `compare`. Each benchmark must print what it is expected to, or the task stops. The benchmarks are in `tasks/benchmarks/`:
 - **`sha256_lists`, `sha256_records`, `sha256_parameters`:** SHA-256 of 64 KB written three ways, with a list per round, with a state record and a window record, and with every word as a parameter, which is the library's version. Each directory but the last holds its own `sha256`, which takes the place of the library's.
 - **`allocation`:** a million 8-field records made outside any region.
 - **`compiler_builds_tasks`:** the compiler, built with the count, building `tasks`.
