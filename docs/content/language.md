@@ -162,7 +162,7 @@ fn checked_score(points: int) -> int { if points < 0 { panic("negative score") }
 test negative_scores_stop stops "negative score" { checked_score(-1) }
 ```
 
-Tests are checked every time a program is compiled, and never run as part of it: an executable holds only `main` and what it reaches. Running tests is not there yet.
+Tests are checked every time a program is compiled, and never run as part of it: an executable holds only `main` and what it reaches. They are run from an executable built with [`--tests`]({{< relref "tools#build-the-tests" >}}), which reports a failing claim with the values it compared.
 
 `test` and `stops` are not reserved: they mean this only in these places.
 

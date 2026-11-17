@@ -41,6 +41,39 @@ The position is the `region` keyword. A region inside another counts toward the 
 
 A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
 
+### Build the tests
+
+```sh
+bootstrap/qdx --tests <program> -o <output>
+```
+
+Compiles the program's [tests]({{< relref "language#tests" >}}) into an executable. It holds the tests declared in the program's own directory, and what they reach; `main` is not needed. Tests in other directories the program uses are left out.
+
+Run with no argument, it lists its tests, one per line in source order: the position, the function, the test's name, and `stops` with the message for a test that expects a stop.
+
+```text
+game/score.qdx:6:1 round_score a_double_scores_twice_the_sum
+game/score.qdx:9:1 checked_score negative_scores_stop stops "negative score"
+```
+
+Run with a test's name, it runs that test alone:
+
+- **A value test that holds** exits with 0 and prints nothing.
+- **A value test that fails** exits with 1 and prints a report: the test, the claim as written, the part that failed when the claim has several, and both sides of a failing comparison in qdx syntax, so an expected value can be copied from it. An opaque type prints through its view, and a world version as its tick and entity count.
+
+  ```text
+  FAIL game/score.qdx:6:1 round_score a_double_scores_twice_the_sum
+    claim: round_score(6, 6) == 24
+    left: 12
+    right: 24
+  ```
+
+  A failing call, with or without `not`, reports what it `returned`.
+- **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
+- **An unknown name** stops with `no test named` and the name.
+
+A runner that builds this, runs every test in its own process and prints a summary is not there yet.
+
 ### Exit status
 
 | Status | Meaning |
@@ -80,13 +113,14 @@ Do this after any change to `compiler/` or `std/`, and commit the new binary wit
 
 ## The tests
 
-Tests are small qdx programs in four directories, each with a listing file beside it.
+Tests are small qdx programs in five directories, each with a listing file beside it.
 
 | Directory | Listing | A test passes when |
 | --- | --- | --- |
 | `tests/accept/` | `tests/accept.expect` | The program compiles, and running it gives the listed exit status and output. |
 | `tests/reject/` | `tests/reject.expect` | The compiler refuses the program with a message containing the listed text. |
 | `tests/stops/` | `tests/stops.expect` | The program compiles, and running it exits with status 1 after writing exactly the listed line to standard error. |
+| `tests/declared/` | `tests/declared.expect` | Built with `--tests`, the program lists its tests, or runs the named one, with the listed exit status and output. |
 | `tests/engine/` | `tests/engine.expect` | The same as accept, for programs that use the engine through `@engine`. |
 
 Each test is one file, compiled as a program of its own. `tests/modules/` holds small directories that tests address, to check the module rules.
@@ -100,7 +134,7 @@ main_result_is_exit_status 42
 int_to_text_writes_decimal_digits 0 1203 -45 0
 ```
 
-In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A listing must name exactly the programs in its directory.
+In an accept or engine listing, the second word is the exit status and the rest of the line is the exact standard output. In a reject listing, everything after the name is text the error must contain. In a stops listing, everything after the name is the whole line the program writes, position included, so a stop that names the wrong place fails. A declared listing has the program, then the test's name or `-` for the listing, the exit status, and everything the test executable writes to standard output and then standard error, with each line end shown as `|`. A program may have several lines. A listing must name exactly the programs in its directory.
 
 To add a test: write the smallest program that shows one rule, name the file after the rule, add its line to the listing, and run the build.
 
