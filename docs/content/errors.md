@@ -899,17 +899,13 @@ Another directory could call `opened` but could not name what it returns. Mark t
 
 ### directories depend on each other
 
-The three directories `tests/modules/cycle_a`, `cycle_b` and `cycle_c` in the repository use each other in a circle: `a` calls a function of `b`, `b` uses a record of `c`, and `c` calls a function of `a`.
+Say three directories `cycle_a`, `cycle_b` and `cycle_c` use each other in a circle: `a` calls a function of `b`, `b` uses a record of `c`, and `c` calls a function of `a`. A program that uses `start@cycle_a` is refused with:
 
-```qdx
-fn main() -> int { start@tests/modules/cycle_a(1) }
-```
-
-```error
+```text
 directories depend on each other:
-tests/modules/cycle_a uses 'step' from tests/modules/cycle_b at tests/modules/cycle_a/a.qdx:1:35
-tests/modules/cycle_b uses 'carry' from tests/modules/cycle_c at tests/modules/cycle_b/b.qdx:5:1
-tests/modules/cycle_c uses 'finish' from tests/modules/cycle_a at tests/modules/cycle_c/c.qdx:3:40
+cycle_a uses 'step' from cycle_b at cycle_a/a.qdx:1:35
+cycle_b uses 'carry' from cycle_c at cycle_b/b.qdx:5:1
+cycle_c uses 'finish' from cycle_a at cycle_c/c.qdx:3:40
 ```
 
 No directory may depend on itself, directly or through others. Each line names one use that makes a step. Move what both sides need into a directory of its own that both use, or move the declarations into one directory.
@@ -1070,12 +1066,15 @@ fn main() -> int { if doubles_one() { 1 } else { 0 } }
 
 ```qdx
 fn main() -> int {
-  match no_bag@tests/modules/sealed() { empty_bag() => 0, bag_node(name, rest) => 1 }
+  match empty_map[int, int]() {
+    map_leaf() => 0,
+    map_node(key, value, height, left, right) => 1
+  }
 }
 ```
 
 ```error
-the cases of 'bag@tests/modules/sealed' are not visible outside tests/modules/sealed, because it is opaque
+the cases of 'map' are not visible outside std, because it is opaque
 ```
 
 An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making an opaque record or reading one of its fields. Use the functions its directory makes `pub`.
@@ -1083,13 +1082,15 @@ An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched an
 ### ... is opaque and its directory gives no 'compared as'
 
 ```qdx
+pub opaque record reading { value: int }
+
 fn main() -> int {
-  if secret_of@tests/modules/sealed(1) == secret_of@tests/modules/sealed(1) { 1 } else { 0 }
+  if reading(value: 1) == reading(value: 1) { 1 } else { 0 }
 }
 ```
 
 ```error
-values of type 'secret@tests/modules/sealed' cannot be compared with '==' or '!=': it is opaque and its directory gives no 'compared as' or 'ordered as'
+values of type 'reading' cannot be compared with '==' or '!=': it is opaque and its directory gives no 'compared as' or 'ordered as'
 ```
 
 An opaque type is compared only the way its directory says. Without `compared as` or `ordered as`, it cannot be compared at all. With `compared as` but not `ordered as`, it can be compared but not ordered, and the message ends with `gives 'compared as' but no 'ordered as'`.

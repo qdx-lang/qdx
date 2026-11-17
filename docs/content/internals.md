@@ -161,7 +161,7 @@ A test exists to protect one rule of the language, the library or the engine, an
 
 Before adding one, name the change to the project's own code that would make it fail. If there is no such change, the test is checking the processor or the kernel and does not belong.
 
-Output has to fit on one line of a listing, so a test whose natural output has several lines replaces the line ends before printing. A test of a program that stops goes in `tests/stops/`, where the listing gives the exact line it writes, so the program holds only the code that stops. A test that writes a file writes it under `build/tests/`, named after itself with an ending.
+A test of the language is a case that holds its whole program, so it never depends on where it is kept or on another test. A case or a `test` that writes a file writes it in its own directory, which the build gives it empty.
 
 [Tools]({{< relref "tools#the-tests" >}}) describes the layout of the tests and how to add one.
 

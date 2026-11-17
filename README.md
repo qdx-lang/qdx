@@ -31,7 +31,7 @@ bootstrap/qdx examples/scores -o scores
 | `std/` | Standard library (`bytes`, `list`, `map`, `maybe`, `io`, `process`), with the Linux layer in `std/sys/`. |
 | `engine/` | Engine code (fixed-point arithmetic; worlds and entities are built into the language). |
 | `examples/` | Sample qdx programs. |
-| `tests/` | Accept, reject, engine and module tests. |
+| `tasks/cases/` | The compiler suite: one `.case` file per rule of the language, holding a program and what the compiler must do with it. Tests of library code sit next to that code as `test` declarations. |
 | `build.qdx` | Build, bootstrap-check, test and documentation runner. |
 | `docs/content/` | Documentation source. |
 
