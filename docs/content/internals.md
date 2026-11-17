@@ -66,6 +66,14 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 
 **The code generator** returns machine code as a value: a tree whose leaves are bytes and whose nodes know their total size. A jump over a block is computed from the block's size, so nothing is patched afterwards. Two things are left as placeholders, the address of another function and the start of the current one, and a last pass fills them in while writing the tree into a buffer of exactly the right size. That write is the only place in the compiler where memory is changed after it is made.
 
+Each leaf says what its bytes are, so a pass over the tree can tell them apart:
+- **One instruction:** a plain instruction, a call, an address of another part, or a region profile counter update with its trailing bytes. No instruction is split across two leaves.
+- **A relative instruction:** a jump or an address of nearby data, written as its opcode and a distance from its own end.
+- **A repeated string instruction:** `rep movsb` and its kind.
+- **Data:** bytes literals and error messages, kept inside the code with a jump around them.
+
+**Counting instructions.** With `--count-instructions`, every part but the start routine is rewritten once its code is complete. A first walk gives each leaf's old offset and its new one. The second walk puts `pushfq`, an increment of a counter below `r13` and `popfq` before each instruction, so flags set before it reach the instruction after it unchanged. A repeated string instruction instead adds `rcx` before and subtracts it after, which counts the bytes it handled. Every relative instruction gets a new distance, from the new offsets of its own end and of its target, so a jump lands on the counting code of the instruction it targeted. A target that is not the start of a leaf stops the compiler. The counter is one more word pushed by the start routine, after the comparison scratch slots, so it starts at zero when `main` is called, and the start routine writes it out when `main` returns.
+
 ## Generated code
 
 The code generator does not allocate registers or optimise. Every expression leaves its value in `rax`, and everything else goes on the stack.
