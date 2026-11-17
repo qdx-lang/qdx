@@ -45,6 +45,8 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
+The left side of an operator kept in `rdx` while a right side that uses only `rax` and `rcx` runs, from step 4: instructions `sha256_parameters` 0.933, `sha256_records` 0.972, `sha256_lists` 0.987. CPU time `sha256_records` 0.931 (0.876 to 0.975), `sha256_parameters` 0.949 (0.910 to 0.996), and `sha256_lists` 1.010 (1.006 to 1.019), slower again with fewer instructions, as with the fused comparisons. A general register stack is not built: step 9 allocates registers on the IR and would replace it.
+
 Rotations and `byte_at` with their arguments in registers, and rotations by a written count as one instruction, from step 4: instructions `sha256_parameters` 0.870, `compiler_builds_tasks` 0.901, `sha256_records` 0.950. CPU time `sha256_parameters` 0.869 (0.839 to 0.890), `sha256_records` 0.913 (0.875 to 0.947), `compiler_builds_tasks` 0.973 (0.965 to 0.990), `sha256_lists` 0.977 (0.970 to 0.988).
 
 Failure code moved out of line, from step 4: the same instruction count, since a passing check now runs one jump not taken where it ran one jump taken. CPU time `sha256_lists` 0.990 (0.981 to 0.999), `allocation` 0.990 (0.986 to 0.998), the others no change shown.

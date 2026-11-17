@@ -104,6 +104,10 @@ These are intended, and nothing below works today.
 
 Newest first. A change that can break an existing program is marked.
 
+**18 November 2026**
+
+- An operator keeps its left side in a register while a simple right side runs, instead of on the stack.
+
 **17 November 2026**
 
 - The rotations and `byte_at` take their arguments in registers, and a rotation by a written count is one instruction.
