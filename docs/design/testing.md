@@ -1,6 +1,6 @@
 # Testing
 
-Status: proposed, 17 November 2026. Nothing here is built. This replaces the "Test declarations" part of Step 3 in `modules.md`. It depends on `equality.md`: claims compare records, unions, lists and maps with `==`, and reports print values the way `equality.md` decides.
+Status: proposed, 17 November 2026. Nothing here is built. It is the "Tests" part of "The qdx commands" in `modules.md`. Claims compare values with `==` as "Comparing values" and "Opaque types" in `docs/content/language.md` describe.
 
 ## Requirements
 
@@ -101,7 +101,13 @@ On failure, the generated code reports:
 - the first failing part
 - the value of each operand of that part
 
-Values are printed in qdx syntax, so an expected value can be copied into the test as written: `point(x: 3, y: 4)`, `[1, 3]`, `"a\n"`. The compiler writes one print routine for each type a claim compares, as it already writes a copy routine for each type a region keeps (R8).
+Values are printed in qdx syntax, so an expected value can be copied into the test as written: `point(x: 3, y: 4)`, `[1, 3]`, `"a\n"`. The compiler writes one print routine for each type a claim compares, as it already writes a copy routine for each type a region keeps and a comparison routine for each type it compares (R8).
+
+How a value prints follows how it compares, so a report shows what `==` looked at:
+- **A plain type** prints in qdx syntax.
+- **An opaque type with `compared as f` or `ordered as f`** prints as `f` of its value: two failing maps show their entries, not two trees.
+- **An opaque type without a view** prints its type name and nothing more. It has no `==`, so it can only appear as part of something else.
+- **A world version** prints its tick and its live entity count. The report then names the first entity and component where the two versions differ.
 
 ### The claim must depend on the subject (R2)
 
@@ -194,7 +200,7 @@ A fixed time limit would be a number picked by feel. Instead, `qdx test` handles
 
 ## Order of work
 
-The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed. Everything in `equality.md` comes first.
+The compiler cannot use a feature in the same change that adds it, so each compiler step ends with a reseed.
 
 1. Add expected standard error to the accept listing, and shrink the tests that run themselves.
 2. Compiler: parse tests after functions, check the claim rules, the subject rule and the argument rule, and leave out of production builds what `main` does not reach. Reseed.
