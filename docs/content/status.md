@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **18 November 2026**
 
+- The compiler lowers every function to an intermediate form and back before generating code, where later optimising passes will work. Programs build exactly as before.
 - An operator keeps its left side in a register while a simple right side runs, instead of on the stack.
 
 **17 November 2026**
