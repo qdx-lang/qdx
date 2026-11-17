@@ -24,6 +24,10 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
+| `rotate_right_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. | One instruction. |
+| `rotate_left_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. | One instruction. |
+| `rotate_right_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. | One instruction. |
+| `rotate_left_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. | One instruction. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 

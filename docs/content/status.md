@@ -19,7 +19,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
-- Bit operators on `int`, and hexadecimal literals.
+- Bit operators on `int`, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
 - Modules: a directory is a module, names are private to it unless `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
 - Errors reported with file, line and column. The compiler stops at the first.
@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- Added the built-ins `rotate_right_32`, `rotate_left_32`, `rotate_right_64` and `rotate_left_64`, each one instruction. **Breaking:** their names are taken.
 - Added `tasks -- bench`, which counts the instructions of the benchmarks in `tasks/benchmarks/`.
 - Added `qdx build --count-instructions` and `qdx run --count-instructions`, which build a program that writes how many instructions it ran.
 - `sha256` hashes each block inside a region and keeps no list per round, so it holds memory for one block at a time and runs about a third of the instructions it did.
