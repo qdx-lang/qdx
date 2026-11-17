@@ -1,0 +1,79 @@
+# Performance
+
+Status: started 17 November 2026. The exact instruction count, `--count-instructions`, is built and documented in `docs/content/tools.md`. Everything below is not built yet.
+
+## Requirements
+
+1. Clean code is never slower than hand-flattened code. A program written with records costs no more instructions than the same program with the records' fields passed one by one.
+2. No optimisation changes what a program does, writes or where it stops, on any machine.
+3. Every decision is a function of the program alone. No profiling, no learned model, and no number picked by feel: a limit comes from a measured size or from the machine.
+4. Everything is built here, as the rest of the compiler is.
+5. Every step is measured before and after, and a step that does not pay is dropped.
+
+## Measuring
+
+- **The gate:** the instruction count of each benchmark, from `--count-instructions`. It is exact, so one run is enough and any change is real.
+- **What the count misses:** cache misses, branch prediction, page faults and slow instructions such as `div`. `rep` instructions count once per byte, which overstates them. A claim about time is made only with the paired timing harness below.
+- **Benchmarks:** each runs with fixed arguments and must print its expected output. Kept permanently:
+  - SHA-256 of 64 KB written three ways: with lists (the first version), with a state record and a window record (the clean version), and with 24 parameters (the version in `std`). Requirement 1 is met when the record version costs no more than the parameter version.
+  - Allocating a million 8-field records without a region.
+  - The compiler building `tasks`.
+  - Later: a world step at two sizes, one that fits in cache and one that does not, and ports of the Perceus benchmarks (red-black tree, deriv, nqueens, cfold).
+- **Later in this stage:**
+  - Counts per class of instruction (push and pop, other loads and stores, branches, calls, `div`, `rep` bytes), so a change in the count can be explained.
+  - Paired timing, written in qdx: A and B run in random order per round on one pinned CPU, with the median ratio and a bootstrap interval.
+  - A seeded layout mode that pads and reorders functions, never the default build. Layout alone has moved results by 7 to 57% in published studies, so a time claim must beat the spread across seeds.
+
+## Baseline, 17 November 2026
+
+From `tasks -- bench`, documented in `docs/content/tools.md`:
+
+| Benchmark | Instructions |
+| --- | --- |
+| `sha256_lists` | 181,034,910 |
+| `sha256_records` | 98,735,145 |
+| `sha256_parameters` | 55,382,756 |
+| `allocation` | 107,111,601 |
+| `compiler_builds_tasks` | 153,977,710 |
+
+A call to a small function such as `rotated(x, 7)` costs about 35 instructions. One rotation instruction does the same work.
+
+## Order of work
+
+Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. The benchmarks and `tasks -- bench` are built.
+
+1. **Measuring, the rest:** counts per class of instruction, paired timing and the layout mode, as above. They come when a step needs them: the classes for step 4, timing for step 3.
+2. **Bit built-ins:** `rotate_right_32`, `rotate_left_32`, `rotate_right_64`, `rotate_left_64`, `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones`. Each has a reference definition in qdx that its tests compare against, and the compiler emits one instruction for it where the target has one. Counts are taken modulo the width, as the processor does, so every target gives the same result. Recognising the written shift-and-or form instead was rejected: LLVM's rotate matching needed repeated miscompile fixes, and in qdx it would need a proof that the count is between 1 and 31.
+3. **The heap:** reserve address space with one `mmap` at start, instead of one `brk` per page, and make zeroing on region exit unnecessary.
+4. **The current emitter:** each expression compiled for where its value goes (destination-driven code generation), constants and locals as direct operands, a comparison fused with its branch, the top of the operand stack kept in registers, failure code for checks placed after the function, and no check where an operand is a constant that cannot fail.
+5. **An IR:** A-normal form with join points, lowered to blocks with parameters. Values never change, so this is already SSA without a construction algorithm.
+6. **Inlining with two rules and no constant:** a function with one call site, and a call whose callee's code is no larger than the call sequence it replaces, both measured by the emitter.
+7. **Unboxing records:** record parameters passed as their fields (worker/wrapper), record results returned in registers (constructed product results), and records that are only read kept as their fields. A record is unboxed only where that never adds an allocation. qdx is strict and records have no identity, so the analyses other compilers need for safety are not needed.
+8. **Reuse and loops:** a dead record overwritten in place where the compiler can prove no other name holds it, lists built front to back in constant stack (tail recursion modulo cons), and a loop of regions that keeps only its newest state.
+9. **Registers:** arguments in registers, then linear scan on the IR.
+10. **Checks:** remove a check that an enclosing condition proves, only if the counts show checks matter.
+11. **Parallelism:** deterministic fork-join with a heap chunk per worker and results joined in a fixed order. A parallel reduction accepts only a combiner whose result does not depend on the order.
+
+## Rejected
+
+- **Reference counting** (Perceus, Lean): it needs a count in every block and a test at run time, against the bump heap and regions.
+- **E-graphs:** in Cranelift, keeping several forms of a value gained about 0.1%.
+- **Sea of nodes:** V8 left it for a plain control-flow graph and halved its compile time.
+- **Graph colouring and backtracking register allocators:** 10 to 20% more for thousands of lines more than linear scan.
+- **Copy-and-patch, learned inlining, superoptimisation in the compiler:** each needs a tool from outside.
+- **Inline assembly:** it ties a program to one target, and the compiler cannot check it.
+
+## Sources
+
+- Instruction counts as the gate: <https://sqlite.org/cpu.html>, <https://www.npopov.com/2020/05/10/Make-LLVM-fast-again.html>
+- Layout bias: Mytkowicz et al., ASPLOS 2009; Curtsinger and Berger, ASPLOS 2013 <https://people.cs.umass.edu/~emery/pubs/stabilizer-asplos13.pdf>
+- Rigorous timing: Kalibera and Jones <https://ar5iv.labs.arxiv.org/html/2007.10899>
+- Destination-driven code generation: Dybvig, Hieb and Butler 1990 <https://legacy.cs.indiana.edu/ftp/techreports/TR302.pdf>
+- Join points: Maurer et al., PLDI 2017 <https://www.microsoft.com/en-us/research/publication/compiling-without-continuations/>
+- Shrinking inlining: Appel and Jim 1997 <https://www.cs.princeton.edu/~appel/papers/shrink.pdf>
+- Worker/wrapper: Gill and Hutton, JFP 2009 <https://www.cs.nott.ac.uk/~pszgmh/wrapper.pdf>; constructed product results: Baker-Finch, Glynn and Peyton Jones, JFP 2004
+- Flattening arguments and results: Elsman 2025 <https://elsman.com/pdf/ml25-deep-flattening.pdf>
+- Reuse without counts: Mazur et al. 2001 <https://ar5iv.labs.arxiv.org/html/cs/0110037>; tail recursion modulo cons: Bour, Clément and Scherer 2021 <https://arxiv.org/pdf/2102.09823>
+- Linear scan on SSA: Wimmer and Franz, CGO 2010; small backends: <https://c9x.me/compile/>, MIR <https://developers.redhat.com/blog/2020/01/20/mir-a-lightweight-jit-compiler-project/>
+- Deterministic parallelism: Westrick et al., POPL 2020; Blelloch et al., PPoPP 2012 <https://jshun.csail.mit.edu/determ.pdf>
+- E-graph results in Cranelift: <https://www.cfallin.org/blog/2026/04/09/aegraph>; sea of nodes: <https://v8.dev/blog/leaving-the-sea-of-nodes>
