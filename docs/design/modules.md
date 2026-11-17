@@ -21,9 +21,9 @@ In order of importance:
 3. It must cost few tokens.
 4. It must keep the file tree clean.
 
-What shaped the answers:
+Reasons for the answers:
 
-- Agents find code with grep, even when a language server is available. Grep works when one search lands on one definition. A model that needs a resolution rule worked out in the reader's head works against this.
+- Agents find code with grep, even when a language server is available. Grep works when one search finds exactly one definition. A model where the reader must work out a resolution rule makes that harder.
 - Wrong and missing imports are one of the most common faults in code agents write. A model with no import statements removes that class of fault.
 - Most of an agent's tokens go into exploring and retrying, not into the text of the code. One search that settles a name saves more than shorter syntax does.
 
@@ -108,7 +108,7 @@ Each message names the place it is about. The wording is a proposal.
 ### Inside the compiler
 
 - Every declaration's identity becomes its directory and name, such as `engine/physics/step` and `std/map`. The symbol table keys by identity. A bare name tries the file's directory, then `std`, then the prelude. An address builds the key directly.
-- Types take the same identity, so two private `point` records in different directories never meet in generic copies or region routines. Messages print the short name and add `@path` only when two printed names would be the same.
+- Types take the same identity, so two private `point` records in different directories never collide in generic copies or region routines. Messages print the short name and add `@path` only when two printed names would be the same.
 - Checking stays whole-program. Nothing about generic copies, regions, worlds or code generation changes beyond identity.
 
 ### What this removes

@@ -84,7 +84,7 @@ These are intended, and nothing below works today.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
 
-## Known sharp edges
+## Known problems
 
 - A function that calls itself other than in last position, deeply enough, ends the program with no message.
 - A `raw_` function given a wrong address does the same, or corrupts the program.

@@ -39,7 +39,7 @@ game.qdx:16:14: region runs 1, bytes used 2464, most at once 2464, kept 56
 
 The position is the `region` keyword. A region inside another counts toward the outer one's use, including what it keeps. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
 
-A region whose "kept" is close to its "bytes used" is copying most of what it makes, and may not be worth having. One whose values are kept outside every region, run after run, is where memory grows.
+A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
 
 ### Exit status
 

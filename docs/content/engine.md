@@ -8,7 +8,7 @@ The quadx engine is the reason qdx exists. It has two parts today:
 - **Worlds**, which are part of the language: entities, their components, and versions of the whole world that change only one tick at a time.
 - **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `fixed_mul@engine(a, b)`. See [modules]({{< relref "language#modules" >}}).
 
-There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) has the full picture.
+There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) lists what exists and what does not.
 
 It is built to guarantee three things:
 
@@ -58,7 +58,7 @@ tick 2, x 3
 
 ### What a world declaration makes
 
-Every name below starts with the world's name, so the names of two worlds never meet. For `world arena keeps 8 { position, velocity }`:
+Every name below starts with the world's name, so the names of two worlds never collide. For `world arena keeps 8 { position, velocity }`:
 
 | Name | Result | Meaning |
 | --- | --- | --- |
@@ -93,7 +93,7 @@ A value of type `arena` is one version of the world. Reading it always gives the
 - **`arena_step` is the only way to change a world.** It starts from the newest version, applies the changes in the order given, advances the tick, and returns the new version. A later change sees an earlier one from the same step.
 - **A change that cannot apply is skipped and counted:** setting, removing or destroying on an entity that is not alive, and removing a component the entity does not have. The rest still apply, and `arena_rejected` says how many were skipped. Changes may come from another machine, so one bad change does not stop the game.
 - **A world keeps its newest `keeps` versions.** When a step makes one more, the oldest is let go and its memory is freed, unless a newer version still shares it. Reading a version that is no longer kept stops the program.
-- **Only the newest version can be stepped.** `arena_restore` goes back to an older version that is still kept, which is how a game rolls back. The versions after it are dropped for good, even if later steps reach the same tick again.
+- **Only the newest version can be stepped.** `arena_restore` goes back to an older version that is still kept, which is how a game rolls back. The versions after it are dropped permanently, even if later steps reach the same tick again.
 - **Each `arena_new()` has its own storage,** so a replay or a second view of the game is a second world. A world's storage lives until the program ends.
 
 ### A tick loop
@@ -140,9 +140,9 @@ These stop the program with the place of the call:
 
 ## Fixed-point numbers
 
-Floating-point arithmetic can differ slightly between processors, which is enough to make two runs of the same game drift apart. The engine uses an `int` that counts in steps of 1/65536.
+Floating-point arithmetic can differ slightly between processors, so two runs of the same game can give different results. The engine uses an `int` that counts in steps of 1/65536.
 
-A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so keeping them straight is up to you.
+A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so the program must keep them apart.
 
 ```qdx
 fn main() -> int {

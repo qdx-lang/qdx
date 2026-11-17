@@ -102,7 +102,7 @@ Write exactly two digits, with letters in upper case: `\x04`, `\xFF`.
 
 ### expected ... but found ...
 
-The compiler needed one thing and met another. The first part is what it needed.
+The compiler expected one token and found another. The first part is what it expected.
 
 ```qdx
 fn main() -> int { 1 + }
@@ -1175,7 +1175,7 @@ text_to_int: not a decimal number: 12a
 
 ### Stopping with no message
 
-Two mistakes end a program without a line of explanation, because the operating system stops it first.
+Two mistakes end a program without a message, because the operating system stops it first.
 
 - **A call chain too deep for the stack.** A function that calls itself other than in last position, a very large number of times. Carry the result in a parameter so the call is last. See [repetition]({{< relref "language#repetition" >}}).
 - **A wrong address given to a `raw_` function.**

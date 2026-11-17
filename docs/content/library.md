@@ -86,7 +86,7 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 | --- | --- | --- | --- |
 | `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `sorted(items: list[T])` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
-| `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` it puts them straight together. | Copies the total length once for each doubling of the item count. |
+| `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
 | `has_item(items: list[T], item: T)` | `bool` | Whether some item equals `item`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `same_texts(a: list[bytes], b: list[bytes])` | `bool` | Equal items in the same order. | |
 | `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | Stack grows with the number of lines. |

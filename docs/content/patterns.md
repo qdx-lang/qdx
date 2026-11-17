@@ -98,7 +98,7 @@ To look values up by a key, keep them in a [map]({{< relref "library#maps" >}}) 
 
 ## More than one result
 
-A function returns one value. When it has two things to say, declare a record for the pair.
+A function returns one value. When it has two results, declare a record that holds both.
 
 ```qdx
 record halves { before: bytes, after: bytes }
@@ -142,7 +142,7 @@ One chain of `++` copies each piece once. Growing a text one piece at a time in 
 
 ## Carrying state
 
-There is nothing to store a running value in, so it travels as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
+There is nothing to store a running value in, so it is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
 
 ```qdx
 fn highest(scores: bytes, index: int, best: int) -> int {
@@ -158,7 +158,7 @@ fn main() -> int { highest("\x03\x09\x04", 0, 0) }
 9
 ```
 
-When two running values travel together through several functions, carry one record that holds both.
+When two running values are passed together through several functions, pass one record that holds both.
 
 ## Several files
 
@@ -173,7 +173,7 @@ bootstrap/qdx run game
 - **Names.** The files of one directory share their names, and no other directory sees them unless they are `pub`. Names need no common first word: another directory's `round_score` is a different function.
 - **Order.** A file can use something declared in any other file of its directory.
 - **Only one `main`.** Exactly one file of the program's directory declares it.
-- **Growing past one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "language#modules" >}}).
+- **More than one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "language#modules" >}}).
 
 ## A program that checks itself
 
