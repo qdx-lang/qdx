@@ -226,7 +226,7 @@ fn main() -> int {
 | a record | Every field is the same | Field by field, in declared order |
 | a union, or a list | Same case and every field is the same | By case, in declared order, then field by field. For a list, item by item, with a shorter list that starts the longer one first. |
 | an [opaque type](#opaque-types) | Through its view, if it gives one | Through its view, if it gives `ordered as` |
-| a world | Cannot be compared | None |
+| a world | Same contents: see [comparing worlds]({{< relref "engine#comparing-worlds" >}}) | None |
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share, and the same stack whatever their depth.
 

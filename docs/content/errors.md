@@ -307,7 +307,7 @@ fn main() -> int { 0 }
 values of type 'box[T]' cannot be compared with '==' or '!=': its field 'value' has type 'T', which cannot be compared; declare it as 'T: equatable'
 ```
 
-`==` and `!=` work on every type except a world, a type parameter without `equatable` or `ordered`, and a record or union with a field of such a type. The message follows the fields down to the one that blocks the comparison, and ends with the fix when there is one.
+`==` and `!=` work on every type except a type parameter without `equatable` or `ordered`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message follows the fields down to the one that blocks the comparison, and ends with the fix when there is one.
 
 ### values of type ... cannot be ordered
 
