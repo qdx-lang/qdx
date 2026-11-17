@@ -45,12 +45,12 @@ tasks/
   bootstrap.qdx       the three compiler stages, the byte-for-byte check, the reseed
   docs.qdx            the code blocks in docs/content and the names in library.md
   suite.qdx           the harness that runs the compiler suite's cases
-  cases/              the cases, as .case files: see compiler-suite.md
+  cases/              the cases, as .case files, as docs/content/tools.md describes
 ```
 
 `bootstrap/qdx run tasks -- check` and `bootstrap/qdx run tasks -- seed` replace `bootstrap/qdx run build.qdx [-- seed]`. The qdx tool knows nothing about `tasks`.
 
-Tests of the language, such as error messages and programs that stop with a message, are the compiler suite's cases, designed in `compiler-suite.md`.
+The cases and their harness already exist, in `tasks/cases/` and `build.qdx`. Moving `build.qdx` into `tasks/` takes the harness with it.
 
 ## Libraries
 

@@ -230,7 +230,7 @@ In `std/process.qdx`.
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
-| `run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `run_outcome` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile, in which case the other program has been killed. |
+| `run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `run_outcome` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
 
 `run_program` and `run_image` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
 

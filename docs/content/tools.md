@@ -77,10 +77,12 @@ The runner below builds this executable itself; it is shown here because its rep
 ### Run the tests
 
 ```sh
-bootstrap/qdx test <program> [<test or function>]
+bootstrap/qdx test [<program> [<test or function>]]
 ```
 
 Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named.
+
+With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
 - **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A file it writes lands there. A passing test's directory is deleted; a failing test's is kept, and the report ends with `files:` and its path when the test left anything in it.
 - **Passing.** A value test passes when it exits with 0. A `stops` test passes when the program stops with status 1 and the first line it wrote to standard error carries the expected message: the text after `error: ` for a runtime error, or the whole line that `panic` wrote.
@@ -133,14 +135,14 @@ Do this after any change to `compiler/` or `std/`, and commit the new binary wit
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions of `std` and `engine`. The build runs `qdx test std` and `qdx test engine`, and each counts as one check that passes only when every test in it does.
+- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions of `std` and `engine`. The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.
 
 ### Cases
 
-A case is a `.case` file. It is not qdx source, so it is never part of a program. It starts with a header of two or three lines, then the files of the case, each after a line `-- path --`:
+A case is a `.case` file. It is not qdx source, so it is never part of a program. That is the point of the format. Many cases are invalid programs, or programs with tests that fail on purpose, and as `.qdx` files they would sit where the module system expects modules: every tool that works across the workspace, `qdx test` with no program first among them, would need a way to skip them. As data, they leave every `.qdx` file in the workspace real code. qdx has no comments, so a case cannot carry its expectation inside the program, as Go's and Rust's compiler suites do. It carries the program inside the expectation instead, in the text archive form Go uses for its own tool tests. It starts with a header of two or three lines, then the files of the case, each after a line `-- path --`:
 
 ```text
 qdx run main.qdx
