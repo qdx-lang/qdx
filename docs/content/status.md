@@ -106,6 +106,7 @@ Newest first. A change that can break an existing program is marked.
 
 **17 November 2026**
 
+- A check that passes no longer jumps over its error message: each message moved to the end of the program.
 - An `if` whose condition is a comparison jumps on the comparison directly.
 - An operator whose operand is a number or a name no longer goes through the stack, and a shift by a written count or a division by a written number other than 0 and -1 is not tested. Programs run up to 27% fewer instructions.
 - The heap doubles when it grows, instead of growing one page at a time, which makes allocating outside a region about 20% faster. A program the kernel will not give more memory now stops with `error: out of memory`; before, it went on and wrote past the end of its heap.
