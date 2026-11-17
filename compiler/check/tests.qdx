@@ -1,0 +1,289 @@
+record scan {
+  calls_subject: bool, names: list[bytes], callees: list[bytes], expect_at: maybe[pos@compiler/ast],
+  argument: maybe[bytes]
+}
+
+fn no_scan() -> scan {
+  scan(calls_subject: false, names: [], callees: [], expect_at: missing(), argument: missing())
+}
+
+fn with_call(s: scan, subject: bytes, name: bytes) -> scan {
+  scan(calls_subject: s.calls_subject or name == subject, names: s.names,
+    callees: if has_item(s.callees, name) { s.callees } else { cons(head: name, tail: s.callees) },
+    expect_at: s.expect_at, argument: s.argument)
+}
+
+fn with_name(s: scan, name: bytes) -> scan {
+  scan(calls_subject: s.calls_subject, names: cons(head: name, tail: s.names), callees: s.callees,
+    expect_at: s.expect_at, argument: s.argument)
+}
+
+fn argument_builtin(which: machine_op@compiler/builtins) -> maybe[bytes] {
+  match which {
+    m_arg() => found(value: "arg"),
+    m_arg_count() => found(value: "arg_count"),
+    m_raw_args() => found(value: "raw_args"),
+    m_halt() => missing(),
+    m_len() => missing(),
+    m_raw_alloc() => missing(),
+    m_raw_addr() => missing(),
+    m_raw_peek() => missing(),
+    m_raw_poke() => missing(),
+    m_raw_word() => missing(),
+    m_raw_kernel_call() => missing(),
+    m_raw_store() => missing(),
+    m_raw_copy() => missing(),
+    m_heap_size() => missing(),
+    m_byte() => missing(),
+    m_byte_at() => missing(),
+    m_slice() => missing(),
+    m_no_entity() => missing(),
+    m_expect() => missing()
+  }
+}
+
+fn with_builtin(s: scan, at: pos@compiler/ast, which: machine_op@compiler/builtins) -> scan {
+  let expect_at = if which == m_expect() and s.expect_at == missing() { found(value: at) }
+    else { s.expect_at };
+  let argument = match s.argument {
+    found(name) => s.argument,
+    missing() => argument_builtin(which)
+  };
+  scan(calls_subject: s.calls_subject, names: s.names, callees: s.callees, expect_at: expect_at,
+    argument: argument)
+}
+
+fn scanned(e: expr@compiler/checked, subject: bytes, s: scan) -> scan {
+  match e.kind {
+    k_int(value) => s,
+    k_bool(value) => s,
+    k_bytes(text) => s,
+    k_var(name) => with_name(s, name),
+    k_neg(operand) => scanned(operand, subject, s),
+    k_not(operand) => scanned(operand, subject, s),
+    k_binary(op, left, right) => scanned(right, subject, scanned(left, subject, s)),
+    k_compare(op, compared, left, right) => scanned(right, subject, scanned(left, subject, s)),
+    k_if(cond, then_block, else_block) => scanned_block(else_block, subject,
+      scanned_block(then_block, subject, scanned(cond, subject, s))),
+    k_call(name, type_args, args) => scanned_all(args, subject, with_call(s, subject, name)),
+    k_builtin(which, args) => scanned_all(args, subject, with_builtin(s, e.at, which)),
+    k_world(op, name, component_index, layout, args) => scanned_all(args, subject, s),
+    k_make(tagged, case_index, fields) => scanned_fields(fields, subject, s),
+    k_block(body) => scanned_block(body, subject, s),
+    k_get(target, index) => scanned(target, subject, s),
+    k_region(body, kept) => scanned_block(body, subject, s),
+    k_switch(scrutinee, arms) => scanned_arms(arms, subject, scanned(scrutinee, subject, s))
+  }
+}
+
+fn scanned_all(exprs: list[expr@compiler/checked], subject: bytes, s: scan) -> scan {
+  match exprs {
+    nil() => s,
+    cons(head, tail) => scanned_all(tail, subject, scanned(head, subject, s))
+  }
+}
+
+fn scanned_fields(fields: list[placed@compiler/checked], subject: bytes, s: scan) -> scan {
+  match fields {
+    nil() => s,
+    cons(head, tail) => scanned_fields(tail, subject, scanned(head.value, subject, s))
+  }
+}
+
+fn scanned_arms(arms: list[arm@compiler/checked], subject: bytes, s: scan) -> scan {
+  match arms {
+    nil() => s,
+    cons(head, tail) => scanned_arms(tail, subject, scanned(head.body, subject, s))
+  }
+}
+
+fn scanned_stmts(stmts: list[stmt@compiler/checked], subject: bytes, s: scan) -> scan {
+  match stmts {
+    nil() => s,
+    cons(head, tail) => scanned_stmts(tail, subject, match head {
+      s_bind(name, value) => scanned(value, subject, s),
+      s_run(value) => scanned(value, subject, s)
+    })
+  }
+}
+
+fn scanned_block(b: block@compiler/checked, subject: bytes, s: scan) -> scan {
+  scanned(b.result, subject, scanned_stmts(b.stmts, subject, s))
+}
+
+fn shares_a_name(names: list[bytes], wanted: list[bytes]) -> bool {
+  match names {
+    nil() => false,
+    cons(head, tail) => has_item(wanted, head) or shares_a_name(tail, wanted)
+  }
+}
+
+fn depends_on_subject(e: expr@compiler/checked, subject: bytes, carriers: list[bytes]) -> bool {
+  let s = scanned(e, subject, no_scan());
+  s.calls_subject or shares_a_name(s.names, carriers)
+}
+
+fn subject_carriers(stmts: list[stmt@compiler/checked], subject: bytes, carriers: list[bytes])
+  -> list[bytes] {
+  match stmts {
+    nil() => carriers,
+    cons(head, tail) => subject_carriers(tail, subject, match head {
+      s_bind(name, value) =>
+        if depends_on_subject(value, subject, carriers) { cons(head: name, tail: carriers) }
+        else { carriers },
+      s_run(value) => carriers
+    })
+  }
+}
+
+fn not_a_claim(at: pos@compiler/ast) -> never {
+  fail@compiler/report(at,
+    "a claim is comparisons and calls joined with 'and'; move anything else into a let or a function")
+}
+
+fn claim_shape(e: expr@compiler/ast) -> int {
+  match e.kind {
+    e_binary(op, left, right) => match op {
+      op_and() => { claim_shape(left); claim_shape(right) },
+      op_or() => fail@compiler/report(e.at,
+        "'or' cannot join the parts of a claim; write one test for each case"),
+      op_eq() => 0,
+      op_ne() => 0,
+      op_lt() => 0,
+      op_le() => 0,
+      op_gt() => 0,
+      op_ge() => 0,
+      op_add() => not_a_claim(e.at),
+      op_sub() => not_a_claim(e.at),
+      op_mul() => not_a_claim(e.at),
+      op_div() => not_a_claim(e.at),
+      op_mod() => not_a_claim(e.at),
+      op_append() => not_a_claim(e.at)
+    },
+    e_not(operand) => match operand.kind {
+      e_call(name, type_args, args) => 0,
+      e_int(value) => not_a_claim(e.at),
+      e_bool(value) => not_a_claim(e.at),
+      e_bytes(text) => not_a_claim(e.at),
+      e_var(name) => not_a_claim(e.at),
+      e_neg(inner) => not_a_claim(e.at),
+      e_not(inner) => not_a_claim(e.at),
+      e_binary(op, left, right) => not_a_claim(e.at),
+      e_if(cond, then_block, else_block) => not_a_claim(e.at),
+      e_make(name, type_args, inits) => not_a_claim(e.at),
+      e_field(target, name) => not_a_claim(e.at),
+      e_match(scrutinee, arms) => not_a_claim(e.at),
+      e_block(body) => not_a_claim(e.at),
+      e_region(body) => not_a_claim(e.at),
+      e_list(items) => not_a_claim(e.at)
+    },
+    e_call(name, type_args, args) => 0,
+    e_int(value) => not_a_claim(e.at),
+    e_bool(value) => not_a_claim(e.at),
+    e_bytes(text) => not_a_claim(e.at),
+    e_var(name) => not_a_claim(e.at),
+    e_neg(operand) => not_a_claim(e.at),
+    e_if(cond, then_block, else_block) => not_a_claim(e.at),
+    e_make(name, type_args, inits) => not_a_claim(e.at),
+    e_field(target, name) => not_a_claim(e.at),
+    e_match(scrutinee, arms) => not_a_claim(e.at),
+    e_block(body) => not_a_claim(e.at),
+    e_region(body) => not_a_claim(e.at),
+    e_list(items) => not_a_claim(e.at)
+  }
+}
+
+fn check_test_body(f: func@compiler/ast, t: test_of@compiler/ast, body: typed_block) -> int {
+  let test_name = bare_name@compiler/names(f.name);
+  let subject_name = bare_name@compiler/names(t.subject);
+  match t.stops {
+    missing() => {
+      if body.type != t_bool() and not is_never(body.type) {
+        fail@compiler/report(f.body.result.at, "test '" ++ test_name
+          ++ "' must produce bool, or be declared with stops \"message\"")
+      } else { 0 };
+      claim_shape(f.body.result)
+    },
+    found(message) => 0
+  };
+  let all = scanned_block(body.value, t.subject, no_scan());
+  match all.expect_at {
+    found(at) => fail@compiler/report(at,
+      "a test's claim is its value; write the condition as the claim, not inside 'expect'"),
+    missing() => 0
+  };
+  if not all.calls_subject {
+    fail@compiler/report(f.at, "test '" ++ test_name ++ "' does not call '" ++ subject_name
+      ++ "', the function it belongs to")
+  } else if not depends_on_subject(body.value.result, t.subject,
+    subject_carriers(body.value.stmts, t.subject, [])) {
+    fail@compiler/report(f.body.result.at, "the claim of test '" ++ test_name
+      ++ "' does not use the result of '" ++ subject_name ++ "'")
+  } else { 0 }
+}
+
+fn body_named(funcs: list[generic], name: bytes) -> maybe[block@compiler/checked] {
+  match funcs {
+    nil() => missing(),
+    cons(head, tail) => if head.value.name == name { found(value: head.value.body) }
+      else { body_named(tail, name) }
+  }
+}
+
+fn argument_reached(funcs: list[generic], pending: list[bytes], seen: list[bytes]) -> maybe[bytes] {
+  match pending {
+    nil() => missing(),
+    cons(head, tail) =>
+      if has_item(seen, head) { argument_reached(funcs, tail, seen) } else {
+        match body_named(funcs, head) {
+          missing() => argument_reached(funcs, tail, cons(head: head, tail: seen)),
+          found(body) => {
+            let s = scanned_block(body, "", no_scan());
+            match s.argument {
+              found(name) => found(value: name),
+              missing() => argument_reached(funcs, s.callees ++ tail, cons(head: head, tail: seen))
+            }
+          }
+        }
+      }
+  }
+}
+
+fn check_no_arguments_through(funcs: list[generic], test_name: bytes, at: pos@compiler/ast,
+  callees: list[bytes]) -> int {
+  match callees {
+    nil() => 0,
+    cons(head, tail) => match argument_reached(funcs, [head], []) {
+      found(name) => fail@compiler/report(at, "test '" ++ test_name ++ "' reaches '" ++ name
+        ++ "' through '" ++ bare_name@compiler/names(head)
+        ++ "'; a test cannot read command-line arguments"),
+      missing() => check_no_arguments_through(funcs, test_name, at, tail)
+    }
+  }
+}
+
+fn check_test_arguments(funcs: list[generic], f: func@compiler/ast, body: block@compiler/checked) -> int {
+  let test_name = bare_name@compiler/names(f.name);
+  let s = scanned_block(body, "", no_scan());
+  match s.argument {
+    found(name) => fail@compiler/report(f.at, "test '" ++ test_name ++ "' uses '" ++ name
+      ++ "'; a test cannot read command-line arguments"),
+    missing() => check_no_arguments_through(funcs, test_name, f.at, reversed(s.callees))
+  }
+}
+
+fn check_tests_arguments(funcs: list[generic], decls: list[func@compiler/ast]) -> int {
+  match decls {
+    nil() => 0,
+    cons(head, tail) => {
+      match head.test {
+        found(t) => match body_named(funcs, head.name) {
+          found(body) => check_test_arguments(funcs, head, body),
+          missing() => 0
+        },
+        missing() => 0
+      };
+      check_tests_arguments(funcs, tail)
+    }
+  }
+}

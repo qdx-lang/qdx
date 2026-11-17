@@ -26,6 +26,13 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 
 `main.qdx` exposes nothing. It reads the command line and runs the stages. `runtime/` beside it holds qdx source that `main.qdx` holds as constants with `embed`, so it is part of the compiler when the compiler is built: `prelude.qdx`, which the compiler adds to every program and which declares `list[T]` and the function behind `++` on lists, and `world.qdx`, the world runtime, which it adds to any program declaring a world. A list literal is checked as such and then written into the checked tree as the cases of `list` it is made of.
 
+**Tests.** The parser reads a function's tests after its body, and gives each one as a function with no parameters, marked with its subject and any `stops` message. Name resolution, constants, layering and type checking then treat a test's body like any other, and the test's name is a symbol of its own kind, so a call to it is refused. The test rules work on the checked tree:
+- **The facts:** one walk over the body collects whether it calls the subject, which names it reads, which functions it calls, any `expect`, and any use of the argument built-ins.
+- **The claim uses the subject:** the `let`s whose values come from the subject, directly or through earlier such `let`s, are followed in order, and the claim must read one of them or call the subject itself.
+- **Arguments:** after every body is checked, the functions each test calls are followed until one uses an argument built-in or none is left.
+
+**Only what main reaches.** After code generation, the compiler follows every call and address in the generated code from `main` and leaves out each part nothing reaches. Tests, unused library functions and routines no comparison needs never reach an executable.
+
 **Errors.** Every stage reports a problem the same way: it calls `fail` with a position and a message, which writes the line and ends the compiler. There is no recovery and no second error, so a stage can assume everything before it succeeded.
 
 **The lexer** walks the bytes with an index and builds the token list backwards, reversing it once at the end. Its main function therefore calls itself in last position, and the length of a file costs no stack.

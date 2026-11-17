@@ -129,6 +129,43 @@ fn main() -> int { area(6, 7) }
 42
 ```
 
+## Tests
+
+A function's tests come right after its body. Each states one rule the function keeps, as a name, and checks it with one claim.
+
+```qdx
+fn round_score(first_die: int, second_die: int) -> int {
+  let sum = first_die + second_die;
+  if first_die == second_die { sum * 2 } else { sum }
+}
+test a_double_scores_twice_the_sum { round_score(6, 6) == 24 }
+test any_other_roll_scores_the_sum { round_score(2, 5) == 7 }
+
+fn main() -> int { round_score(1, 2) }
+```
+
+```status
+3
+```
+
+- **Where:** a test can stand only after a function's body, or after another test of the same function. That function is its subject. Since qdx has no comments, a function's tests are also its documentation, and moving or deleting a function takes its tests with it.
+- **Name:** a test's name shares the directory's names with its functions, so it must be unique there. Name it after the rule, as above. A test cannot be called.
+- **Body:** a block of `let`s, then the claim, which is the block's value and must be a `bool`.
+- **The claim:** comparisons and calls, joined with `and`, each call optionally after `not`. There is no `or`, `if` or `match` in it: write one test for each case, and put any other work in a `let` or a function. `expect` cannot be used in a test.
+- **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
+- **Arguments:** a test cannot use `arg`, `arg_count` or `raw_args`, directly or through any function it calls, so its result never depends on the command line.
+
+A test that checks that its subject stops the program writes `stops` and the message, the text after `error:` in what the program writes:
+
+```text
+fn checked_score(points: int) -> int { if points < 0 { panic("negative score") } else { points } }
+test negative_scores_stop stops "negative score" { checked_score(-1) }
+```
+
+Tests are checked every time a program is compiled, and never run as part of it: an executable holds only `main` and what it reaches. Running tests is not there yet.
+
+`test` and `stops` are not reserved: they mean this only in these places.
+
 ## Constants
 
 A constant names a value that the compiler works out once. It is made of literals, other constants and operators, and its type is the type of that value: `int`, `bool` or `bytes`. It is used by its name, without parentheses.
@@ -597,7 +634,8 @@ address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
-function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block ;
+function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block { test } ;
+test        = "test" name [ "stops" bytes ] block ;
 record      = "record" name [ type-params ] [ view ] "{" [ typed-names ] "}" ;
 union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
 view        = ( "compared" | "ordered" ) "as" name ;

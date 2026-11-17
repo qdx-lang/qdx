@@ -928,6 +928,142 @@ expected 'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub' bu
 
 `pub` goes only before a top-level declaration.
 
+## Tests
+
+### a test follows the function it checks
+
+```qdx
+record pair { left: int }
+
+test lonely { 1 == 1 }
+
+fn main() -> int { 0 }
+```
+
+```error
+a test follows the function it checks
+```
+
+A [test]({{< relref "language#tests" >}}) belongs to the function just above it. Move it under that function's body or its other tests.
+
+### test ... does not call ..., the function it belongs to
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test doubles { 2 == 2 }
+
+fn main() -> int { 0 }
+```
+
+```error
+test 'doubles' does not call 'double', the function it belongs to
+```
+
+A test checks its function, so its body calls it. A test that checks only the library or the language has no place in the program. If the test belongs to another function, move it under that one.
+
+### the claim of test ... does not use the result of ...
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test ignores_it { let x = double(1); 2 == 2 }
+
+fn main() -> int { 0 }
+```
+
+```error
+the claim of test 'ignores_it' does not use the result of 'double'
+```
+
+The claim must depend on the call, directly or through `let`s, or it would hold whatever the function does.
+
+### test ... must produce bool
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test counts { double(1) }
+
+fn main() -> int { 0 }
+```
+
+```error
+test 'counts' must produce bool, or be declared with stops "message"
+```
+
+Write what the value should be, as in `double(1) == 2`. For a function that should stop the program, declare the test with `stops` and the message.
+
+### 'or' cannot join the parts of a claim
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test either { double(1) == 2 or double(2) == 4 }
+
+fn main() -> int { 0 }
+```
+
+```error
+'or' cannot join the parts of a claim; write one test for each case
+```
+
+A claim that holds one way or another does not pin a rule. Each case gets its own test and name.
+
+### a claim is comparisons and calls joined with 'and'
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test branches { if double(1) == 2 { true } else { false } }
+
+fn main() -> int { 0 }
+```
+
+```error
+a claim is comparisons and calls joined with 'and'; move anything else into a let or a function
+```
+
+The claim has one shape so a failure can be reported part by part. Branches and other work go in a `let` before it, or in a function.
+
+### a test's claim is its value
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test checks { expect(double(1) == 2); double(1) == 2 }
+
+fn main() -> int { 0 }
+```
+
+```error
+a test's claim is its value; write the condition as the claim, not inside 'expect'
+```
+
+### a test cannot read command-line arguments
+
+```qdx
+fn first_length() -> int { len(arg(0)) }
+
+fn measured() -> int { first_length() + 1 }
+test measures { measured() > 0 }
+
+fn main() -> int { 0 }
+```
+
+```error
+test 'measures' reaches 'arg' through 'measured'; a test cannot read command-line arguments
+```
+
+A test gives the same result on every run, so nothing it calls may read the command line. When the test uses `arg`, `arg_count` or `raw_args` itself, the message is `test 'x' uses 'arg_count'`. Pass the value the function needs as a parameter instead.
+
+### ... is a test
+
+```qdx
+fn double(n: int) -> int { n * 2 }
+test doubles_one { double(1) == 2 }
+
+fn main() -> int { if doubles_one() { 1 } else { 0 } }
+```
+
+```error
+'doubles_one' is a test; tests are run by the test runner, not called
+```
+
 ## Opaque types
 
 ### the cases of ... are not visible outside ...
