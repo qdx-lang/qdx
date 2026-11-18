@@ -1,20 +1,20 @@
-# Syntax Token, Boilerplate & LLM Benchmark (`bbb810f` → `25ecc03`)
+# Syntax size and LLM benchmark (`bbb810f` → `25ecc03`)
 
-Compares the pre-overhaul syntax baseline at commit `bbb810f` (`16 November 2026`) against `qdx` at commit `25ecc03` (`18 November 2026`). Covers four layers:
+Compares the syntax before the overhaul, at commit `bbb810f` (16 November 2026), with commit `25ecc03` (18 November 2026). Four parts:
 
-1. **Language Feature Audit:** Which target syntax changes landed vs were rejected or changed.
-2. **Curated 8-Task Static Size Comparison (`t1`–`t8`):** Source bytes, lexical tokens, and word-piece counts.
-3. **Repository-Wide Boilerplate Elimination:** Pattern counts across all tracked `.qdx` code in `bbb810f` vs `25ecc03`.
-4. **Live `opencode` DeepSeek V4.1 Flash Evaluations:** 1-to-1 reruns on `t1`–`t8` AND a new 8-task harder algorithmic suite (`c1`–`c8`), each compiled and verified against its own era's compiler and `std`.
+1. Which planned syntax changes landed, and which were dropped or changed.
+2. Source bytes, lexical tokens and word pieces for 8 fixed tasks (`t1`–`t8`).
+3. Boilerplate pattern counts over all tracked `.qdx` code at both commits.
+4. DeepSeek V4.1 Flash runs through `opencode`: the same `t1`–`t8` prompts again, plus 8 harder tasks (`c1`–`c8`). Each answer was compiled and checked with the compiler and `std` of its own commit.
 
 ## Method
 
-- **Static Counting:** Measures raw source bytes, lexical tokens, word pieces (identifiers split at `_`, words and punctuation inside string literals, `3` pieces per character literal), and longest closing bracket run (`longest_close`). Verified against the `bbb810f` baseline (`4,460 B / 1,377 tokens / 1,550 pieces` before changes; `3,531 B / 1,133 tokens / 1,270 pieces` target).
-- **LLM Harness:** `opencode run --pure -m opencode-go/deepseek-v4.1-flash --variant max --format json` (`OpenCode 1.19.3`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, isolated empty directory with `bash`, `edit`, `webfetch`, and external-directory permissions denied), attaching each commit's 7 documentation pages (`start`, `language`, `library`, `patterns`, `differences`, `errors`, `engine` from `docs/content/`).
-  - *Multi-step note:* Because read/search tools (`glob`/`grep`/`read`) inside the local doc attachment were permitted, several `bbb810f` runs used multiple `step_finish` rounds. All live tables report **total tokens summed across all steps** (alongside final-step-only totals from the original baseline).
-- **Compiler & Runtime Grading:** `bbb810f` solutions were compiled with `git show bbb810f:bootstrap/qdx` + `bbb810f:std/*.qdx`; `25ecc03` solutions were compiled with `./bootstrap/qdx build`. Every binary was executed and checked for exact stdout equality.
+- Static counts: source bytes, lexical tokens, word pieces (identifiers split at `_`, words and punctuation inside string literals, `3` pieces per character literal), and the longest run of closing brackets (`longest_close`). Checked against the `bbb810f` baseline: `4,460 B / 1,377 tokens / 1,550 pieces` before the changes, `3,531 B / 1,133 tokens / 1,270 pieces` as the target.
+- LLM harness: `opencode run --pure -m opencode-go/deepseek-v4.1-flash --variant max --format json` (`OpenCode 1.19.3`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, an empty directory, with `bash`, `edit`, `webfetch` and external-directory permissions denied). Each run attached that commit's 7 pages from `docs/content/`: `start`, `language`, `library`, `patterns`, `differences`, `errors`, `engine`.
+  - The model could use `glob`, `grep` and `read` on the attached docs, so several `bbb810f` runs took more than one `step_finish` round. The live tables give tokens summed over all steps, next to the final-step totals from the original baseline.
+- Grading: `bbb810f` answers were compiled with `git show bbb810f:bootstrap/qdx` and `bbb810f:std/*.qdx`; `25ecc03` answers with `./bootstrap/qdx build`. Every binary was run and its stdout compared exactly.
 
-## 1. Feature Landing vs Target Assumptions
+## 1. Planned features and what landed
 
 | Proposed feature | Status at `25ecc03` | Notes |
 | --- | --- | --- |
@@ -26,11 +26,11 @@ Compares the pre-overhaul syntax baseline at commit `bbb810f` (`16 November 2026
 | `_` in `match` patterns | **Landed** | Ignores unused case fields (`8` uses across today's repo) |
 | Field shorthand (`position(x, y: 0)`) | **Not adopted** | Explicit `field: value` remains mandatory everywhere |
 
-Additions beyond the original syntax target: `std/maybe.qdx` (`maybe[T]` with `missing()` / `found(value)`), `map[K, V]`, unary `-`, bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`, `>>>`), `0x...` hex literals, structural `==` / `<` on `bytes`/records/unions/lists/worlds, directory modules (`@path`, `pub`), `opaque` types, `embed`, and inline `test` declarations.
+Added beyond the original syntax target: `std/maybe.qdx` (`maybe[T]` with `missing()` / `found(value)`), `map[K, V]`, unary `-`, bitwise operators (`&`, `|`, `^`, `~`, `<<`, `>>`, `>>>`), `0x...` hex literals, structural `==` / `<` on `bytes`/records/unions/lists/worlds, directory modules (`@path`, `pub`), `opaque` types, `embed`, and inline `test` declarations.
 
-## 2. Curated 8-Task Static Size Comparison (`t1`–`t8`)
+## 2. Static size of 8 tasks (`t1`–`t8`)
 
-All `25ecc03` versions compile and produce exact expected stdout (`8/8` passing):
+All `25ecc03` versions compile and print the expected stdout (`8/8`):
 
 | Task | Baseline `bbb810f` (`pieces`) | Syntax target (`pieces`) | `25ecc03` real syntax (`pieces`) | Bytes (`bbb810f` → `25ecc03`) | Tokens (`bbb810f` → `25ecc03`) | Δ Pieces (`25ecc03` vs `bbb810f`) | Δ vs target |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -46,11 +46,11 @@ All `25ecc03` versions compile and produce exact expected stdout (`8/8` passing)
 | **Total (custom `maybe_int`)** | **1,550** | **1,270 (-18.1%)** | **1,285** | **4,460 → 3,580 (-19.7%)** | **1,377 → 1,148 (-16.6%)** | **-17.1%** | **+15** |
 | **Total (`std` `maybe[int]`)** | **1,550** | **1,270 (-18.1%)** | **1,266** | **4,460 → 3,525 (-21.0%)** | **1,377 → 1,137 (-17.4%)** | **-18.3%** | **-4** |
 
-- Omitting field shorthand adds **`+12`** pieces (`+8` in `t5`, `+4` in `t7`), and omitting `[head, ..tail]` list patterns adds **`+3`** (`+1` each in `t3`, `t4`, `t8`). Using `std/maybe.qdx` saves **`19`** pieces on `t8` alone, bringing the total to **`1,266` (-18.3%)**.
+- Leaving out field shorthand costs `+12` pieces (`+8` in `t5`, `+4` in `t7`), and leaving out `[head, ..tail]` list patterns costs `+3` (`+1` each in `t3`, `t4`, `t8`). Using `std/maybe.qdx` saves `19` pieces on `t8`, which brings the total to `1,266` (-18.3%).
 
-## 3. Repository-Wide Pattern & Boilerplate Comparison
+## 3. Boilerplate across the repository
 
-At `bbb810f`: `191` tracked `.qdx` files (`6,769` lines across `build.qdx`, `compiler/`, `engine/`, `examples/`, `std/`, `tests/`). At `25ecc03` (language tests migrated into `.case` specs and inline `test` blocks): `65` tracked `.qdx` files (`13,041` lines across `compiler/`, `engine/`, `examples/`, `std/`, `tasks/`):
+At `bbb810f`: `191` tracked `.qdx` files, `6,769` lines across `build.qdx`, `compiler/`, `engine/`, `examples/`, `std/`, `tests/`. At `25ecc03`, after language tests moved into `.case` specs and inline `test` blocks: `65` tracked `.qdx` files, `13,041` lines across `compiler/`, `engine/`, `examples/`, `std/`, `tasks/`.
 
 | Pattern | Baseline `bbb810f` | `25ecc03` (`13,041` lines) | Change |
 | --- | --- | --- | --- |
@@ -60,13 +60,13 @@ At `bbb810f`: `191` tracked `.qdx` files (`6,769` lines across `build.qdx`, `com
 | Constants written as `fn name() -> int { N }` | 126 | **0** *(now `283` `const` decls)* | Eliminated (-100%) |
 | Hand-written list unions | 23 | **0** *(only `list[T]` in prelude)* | Eliminated (-100%) |
 | `x: x` field inits (`field: field`) | 120 *(regex: 166; ~2.45 / 100 lines)* | **519** *(~3.98 / 100 lines)* | Kept explicit |
-| Longest run of closing brackets (`) ] }`) | 38 *(reported)* / 14 *(`check_types.qdx:95`)* | **8** *(`compiler/check/check.qdx:196`)* | Heavily flattened |
+| Longest run of closing brackets (`) ] }`) | 38 *(reported)* / 14 *(`check_types.qdx:95`)* | **8** *(`compiler/check/check.qdx:196`)* | Shorter |
 
-All `857` boilerplate `_cons`/`_nil`/`concat*`/fn-constant/list-union sites recorded at `bbb810f` are gone (`0` remaining).
+None of the `857` `_cons`, `_nil`, `concat*`, function-constant and list-union sites counted at `bbb810f` remain.
 
-## 4. Live DeepSeek V4.1 Flash Rerun on Original Tasks (`t1`–`t8`)
+## 4. DeepSeek V4.1 Flash on the original tasks (`t1`–`t8`)
 
-Running the same 8 original task prompts (`t1`–`t8`) on `25ecc03` docs vs `bbb810f`:
+The same 8 prompts, run with the `bbb810f` docs and with the `25ecc03` docs:
 
 | Task | `bbb810f` Result (steps) | `25ecc03` Result (steps) | Output Tokens (`bbb810f` → `25ecc03`) | Reasoning Tokens (`bbb810f` → `25ecc03`) | Solution Pieces (`bbb810f` → `25ecc03`) |
 | --- | --- | --- | --- | --- | --- |
@@ -81,11 +81,11 @@ Running the same 8 original task prompts (`t1`–`t8`) on `25ecc03` docs vs `bbb
 | **Total (all steps)** | **7/8 PASS** (11) | **8/8 PASS** (9) | **2,019 → 1,654 (-18.1%)** | **11,445 → 12,387 (+8.2%)** | **1,713 → 1,563 (-8.8%)** |
 | **Total (final step)** | **7/8 PASS** | **8/8 PASS** | **1,852 → 1,585 (-14.4%)** | **9,814 → 12,256 (+24.9%)** | **5,474 B → 4,673 B (-14.6%)** |
 
-Notable on `25ecc03`: **`8/8` passed cleanly on the first run**, raw ASCII constants (`97`, `44`, `32`) and `concat*` vanished completely, and `t7_world_movers` / `t8_first_even` dropped `24%–41%` in final output tokens—even though the old `t3`/`t8` prompt wording still explicitly asked for a custom list/union.
+On `25ecc03`, all 8 passed on the first run, the answers contain no raw ASCII codes (`97`, `44`, `32`) and no `concat*`, and final output tokens for `t7_world_movers` and `t8_first_even` fell by 24% and 41%. The `t3` and `t8` prompts still asked for a custom list or union, as they did at `bbb810f`.
 
-## 5. Live DeepSeek V4.1 Flash Benchmark on Complex Tasks (`c1`–`c8`)
+## 5. DeepSeek V4.1 Flash on harder tasks (`c1`–`c8`)
 
-To stress generics, structural equality, `map[K, V]`, bitwise arithmetic, deep recursion, AST manipulation, and multi-component `world` rollbacks, we ran 8 larger algorithmic tasks against both `bbb810f` and `25ecc03` docs (using identical prompts and verifying each binary with its own commit's compiler):
+8 larger tasks covering generics, structural equality, `map[K, V]`, bitwise arithmetic, deep recursion, syntax tree rewriting and `world` rollback with several components. Each ran with the same prompt against the `bbb810f` and `25ecc03` docs, and each binary was checked with its own commit's compiler:
 
 | Task | Description | `bbb810f` Pass (steps) | `25ecc03` Pass (steps) | Output Tokens (`bbb810f` → `25ecc03`) | Reasoning Tokens (`bbb810f` → `25ecc03`) | Generated Bytes (`bbb810f` → `25ecc03`) | Generated Pieces (`bbb810f` → `25ecc03`) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -100,14 +100,14 @@ To stress generics, structural equality, `map[K, V]`, bitwise arithmetic, deep r
 | **Total (all steps)** | **8 hard algorithms** | **8/8** (13) | **8/8** (**8**) | **9,240 → 6,261 (-32.2%)** | **138,799 → 146,850 (+5.8%)** | **26,372 B → 19,378 B (-26.5%)** | **7,800 → 6,293 (-19.3%)** |
 | **Total (final step)** | **8 hard algorithms** | **8/8** | **8/8** | **8,408 → 6,261 (-25.5%)** | **106,171 → 146,850 (+38.3%)** | **864 lines → 689 lines (-20.3%)** | **`$0.1259` → `$0.1484` total cost** |
 
-## Key Findings
+## Findings
 
-1. **Both eras pass 8/8 hard algorithms on the first compile — zero syntax errors or hallucinations:** Even on 100–180 line tasks (`c1`, `c7`, `c8`), `qdx`'s compact, complete 7-page doc set enabled 100% zero-shot compilation and correctness on both `bbb810f` and `25ecc03`.
-2. **Expressiveness features cut LLM code output by ~32% and removed doc-hunting retries:**
-   - Every `25ecc03` task solved cleanly in **1 single step** (`8` steps total vs `13` on `bbb810f`, where `c2` needed `4` steps grepping `docs/` for `bytes_cons`/`lines`).
-   - Output tokens fell by **`-32.2%` overall (`9,240 → 6,261`)**, with **`>53%`** drops wherever `map[bytes, int]` (`c2`: `-56.2%`), structural `==`/`has_item`/`list[shape]` (`c3`: `-57.3%`), or bitwise ops + `0x...` + `hex_of`/`big_endian` (`c4`: `-53.9%`, `47 → 21` lines) eliminated manual workarounds.
-   - Code size dropped **`-26.5%` in bytes** (`26,372 → 19,378`) and **`-19.3%` in word pieces** (`7,800 → 6,293`).
-3. **Reasoning & input-context trade-off:**
-   - Where `bbb810f` lacked primitives (`c1`, `c2`, `c3`, `c4`), `25ecc03` also cut reasoning tokens substantially (**`-17.7%` to `-42.3%`**) by removing manual ASCII tables, linked-list equality, and arithmetic XOR loops.
-   - Across all 8 tasks, total reasoning tokens were `+5.8%` higher on `25ecc03` (`138,799 → 146,850`) and total cost `+17.9%` (`$0.1259` → `$0.1484`), driven by deeper reasoning on `c5`/`c6`/`c7` alongside a **~60% larger documentation attachment** (`~29.4k → ~47.0k` input tokens due to modules, `opaque`, `embed`, `test`, bit ops, `map`, and `maybe`, whereas `bbb810f` also hit prompt cache on multi-step retries in `c2`–`c4`).
-4. **Targeted ergonomics held up:** Across both `t1`–`t8` and `c1`–`c8`, keeping `nil()`/`cons(head, tail)` and explicit `field: value` never caused a single compilation or logic failure while saving `857` historical boilerplate patterns across the repository.
+1. Both commits pass all 8 harder tasks (`c1`–`c8`), including the 100 to 180 line ones (`c1`, `c7`, `c8`), with the 7 doc pages as the only reference.
+2. On `25ecc03` the model writes less code and needs no extra doc searches:
+   - Every task finished in 1 step: `8` steps in total against `13` on `bbb810f`, where `c2` took `4` steps grepping `docs/` for `bytes_cons` and `lines`.
+   - Output tokens fell 32.2% overall (`9,240 → 6,261`). The drop was above 53% where a built-in feature replaced a workaround: `map[bytes, int]` in `c2` (-56.2%), structural `==`, `has_item` and `list[shape]` in `c3` (-57.3%), and bitwise operators, `0x...`, `hex_of` and `big_endian` in `c4` (-53.9%, `47 → 21` lines).
+   - Code size fell 26.5% in bytes (`26,372 → 19,378`) and 19.3% in word pieces (`7,800 → 6,293`).
+3. Reasoning tokens and input size:
+   - On the tasks where `bbb810f` lacked a feature (`c1` to `c4`), `25ecc03` also used 17.7% to 42.3% fewer reasoning tokens, since the model no longer wrote ASCII tables, linked-list equality or XOR by arithmetic.
+   - Over all 8 tasks, `25ecc03` used 5.8% more reasoning tokens (`138,799 → 146,850`) and cost 17.9% more (`$0.1259` → `$0.1484`). The causes: longer reasoning on `c5`, `c6` and `c7`, and a doc attachment about 60% larger (`~29.4k → ~47.0k` input tokens, from modules, `opaque`, `embed`, `test`, bit operators, `map` and `maybe`). The `bbb810f` retries on `c2` to `c4` also hit the prompt cache.
+4. Keeping `nil()` and `cons(head, tail)` instead of list patterns, and explicit `field: value` instead of shorthand, caused no compile or output failure in `t1`–`t8` or `c1`–`c8`.
