@@ -97,7 +97,7 @@ To find what a name means, search the directory in its address for `pub fn step`
 
 ### Opaque types
 
-A record or union declared `pub opaque` can be named, passed on and returned by other directories, but only its own directory can make its cases, read its fields or `match` on it. Other directories use the functions it makes `pub`. This is how a type keeps a rule about its contents, such as a tree that must stay balanced: no other code can build one by hand.
+A record or union declared `pub opaque` can be named, passed on and returned by other directories, but only its own directory can make its cases, read its fields or `match` on it. Other directories use the functions it makes `pub`. This is how a type keeps a rule about its contents, such as a tree that must stay balanced: no other code can build one by hand. Its fields may use the directory's private types, since no other directory sees them.
 
 ```text
 pub opaque union bag ordered as bag_entries { empty_bag(), bag_node(name: bytes, rest: bag) }

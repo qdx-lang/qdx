@@ -1433,7 +1433,7 @@ fn main() -> int { opened().code }
 'opened' is pub, but uses the private type 'secret'
 ```
 
-Another directory could call `opened` but could not name what it returns. Mark the type `pub` too, or keep the function private.
+Another directory could call `opened` but could not name what it returns. Mark the type `pub` too, or keep the function private. The fields of a `pub opaque` type may use private types, because no other directory sees them.
 
 ### directories depend on each other
 
