@@ -32,11 +32,11 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 
 ```qdx
-fn main() -> int { byte_at("abc", 3) }
+fn main() -> int { "abc".byte_at(3) }
 ```
 
 ```stops
-1:20: error: byte_at: index is outside the bytes
+1:26: error: byte_at: index is outside the bytes
 ```
 
 ## Bytes
@@ -61,17 +61,17 @@ In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
-  print("big_endian: " ++ hex_of(big_endian(2, 258)) ++ "\n");
-  print("quoted: " ++ quoted("a\tb\x01") ++ "\n");
-  print("slice: " ++ slice("hello", 1, 4) ++ "\n");
-  print("byte_at: " ++ int_to_text(byte_at("A", 0)) ++ "\n");
-  print("byte: " ++ byte(65) ++ "\n");
-  print("contains: " ++ shown(contains("hello", "ell")) ++ "\n");
-  print("ends_with: " ++ shown(ends_with("game.qdx", ".qdx")) ++ "\n");
-  print("index_of_byte: " ++ int_to_text(index_of_byte("a=b", '=', 0)) ++ "\n");
-  print("int_to_text: " ++ int_to_text(-45) ++ "\n");
-  print("text_to_int: " ++ int_to_text(text_to_int("120") + 3) ++ "\n");
-  print("with_byte_replaced: " ++ with_byte_replaced("a-b-c", '-', '+') ++ "\n")
+  print("big_endian: " ++ big_endian(2, 258).hex_of() ++ "\n");
+  print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
+  print("slice: " ++ "hello".slice(1, 4) ++ "\n");
+  print("byte_at: " ++ "A".byte_at(0).int_to_text() ++ "\n");
+  print("byte: " ++ 65.byte() ++ "\n");
+  print("contains: " ++ shown("hello".contains("ell")) ++ "\n");
+  print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
+  print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).int_to_text() ++ "\n");
+  print("int_to_text: " ++ (-45).int_to_text() ++ "\n");
+  print("text_to_int: " ++ ("120".text_to_int() + 3).int_to_text() ++ "\n");
+  print("with_byte_replaced: " ++ "a-b-c".with_byte_replaced('-', '+') ++ "\n")
 }
 ```
 
@@ -101,7 +101,7 @@ A digest is compared with a published one as hexadecimal text:
 
 ```qdx
 fn main() -> int {
-  print(hex_of(sha256("abc")) ++ "\n")
+  print("abc".sha256().hex_of() ++ "\n")
 }
 ```
 
@@ -124,11 +124,11 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 ```qdx
 fn main() -> int {
   let fruit = ["pear", "apple", "fig"];
-  print("joined: " ++ joined(fruit, ", ") ++ "\n");
-  print("sorted: " ++ joined(sorted(fruit), ", ") ++ "\n");
-  print("reversed: " ++ joined(reversed(fruit), ", ") ++ "\n");
-  print("has_item: " ++ bool_text(has_item(fruit, "fig")) ++ "\n");
-  print("lines: " ++ joined(lines("one\ntwo\n"), " | ") ++ "\n")
+  print("joined: " ++ fruit.joined(", ") ++ "\n");
+  print("sorted: " ++ fruit.sorted().joined(", ") ++ "\n");
+  print("reversed: " ++ fruit.reversed().joined(", ") ++ "\n");
+  print("has_item: " ++ bool_text(fruit.has_item("fig")) ++ "\n");
+  print("lines: " ++ "one\ntwo\n".lines().joined(" | ") ++ "\n")
 }
 
 fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
@@ -171,23 +171,23 @@ pub record map_entry[K, V] { key: K, value: V }
 | `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
 
 ```qdx
-fn shown(points: maybe[int]) -> bytes {
-  match points {
+fn shown(self: maybe[int]) -> bytes {
+  match self {
     missing() => "none",
-    found(value) => int_to_text(value)
+    found(value) => value.int_to_text()
   }
 }
 
 fn main() -> int {
   let empty: map[bytes, int] = empty_map();
-  let scores = with_entry(with_entry(with_entry(empty, "mira", 17), "ines", 9), "mira", 20);
-  let first_kept = with_first_entry(with_first_entry(scores, "ines", 1), "tomas", 4);
-  print("mira: " ++ shown(value_of(scores, "mira")) ++ "\n");
-  print("tomas: " ++ shown(value_of(scores, "tomas")) ++ "\n");
-  print("ines, first kept: " ++ shown(value_of(first_kept, "ines")) ++ "\n");
-  print("tomas, first kept: " ++ shown(value_of(first_kept, "tomas")) ++ "\n");
-  print("empty: " ++ shown(value_of(empty, "mira")) ++ "\n");
-  print("same entries: " ++ (if first_kept == with_entry(scores, "tomas", 4) { "yes" } else { "no" })
+  let scores = empty.with_entry("mira", 17).with_entry("ines", 9).with_entry("mira", 20);
+  let first_kept = scores.with_first_entry("ines", 1).with_first_entry("tomas", 4);
+  print("mira: " ++ scores.value_of("mira").shown() ++ "\n");
+  print("tomas: " ++ scores.value_of("tomas").shown() ++ "\n");
+  print("ines, first kept: " ++ first_kept.value_of("ines").shown() ++ "\n");
+  print("tomas, first kept: " ++ first_kept.value_of("tomas").shown() ++ "\n");
+  print("empty: " ++ empty.value_of("mira").shown() ++ "\n");
+  print("same entries: " ++ (if first_kept == scores.with_entry("tomas", 4) { "yes" } else { "no" })
     ++ "\n")
 }
 ```
@@ -229,12 +229,12 @@ fn main() -> int {
   let path = "build/tests/library_page_note.txt";
   write_file(path, "kept\n", mode_plain);
   print(read_file(path));
-  put(byte_at("!", 0));
+  put("!".byte_at(0));
   print("\n");
   print("is_file: " ++ shown(is_file(path)) ++ "\n");
-  print("is_directory: " ++ shown(is_directory(directory_part(path))) ++ "\n");
-  print("directory_part: " ++ directory_part(path) ++ "\n");
-  print("after_last_slash: " ++ slice(path, after_last_slash(path, len(path)), len(path)) ++ "\n")
+  print("is_directory: " ++ shown(is_directory(path.directory_part())) ++ "\n");
+  print("directory_part: " ++ path.directory_part() ++ "\n");
+  print("after_last_slash: " ++ path.slice(path.after_last_slash(path.len()), path.len()) ++ "\n")
 }
 ```
 
@@ -306,13 +306,13 @@ Memory is given back only by a [region]({{< relref "language#regions" >}}). To s
 This is how the library makes one byte:
 
 ```qdx
-fn one_byte(value: int) -> bytes {
+fn one_byte(self: int) -> bytes {
   let out = raw_alloc(1);
-  raw_poke(raw_addr(out), value);
+  raw_poke(raw_addr(out), self);
   out
 }
 
-fn main() -> int { print(one_byte(65) ++ "\n") }
+fn main() -> int { print(65.one_byte() ++ "\n") }
 ```
 
 ```output
@@ -326,7 +326,7 @@ In `std/sys/`, a directory of its own. A program writes each of these names with
 ```qdx
 fn main() -> int {
   let message = "written by the kernel\n";
-  kernel_call@std/sys(sys_write@std/sys, fd_stdout@std/sys, raw_addr(message), len(message));
+  kernel_call@std/sys(sys_write@std/sys, fd_stdout@std/sys, raw_addr(message), message.len());
   0
 }
 ```

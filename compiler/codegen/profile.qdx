@@ -14,44 +14,44 @@ fn counter_disp(index: int, counter: int) -> int {
 
 record site_table { sites: list[bytes], indices: map[bytes, int], count: int }
 
-fn site_index(indices: map[bytes, int], wanted: bytes) -> int {
-  match value_of(indices, wanted) {
+fn site_index(self: map[bytes, int], wanted: bytes) -> int {
+  match self.value_of(wanted) {
     missing() => panic("a profiled region reached layout without its counters"),
     found(index) => index
   }
 }
 
-fn sites_in(c: code, acc: site_table) -> site_table {
-  match c {
+fn sites_in(self: code, acc: site_table) -> site_table {
+  match self {
     c_empty() => acc,
     c_raw(_) => acc,
     c_data(_) => acc,
     c_repeat(_) => acc,
-    c_seq(_, first, second) => sites_in(second, sites_in(first, acc)),
+    c_seq(_, first, second) => second.sites_in(first.sites_in(acc)),
     c_call(_) => acc,
     c_branch(_, _) => acc,
     c_rip(_, _) => acc,
     c_relative(_, _) => acc,
     c_site(_, site, _, _) =>
-      if has_key(acc.indices, site) { acc } else {
+      if acc.indices.has_key(site) { acc } else {
         site_table(sites: cons(head: site, tail: acc.sites),
-          indices: with_entry(acc.indices, site, acc.count),
+          indices: acc.indices.with_entry(site, acc.count),
           count: acc.count + 1)
       },
     c_jump_to_body_start() => acc
   }
 }
 
-fn sites_in_parts(parts: list[part], acc: site_table) -> site_table {
-  match parts {
+fn sites_in_parts(self: list[part], acc: site_table) -> site_table {
+  match self {
     nil() => acc,
-    cons(head, tail) => sites_in_parts(tail, sites_in(head.body, acc))
+    cons(head, tail) => tail.sites_in_parts(head.body.sites_in(acc))
   }
 }
 
-fn profiled_sites(parts: list[part]) -> site_table {
-  let collected = sites_in_parts(parts, site_table(sites: [], indices: empty_map(), count: 0));
-  site_table(sites: reversed(collected.sites), indices: collected.indices, count: collected.count)
+fn profiled_sites(self: list[part]) -> site_table {
+  let collected = self.sites_in_parts(site_table(sites: [], indices: empty_map(), count: 0));
+  site_table(sites: collected.sites.reversed(), indices: collected.indices, count: collected.count)
 }
 
 fn report_parts(needed: bool, later: list[part]) -> list[part] {
@@ -61,52 +61,54 @@ fn report_parts(needed: bool, later: list[part]) -> list[part] {
   } else { later }
 }
 
-fn counters_to_rcx() -> code { raw("\x49\x8B\x4D\xF0") }
+fn counters_to_rcx() -> code { "\x49\x8B\x4D\xF0".raw() }
 
-fn region_profile_entry(site: bytes) -> code {
-  let raise_peak = c_site(prefix: "\x48\x89\xB1", site: site, counter: most_bytes_used, suffix: "");
-  seq(
-    seq5(counters_to_rcx(),
-      c_site(prefix: "\x48\x83\x81", site: site, counter: times_entered, suffix: imm8(1)),
+fn region_profile_entry(self: bytes) -> code {
+  let raise_peak = c_site(prefix: "\x48\x89\xB1", site: self, counter: most_bytes_used, suffix: "");
+  counters_to_rcx()
+    .seq5(c_site(prefix: "\x48\x83\x81", site: self, counter: times_entered, suffix: 1.imm8()),
       mov_rsi_r15(), sub_rsi_rdx(),
-      c_site(prefix: "\x48\x01\xB1", site: site, counter: bytes_used, suffix: "")),
-    seq3(c_site(prefix: "\x48\x39\xB1", site: site, counter: most_bytes_used, suffix: ""),
-      jump_over(if_above_or_equal, size(raise_peak)), raise_peak))
+      c_site(prefix: "\x48\x01\xB1", site: self, counter: bytes_used, suffix: ""))
+    .seq(c_site(prefix: "\x48\x39\xB1", site: self, counter: most_bytes_used, suffix: "")
+      .seq3(jump_over(if_above_or_equal, raise_peak.size()), raise_peak))
 }
 
-fn region_profile_kept(site: bytes) -> code {
-  seq4(counters_to_rcx(), mov_rsi_r15(), sub_rsi_rdx(),
-    c_site(prefix: "\x48\x01\xB1", site: site, counter: bytes_kept, suffix: ""))
+fn region_profile_kept(self: bytes) -> code {
+  counters_to_rcx()
+    .seq4(mov_rsi_r15(), sub_rsi_rdx(),
+    c_site(prefix: "\x48\x01\xB1", site: self, counter: bytes_kept, suffix: ""))
 }
 
-fn text_to_stderr(text: bytes) -> code {
-  let data = inline_data(text);
-  let load_size = size(lea_rsi_rip_plus(0));
-  seq5(jmp_over(size(data)), data, lea_rsi_rip_plus(-(size(data) + load_size)),
-    mov_edx_imm32(len(text)), c_call(to: to_write_text()))
+fn text_to_stderr(self: bytes) -> code {
+  let data = self.inline_data();
+  let load_size = lea_rsi_rip_plus(0).size();
+  jmp_over(data.size())
+    .seq5(data, lea_rsi_rip_plus(-(data.size() + load_size)),
+    mov_edx_imm32(self.len()), c_call(to: to_write_text()))
 }
 
 fn counter_to_stderr(index: int, counter: int) -> code {
-  seq3(counters_to_rcx(), raw("\x48\x8B\x81" ++ imm32(counter_disp(index, counter))),
+  counters_to_rcx()
+    .seq3(("\x48\x8B\x81" ++ counter_disp(index, counter).imm32()).raw(),
     c_call(to: to_write_number()))
 }
 
-fn profile_report(sites: list[bytes], index: int) -> code {
-  match sites {
+fn profile_report(self: list[bytes], index: int) -> code {
+  match self {
     nil() => c_empty(),
-    cons(head, tail) => seq(
-      seq(
-        seq5(text_to_stderr(head ++ ": region runs "),
-          counter_to_stderr(index, times_entered), text_to_stderr(", bytes used "),
-          counter_to_stderr(index, bytes_used), text_to_stderr(", most at once ")),
-        seq4(counter_to_stderr(index, most_bytes_used), text_to_stderr(", kept "),
-          counter_to_stderr(index, bytes_kept), text_to_stderr("\n"))),
-      profile_report(tail, index + 1))
+    cons(head, tail) => (head ++ ": region runs ")
+      .text_to_stderr()
+      .seq5(counter_to_stderr(index, times_entered), ", bytes used ".text_to_stderr(),
+          counter_to_stderr(index, bytes_used), ", most at once ".text_to_stderr())
+      .seq(counter_to_stderr(index, most_bytes_used)
+          .seq4(", kept ".text_to_stderr(),
+          counter_to_stderr(index, bytes_kept), "\n".text_to_stderr()))
+      .seq(tail.profile_report(index + 1))
   }
 }
 
 fn write_text_code() -> code {
-  seq4(mov_edi_imm32(fd_stderr@std/sys), mov_eax_imm32(sys_write@std/sys), syscall(), ret())
+  mov_edi_imm32(fd_stderr@std/sys).seq4(mov_eax_imm32(sys_write@std/sys), syscall(), ret())
 }
 
 const longest_decimal_bytes = 20
@@ -117,15 +119,19 @@ const decimal_base = 10
 
 fn write_number_code() -> code {
   let buffer = decimal_buffer_bytes;
-  let digit = seq5(xor_edx_edx(), div_rcx(), raw("\x80\xC2" ++ imm8('0')),
-    raw("\x48\xFF\xCE"), raw("\x88\x16"));
-  let conditional_jump_size = size(jump_over(if_not_zero, 0));
-  let more = seq(test_rax_rax(),
-    jump_over(if_not_zero, -(size(digit) + size(test_rax_rax()) + conditional_jump_size)));
-  seq(
-    seq5(raw("\x48\x83\xEC" ++ imm8(buffer)), raw("\x48\x8D\x74\x24" ++ imm8(buffer)),
-      mov_ecx_imm32(decimal_base), digit, more),
-    seq6(raw("\x48\x8D\x54\x24" ++ imm8(buffer)), raw("\x48\x29\xF2"),
+  let digit = xor_edx_edx()
+    .seq5(div_rcx(), ("\x80\xC2" ++ '0'.imm8()).raw(),
+    "\x48\xFF\xCE".raw(), "\x88\x16".raw());
+  let conditional_jump_size = jump_over(if_not_zero, 0).size();
+  let more = test_rax_rax()
+    .seq(jump_over(if_not_zero, -(digit.size() + test_rax_rax().size() + conditional_jump_size)));
+  ("\x48\x83\xEC" ++ buffer.imm8())
+    .raw()
+    .seq5(("\x48\x8D\x74\x24" ++ buffer.imm8()).raw(),
+      mov_ecx_imm32(decimal_base), digit, more)
+    .seq(("\x48\x8D\x54\x24" ++ buffer.imm8())
+      .raw()
+      .seq6("\x48\x29\xF2".raw(),
       mov_edi_imm32(fd_stderr@std/sys), mov_eax_imm32(sys_write@std/sys), syscall(),
-      seq(add_rsp_imm32(buffer), ret())))
+      add_rsp_imm32(buffer).seq(ret())))
 }

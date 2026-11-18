@@ -42,7 +42,7 @@ Nothing is converted automatically from one type to another. The one exception i
 An `int` literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0x8000000000000000` is the smallest `int`. A decimal literal must fit as it is written. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
 
 ```qdx
-fn main() -> int { len("a\tb\n\\\"\x41") }
+fn main() -> int { "a\tb\n\\\"\x41".len() }
 ```
 
 ```status
@@ -317,7 +317,7 @@ fn main() -> int {
 ```qdx
 fn main() -> int {
   let x = 7;
-  print("x is " ++ int_to_text(x) ++ "\n")
+  print("x is " ++ x.int_to_text() ++ "\n")
 }
 ```
 
@@ -330,11 +330,11 @@ x is 7
 `if` chooses between blocks and produces the value of the one it runs. The condition is a `bool`, the `else` is required, and every branch produces the same type.
 
 ```qdx
-fn digits(points: int) -> int {
-  if points < 10 { 1 } else if points < 100 { 2 } else { 3 }
+fn digits(self: int) -> int {
+  if self < 10 { 1 } else if self < 100 { 2 } else { 3 }
 }
 
-fn main() -> int { digits(5) * 100 + digits(50) * 10 + digits(500) }
+fn main() -> int { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 ```
 
 ```status
@@ -348,9 +348,9 @@ A record groups named fields. It is made by writing its name with every field na
 ```qdx
 record point { x: int, y: int }
 
-fn moved_right(p: point, by: int) -> point { point(x: p.x + by, y: p.y) }
+fn moved_right(self: point, by: int) -> point { point(x: self.x + by, y: self.y) }
 
-fn main() -> int { moved_right(point(x: 3, y: 4), 10).x }
+fn main() -> int { point(x: 3, y: 4).moved_right(10).x }
 ```
 
 ```status
@@ -366,23 +366,23 @@ A union is a type with several named cases. Every case is written with parenthes
 ```qdx
 union shape { circle(radius: int), rectangle(width: int, height: int), nothing() }
 
-fn area(s: shape) -> int {
-  match s {
+fn area(self: shape) -> int {
+  match self {
     circle(radius) => radius * radius * 3,
     rectangle(width, height) => width * height,
     nothing() => 0
   }
 }
 
-fn width_of(s: shape) -> int {
-  match s {
+fn width_of(self: shape) -> int {
+  match self {
     circle(radius) => 2 * radius,
     rectangle(width, _) => width,
     nothing() => 0
   }
 }
 
-fn main() -> int { area(rectangle(width: 6, height: 7)) + area(nothing()) + width_of(nothing()) }
+fn main() -> int { rectangle(width: 6, height: 7).area() + nothing().area() + nothing().width_of() }
 ```
 
 ```status
@@ -394,15 +394,15 @@ A union may refer to itself, which is how a list is built.
 ```qdx
 union numbers { no_numbers(), number_then(first: int, rest: numbers) }
 
-fn total(items: numbers, sum: int) -> int {
-  match items {
+fn total(self: numbers, sum: int) -> int {
+  match self {
     no_numbers() => sum,
-    number_then(first, rest) => total(rest, sum + first)
+    number_then(first, rest) => rest.total(sum + first)
   }
 }
 
 fn main() -> int {
-  total(number_then(first: 1, rest: number_then(first: 2, rest: no_numbers())), 0)
+  number_then(first: 1, rest: number_then(first: 2, rest: no_numbers())).total(0)
 }
 ```
 
@@ -419,16 +419,16 @@ union seq[T] { done(), more(head: T, tail: seq[T]) }
 
 record pair[A, B] { first: A, second: B }
 
-fn total(items: seq[int], sum: int) -> int {
-  match items {
+fn total(self: seq[int], sum: int) -> int {
+  match self {
     done() => sum,
-    more(head, tail) => total(tail, sum + head)
+    more(head, tail) => tail.total(sum + head)
   }
 }
 
 fn main() -> int {
   let p = pair(first: "items", second: more(head: 20, tail: more(head: 22, tail: done())));
-  total(p.second, 0)
+  p.second.total(0)
 }
 ```
 
@@ -443,15 +443,15 @@ A function can take type parameters too. Its type arguments are worked out at ea
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
-fn count[T](items: seq[T], so_far: int) -> int {
-  match items {
+fn count[T](self: seq[T], so_far: int) -> int {
+  match self {
     done() => so_far,
-    more(_, tail) => count(tail, so_far + 1)
+    more(_, tail) => tail.count(so_far + 1)
   }
 }
 
 fn main() -> int {
-  count(more(head: "a", tail: done()), 0) + count(more(head: 7, tail: more(head: 8, tail: done())), 0)
+  more(head: "a", tail: done()).count(0) + more(head: 7, tail: more(head: 8, tail: done())).count(0)
 }
 ```
 
@@ -497,17 +497,17 @@ union list[T] { nil(), cons(head: T, tail: list[T]) }
 `xs ++ ys` is the items of `xs` followed by those of `ys`. It copies `xs` and shares `ys`, so its cost grows with the length of `xs`. Neither list changes.
 
 ```qdx
-fn total(items: list[int], sum: int) -> int {
-  match items {
+fn total(self: list[int], sum: int) -> int {
+  match self {
     nil() => sum,
-    cons(head, tail) => total(tail, sum + head)
+    cons(head, tail) => tail.total(sum + head)
   }
 }
 
 fn main() -> int {
   let first = [10, 20];
   let none: list[int] = [];
-  total(first ++ none ++ [12], 0)
+  (first ++ none ++ [12]).total(0)
 }
 ```
 
@@ -524,11 +524,11 @@ The names `list`, `nil` and `cons` belong to the language: no directory can decl
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
 
 ```qdx
-fn checked(points: int) -> int {
-  if points < 0 { halt(9) } else { points }
+fn checked(self: int) -> int {
+  if self < 0 { halt(9) } else { self }
 }
 
-fn main() -> int { checked(-1) }
+fn main() -> int { (-1).checked() }
 ```
 
 ```status
@@ -566,10 +566,10 @@ fn upto(n: int, acc: ints) -> ints {
   if n == 0 { acc } else { upto(n - 1, ints_cell(value: n, next: acc)) }
 }
 
-fn total(list: ints, acc: int) -> int {
-  match list {
+fn total(self: ints, acc: int) -> int {
+  match self {
     ints_end() => acc,
-    ints_cell(value, next) => total(next, acc + value)
+    ints_cell(value, next) => next.total(acc + value)
   }
 }
 
@@ -577,7 +577,7 @@ fn main() -> int {
   let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
   let kept = heap_size() - before;
-  print(int_to_text(total(small, 0)) ++ " " ++ int_to_text(kept) ++ "\n")
+  print(small.total(0).int_to_text() ++ " " ++ kept.int_to_text() ++ "\n")
 }
 ```
 

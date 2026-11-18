@@ -3,8 +3,9 @@ fn stop_message(at: pos@compiler/ast, what: bytes) -> bytes {
 }
 
 fn stop_saying(message: bytes) -> code {
-  seq4(lea_rsi_rip_plus(size(mov_edx_imm32(0)) + call_size), mov_edx_imm32(len(message)),
-    c_call(to: to_runtime_error()), inline_data(message))
+  lea_rsi_rip_plus(mov_edx_imm32(0).size() + call_size)
+    .seq4(mov_edx_imm32(message.len()),
+    c_call(to: to_runtime_error()), message.inline_data())
 }
 
 fn stop_when(happens: bytes, message: bytes) -> code {
@@ -15,28 +16,28 @@ fn stop_unless(holds: bytes, at: pos@compiler/ast, what: bytes) -> code {
   stop_when(opposite_jump(holds), stop_message(at, what))
 }
 
-fn stop_parts(messages: list[bytes]) -> list[part] {
-  match messages {
+fn stop_parts(self: list[bytes]) -> list[part] {
+  match self {
     nil() => [],
     cons(head, tail) => cons(head: part(to: to_stop(message: head), body: stop_saying(head)),
-      tail: stop_parts(tail))
+      tail: tail.stop_parts())
   }
 }
 
 record stops_found { seen: map[bytes, bool], messages: list[bytes] }
 
-fn with_stop(found_so_far: stops_found, message: bytes) -> stops_found {
-  if has_key(found_so_far.seen, message) { found_so_far } else {
-    stops_found(seen: with_entry(found_so_far.seen, message, true),
-      messages: cons(head: message, tail: found_so_far.messages))
+fn with_stop(self: stops_found, message: bytes) -> stops_found {
+  if self.seen.has_key(message) { self } else {
+    stops_found(seen: self.seen.with_entry(message, true),
+      messages: cons(head: message, tail: self.messages))
   }
 }
 
-fn stop_messages_in(c: code, acc: stops_found) -> stops_found {
-  match c {
-    c_seq(_, first, second) => stop_messages_in(second, stop_messages_in(first, acc)),
+fn stop_messages_in(self: code, acc: stops_found) -> stops_found {
+  match self {
+    c_seq(_, first, second) => second.stop_messages_in(first.stop_messages_in(acc)),
     c_branch(_, to) => match to {
-      to_stop(message) => with_stop(acc, message),
+      to_stop(message) => acc.with_stop(message),
       to_entry() => acc,
       to_alloc() => acc,
       to_new_bytes() => acc,
@@ -63,95 +64,99 @@ fn stop_messages_in(c: code, acc: stops_found) -> stops_found {
   }
 }
 
-fn stop_messages_of(parts: list[part], acc: stops_found) -> list[bytes] {
-  match parts {
-    nil() => reversed(acc.messages),
-    cons(head, tail) => stop_messages_of(tail, stop_messages_in(head.body, acc))
+fn stop_messages_of(self: list[part], acc: stops_found) -> list[bytes] {
+  match self {
+    nil() => acc.messages.reversed(),
+    cons(head, tail) => tail.stop_messages_of(head.body.stop_messages_in(acc))
   }
 }
 
-fn stops_of(parts: list[part]) -> list[part] {
-  stop_parts(stop_messages_of(parts, stops_found(seen: empty_map(), messages: [])))
+fn stops_of(self: list[part]) -> list[part] {
+  self.stop_messages_of(stops_found(seen: empty_map(), messages: [])).stop_parts()
 }
 
 fn new_bytes_code() -> code {
-  seq7(push_rax(), add_rax_imm8(bytes_block_rounding), and_rax_imm8(-word),
+  push_rax()
+    .seq7(add_rax_imm8(bytes_block_rounding), and_rax_imm8(-word),
     c_call(to: to_alloc()), pop_rcx(), mov_rax_plus_from_rcx(0), ret())
 }
 
 const largest_byte = byte_values@std/sys - 1
 
 fn gen_byte(at: pos@compiler/ast) -> code {
-  seq(
-    seq3(pop_rax(), cmp_rax_imm32(largest_byte),
-      stop_unless(if_below_or_equal, at, "byte: value is outside 0 to 255")),
-    seq5(push_rax(), mov_eax_imm32(1), c_call(to: to_new_bytes()), pop_rcx(),
+  pop_rax()
+    .seq3(cmp_rax_imm32(largest_byte),
+      stop_unless(if_below_or_equal, at, "byte: value is outside 0 to 255"))
+    .seq(push_rax()
+      .seq5(mov_eax_imm32(1), c_call(to: to_new_bytes()), pop_rcx(),
       mov_first_byte_from_cl()))
 }
 
-fn gen_byte_at(at: pos@compiler/ast) -> code { seq3(pop_rcx(), pop_rax(), byte_at_body(at)) }
+fn gen_byte_at(at: pos@compiler/ast) -> code { pop_rcx().seq3(pop_rax(), byte_at_body(at)) }
 
 fn byte_at_body(at: pos@compiler/ast) -> code {
-  seq3(cmp_rcx_length_at_rax(), stop_unless(if_below, at, "byte_at: index is outside the bytes"),
+  cmp_rcx_length_at_rax()
+    .seq3(stop_unless(if_below, at, "byte_at: index is outside the bytes"),
     movzx_eax_byte_at_rax_plus_rcx())
 }
 
 fn gen_slice(at: pos@compiler/ast) -> code {
   let outside = "slice: range is outside the bytes";
-  seq(
-    seq7(pop_rdx(), pop_rcx(), pop_rax(), cmp_rcx_rdx(),
+  pop_rdx()
+    .seq7(pop_rcx(), pop_rax(), cmp_rcx_rdx(),
       stop_unless(if_below_or_equal, at, outside), cmp_rdx_length_at_rax(),
-      stop_unless(if_below_or_equal, at, outside)),
-    seq(
-      seq6(lea_rsi_rax_plus_rcx_data(), sub_rdx_rcx(), push_rsi(), push_rdx(), mov_rax_rdx(),
-        c_call(to: to_new_bytes())),
-      seq4(pop_rcx(), pop_rsi(), lea_rdi_data_of_rax(), rep_movsb())))
+      stop_unless(if_below_or_equal, at, outside))
+    .seq(lea_rsi_rax_plus_rcx_data()
+      .seq6(sub_rdx_rcx(), push_rsi(), push_rdx(), mov_rax_rdx(),
+        c_call(to: to_new_bytes()))
+      .seq(pop_rcx().seq4(pop_rsi(), lea_rdi_data_of_rax(), rep_movsb())))
 }
 
-fn copy_bytes_at_rsi() -> code { seq3(mov_rcx_length_at_rsi(), add_rsi_imm8(word), rep_movsb()) }
+fn copy_bytes_at_rsi() -> code { mov_rcx_length_at_rsi().seq3(add_rsi_imm8(word), rep_movsb()) }
 
-fn appended_pieces(e: expr@compiler/checked, later: list[expr@compiler/checked]) -> list[expr@compiler/checked] {
-  match e.kind {
+fn appended_pieces(self: expr@compiler/checked, later: list[expr@compiler/checked]) -> list[expr@compiler/checked] {
+  match self.kind {
     k_binary(op, left, right) => match op {
-      arith_append() => appended_pieces(left, appended_pieces(right, later)),
-      arith_add() => cons(head: e, tail: later),
-      arith_sub() => cons(head: e, tail: later),
-      arith_mul() => cons(head: e, tail: later),
-      arith_div() => cons(head: e, tail: later),
-      arith_mod() => cons(head: e, tail: later),
-      arith_and() => cons(head: e, tail: later),
-      arith_or() => cons(head: e, tail: later),
-      arith_bit_and() => cons(head: e, tail: later),
-      arith_bit_or() => cons(head: e, tail: later),
-      arith_bit_xor() => cons(head: e, tail: later),
-      arith_shift_left() => cons(head: e, tail: later),
-      arith_shift_right() => cons(head: e, tail: later),
-      arith_shift_right_zero() => cons(head: e, tail: later)
+      arith_append() => left.appended_pieces(right.appended_pieces(later)),
+      arith_add() => cons(head: self, tail: later),
+      arith_sub() => cons(head: self, tail: later),
+      arith_mul() => cons(head: self, tail: later),
+      arith_div() => cons(head: self, tail: later),
+      arith_mod() => cons(head: self, tail: later),
+      arith_and() => cons(head: self, tail: later),
+      arith_or() => cons(head: self, tail: later),
+      arith_bit_and() => cons(head: self, tail: later),
+      arith_bit_or() => cons(head: self, tail: later),
+      arith_bit_xor() => cons(head: self, tail: later),
+      arith_shift_left() => cons(head: self, tail: later),
+      arith_shift_right() => cons(head: self, tail: later),
+      arith_shift_right_zero() => cons(head: self, tail: later)
     },
-    k_compare(_, _, _, _) => cons(head: e, tail: later),
-    k_int(_) => cons(head: e, tail: later),
-    k_bool(_) => cons(head: e, tail: later),
-    k_bytes(_) => cons(head: e, tail: later),
-    k_var(_) => cons(head: e, tail: later),
-    k_neg(_) => cons(head: e, tail: later),
-    k_not(_) => cons(head: e, tail: later),
-    k_if(_, _, _) => cons(head: e, tail: later),
-    k_call(_, _, _) => cons(head: e, tail: later),
-    k_builtin(_, _) => cons(head: e, tail: later),
-    k_world(_, _, _, _, _) => cons(head: e, tail: later),
-    k_make(_, _, _) => cons(head: e, tail: later),
-    k_block(_) => cons(head: e, tail: later),
-    k_get(_, _) => cons(head: e, tail: later),
-    k_region(_, _) => cons(head: e, tail: later),
-    k_switch(_, _) => cons(head: e, tail: later)
+    k_compare(_, _, _, _) => cons(head: self, tail: later),
+    k_int(_) => cons(head: self, tail: later),
+    k_bool(_) => cons(head: self, tail: later),
+    k_bytes(_) => cons(head: self, tail: later),
+    k_var(_) => cons(head: self, tail: later),
+    k_neg(_) => cons(head: self, tail: later),
+    k_not(_) => cons(head: self, tail: later),
+    k_if(_, _, _) => cons(head: self, tail: later),
+    k_call(_, _, _) => cons(head: self, tail: later),
+    k_builtin(_, _) => cons(head: self, tail: later),
+    k_world(_, _, _, _, _) => cons(head: self, tail: later),
+    k_make(_, _, _) => cons(head: self, tail: later),
+    k_block(_) => cons(head: self, tail: later),
+    k_get(_, _) => cons(head: self, tail: later),
+    k_region(_, _) => cons(head: self, tail: later),
+    k_switch(_, _) => cons(head: self, tail: later)
   }
 }
 
-fn pushed_pieces(f: fn_info, env: map[bytes, int], depth: int, pieces: list[expr@compiler/checked]) -> code {
+fn pushed_pieces(self: fn_info, env: map[bytes, int], depth: int, pieces: list[expr@compiler/checked]) -> code {
   match pieces {
     nil() => c_empty(),
-    cons(head, tail) => seq3(gen_expr(f, env, depth, false, head), push_rax(),
-      pushed_pieces(f, env, depth + 1, tail))
+    cons(head, tail) => self.gen_expr(env, depth, false, head)
+      .seq3(push_rax(),
+      self.pushed_pieces(env, depth + 1, tail))
   }
 }
 
@@ -159,35 +164,39 @@ fn piece_disp(index: int, count: int) -> int { word * (count - 1 - index) }
 
 fn summed_lengths(index: int, count: int) -> code {
   if index == count { c_empty() } else {
-    seq3(mov_rcx_at_rsp_plus(piece_disp(index, count)), add_rax_length_at_rcx(),
+    mov_rcx_at_rsp_plus(piece_disp(index, count))
+      .seq3(add_rax_length_at_rcx(),
       summed_lengths(index + 1, count))
   }
 }
 
 fn copied_pieces(index: int, count: int) -> code {
   if index == count { c_empty() } else {
-    seq3(mov_rsi_at_rsp_plus(piece_disp(index, count)), copy_bytes_at_rsi(),
+    mov_rsi_at_rsp_plus(piece_disp(index, count))
+      .seq3(copy_bytes_at_rsi(),
       copied_pieces(index + 1, count))
   }
 }
 
-fn gen_append(f: fn_info, env: map[bytes, int], depth: int, pieces: list[expr@compiler/checked]) -> code {
-  let count = len(pieces);
-  seq5(pushed_pieces(f, env, depth, pieces), xor_eax_eax(), summed_lengths(0, count),
+fn gen_append(self: fn_info, env: map[bytes, int], depth: int, pieces: list[expr@compiler/checked]) -> code {
+  let count = pieces.len();
+  self.pushed_pieces(env, depth, pieces)
+    .seq5(xor_eax_eax(), summed_lengths(0, count),
     c_call(to: to_new_bytes()),
-    seq3(lea_rdi_data_of_rax(), copied_pieces(0, count), pop_words(count)))
+    lea_rdi_data_of_rax().seq3(copied_pieces(0, count), pop_words(count)))
 }
 
 fn gen_arg_count() -> code { mov_rax_argument_count() }
 
 fn gen_arg(at: pos@compiler/ast) -> code {
-  seq(
-    seq4(pop_rcx(), cmp_rcx_argument_count(),
+  pop_rcx()
+    .seq4(cmp_rcx_argument_count(),
       stop_unless(if_below, at, "arg: index is outside the arguments"),
-      mov_rsi_argument_at_rcx()),
-    seq(
-      seq7(mov_rdi_rsi(), xor_eax_eax(), mov_rcx_minus_one(), repne_scasb(), not_rcx(),
-        dec_rcx(), push_rsi()),
-      seq7(push_rcx(), mov_rax_rcx(), c_call(to: to_new_bytes()), pop_rcx(), pop_rsi(),
+      mov_rsi_argument_at_rcx())
+    .seq(mov_rdi_rsi()
+      .seq7(xor_eax_eax(), mov_rcx_minus_one(), repne_scasb(), not_rcx(),
+        dec_rcx(), push_rsi())
+      .seq(push_rcx()
+        .seq7(mov_rax_rcx(), c_call(to: to_new_bytes()), pop_rcx(), pop_rsi(),
         lea_rdi_data_of_rax(), rep_movsb())))
 }
