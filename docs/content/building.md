@@ -16,8 +16,9 @@ bootstrap/qdx run tasks -- check
 1. Compiles the compiler three times, each build using the one before it.
 2. Stops unless the last two builds are identical, byte for byte.
 3. Runs every test against the last build.
-4. Compiles and runs every example on these pages and compares the results.
-5. Prints how many checks passed and failed, and exits with 0 only if none failed.
+4. Builds `tasks/` and every benchmark with the last build, so that a seed made from it can still run the build program.
+5. Compiles and runs every example on these pages and compares the results.
+6. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
 `seed` does the same, then replaces `bootstrap/qdx` with the freshly built compiler if everything passed:
 
