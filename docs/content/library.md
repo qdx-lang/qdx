@@ -7,6 +7,8 @@ This page lists every function a program can call without an address, which mean
 
 The directory `std/sys` is a separate part of the library that holds the Linux numbers and the functions that work on raw addresses. Its names always take an address, as in `page_size@std/sys`. See [the system layer](#the-system-layer).
 
+A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: bytes, at: int)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+
 A built-in's name cannot be declared again, but a library name can, in which case a program's own `sorted` wins in its directory and the library's is written `sorted@std`. What the library's files declare without `pub` is private to it.
 
 ## Built in
@@ -17,17 +19,17 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | --- | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. | |
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
-| `len(b: bytes)` | `int` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
+| `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
-| `byte(value: int)` | `bytes` | One byte with that value. Stops the program unless `value` is from 0 to 255. | |
-| `byte_at(b: bytes, index: int)` | `int` | The byte at `index`. Stops the program if `index` is outside `b`. | |
-| `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
+| `value.byte()` | `bytes` | One byte with the value of the `int` `value`. Stops the program unless `value` is from 0 to 255. | |
+| `b.byte_at(index: int)` | `int` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
+| `b.slice(start: int, end: int)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
-| `rotate_right_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. | One instruction. |
-| `rotate_left_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. | One instruction. |
-| `rotate_right_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. | One instruction. |
-| `rotate_left_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. | One instruction. |
+| `x.rotate_right_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated right by `count` modulo 32. | One instruction. |
+| `x.rotate_left_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated left by `count` modulo 32. | One instruction. |
+| `x.rotate_right_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated right by `count` modulo 64. | One instruction. |
+| `x.rotate_left_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated left by `count` modulo 64. | One instruction. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 
@@ -45,17 +47,17 @@ In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `starts_at(text: bytes, part: bytes, at: int)` | `bool` | Whether `part` appears in `text` at position `at`. | |
-| `ends_with(text: bytes, ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
-| `contains(text: bytes, part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
-| `index_of_byte(text: bytes, wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
-| `with_byte_replaced(text: bytes, old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
-| `int_to_text(value: int)` | `bytes` | The number in decimal, with `-` in front if negative. | |
-| `text_to_int(text: bytes)` | `int` | The number written in `text` as decimal digits. Stops the program on any other byte, including `-`. | |
+| `text.starts_at(part: bytes, at: int)` | `bool` | Whether `part` appears in `text` at position `at`. | |
+| `text.ends_with(ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
+| `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
+| `text.index_of_byte(wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
+| `text.with_byte_replaced(old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
+| `value.int_to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
+| `text.text_to_int()` | `int` | The number written in `text` as decimal digits. Stops the program on any other byte, including `-`. | |
 | `little_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, lowest first. | |
 | `big_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, highest first, as network formats and SHA-256 write numbers. | |
-| `hex_of(data: bytes)` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
-| `quoted(text: bytes)` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
+| `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
+| `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
 
 ```qdx
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
@@ -95,7 +97,7 @@ In `std/sha256.qdx`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `sha256(data: bytes)` | `bytes` | The 32-byte SHA-256 digest of `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
+| `data.sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
 
 A digest is compared with a published one as hexadecimal text:
 
@@ -115,11 +117,11 @@ In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `reversed(items: list[T])` | `list[T]` | The items in opposite order, for any item type `T`. | |
-| `sorted(items: list[T])` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
-| `joined(items: list[bytes], separator: bytes)` | `bytes` | The items in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
-| `has_item(items: list[T], item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
-| `lines(text: bytes)` | `list[bytes]` | `text` split at each line end. A line end at the very end adds no empty item. | |
+| `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
+| `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
+| `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
+| `items.has_item(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
+| `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
 fn main() -> int {
@@ -163,12 +165,12 @@ pub record map_entry[K, V] { key: K, value: V }
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, int] = empty_map();`. | |
-| `map_entries(m: map[K, V])` | `list[map_entry[K, V]]` | Every entry, in key order. Maps compare as this list does. | Grows with the entry count. |
-| `with_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
-| `with_first_entry(m: map[K, V], key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
-| `value_of(m: map[K, V], key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
-| `has_key(m: map[K, V], key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
-| `map_height(m: map[K, V])` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
+| `m.map_entries()` | `list[map_entry[K, V]]` | Every entry, in key order. Maps compare as this list does. | Grows with the entry count. |
+| `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
+| `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
+| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
+| `m.has_key(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
+| `m.map_height()` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
 
 ```qdx
 fn shown(self: maybe[int]) -> bytes {
@@ -216,8 +218,8 @@ In `std/io.qdx`.
 | `file_names(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
 | `is_file(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
-| `directory_part(path: bytes)` | `bytes` | `path` up to and including its last `/`. Empty if it has none. |
-| `after_last_slash(path: bytes, index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
+| `path.directory_part()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
+| `path.after_last_slash(index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
 | `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
 For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program. `status_failure` is the exit status 1 that `panic` ends with.
@@ -354,5 +356,5 @@ Two functions prepare what the kernel takes when a program starts another. The c
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `pointer_array(items: list[bytes])` | `bytes` | The addresses of the items, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
+| `items.pointer_array()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 | `environment_addr()` | `int` | The address of this program's environment, to hand on to a program it starts. |

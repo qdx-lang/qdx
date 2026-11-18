@@ -37,7 +37,7 @@ Two things stay as they are. Region copying and scanning remain in the compiler,
 
 ## Traits
 
-A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it, and a first parameter written as plain `self` is a value of that type, so the function is called with a dot as `calls.md` describes.
+A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it, and a first parameter written as plain `self` is a value of that type, so the function is called with a dot as [calls with `self`](../content/language.md#calls-with-self) describes.
 
 ```text
 trait hashed {
