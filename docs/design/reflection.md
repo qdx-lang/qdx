@@ -43,7 +43,7 @@ A generic `impl` such as `impl[T: shown] shown for list[T]` compiles its functio
 
 ## Derived functions
 
-Derived functions are built as [derived functions](../content/language.md#derived-functions) describes. A derived body is checked once with each field's type as a type parameter `field.type` whose only constraints are the trait and its `needs`. `compiler/check/derive.qdx` then writes an `impl` for each record and union that can have the trait and has none, generic over the type's own parameters, whose functions are the body unrolled for that type, and these are checked and compiled as ordinary functions. A type that cannot have the trait records the reason, which a refused use reports.
+Derived functions are built as [derived functions](../content/language.md#derived-functions) describes. A derived body is checked once with each field's type as a type parameter `field.type` whose only constraints are the trait and its `needs`. Whether a type can derive a trait is decided at each use, and a refused use reports the reason. After checking, `compiler/check/derive.qdx` collects the pairs of trait and type that checked code calls or constrains, and writes an `impl` for each, generic over the type's own parameters, whose functions are the body unrolled for that type. These are checked as ordinary functions, and their own calls may need more pairs, so the step repeats until no new pair appears. It ends because a program has finitely many pairs, and a program that uses no derived trait pays nothing.
 
 Until record unboxing (`P7` in `performance.md`) is built, each step of a `build` allocates its `part` record. That only affects decoding and parsing, and `P7` removes it.
 
