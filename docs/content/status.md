@@ -14,6 +14,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
+- Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
@@ -110,6 +111,7 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- Added derived functions. A trait function written `fn show(self) -> bytes derived { ... }` goes through a type's fields with `fold`, makes values with `build`, and asks about the type with `case_index`, `case_name`, `case_count`, `case_named` and `type_name`, so every record and union whose fields have the trait has it with no `impl`. **Breaking:** the prelude declares `part[V, S]`, so a program's own directory can no longer declare a top-level `part`.
 - Added generic impls. `impl[T: shown] shown for list[T]` gives every `list[T]` whose `T` has `shown` the trait. A generic function may now call itself with a part of its type arguments, as such an impl does for the items of a `list[list[int]]`.
 - Added traits. `trait shown { fn show(self) -> bytes }` names a function, `impl shown for point { ... }` gives a type its version, and a generic function asks for it as `T: shown`, with several joined by `+`. `equatable` and `ordered` are now traits declared in the prelude, with the same meaning. **Breaking:** an unknown constraint now says `'sortable' is not a trait`, and `trait`, `impl` and `for` start items.
 

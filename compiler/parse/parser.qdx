@@ -38,7 +38,10 @@ fn type_suggestion(self: type_names, name: bytes) -> bytes {
 fn parse_type(self: type_names, tokens: list[token@compiler/lex]) -> parsed[ty@compiler/ast] {
   let at = tokens.first().at;
   let got = tokens.expect_reference();
-  if self.params.has_item(got.value) {
+  if got.rest.is_sym(".") and got.rest.after().first().ident_of() == "type" {
+    parsed(value: t_param(name: got.value ++ field_type_mark@compiler/ast), rest: got.rest.after().after())
+  }
+  else if self.params.has_item(got.value) {
     if got.rest.is_sym("[") {
       fail@compiler/report(at, "type parameter '" ++ got.value ++ "' takes no type arguments")
     } else {
@@ -197,7 +200,9 @@ fn top_op(self: expr@compiler/ast) -> binop@compiler/ast {
     e_match(_, _) => panic("arithmetic without an operator"),
     e_block(_) => panic("arithmetic without an operator"),
     e_region(_) => panic("arithmetic without an operator"),
-    e_list(_) => panic("arithmetic without an operator")
+    e_list(_) => panic("arithmetic without an operator"),
+    e_fold(_, _, _, _, _, _) => panic("arithmetic without an operator"),
+    e_build(_, _, _, _, _) => panic("arithmetic without an operator")
   }
 }
 
@@ -301,12 +306,72 @@ fn parse_primary(self: type_names, tokens: list[token@compiler/lex]) -> parsed[e
   match tokens.first().kind {
     tk_int(value) => parsed(value: expr(at: at, kind: e_int(value: value)), rest: tokens.after()),
     tk_bytes(text) => parsed(value: expr(at: at, kind: e_bytes(text: text)), rest: tokens.after()),
-    tk_ident(_) => self.parse_named(tokens),
+    tk_ident(name) =>
+      if name == "fold" and tokens.after().first().ident_of().len() > 0 { self.parse_fold(tokens) }
+      else if name == "build" and tokens.after().first().ident_of().len() > 0 { self.parse_build(tokens) }
+      else { self.parse_named(tokens) },
     tk_keyword(word) => self.parse_keyword_expr(tokens, word),
     tk_symbol(text) => self.parse_symbol_expr(tokens, text),
     tk_address(_) => tokens.expected("an expression"),
     tk_end() => tokens.expected("an expression")
   }
+}
+
+fn expect_word(self: list[token@compiler/lex], word: bytes) -> list[token@compiler/lex] {
+  if self.first().ident_of() == word { self.after() } else { self.expected("'" ++ word ++ "'") }
+}
+
+record folded_values { values: list[expr@compiler/ast], rest: list[token@compiler/lex] }
+
+fn fold_values(self: type_names, tokens: list[token@compiler/lex]) -> folded_values {
+  let one = self.parse_expr(tokens);
+  if one.rest.is_sym(",") {
+    let other = self.parse_expr(one.rest.after());
+    folded_values(values: [one.value, other.value], rest: other.rest)
+  } else { folded_values(values: [one.value], rest: one.rest) }
+}
+
+record start_of { state: bytes, start: expr@compiler/ast, body: block@compiler/ast, rest: list[token@compiler/lex] }
+
+fn parse_start(self: type_names, tokens: list[token@compiler/lex]) -> start_of {
+  let state = tokens.expect_word("from").expect_ident();
+  let start = self.parse_expr(state.rest.expect_sym("="));
+  let body = self.parse_block(start.rest);
+  start_of(state: state.value, start: start.value, body: body.value, rest: body.rest)
+}
+
+fn parse_other(self: type_names, tokens: list[token@compiler/lex]) -> parsed[maybe[block@compiler/ast]] {
+  if tokens.is_kw("else") {
+    let other = self.parse_block(tokens.after());
+    parsed(value: found(value: other.value), rest: other.rest)
+  } else { parsed(value: missing(), rest: tokens) }
+}
+
+fn parse_fold(self: type_names, tokens: list[token@compiler/lex]) -> parsed[expr@compiler/ast] {
+  let field = tokens.after().expect_ident();
+  let values = self.fold_values(field.rest.expect_word("in"));
+  let start = self.parse_start(values.rest);
+  let other = self.parse_other(start.rest);
+  parsed(value: expr(at: tokens.first().at, kind: e_fold(field: field.value, values: values.values,
+    state: start.state, start: start.start, body: start.body, other: other.value)), rest: other.rest)
+}
+
+fn parse_build(self: type_names, tokens: list[token@compiler/lex]) -> parsed[expr@compiler/ast] {
+  let after_build = tokens.after();
+  let form: parsed[build_form@compiler/ast] = if after_build.first().ident_of() == "like" {
+    let value = self.parse_expr(after_build.after());
+    parsed(value: b_like(value: value.value), rest: value.rest)
+  } else {
+    let after_self = after_build.expect_word(self_param@compiler/ast);
+    if after_self.first().ident_of() == "case" {
+      let index = self.parse_expr(after_self.after());
+      parsed(value: b_case(index: index.value), rest: index.rest)
+    } else { parsed(value: b_record(), rest: after_self) }
+  };
+  let start = self.parse_start(form.rest);
+  let other = self.parse_other(start.rest);
+  parsed(value: expr(at: tokens.first().at, kind: e_build(form: form.value, state: start.state,
+    start: start.start, body: start.body, other: other.value)), rest: other.rest)
 }
 
 fn parse_keyword_expr(self: type_names, tokens: list[token@compiler/lex], word: bytes)

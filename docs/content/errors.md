@@ -1194,6 +1194,102 @@ fn main() -> int { 0 }
 'self' can only be the first parameter
 ```
 
+### ... has no impl of it, and cannot derive one
+
+```qdx
+trait shown {
+  fn show(self) -> bytes derived {
+    fold field in self from text = "" { text ++ field.value.show() }
+  }
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+record tag { label: bool, size: int }
+
+fn main() -> int { tag(label: true, size: 1).show().len() }
+```
+
+```error
+'show' needs 'self' to have 'shown', but 'tag' has no impl of it, and cannot derive one: field 'label' has type 'bool', which has no 'shown'
+```
+
+A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Other reasons are an opaque type that gives no view, and `build self`, which makes only records, on a union.
+
+### ... needs each field to have ...; write 'derived needs ...'
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+trait listed {
+  fn listing(self) -> bytes derived {
+    fold field in self from text = "" { text ++ field.value.show() }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'show' needs each field to have 'shown'; write 'derived needs shown'
+```
+
+A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
+
+### ... takes a value apart by its type, so it is only for a derived body
+
+```qdx
+record point { x: int, y: int }
+
+fn total(p: point) -> int { fold field in p from sum = 0 { sum } }
+
+fn main() -> int { 0 }
+```
+
+```error
+'fold' takes a value apart by its type, so it is only for a derived body
+```
+
+`fold`, `build` and the shape functions such as `case_index` appear only in a trait's derived body, so code that reads a type's fields one by one is written in one place.
+
+### 'fold' goes through the fields of a value of the type being derived
+
+```qdx
+trait sized {
+  fn size(self) -> int derived {
+    fold field in 5 from total = 0 { total }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'fold' goes through the fields of a value of the type being derived, but this is int
+```
+
+### 'field' here has ...
+
+```qdx
+trait sized {
+  fn size(self) -> int derived {
+    fold field in self from total = 0 { field.width }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'field' here has name, index and value, not 'width'
+```
+
+A one-value `fold` and a `build like` give `name`, `index` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name` and `index`. `field.type` is a type, written where a type goes.
+
 ### component ... cannot take type parameters
 
 ```qdx
