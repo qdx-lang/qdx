@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 18 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `calls.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 18 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 ## How the design files connect
 
@@ -16,8 +16,7 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 | `P9` | Direct IR backend with SSA linear-scan registers | `performance.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
-| `D1` | Calls with `self`, written with a dot | `calls.md` | none | Pipelines that read in data-flow order; the call form `R1` and `K1` are written in |
-| `R1` | Traits and reflection, reading and constructing values | `reflection.md` | `D1` | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; generic traversal in compiler passes |
+| `R1` | Traits and reflection, reading and constructing values | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; generic traversal in compiler passes |
 | `K1` | Command lines declared in the language | `commands.md` | `R1` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
 | `M0` | Recursive `std/` discovery in tooling | `tasks/docs.qdx` | none | `std/crypto/...` or `std/hash/...` submodules without breaking `qdx test` or doc checks |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/sha256.qdx`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
@@ -32,14 +31,14 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 
 ### Dependencies between tracks
 
-1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`), library work (`L1`, `H2`), calls (`D1`), reflection (`R1`) and command lines (`K1`) do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them.
+1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`), library work (`L1`, `H2`), reflection (`R1`) and command lines (`K1`) do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them.
 2. The IR passes `P6b`, `P7` and `P8` should settle on ANF (`compiler/ir/`) before `P9` removes `raise.qdx`. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected.
 3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). As a result a `region` currently slows down any phase whose kept output is close to its total allocation, or whose lifetime ends just before the process exits, which describes both `checked_func` and `gen_program`. The fix, `P3b`, has to wait until `P7` and `P8` have reduced allocations (`performance.md`, Step 3).
 4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
 
 ## Development order
 
-Track E comes first, because the call form is what all later code is written in, reflection is what `K1`, `T1`, `E2` and `show` build on, and `P1a` waits for `K1`. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
+Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` build on, and `P1a` waits for `K1`. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
@@ -67,11 +66,11 @@ Track E comes first, because the call form is what all later code is written in,
 
 - `L1` can be done at any time. It replaces the insertion sort in `std/list.qdx:sorted` with merge sort, makes `std/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io.qdx`, and lets the compiler report more than one error and handle stack overflow.
 - The engine work runs from `E1` to `E2`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
-### Track E: calls, traits, reflection and command lines (`calls.md`, `reflection.md`, `commands.md`)
 
-1. `D1` adds calls with `self` and moves the whole repository to them, following the order of work in `calls.md`, so that everything after it is written in the new form.
-2. `R1` builds traits and reflection together, following the order of work in `reflection.md`.
-3. `K1` then builds the `command` declaration on top of it, with the parser, help and errors written in `std`, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
+### Track E: traits, reflection and command lines (`reflection.md`, `commands.md`)
+
+1. `R1` builds traits and reflection together, following the order of work in `reflection.md`.
+2. `K1` then builds the `command` declaration on top of it, with the parser, help and errors written in `std`, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
 
 ## Open proposals
 

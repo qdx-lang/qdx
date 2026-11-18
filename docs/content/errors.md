@@ -474,6 +474,50 @@ fn main() -> int { twice(true) }
 argument of 'twice' must be int but is bool
 ```
 
+### ... takes self, so it is called with a dot
+
+```qdx
+fn doubled(self: int) -> int { self * 2 }
+
+fn main() -> int { doubled(4) }
+```
+
+```error
+'doubled' takes self, so it is called with a dot, as in value.doubled()
+```
+
+A function whose first parameter is `self` is called as `4.doubled()`. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+
+### ... takes no self, so it is called as ...
+
+```qdx
+fn twice(n: int) -> int { n * 2 }
+
+fn main() -> int { 4.twice() }
+```
+
+```error
+'twice' takes no self, so it is called as twice(...)
+```
+
+Only a function whose first parameter is `self` is called with a dot.
+
+### ... takes self of type ..., which has a field named ...
+
+```qdx
+record square { side: int, area: int }
+
+fn area(self: square) -> int { self.side * self.side }
+
+fn main() -> int { 0 }
+```
+
+```error
+'area' takes self of type 'square', which has a field named 'area'
+```
+
+Otherwise `s.area` and `s.area()` would both be written for one `square` and mean different things. Rename the function or the field.
+
 ## Records and unions
 
 ### fields of ... must be named

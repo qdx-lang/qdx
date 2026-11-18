@@ -12,6 +12,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
+- Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
@@ -90,6 +91,8 @@ These are intended, and nothing below works today.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
+- **State threaded through calls.** A function that works out a value and changes some state hands both back in a record made for it, as the 15 `got_*` records of `compiler/ir/lower.qdx` do, and the caller takes them apart. How the language could carry that state is open.
+- **Context passed down unchanged.** A table or a setting that every call in a pass needs is passed by hand, as `table` and `counting` are in `reached_from`, and 136 functions in the repository take five or more parameters. How the language could carry it is open.
 
 ## Known problems
 
@@ -104,6 +107,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**19 November 2026**
+
+- Added calls with `self`. A function whose first parameter is named `self` is called as `value.name(rest)`, and every other function as `name(arguments)`. The standard library, the engine and the compiler are written in the new form. **Breaking:** the built-ins `len`, `byte`, `byte_at`, `slice` and the rotations, the library functions shown with a dot on [the library page]({{< relref "library" >}}), and the functions a world declaration makes that take a version are now called with a dot, as in `text.len()`, and their plain form is an error that shows the right one.
 
 **18 November 2026**
 

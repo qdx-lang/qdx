@@ -129,6 +129,42 @@ fn main() -> int { area(6, 7) }
 42
 ```
 
+## Calls with `self`
+
+A function whose first parameter is named `self` is called with a dot, so `value.name(rest)` calls `name` with `value` as its first argument. Every other function is called with its arguments in brackets. Each function has one form, decided by its declaration, and the compiler refuses the other form and shows the right one.
+
+```qdx
+record point { x: int, y: int }
+
+fn moved_right(self: point, by: int) -> point { point(x: self.x + by, y: self.y) }
+
+fn main() -> int {
+  point(x: 1, y: 2)
+    .moved_right(10)
+    .moved_right(30)
+    .x
+}
+```
+
+```status
+41
+```
+
+- **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> int`.
+- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `w.step@engine/physics()` and `items.count[bytes]()`.
+- **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
+- **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
+- **Records and union cases** are not functions, so they are always made as `point(x: 1, y: 2)`.
+
+A function takes `self` when its first parameter is the value it works on, which is the value a reader would name as the subject of the call, as in `items.len()`, `text.slice(0, 4)`, `n.int_to_text()` and `m.with_entry(key, value)`. It stays a plain call in four cases.
+
+- Its first argument is a message, or a position an error is reported at, as in `panic("negative score")`.
+- Its first argument is a number or a `bool` that selects something, as in `arg(0)` and `little_endian(4, n)`.
+- It hands its first argument to the system, such as a path, a file descriptor or an address, as in `read_file(path)` and `halt(7)`.
+- Its first arguments are parts of equal standing with no subject among them, as in `area(width, height)` above.
+
+[The library]({{< relref "library" >}}) shows each function in the form it is called.
+
 ## Tests
 
 A function's tests come right after its body. Each states one rule the function keeps, as a name, and checks it with one claim.
@@ -700,7 +736,7 @@ compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = ( "-" | "~" ) unary | access ;
-access         = primary { "." name } ;
+access         = primary { "." ( call | name ) } ;
 primary        = integer | bytes | character | "true" | "false" | reference
                | call | make | if | match | region | block | list
                | "(" expression ")" ;
@@ -716,5 +752,6 @@ region         = "region" block ;
 - Spaces, tabs and line ends separate tokens and otherwise mean nothing.
 - Lists never end with a comma.
 - With nothing between the parentheses, `point()` makes a record or union case if `point` is one, and calls a function otherwise.
+- After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - An address is one token: no space comes between the name, the `@` and the path.

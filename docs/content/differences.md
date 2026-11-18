@@ -217,6 +217,20 @@ fn main() -> int { adding().applied(6, 7) + multiplying().applied(6, 7) }
 55
 ```
 
+## A method
+
+There are no classes and no methods inside a type. A function whose first parameter is named `self` is called with a dot, as a method is in Rust, Python or JavaScript, and it is still an ordinary `fn` found by searching for `fn name(`. Only such a function takes the dot. D, Nim and Koka let `x.f(y)` stand for `f(x, y)` for any function, but then every call has two spellings, and qdx keeps one form for each. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+
+```qdx
+fn plus(self: int, n: int) -> int { self + n }
+
+fn main() -> int { 40.plus(1).plus(1) }
+```
+
+```status
+42
+```
+
 ## Returning several values
 
 There are no tuples. Declare a record and return that. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).

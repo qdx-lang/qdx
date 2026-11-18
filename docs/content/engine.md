@@ -6,7 +6,7 @@ weight: 8
 The quadx engine is the reason qdx exists, and today it has two parts.
 
 - **Worlds** are part of the language. A world holds entities and their components, and keeps versions of itself that change only one tick at a time.
-- **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `fixed_mul@engine(a, b)`. See [modules]({{< relref "language#modules" >}}).
+- **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `a.fixed_mul@engine(b)`. See [modules]({{< relref "language#modules" >}}).
 
 There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) lists what exists and what does not.
 
@@ -58,20 +58,20 @@ tick 2, x 3
 
 ### What a world declaration makes
 
-Every name below starts with the world's name, so the names of two worlds never collide. For `world arena keeps 8 { position, velocity }`:
+Every name below starts with the world's name, so the names of two worlds never collide. Each function that works on a version `w` takes it as `self`, so it is called with a dot. For `world arena keeps 8 { position, velocity }`:
 
 | Name | Result | Meaning |
 | --- | --- | --- |
 | `arena_new()` | `arena` | A new, empty world at tick 0, with its own storage. |
-| `arena_tick(w)` | `int` | The tick of the version `w`. |
-| `arena_count(w)` | `int` | How many entities are alive in `w`. |
-| `arena_alive(w, e)` | `bool` | Whether `e` is alive in `w`. |
-| `arena_has_position(w, e)` | `bool` | Whether `e` is alive and has a position in `w`. |
-| `arena_get_position(w, e)` | `position` | Its position. Stops the program if it has none. |
-| `arena_step(w, changes)` | `arena` | Applies the changes, a `list[arena_change]`, and returns the next version. |
-| `arena_restore(w)` | `arena` | Makes `w` the newest version again, and drops every version after it. |
-| `arena_spawned(w, index)` | `entity` | The entity made by the spawn at `index`, counted from 0, in the step that made `w`. |
-| `arena_rejected(w)` | `int` | How many changes the step that made `w` skipped. |
+| `w.arena_tick()` | `int` | The tick of the version `w`. |
+| `w.arena_count()` | `int` | How many entities are alive in `w`. |
+| `w.arena_alive(e)` | `bool` | Whether `e` is alive in `w`. |
+| `w.arena_has_position(e)` | `bool` | Whether `e` is alive and has a position in `w`. |
+| `w.arena_get_position(e)` | `position` | Its position. Stops the program if it has none. |
+| `w.arena_step(changes)` | `arena` | Applies the changes, a `list[arena_change]`, and returns the next version. |
+| `w.arena_restore()` | `arena` | Makes `w` the newest version again, and drops every version after it. |
+| `w.arena_spawned(index)` | `entity` | The entity made by the spawn at `index`, counted from 0, in the step that made `w`. |
+| `w.arena_rejected()` | `int` | How many changes the step that made `w` skipped. |
 
 The changes are values of generated unions:
 
@@ -176,7 +176,7 @@ A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler d
 fn main() -> int {
   let speed = fixed_from_ratio@engine(3, 2);
   let time = fixed_from_ratio@engine(5, 2);
-  print("distance " ++ fixed_to_text@engine(fixed_mul@engine(speed, time)) ++ "\n")
+  print("distance " ++ speed.fixed_mul@engine(time).fixed_to_text@engine() ++ "\n")
 }
 ```
 
@@ -190,13 +190,13 @@ The constant `fixed_one` is the value 1, which is 65536.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `fixed_from_int(whole: int)` | `int` | A whole number as fixed-point. |
+| `whole.fixed_from_int()` | `int` | The whole number `whole` as fixed-point. |
 | `fixed_from_ratio(numerator: int, denominator: int)` | `int` | The fraction as fixed-point. |
-| `fixed_floor(a: int)` | `int` | The largest whole number not above `a`, as an ordinary `int`. |
-| `fixed_fraction(a: int)` | `int` | What is left of `a` above its floor, from 0 to 65535. |
-| `fixed_mul(a: int, b: int)` | `int` | The product. |
-| `fixed_div(a: int, b: int)` | `int` | The quotient. Stops the program if `b` is zero. |
-| `fixed_to_text(a: int)` | `bytes` | The exact decimal value, always with a decimal point. |
+| `a.fixed_floor()` | `int` | The largest whole number not above the fixed-point `a`, as an ordinary `int`. |
+| `a.fixed_fraction()` | `int` | What is left of `a` above its floor, from 0 to 65535. |
+| `a.fixed_mul(b: int)` | `int` | The product of `a` and `b`. |
+| `a.fixed_div(b: int)` | `int` | The quotient of `a` by `b`. Stops the program if `b` is zero. |
+| `a.fixed_to_text()` | `bytes` | The exact decimal value of `a`, always with a decimal point. |
 
 Adding and subtracting use the ordinary `+` and `-`.
 
