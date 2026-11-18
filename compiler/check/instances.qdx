@@ -86,7 +86,22 @@ fn calls_in_block(self: shapes@compiler/checked, b: block@compiler/checked, acc:
   self.calls_in_expr(b.result, self.calls_in_stmts(b.stmts, acc))
 }
 
-fn expr_substituted(self: expr@compiler/checked, b: map[bytes, ty@compiler/ast])
+record substitution { types: map[bytes, ty@compiler/ast], traits: map[bytes, bool] }
+
+fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
+  args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
+  let now = type_args.all_substituted@compiler/ast(self.types);
+  let called = args.exprs_substituted(self);
+  if not self.traits.has_key(name) { k_call(name: name, type_args: now, args: called) }
+  else {
+    match now {
+      nil() => panic("a trait function is called without its type"),
+      cons(own, _) => k_call(name: name.impl_label@compiler/ast(own), type_args: own.type_args_of(), args: called)
+    }
+  }
+}
+
+fn expr_substituted(self: expr@compiler/checked, b: substitution)
   -> expr@compiler/checked {
   expr(at: self.at, kind: match self.kind {
     k_int(value) => self.kind,
@@ -98,12 +113,11 @@ fn expr_substituted(self: expr@compiler/checked, b: map[bytes, ty@compiler/ast])
     k_binary(op, left, right) =>
       k_binary(op: op, left: left.expr_substituted(b), right: right.expr_substituted(b)),
     k_compare(op, compared, left, right) => k_compare(op: op,
-      compared: compared.substituted@compiler/ast(b),
+      compared: compared.substituted@compiler/ast(b.types),
       left: left.expr_substituted(b), right: right.expr_substituted(b)),
     k_if(cond, then_block, else_block) => k_if(cond: cond.expr_substituted(b),
       then_block: then_block.block_substituted(b), else_block: else_block.block_substituted(b)),
-    k_call(name, type_args, args) => k_call(name: name,
-      type_args: type_args.all_substituted@compiler/ast(b), args: args.exprs_substituted(b)),
+    k_call(name, type_args, args) => b.call_substituted(name, type_args, args),
     k_builtin(which, args) => k_builtin(which: which, args: args.exprs_substituted(b)),
     k_world(op, name, component_index, layout, args) => k_world(op: op, name: name,
       component_index: component_index, layout: layout, args: args.exprs_substituted(b)),
@@ -112,13 +126,13 @@ fn expr_substituted(self: expr@compiler/checked, b: map[bytes, ty@compiler/ast])
     k_block(body) => k_block(body: body.block_substituted(b)),
     k_get(target, index) => k_get(target: target.expr_substituted(b), index: index),
     k_region(body, kept) =>
-      k_region(body: body.block_substituted(b), kept: kept.substituted@compiler/ast(b)),
+      k_region(body: body.block_substituted(b), kept: kept.substituted@compiler/ast(b.types)),
     k_switch(scrutinee, arms) =>
       k_switch(scrutinee: scrutinee.expr_substituted(b), arms: arms.arms_substituted(b))
   })
 }
 
-fn exprs_substituted(self: list[expr@compiler/checked], b: map[bytes, ty@compiler/ast])
+fn exprs_substituted(self: list[expr@compiler/checked], b: substitution)
   -> list[expr@compiler/checked] {
   match self {
     nil() => [],
@@ -127,7 +141,7 @@ fn exprs_substituted(self: list[expr@compiler/checked], b: map[bytes, ty@compile
   }
 }
 
-fn fields_placed(self: list[placed@compiler/checked], b: map[bytes, ty@compiler/ast])
+fn fields_placed(self: list[placed@compiler/checked], b: substitution)
   -> list[placed@compiler/checked] {
   match self {
     nil() => [],
@@ -137,7 +151,7 @@ fn fields_placed(self: list[placed@compiler/checked], b: map[bytes, ty@compiler/
   }
 }
 
-fn arms_substituted(self: list[arm@compiler/checked], b: map[bytes, ty@compiler/ast])
+fn arms_substituted(self: list[arm@compiler/checked], b: substitution)
   -> list[arm@compiler/checked] {
   match self {
     nil() => [],
@@ -148,7 +162,7 @@ fn arms_substituted(self: list[arm@compiler/checked], b: map[bytes, ty@compiler/
   }
 }
 
-fn stmts_substituted(self: list[stmt@compiler/checked], b: map[bytes, ty@compiler/ast])
+fn stmts_substituted(self: list[stmt@compiler/checked], b: substitution)
   -> list[stmt@compiler/checked] {
   match self {
     nil() => [],
@@ -159,7 +173,7 @@ fn stmts_substituted(self: list[stmt@compiler/checked], b: map[bytes, ty@compile
   }
 }
 
-fn block_substituted(self: block@compiler/checked, b: map[bytes, ty@compiler/ast])
+fn block_substituted(self: block@compiler/checked, b: substitution)
   -> block@compiler/checked {
   block(stmts: self.stmts.stmts_substituted(b), result: self.result.expr_substituted(b))
 }
@@ -173,8 +187,10 @@ fn generic_table(self: list[generic], table: map[bytes, generic]) -> map[bytes, 
   }
 }
 
-fn func_named(self: map[bytes, generic], name: bytes) -> generic {
-  match self.value_of(name) {
+record instancing { generics: map[bytes, generic], traits: map[bytes, bool] }
+
+fn func_named(self: instancing, name: bytes) -> generic {
+  match self.generics.value_of(name) {
     missing() => panic("a generic call names no declared function"),
     found(value) => value
   }
@@ -188,29 +204,56 @@ fn with_instance(self: instances_seen, site: instance) -> instances_seen {
     order: cons(head: site, tail: self.order))
 }
 
-fn concrete_labels(self: list[generic], labels: map[bytes, bool]) -> map[bytes, bool] {
-  match self {
-    nil() => labels,
-    cons(head, tail) => tail.concrete_labels(if head.is_generic() { labels } else { labels.with_entry(head.value.name, true) })
-  }
-}
-
-fn instance_func(self: generic, args: list[ty@compiler/ast]) -> func@compiler/checked {
-  let b = self.type_params.bindings_of@compiler/ast(args);
+fn instance_func(self: generic, args: list[ty@compiler/ast], traits: map[bytes, bool]) -> func@compiler/checked {
+  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), traits: traits);
   func(name: self.value.name.instance_label@compiler/ast(args), params: self.value.params,
     body: self.value.body.block_substituted(b))
 }
 
-fn has_label(self: instances_seen, label: bytes) -> bool { self.labels.has_key(label) }
-
-fn has_instance_of(self: list[instance], name: bytes) -> bool {
+fn with_trait_calls_resolved(self: list[generic], traits: map[bytes, bool]) -> list[generic] {
   match self {
-    nil() => false,
-    cons(head, tail) => head.name == name or tail.has_instance_of(name)
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head.is_generic() { head } else {
+        generic(type_params: [], value: head.instance_func([], traits), result: head.result)
+      },
+      tail: tail.with_trait_calls_resolved(traits))
   }
 }
 
-fn instances_needed(self: shapes@compiler/checked, generics: map[bytes, generic], sites: list[instance], path: list[instance],
+fn has_label(self: instances_seen, label: bytes) -> bool { self.labels.has_key(label) }
+
+fn type_size(self: ty@compiler/ast) -> int {
+  match self {
+    t_record(_, args) => 1 + args.types_size(),
+    t_union(_, args) => 1 + args.types_size(),
+    t_int() => 1,
+    t_bool() => 1,
+    t_bytes() => 1,
+    t_never() => 1,
+    t_entity() => 1,
+    t_world(_) => 1,
+    t_param(_) => 1
+  }
+}
+
+fn types_size(self: list[ty@compiler/ast]) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) => head.type_size() + tail.types_size()
+  }
+}
+
+fn has_instance_not_larger(self: list[instance], site: instance) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) =>
+      (head.name == site.name and head.args.types_size() <= site.args.types_size())
+        or tail.has_instance_not_larger(site)
+  }
+}
+
+fn instances_needed(self: shapes@compiler/checked, generics: instancing, sites: list[instance], path: list[instance],
   done: instances_seen) -> instances_seen {
   match sites {
     nil() => done,
@@ -219,14 +262,14 @@ fn instances_needed(self: shapes@compiler/checked, generics: map[bytes, generic]
   }
 }
 
-fn one_instance(self: shapes@compiler/checked, generics: map[bytes, generic], site: instance, path: list[instance],
+fn one_instance(self: shapes@compiler/checked, generics: instancing, site: instance, path: list[instance],
   done: instances_seen) -> instances_seen {
   if done.has_label(site.name.instance_label@compiler/ast(site.args)) { done }
-  else if path.has_instance_of(site.name) {
+  else if path.has_instance_not_larger(site) {
     fail@compiler/report(site.at, "'" ++ site.name
-      ++ "' calls itself with other type arguments; pass its type parameters on unchanged")
+      ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
   } else {
-    let body = generics.func_named(site.name).instance_func(site.args).body;
+    let body = generics.func_named(site.name).instance_func(site.args, generics.traits).body;
     self.instances_needed(generics, self.calls_in_block(body, []),
       cons(head: site, tail: path), done.with_instance(site))
   }
@@ -249,18 +292,20 @@ fn concrete_funcs(self: list[generic]) -> list[func@compiler/checked] {
   }
 }
 
-fn instance_funcs(self: map[bytes, generic], instances: list[instance],
+fn instance_funcs(self: instancing, instances: list[instance],
   later: list[func@compiler/checked]) -> list[func@compiler/checked] {
   match instances {
     nil() => later,
     cons(head, tail) => self.instance_funcs(tail,
-      cons(head: self.func_named(head.name).instance_func(head.args), tail: later))
+      cons(head: self.func_named(head.name).instance_func(head.args, self.traits), tail: later))
   }
 }
 
-fn funcs_with_instances(self: shapes@compiler/checked, funcs: list[generic]) -> list[func@compiler/checked] {
-  let generics = funcs.generic_table(empty_map());
-  let none_seen = instances_seen(labels: funcs.concrete_labels(empty_map()), order: []);
+fn funcs_with_instances(self: shapes@compiler/checked, written: list[generic], traits: map[bytes, bool])
+  -> list[func@compiler/checked] {
+  let funcs = written.with_trait_calls_resolved(traits);
+  let generics = instancing(generics: funcs.generic_table(empty_map()), traits: traits);
+  let none_seen = instances_seen(labels: empty_map(), order: []);
   let needed = self.instances_needed(generics, self.calls_in_funcs(funcs, []), [], none_seen);
   generics.instance_funcs(needed.order, funcs.concrete_funcs())
 }

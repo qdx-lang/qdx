@@ -287,7 +287,7 @@ fn parse_union(self: type_names, tokens: list[token@compiler/lex], public: bool,
 fn parse_func(self: type_names, tokens: list[token@compiler/lex], public: bool) -> parsed[func@compiler/ast] {
   let name = tokens.expect_kw("fn").expect_ident();
   let type_params = self.parse_type_params(name.rest);
-  let inner = self.with_type_params(type_params.values);
+  let inner = self.with_type_params(self.params ++ type_params.values);
   let params = inner.parse_typed_names(type_params.rest.expect_sym("("), ")");
   let ret = inner.parse_type(params.rest.expect_sym("->"));
   let body = inner.parse_block(ret.rest);
@@ -336,17 +336,22 @@ fn parse_trait(self: type_names, tokens: list[token@compiler/lex], public: bool)
 
 record got_impl_funcs { funcs: list[func@compiler/ast], parts: list[impl_func@compiler/ast], rest: list[token@compiler/lex] }
 
-fn impl_funcs_loop(self: type_names, tokens: list[token@compiler/lex], trait: type_found, for_type: ty@compiler/ast)
-  -> got_impl_funcs {
+record impl_header { trait: type_found, params: got_type_params, for_type: ty@compiler/ast }
+
+fn impl_funcs_loop(self: type_names, tokens: list[token@compiler/lex], header: impl_header) -> got_impl_funcs {
   if tokens.is_sym("}") { got_impl_funcs(funcs: [], parts: [], rest: tokens.after()) } else {
     let one = self.parse_func(tokens, false);
     let written = tokens.after().first().ident_of();
+    let trait = header.trait;
     let trait_name = trait.module.declared_identity@compiler/names(self.program_module, written, trait.public);
-    let name = trait_name.instance_label@compiler/ast([for_type]);
-    let made: func@compiler/ast = func(at: one.value.at, name: name, type_params: one.value.type_params,
-      constraints: one.value.constraints, params: one.value.params, ret: one.value.ret,
-      body: one.value.body, test: missing(), impl_of: found(value: trait.identity));
-    let more = self.impl_funcs_loop(one.rest, trait, for_type);
+    let name = trait_name.impl_label@compiler/ast(header.for_type);
+    let in_type = header.for_type.params_in_order@compiler/ast();
+    let impl_params = if in_type.len() == header.params.values.len() { in_type } else { header.params.values };
+    let made: func@compiler/ast = func(at: one.value.at, name: name,
+      type_params: impl_params ++ one.value.type_params,
+      constraints: header.params.constraints ++ one.value.constraints, params: one.value.params,
+      ret: one.value.ret, body: one.value.body, test: missing(), impl_of: found(value: trait.identity));
+    let more = self.impl_funcs_loop(one.rest, header);
     got_impl_funcs(funcs: cons(head: made, tail: more.funcs),
       parts: cons(head: impl_func(written: written, name: name), tail: more.parts), rest: more.rest)
   }
@@ -355,12 +360,16 @@ fn impl_funcs_loop(self: type_names, tokens: list[token@compiler/lex], trait: ty
 record got_impl { decl: impl_decl@compiler/ast, funcs: list[func@compiler/ast], rest: list[token@compiler/lex] }
 
 fn parse_impl(self: type_names, tokens: list[token@compiler/lex]) -> got_impl {
-  let trait = self.expect_trait(tokens.after());
+  let params = self.parse_type_params(tokens.after());
+  let inner = self.with_type_params(params.values);
+  let trait = inner.expect_trait(params.rest);
   if not trait.rest.is_word(for_word) { trait.rest.expected("'for' and a type after the trait") } else { 0 };
-  let for_type = self.parse_type(trait.rest.after());
-  let funcs = self.impl_funcs_loop(for_type.rest.expect_sym("{"), trait.value, for_type.value);
-  got_impl(decl: impl_decl(at: tokens.first().at, trait: trait.value.identity, for_type: for_type.value,
-    funcs: funcs.parts), funcs: funcs.funcs, rest: funcs.rest)
+  let for_type = inner.parse_type(trait.rest.after());
+  let header = impl_header(trait: trait.value, params: params, for_type: for_type.value);
+  let funcs = inner.impl_funcs_loop(for_type.rest.expect_sym("{"), header);
+  got_impl(decl: impl_decl(at: tokens.first().at, trait: trait.value.identity, type_params: params.values,
+    constraints: params.constraints, for_type: for_type.value, funcs: funcs.parts), funcs: funcs.funcs,
+    rest: funcs.rest)
 }
 
 fn declared_name(self: list[token@compiler/lex]) -> bytes {

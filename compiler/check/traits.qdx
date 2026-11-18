@@ -16,6 +16,20 @@ fn declare_traits(self: map[bytes, symbol], traits: list[trait_decl@compiler/ast
   }
 }
 
+fn trait_func_set(self: list[trait_decl@compiler/ast], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.trait_func_set(head.funcs.trait_funcs_into(set))
+  }
+}
+
+fn trait_funcs_into(self: list[trait_func@compiler/ast], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.trait_funcs_into(set.with_entry(head.name, true))
+  }
+}
+
 fn check_self_first(self: list[param@compiler/ast], at: pos@compiler/ast, index: int) -> int {
   match self {
     nil() => 0,
@@ -101,8 +115,13 @@ fn check_impl_place(self: context, i: impl_decl@compiler/ast, trait: trait_decl@
     fail@compiler/report(i.at, "'" ++ i.trait ++ "' comes from a type's fields, or from '" ++ i.trait
       ++ " as' on an opaque type, so it takes no impl")
   }
-  else if i.for_type.type_args_of().len() > 0 {
-    fail@compiler/report(i.at, "an impl is for a type without type arguments, but '" ++ type_text ++ "' has them")
+  else if i.for_type.params_in_order@compiler/ast().len() != i.for_type.type_args_of().len() {
+    fail@compiler/report(i.at, "an impl for a generic type takes the type's parameters, as in impl[T] "
+      ++ i.trait ++ " for list[T], but this one is for '" ++ type_text ++ "'")
+  }
+  else if not i.for_type.params_in_order@compiler/ast().is_arrangement_of(i.type_params) {
+    fail@compiler/report(i.at, "each type parameter of an impl appears once in its type, as in impl[K, V] "
+      ++ i.trait ++ " for map[K, V]")
   }
   else {
     let trait_home = trait.at.file.module_of@compiler/names();
@@ -122,6 +141,17 @@ fn check_impl_place(self: context, i: impl_decl@compiler/ast, trait: trait_decl@
         }
     }
   }
+}
+
+fn has_every(self: list[bytes], wanted: list[bytes]) -> bool {
+  match wanted {
+    nil() => true,
+    cons(head, tail) => self.has_item(head) and self.has_every(tail)
+  }
+}
+
+fn is_arrangement_of(self: list[bytes], params: list[bytes]) -> bool {
+  self.len() == params.len() and self.has_every(params)
 }
 
 fn written_names(self: list[impl_func@compiler/ast]) -> list[bytes] {
@@ -181,7 +211,8 @@ fn check_impl_func(self: context, i: impl_decl@compiler/ast, trait: trait_decl@c
       let ret = wanted.ret.substituted@compiler/ast(b);
       let fits = match self.function_signature(part.name) {
         missing() => false,
-        found(sig) => sig.type_params.len() == 0 and sig.params == params.param_types@compiler/ast()
+        found(sig) => sig.type_params == i.for_type.params_in_order@compiler/ast()
+          and sig.params == params.param_types@compiler/ast()
           and sig.ret == ret and sig.takes_self == wanted.params.takes_self@compiler/ast()
       };
       if fits { 0 }
@@ -218,8 +249,8 @@ fn check_impls_distinct(self: list[impl_decl@compiler/ast], seen: map[bytes, pos
   }
 }
 
-fn impl_table(self: context, impls: list[impl_decl@compiler/ast], table: map[bytes, pos@compiler/ast])
-  -> map[bytes, pos@compiler/ast] {
+fn impl_table(self: context, impls: list[impl_decl@compiler/ast], table: map[bytes, impl_decl@compiler/ast])
+  -> map[bytes, impl_decl@compiler/ast] {
   match impls {
     nil() => table,
     cons(head, tail) => {
@@ -227,12 +258,12 @@ fn impl_table(self: context, impls: list[impl_decl@compiler/ast], table: map[byt
       self.check_impl_place(head, trait);
       self.check_impl_funcs(head, trait, head.funcs);
       head.check_every_func_given(trait.funcs);
-      self.impl_table(tail, table.with_entry(head.trait.impl_key(head.for_type), head.at))
+      self.impl_table(tail, table.with_entry(head.trait.impl_key(head.for_type), head))
     }
   }
 }
 
-fn with_impls(self: context, impls: map[bytes, pos@compiler/ast]) -> context {
+fn with_impls(self: context, impls: map[bytes, impl_decl@compiler/ast]) -> context {
   context(symbols: self.symbols, constraints: self.constraints, impls: impls,
     suggestions: self.suggestions, module: self.module)
 }
@@ -259,9 +290,27 @@ fn check_trait_arg(self: context, at: pos@compiler/ast, name: bytes, param: byte
 
 fn check_impl_exists(self: context, at: pos@compiler/ast, name: bytes, param: bytes, trait: bytes,
   arg: ty@compiler/ast) -> int {
-  if self.impls.has_key(trait.impl_key(arg)) { 0 }
-  else {
-    fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
-      ++ arg.type_name@compiler/ast() ++ "' has no impl of it")
+  match self.impls.value_of(trait.impl_key(arg)) {
+    missing() => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
+      ++ arg.type_name@compiler/ast() ++ "' has no impl of it"),
+    found(i) => {
+      let b = i.for_type.params_in_order@compiler/ast().bindings_of@compiler/ast(arg.type_args_of());
+      let text = "impl " ++ i.trait ++ " for " ++ i.for_type.type_name@compiler/ast();
+      self.check_impl_constraints(at, text, b, i.constraints)
+    }
+  }
+}
+
+fn check_impl_constraints(self: context, at: pos@compiler/ast, text: bytes, b: map[bytes, ty@compiler/ast],
+  constraints: list[type_constraint@compiler/ast]) -> int {
+  match constraints {
+    nil() => 0,
+    cons(head, tail) => {
+      match b.value_of(head.param) {
+        missing() => 0,
+        found(bound) => self.check_arg_traits(at, text, head.param, bound, [head])
+      };
+      self.check_impl_constraints(at, text, b, tail)
+    }
   }
 }

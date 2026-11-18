@@ -518,7 +518,7 @@ fn main() -> int {
 
 There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
-A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
+A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `list[list[int]]` may call itself on a `list[int]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
 
 ## Traits
 
@@ -550,7 +550,8 @@ fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
 
 - **Calls.** `p.show()` calls the version for the type of `p`, chosen when the program is compiled, so it costs the same as a call to an ordinary function. A trait function without a `self` parameter, such as `fn start() -> self`, is called with its type in brackets, as in `start[point]()`.
 - **Constraints.** A generic function that calls a trait function on its `T` declares `T` with that trait, and each call to the generic function needs an `impl` for the type it is given.
-- **The impl.** It gives every function of the trait, each with the trait's parameters and result where `self` is the type, and nothing else. It takes no `pub`, and it is for a named type without type arguments.
+- **The impl.** It gives every function of the trait, each with the trait's parameters and result where `self` is the type, and nothing else. It takes no `pub`.
+- **Generic types.** One `impl` serves every instance of a generic type. It takes the type's parameters in brackets, each once, with the constraints its functions need, as in `impl[T: shown] shown for list[T]`. A type such as `list[bool]` then has the trait only when `bool` has `shown`.
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
@@ -743,7 +744,7 @@ program     = { [ "pub" ] ( function | constant | record | union | component | w
 trait       = "trait" name "{" { trait-function } "}" ;
 trait-function = "fn" name "(" [ trait-params ] ")" "->" type ;
 trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
-impl        = "impl" reference "for" type "{" { function } "}" ;
+impl        = "impl" [ fn-type-params ] reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
