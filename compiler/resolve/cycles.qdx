@@ -28,7 +28,7 @@ fn uses_in_type(w: walk, at: pos@compiler/ast, t: ty@compiler/ast) -> walk {
     t_bytes() => w,
     t_never() => w,
     t_entity() => w,
-    t_param(name) => w
+    t_param(_) => w
   }
 }
 
@@ -41,21 +41,21 @@ fn uses_in_types(w: walk, at: pos@compiler/ast, types: list[ty@compiler/ast]) ->
 
 fn uses_in_expr(w: walk, bound: list[bytes], e: expr@compiler/ast) -> walk {
   match e.kind {
-    e_int(value) => w,
-    e_bool(value) => w,
-    e_bytes(text) => w,
+    e_int(_) => w,
+    e_bool(_) => w,
+    e_bytes(_) => w,
     e_var(name) => if has_item(bound, name) { w } else { with_use(w, name, e.at) },
     e_neg(operand) => uses_in_expr(w, bound, operand),
     e_complement(operand) => uses_in_expr(w, bound, operand),
     e_not(operand) => uses_in_expr(w, bound, operand),
-    e_binary(op, left, right) => uses_in_expr(uses_in_expr(w, bound, left), bound, right),
+    e_binary(_, left, right) => uses_in_expr(uses_in_expr(w, bound, left), bound, right),
     e_if(cond, then_block, else_block) => uses_in_block(
       uses_in_block(uses_in_expr(w, bound, cond), bound, then_block), bound, else_block),
     e_call(name, type_args, args) =>
       uses_in_exprs(uses_in_types(with_use(w, name, e.at), e.at, type_args), bound, args),
     e_make(name, type_args, inits) =>
       uses_in_inits(uses_in_types(with_use(w, name, e.at), e.at, type_args), bound, inits),
-    e_field(target, name) => uses_in_expr(w, bound, target),
+    e_field(target, _) => uses_in_expr(w, bound, target),
     e_match(scrutinee, arms) => uses_in_arms(uses_in_expr(w, bound, scrutinee), bound, arms),
     e_block(body) => uses_in_block(w, bound, body),
     e_region(body) => uses_in_block(w, bound, body),
@@ -183,43 +183,65 @@ fn values_then(entries: list[map_entry[bytes, use]], later: list[use]) -> list[u
   }
 }
 
-fn route(all: list[use], from: bytes, to: bytes, visited: list[bytes]) -> maybe[list[use]] {
-  route_through(all, all, from, to, visited)
+fn edges_from(adj: map[bytes, list[use]], module: bytes) -> list[use] {
+  match value_of(adj, module) {
+    missing() => [],
+    found(edges) => edges
+  }
 }
 
-fn route_through(all: list[use], candidates: list[use], from: bytes, to: bytes,
-  visited: list[bytes]) -> maybe[list[use]] {
-  match candidates {
-    nil() => missing(),
+fn adjacency_of(edges_reversed: list[use], adj: map[bytes, list[use]]) -> map[bytes, list[use]] {
+  match edges_reversed {
+    nil() => adj,
     cons(head, tail) =>
-      if head.from != from or has_item(visited, head.to) {
-        route_through(all, tail, from, to, visited)
-      } else if head.to == to { found(value: [head]) }
+      adjacency_of(tail, with_entry(adj, head.from, cons(head: head, tail: edges_from(adj, head.from))))
+  }
+}
+
+union route_search { path_found(steps: list[use]), no_path(visited: map[bytes, bool]) }
+
+fn route(adj: map[bytes, list[use]], from: bytes, to: bytes, visited: map[bytes, bool])
+  -> route_search {
+  route_through(adj, edges_from(adj, from), to, visited)
+}
+
+fn route_through(adj: map[bytes, list[use]], candidates: list[use], to: bytes,
+  visited: map[bytes, bool]) -> route_search {
+  match candidates {
+    nil() => no_path(visited: visited),
+    cons(head, tail) =>
+      if has_key(visited, head.to) {
+        route_through(adj, tail, to, visited)
+      } else if head.to == to { path_found(steps: [head]) }
       else {
-        match route(all, head.to, to, cons(head: head.to, tail: visited)) {
-          found(rest) => found(value: cons(head: head, tail: rest)),
-          missing() => route_through(all, tail, from, to, visited)
+        let next_visited = with_entry(visited, head.to, true);
+        match route(adj, head.to, to, next_visited) {
+          path_found(rest) => path_found(steps: cons(head: head, tail: rest)),
+          no_path(done_visited) => route_through(adj, tail, to, done_visited)
         }
       }
   }
 }
 
-fn steps_text(steps: list[use]) -> bytes {
+fn step_lines(steps: list[use], done: list[bytes]) -> list[bytes] {
   match steps {
-    nil() => "",
-    cons(head, tail) => "\n  " ++ head.from ++ " uses '" ++ head.name ++ "' from " ++ head.to
-      ++ " at " ++ position_text@compiler/report(head.at) ++ steps_text(tail)
+    nil() => reversed(done),
+    cons(head, tail) => step_lines(tail, cons(head: "\n  " ++ head.from ++ " uses '" ++ head.name
+      ++ "' from " ++ head.to ++ " at " ++ position_text@compiler/report(head.at), tail: done))
   }
 }
 
-fn check_each_use(all: list[use], remaining: list[use]) -> int {
+fn steps_text(steps: list[use]) -> bytes { joined(step_lines(steps, []), "") }
+
+fn check_each_use(adj: map[bytes, list[use]], remaining: list[use]) -> int {
   match remaining {
     nil() => 0,
-    cons(head, tail) => match route(all, head.to, head.from, [head.to]) {
-      missing() => check_each_use(all, tail),
-      found(back) => fail@compiler/report(head.at, "directories depend on each other:"
-        ++ steps_text(cons(head: head, tail: back)))
-    }
+    cons(head, tail) =>
+      match route(adj, head.to, head.from, with_entry(empty_map(), head.to, true)) {
+        no_path(_) => check_each_use(adj, tail),
+        path_found(back) => fail@compiler/report(head.at, "directories depend on each other:"
+          ++ steps_text(cons(head: head, tail: back)))
+      }
   }
 }
 
@@ -228,5 +250,5 @@ fn check_no_cycles(r: resolver, prog: program@compiler/ast) -> int {
   let found = uses_in_worlds(uses_in_unions(uses_in_records(uses_in_consts(
     uses_in_funcs(start, prog.funcs), prog.consts), prog.records), prog.unions), prog.worlds);
   let all = in_key_order(found.uses, []);
-  check_each_use(all, all)
+  check_each_use(adjacency_of(reversed(all), empty_map()), all)
 }

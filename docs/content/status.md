@@ -38,7 +38,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 - Bytes: slicing, joining, comparing, searching, numbers to and from text, hexadecimal text, and bytes literals.
 - SHA-256.
-- Lists of bytes: sorting, joining, splitting into lines.
+- Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `has_item`), and joining or splitting lists of bytes (`joined`, `lines`).
+- Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
 - Files, directories, command-line arguments, and running other programs.
 
 **The engine**

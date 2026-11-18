@@ -25,7 +25,7 @@ fn marker_path(line: bytes) -> bytes { slice(line, len("-- "), len(line) - len("
 fn joined_lines(collected: list[bytes]) -> bytes {
   match collected {
     nil() => "",
-    cons(head, tail) => joined(reversed(collected), "\n") ++ "\n"
+    cons(_, _) => joined(reversed(collected), "\n") ++ "\n"
   }
 }
 
@@ -46,10 +46,8 @@ fn header_lines(rest: list[bytes], header: list[bytes]) -> parsed_case {
     nil() => parsed_case(header: reversed(header), files: []),
     cons(head, tail) =>
       if is_marker(head) {
-        match case_files(tail, marker_path(head), [], []) {
-          nil() => parsed_case(header: reversed(header), files: []),
-          cons(first, later) => parsed_case(header: reversed(header), files: cons(head: first, tail: later))
-        }
+        parsed_case(header: reversed(header),
+          files: case_files(tail, marker_path(head), [], []))
       } else { header_lines(tail, cons(head: head, tail: header)) }
   }
 }
@@ -119,68 +117,70 @@ fn library_files(names: list[bytes]) -> list[case_file] {
   }
 }
 
-record case_header { command: list[bytes], exit: int, uses: list[bytes], fault: bytes }
+record case_header { command: list[bytes], exit: int, uses: list[bytes] }
+
+union parsed_header { header_ok(value: case_header), header_bad(reason: bytes) }
 
 fn first_or(items: list[bytes], otherwise: bytes) -> bytes {
   match items {
     nil() => otherwise,
-    cons(head, tail) => head
+    cons(head, _) => head
   }
 }
 
 fn after_first(items: list[bytes]) -> list[bytes] {
   match items {
     nil() => [],
-    cons(head, tail) => tail
+    cons(_, tail) => tail
   }
-}
-
-fn header_fault(reason: bytes) -> case_header {
-  case_header(command: [], exit: 0, uses: [], fault: reason)
 }
 
 const most_header_lines = 3
 
-fn header_of(header: list[bytes]) -> case_header {
+fn header_of(header: list[bytes]) -> parsed_header {
   let command = words_of(first_or(header, ""));
   let exit_line = words_of(first_or(after_first(header), ""));
   let uses_line = words_of(first_or(after_first(after_first(header)), ""));
-  if len(header) > most_header_lines { header_fault("a header has at most three lines") }
-  else if first_or(command, "") != "qdx" { header_fault("the first line must be a qdx command") }
+  if len(header) > most_header_lines { header_bad(reason: "a header has at most three lines") }
+  else if first_or(command, "") != "qdx" { header_bad(reason: "the first line must be a qdx command") }
   else if len(exit_line) != 2 or first_or(exit_line, "") != "exit" {
-    header_fault("the second line must be exit and a status")
+    header_bad(reason: "the second line must be exit and a status")
   }
   else if len(uses_line) > 0 and first_or(uses_line, "") != "uses" {
-    header_fault("the third line, if there is one, must be uses and library names")
+    header_bad(reason: "the third line, if there is one, must be uses and library names")
   }
   else {
-    case_header(command: after_first(command), exit: text_to_int(first_or(after_first(exit_line), "")),
-      uses: after_first(uses_line), fault: "")
+    header_ok(value: case_header(command: after_first(command),
+      exit: text_to_int(first_or(after_first(exit_line), "")), uses: after_first(uses_line)))
   }
 }
 
-fn check_case(compiler: int, name: bytes, t: tally) -> tally {
-  let parsed = header_lines(lines(read_file(cases_directory ++ "/" ++ name ++ case_ending)), []);
-  let h = header_of(parsed.header);
-  if len(h.fault) > 0 { failed(t, name, h.fault) } else {
-    let workspace = case_workspaces ++ name;
-    removed_tree(workspace);
-    made_parents(workspace ++ "/", 0);
-    written_files(workspace, library_files(h.uses));
-    written_files(workspace, parsed.files);
-    match run_image(compiler, h.command, workspace, workspace ++ ".stdout", workspace ++ ".stderr") {
-      interrupted() => halt(status_failure),
-      exited(status) => {
-        let printed = with_final_line_end(read_file(workspace ++ ".stdout"));
-        let written = with_final_line_end(read_file(workspace ++ ".stderr"));
-        if status != h.exit {
-          failed(t, name, "exit status " ++ int_to_text(status) ++ ", expected " ++ int_to_text(h.exit)
-            ++ "; wrote: " ++ printed ++ written)
-        } else if printed != with_final_line_end(file_named(parsed.files, "stdout")) {
-          failed(t, name, "printed: " ++ printed)
-        } else if written != with_final_line_end(file_named(parsed.files, "stderr")) {
-          failed(t, name, "wrote: " ++ written)
-        } else { passed(t) }
+fn case_passes(compiler: int, name: bytes) -> bool {
+  region {
+    let parsed = header_lines(lines(read_file(cases_directory ++ "/" ++ name ++ case_ending)), []);
+    match header_of(parsed.header) {
+      header_bad(reason) => report_failure(name, reason),
+      header_ok(h) => {
+        let workspace = case_workspaces ++ name;
+        removed_tree(workspace);
+        made_parents(workspace ++ "/", 0);
+        written_files(workspace, library_files(h.uses));
+        written_files(workspace, parsed.files);
+        match run_image(compiler, h.command, workspace, workspace ++ ".stdout", workspace ++ ".stderr") {
+          interrupted() => halt(status_failure),
+          exited(status) => {
+            let printed = with_final_line_end(read_file(workspace ++ ".stdout"));
+            let written = with_final_line_end(read_file(workspace ++ ".stderr"));
+            if status != h.exit {
+              report_failure(name, "exit status " ++ int_to_text(status) ++ ", expected "
+                ++ int_to_text(h.exit) ++ "; wrote: " ++ printed ++ written)
+            } else if printed != with_final_line_end(file_named(parsed.files, "stdout")) {
+              report_failure(name, "printed: " ++ printed)
+            } else if written != with_final_line_end(file_named(parsed.files, "stderr")) {
+              report_failure(name, "wrote: " ++ written)
+            } else { true }
+          }
+        }
       }
     }
   }
@@ -205,7 +205,7 @@ fn case_names(directory: bytes, prefix: bytes, entries: list[bytes]) -> list[byt
 fn checked_cases(compiler: int, names: list[bytes], t: tally) -> tally {
   match names {
     nil() => t,
-    cons(head, tail) => checked_cases(compiler, tail, check_case(compiler, head, t))
+    cons(head, tail) => checked_cases(compiler, tail, tallied(t, case_passes(compiler, head)))
   }
 }
 
@@ -213,27 +213,36 @@ fn check_case_group(t: tally) -> tally {
   if not is_directory(cases_directory) { t } else {
     let compiler = kernel_call@std/sys(sys_open@std/sys, raw_addr(built_compiler),
       open_read_only@std/sys, 0);
-    checked_cases(compiler, case_names(cases_directory, "", file_names(cases_directory)), t)
+    let names = region { case_names(cases_directory, "", file_names(cases_directory)) };
+    let after = checked_cases(compiler, names, t);
+    kernel_call@std/sys(sys_close@std/sys, compiler, 0, 0);
+    after
   }
 }
 
 fn check_tests_of_code(t: tally) -> tally {
-  let report = test_output("tests_of_code");
-  let status = run_program(built_compiler, ["test"], report, report ++ ".err");
-  if status == 0 { passed(t) }
-  else { failed(t, "qdx test", "\n" ++ read_file(report) ++ read_file(report ++ ".err")) }
+  let ok = region {
+    let report = test_output("tests_of_code");
+    let status = run_program(built_compiler, ["test"], report, report ++ ".err");
+    if status == 0 { true }
+    else { report_failure("qdx test", "\n" ++ read_file(report) ++ read_file(report ++ ".err")) }
+  };
+  tallied(t, ok)
 }
 
 fn check_scores_example(t: tally) -> tally {
-  let name = "scores_example_prints_the_totals_the_guide_shows";
-  let program = test_output(name);
-  if compile_test("examples/scores", program) != 0 {
-    failed(t, name, "did not compile: " ++ read_file(program ++ ".err"))
-  } else {
-    let status = run_program(program, ["examples/scores/scores.txt"],
-      program ++ ".out", "");
-    let output = read_file(program ++ ".out");
-    if status == 0 and output == "ines 14\nmira 17\ntomas 16\n" { passed(t) }
-    else { failed(t, name, "printed: " ++ output) }
-  }
+  let ok = region {
+    let name = "scores_example_prints_the_totals_the_guide_shows";
+    let program = test_output(name);
+    if compile_test("examples/scores", program) != 0 {
+      report_failure(name, "did not compile: " ++ read_file(program ++ ".err"))
+    } else {
+      let status = run_program(program, ["examples/scores/scores.txt"],
+        program ++ ".out", "");
+      let output = read_file(program ++ ".out");
+      if status == 0 and output == "ines 14\nmira 17\ntomas 16\n" { true }
+      else { report_failure(name, "printed: " ++ output) }
+    }
+  };
+  tallied(t, ok)
 }

@@ -237,26 +237,28 @@ fn check_test_body(f: func@compiler/ast, t: test_of@compiler/ast, body: typed_bl
   } else { 0 }
 }
 
-fn body_named(funcs: list[generic], name: bytes) -> maybe[block@compiler/checked] {
+fn body_table(funcs: list[generic], table: map[bytes, block@compiler/checked])
+  -> map[bytes, block@compiler/checked] {
   match funcs {
-    nil() => missing(),
-    cons(head, tail) => if head.value.name == name { found(value: head.value.body) }
-      else { body_named(tail, name) }
+    nil() => table,
+    cons(head, tail) => body_table(tail, with_entry(table, head.value.name, head.value.body))
   }
 }
 
-fn argument_reached(funcs: list[generic], pending: list[bytes], seen: list[bytes]) -> maybe[bytes] {
+fn argument_reached(bodies: map[bytes, block@compiler/checked], pending: list[bytes],
+  seen: map[bytes, bool]) -> maybe[bytes] {
   match pending {
     nil() => missing(),
     cons(head, tail) =>
-      if has_item(seen, head) { argument_reached(funcs, tail, seen) } else {
-        match body_named(funcs, head) {
-          missing() => argument_reached(funcs, tail, cons(head: head, tail: seen)),
+      if has_key(seen, head) { argument_reached(bodies, tail, seen) } else {
+        let next_seen = with_entry(seen, head, true);
+        match value_of(bodies, head) {
+          missing() => argument_reached(bodies, tail, next_seen),
           found(body) => {
             let s = scanned_block(body, "", no_scan());
             match s.argument {
               found(name) => found(value: name),
-              missing() => argument_reached(funcs, s.callees ++ tail, cons(head: head, tail: seen))
+              missing() => argument_reached(bodies, s.callees ++ tail, next_seen)
             }
           }
         }
@@ -264,41 +266,58 @@ fn argument_reached(funcs: list[generic], pending: list[bytes], seen: list[bytes
   }
 }
 
-fn check_no_arguments_through(funcs: list[generic], test_name: bytes, at: pos@compiler/ast,
-  callees: list[bytes]) -> int {
+fn check_no_arguments_through(bodies: map[bytes, block@compiler/checked], test_name: bytes,
+  at: pos@compiler/ast, callees: list[bytes]) -> int {
   match callees {
     nil() => 0,
-    cons(head, tail) => match argument_reached(funcs, [head], []) {
+    cons(head, tail) => match argument_reached(bodies, [head], empty_map()) {
       found(name) => fail@compiler/report(at, "test '" ++ test_name ++ "' reaches '" ++ name
         ++ "' through '" ++ bare_name@compiler/names(head)
         ++ "'; a test cannot read command-line arguments"),
-      missing() => check_no_arguments_through(funcs, test_name, at, tail)
+      missing() => check_no_arguments_through(bodies, test_name, at, tail)
     }
   }
 }
 
-fn check_test_arguments(funcs: list[generic], f: func@compiler/ast, body: block@compiler/checked) -> int {
+fn check_test_arguments(bodies: map[bytes, block@compiler/checked], f: func@compiler/ast,
+  body: block@compiler/checked) -> int {
   let test_name = bare_name@compiler/names(f.name);
   let s = scanned_block(body, "", no_scan());
   match s.argument {
     found(name) => fail@compiler/report(f.at, "test '" ++ test_name ++ "' uses '" ++ name
       ++ "'; a test cannot read command-line arguments"),
-    missing() => check_no_arguments_through(funcs, test_name, f.at, reversed(s.callees))
+    missing() => check_no_arguments_through(bodies, test_name, f.at, reversed(s.callees))
   }
 }
 
-fn check_tests_arguments(funcs: list[generic], decls: list[func@compiler/ast]) -> int {
+fn check_tests_arguments_from(bodies: map[bytes, block@compiler/checked],
+  decls: list[func@compiler/ast]) -> int {
   match decls {
     nil() => 0,
     cons(head, tail) => {
       match head.test {
-        found(t) => match body_named(funcs, head.name) {
-          found(body) => check_test_arguments(funcs, head, body),
+        found(_) => match value_of(bodies, head.name) {
+          found(body) => check_test_arguments(bodies, head, body),
           missing() => 0
         },
         missing() => 0
       };
-      check_tests_arguments(funcs, tail)
+      check_tests_arguments_from(bodies, tail)
     }
   }
+}
+
+fn has_any_test(decls: list[func@compiler/ast]) -> bool {
+  match decls {
+    nil() => false,
+    cons(head, tail) => match head.test {
+      found(_) => true,
+      missing() => has_any_test(tail)
+    }
+  }
+}
+
+fn check_tests_arguments(funcs: list[generic], decls: list[func@compiler/ast]) -> int {
+  if has_any_test(decls) { check_tests_arguments_from(body_table(funcs, empty_map()), decls) }
+  else { 0 }
 }

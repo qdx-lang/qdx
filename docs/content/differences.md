@@ -194,7 +194,7 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< relref "language#lists" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). The library has a map, `map[K, V]`, for keys that are `int` or `bytes`. See [maps]({{< relref "library#maps" >}}).
+There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< relref "language#lists" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "language#type-parameters" >}}) key type. See [maps]({{< relref "library#maps" >}}).
 
 ## Passing a function
 

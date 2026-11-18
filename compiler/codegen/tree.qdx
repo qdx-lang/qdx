@@ -33,17 +33,18 @@ fn size(c: code) -> int {
     c_raw(data) => len(data),
     c_data(data) => len(data),
     c_repeat(data) => len(data),
-    c_seq(total, first, second) => total,
-    c_call(to) => call_size,
-    c_branch(condition, to) => len(condition) + imm32_size,
-    c_rip(prefix, to) => len(prefix) + imm32_size,
-    c_relative(prefix, distance) => len(prefix) + imm32_size,
-    c_site(prefix, site, counter, suffix) => len(prefix) + imm32_size + len(suffix),
+    c_seq(total, _, _) => total,
+    c_call(_) => call_size,
+    c_branch(condition, _) => len(condition) + imm32_size,
+    c_rip(prefix, _) => len(prefix) + imm32_size,
+    c_relative(prefix, _) => len(prefix) + imm32_size,
+    c_site(prefix, _, _, suffix) => len(prefix) + imm32_size + len(suffix),
     c_jump_to_body_start() => jump_size
   }
 }
 
 fn seq(a: code, b: code) -> code { c_seq(total: size(a) + size(b), first: a, second: b) }
+test seq_sums_sizes_of_children { size(seq(raw("ab"), seq(c_empty(), raw("cde")))) == 5 }
 
 fn seq3(a: code, b: code, c: code) -> code { seq(a, seq(b, c)) }
 
@@ -91,15 +92,15 @@ fn target_key(to: target) -> bytes {
 fn targets_in(c: code, acc: list[bytes]) -> list[bytes] {
   match c {
     c_empty() => acc,
-    c_raw(data) => acc,
-    c_data(data) => acc,
-    c_repeat(data) => acc,
-    c_seq(total, first, second) => targets_in(second, targets_in(first, acc)),
+    c_raw(_) => acc,
+    c_data(_) => acc,
+    c_repeat(_) => acc,
+    c_seq(_, first, second) => targets_in(second, targets_in(first, acc)),
     c_call(to) => cons(head: target_key(to), tail: acc),
-    c_branch(condition, to) => cons(head: target_key(to), tail: acc),
-    c_rip(prefix, to) => cons(head: target_key(to), tail: acc),
-    c_relative(prefix, distance) => acc,
-    c_site(prefix, site, counter, suffix) => acc,
+    c_branch(_, to) => cons(head: target_key(to), tail: acc),
+    c_rip(_, to) => cons(head: target_key(to), tail: acc),
+    c_relative(_, _) => acc,
+    c_site(_, _, _, _) => acc,
     c_jump_to_body_start() => acc
   }
 }
@@ -115,24 +116,23 @@ fn reached_keys(table: map[bytes, part], pending: list[bytes], seen: map[bytes, 
   -> map[bytes, bool] {
   match pending {
     nil() => seen,
-    cons(head, tail) => match value_of(seen, head) {
-      found(value) => reached_keys(table, tail, seen),
-      missing() => match value_of(table, head) {
-        missing() => reached_keys(table, tail, with_entry(seen, head, true)),
-        found(reached) => reached_keys(table, targets_in(reached.body, tail),
-          with_entry(seen, head, true))
+    cons(head, tail) =>
+      if has_key(seen, head) { reached_keys(table, tail, seen) } else {
+        match value_of(table, head) {
+          missing() => reached_keys(table, tail, with_entry(seen, head, true)),
+          found(reached) => reached_keys(table, targets_in(reached.body, tail),
+            with_entry(seen, head, true))
+        }
       }
-    }
   }
 }
 
 fn kept_parts(parts: list[part], seen: map[bytes, bool]) -> list[part] {
   match parts {
     nil() => [],
-    cons(head, tail) => match value_of(seen, target_key(head.to)) {
-      found(value) => cons(head: head, tail: kept_parts(tail, seen)),
-      missing() => kept_parts(tail, seen)
-    }
+    cons(head, tail) =>
+      if has_key(seen, target_key(head.to)) { cons(head: head, tail: kept_parts(tail, seen)) }
+      else { kept_parts(tail, seen) }
   }
 }
 
@@ -155,7 +155,7 @@ fn address_of(table: map[bytes, int], wanted: target) -> int {
   }
 }
 
-record layout { table: map[bytes, int], sites: list[bytes] }
+record layout { table: map[bytes, int], sites: map[bytes, int] }
 
 fn code_pieces(at: layout, body_start: int, addr: int, c: code, later: list[bytes])
   -> list[bytes] {
@@ -164,7 +164,7 @@ fn code_pieces(at: layout, body_start: int, addr: int, c: code, later: list[byte
     c_raw(data) => cons(head: data, tail: later),
     c_data(data) => cons(head: data, tail: later),
     c_repeat(data) => cons(head: data, tail: later),
-    c_seq(total, first, second) => code_pieces(at, body_start, addr, first,
+    c_seq(_, first, second) => code_pieces(at, body_start, addr, first,
       code_pieces(at, body_start, addr + size(first), second, later)),
     c_call(to) => cons(
       head: "\xE8" ++ imm32(address_of(at.table, to) - (addr + call_size)), tail: later),
@@ -174,7 +174,7 @@ fn code_pieces(at: layout, body_start: int, addr: int, c: code, later: list[byte
       head: prefix ++ imm32(address_of(at.table, to) - (addr + size(c))), tail: later),
     c_relative(prefix, distance) => cons(head: prefix ++ imm32(distance), tail: later),
     c_site(prefix, site, counter, suffix) => cons(
-      head: prefix ++ imm32(counter_disp(site_index(at.sites, site, 0), counter)) ++ suffix,
+      head: prefix ++ imm32(counter_disp(site_index(at.sites, site), counter)) ++ suffix,
       tail: later),
     c_jump_to_body_start() => cons(
       head: "\xE9" ++ imm32(body_start - (addr + jump_size)), tail: later)

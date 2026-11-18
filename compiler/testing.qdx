@@ -10,12 +10,6 @@ fn split_at_space(text: bytes) -> split {
 
 const hex_base = 16
 
-const decimal_digits = 10
-
-fn hex_value(digit: int) -> int {
-  if digit >= 'A' { digit - 'A' + decimal_digits } else { digit - '0' }
-}
-
 fn unescaped(text: bytes, at: int, pieces: list[bytes]) -> list[bytes] {
   if at >= len(text) { pieces }
   else if byte_at(text, at) != '\\' { unescaped(text, at + 1, cons(head: byte(byte_at(text, at)), tail: pieces)) }
@@ -24,8 +18,8 @@ fn unescaped(text: bytes, at: int, pieces: list[bytes]) -> list[bytes] {
     if kind == 'n' { unescaped(text, at + 2, cons(head: "\n", tail: pieces)) }
     else if kind == 't' { unescaped(text, at + 2, cons(head: "\t", tail: pieces)) }
     else if kind == 'x' {
-      unescaped(text, at + 4, cons(head: byte(hex_value(byte_at(text, at + 2)) * hex_base
-        + hex_value(byte_at(text, at + 3))), tail: pieces))
+      unescaped(text, at + 4, cons(head: byte(hex_value@compiler/lex(byte_at(text, at + 2)) * hex_base
+        + hex_value@compiler/lex(byte_at(text, at + 3))), tail: pieces))
     }
     else { unescaped(text, at + 2, cons(head: byte(kind), tail: pieces)) }
   }
@@ -152,25 +146,27 @@ fn files_line(directory: bytes) -> bytes {
   else { "" }
 }
 
-fn ran_test(image: int, base: bytes, t: listed_test, so_far: tally) -> tally {
-  let directory = base ++ "/" ++ t.name;
-  let printed_path = base ++ "/" ++ t.name ++ ".out";
-  let written_path = base ++ "/" ++ t.name ++ ".err";
-  removed_tree(directory);
-  make_directory(directory);
-  match run_image(image, [t.name], directory, printed_path, written_path) {
-    interrupted() => {
-      print("HANG " ++ t.position ++ " " ++ t.subject ++ " " ++ t.name ++ "\n");
-      halt(status_failure)
-    },
-    exited(status) => {
-      let written = read_file(written_path);
-      if passed_test(t, status, written) {
-        removed_tree(directory);
-        tally(passed: so_far.passed + 1, failed: so_far.failed)
-      } else {
-        print(failure_report(t, status, read_file(printed_path), written) ++ files_line(directory));
-        tally(passed: so_far.passed, failed: so_far.failed + 1)
+fn test_ran_ok(image: int, base: bytes, t: listed_test) -> bool {
+  region {
+    let directory = base ++ "/" ++ t.name;
+    let printed_path = base ++ "/" ++ t.name ++ ".out";
+    let written_path = base ++ "/" ++ t.name ++ ".err";
+    removed_tree(directory);
+    make_directory(directory);
+    match run_image(image, [t.name], directory, printed_path, written_path) {
+      interrupted() => {
+        print("HANG " ++ t.position ++ " " ++ t.subject ++ " " ++ t.name ++ "\n");
+        halt(status_failure)
+      },
+      exited(status) => {
+        let written = read_file(written_path);
+        if passed_test(t, status, written) {
+          removed_tree(directory);
+          true
+        } else {
+          print(failure_report(t, status, read_file(printed_path), written) ++ files_line(directory));
+          false
+        }
       }
     }
   }
@@ -179,48 +175,51 @@ fn ran_test(image: int, base: bytes, t: listed_test, so_far: tally) -> tally {
 fn ran_tests(image: int, base: bytes, tests: list[listed_test], so_far: tally) -> tally {
   match tests {
     nil() => so_far,
-    cons(head, tail) => ran_tests(image, base, tail, ran_test(image, base, head, so_far))
+    cons(head, tail) => {
+      let ok = test_ran_ok(image, base, head);
+      let next = if ok { tally(passed: so_far.passed + 1, failed: so_far.failed) }
+        else { tally(passed: so_far.passed, failed: so_far.failed + 1) };
+      ran_tests(image, base, tail, next)
+    }
   }
 }
 
 const test_output_root = "build/test/"
+
+const test_keyword = "test"
 
 fn summary_of(t: tally) -> bytes {
   if t.failed == 0 { int_to_text(t.passed) ++ " passed\n" }
   else { int_to_text(t.failed) ++ " failed, " ++ int_to_text(t.passed) ++ " passed\n" }
 }
 
+fn compiled_tests_fd(program: bytes) -> int {
+  region {
+    let image = compiled(program, false, false, true);
+    let fd = kernel_call@std/sys(sys_memfd_create@std/sys, raw_addr("qdx test"), 0, 0);
+    if fd < 0 { panic("cannot hold the compiled tests in memory") } else { 0 };
+    write_fully(fd, raw_addr(image), len(image));
+    fd
+  }
+}
+
 fn tested(program: bytes, wanted: bytes) -> int {
-  let image = compiled(program, false, false, true);
-  let fd = kernel_call@std/sys(sys_memfd_create@std/sys, raw_addr("qdx test"), 0, 0);
-  if fd < 0 { panic("cannot hold the compiled tests in memory") } else { 0 };
-  write_fully(fd, raw_addr(image), len(image));
+  let fd = compiled_tests_fd(program);
   let base = test_output_root ++ program;
   made_path_from(base, 0);
   let listing_path = base ++ "/.listing";
   match run_image(fd, [], base, listing_path, base ++ "/.listing.err") {
     interrupted() => halt(status_failure),
-    exited(status) => 0
+    exited(_) => 0
   };
   let tests = selected(listed_tests(lines(read_file(listing_path))), wanted);
   if len(wanted) > 0 and len(tests) == 0 {
     panic("no test or function named " ++ wanted ++ " in " ++ program)
   } else { 0 };
   let result = ran_tests(fd, base, tests, tally(passed: 0, failed: 0));
+  kernel_call@std/sys(sys_close@std/sys, fd, 0, 0);
   print(summary_of(result));
   if result.failed == 0 { 0 } else { status_failure }
-}
-
-fn ident_text(t: token@compiler/lex) -> bytes {
-  match t.kind {
-    tk_ident(name) => name,
-    tk_int(value) => "",
-    tk_bytes(text) => "",
-    tk_keyword(word) => "",
-    tk_symbol(text) => "",
-    tk_address(path) => "",
-    tk_end() => ""
-  }
 }
 
 fn has_test_declaration(tokens: list[token@compiler/lex]) -> bool {
@@ -228,8 +227,9 @@ fn has_test_declaration(tokens: list[token@compiler/lex]) -> bool {
     nil() => false,
     cons(head, tail) => match tail {
       nil() => false,
-      cons(next, later) =>
-        (ident_text(head) == "test" and len(ident_text(next)) > 0) or has_test_declaration(tail)
+      cons(next, _) =>
+        (ident_of@compiler/parse(head) == test_keyword and len(ident_of@compiler/parse(next)) > 0)
+          or has_test_declaration(tail)
     }
   }
 }
@@ -239,21 +239,13 @@ fn declares_tests_in(directory: bytes, names: list[bytes]) -> bool {
     nil() => false,
     cons(head, tail) => {
       let path = directory ++ "/" ++ head;
-      (ends_with(head, ".qdx") and is_file(path)
-        and has_test_declaration(tokenize@compiler/lex(path, read_file(path))))
-        or declares_tests_in(directory, tail)
+      let has_tests = region {
+        ends_with(head, source_ending@compiler/workspace) and is_file(path)
+          and has_test_declaration(tokenize@compiler/lex(path, read_file(path)))
+      };
+      has_tests or declares_tests_in(directory, tail)
     }
   }
-}
-
-fn is_lower_or_digit(b: int) -> bool { (b >= 'a' and b <= 'z') or (b >= '0' and b <= '9') or b == '_' }
-
-fn name_is_lower_from(name: bytes, at: int) -> bool {
-  at == len(name) or (is_lower_or_digit(byte_at(name, at)) and name_is_lower_from(name, at + 1))
-}
-
-fn is_module_name(name: bytes) -> bool {
-  len(name) > 0 and byte_at(name, 0) >= 'a' and byte_at(name, 0) <= 'z' and name_is_lower_from(name, 1)
 }
 
 const output_directory = "build"
@@ -264,7 +256,8 @@ fn test_directories(directory: bytes, names: list[bytes]) -> list[bytes] {
     cons(head, tail) => {
       let path = if len(directory) == 0 { head } else { directory ++ "/" ++ head };
       let here: list[bytes] =
-        if is_module_name(head) and is_directory(path) and not (len(directory) == 0 and head == output_directory) {
+        if is_module_name@compiler/lex(head) and is_directory(path)
+          and not (len(directory) == 0 and head == output_directory) {
           let below = test_directories(path, file_names(path));
           if declares_tests_in(path, file_names(path)) { cons(head: path, tail: below) } else { below }
         } else { [] };
@@ -277,14 +270,14 @@ fn counts_line_of(printed: bytes) -> bytes {
   let all = lines(printed);
   match reversed(all) {
     nil() => "",
-    cons(last, earlier) => last
+    cons(last, _) => last
   }
 }
 
 fn without_counts_line(printed: bytes) -> bytes {
   match reversed(lines(printed)) {
     nil() => "",
-    cons(last, earlier) => joined(reversed(earlier), "\n") ++ (if earlier == [] { "" } else { "\n" })
+    cons(_, earlier) => joined(reversed(earlier), "\n") ++ (if earlier == [] { "" } else { "\n" })
   }
 }
 
@@ -301,24 +294,26 @@ fn counted(line: bytes, so_far: tally) -> tally {
 fn is_counts_line(line: bytes) -> bool { ends_with(line, " passed") }
 
 fn ran_directory(runner: int, directory: bytes, so_far: tally) -> tally {
-  let base = test_output_root ++ directory;
-  made_path_from(base, 0);
-  let printed_path = base ++ "/.directory.out";
-  let written_path = base ++ "/.directory.err";
-  match run_image(runner, ["test", directory], ".", printed_path, written_path) {
-    interrupted() => {
-      print(read_file(printed_path));
-      halt(status_failure)
-    },
-    exited(status) => {
-      let printed = read_file(printed_path);
-      let last = counts_line_of(printed);
-      if is_counts_line(last) {
-        print(without_counts_line(printed));
-        counted(last, so_far)
-      } else {
-        print("FAIL " ++ directory ++ "\n  " ++ first_line_of(read_file(written_path)) ++ "\n");
-        tally(passed: so_far.passed, failed: so_far.failed + 1)
+  region {
+    let base = test_output_root ++ directory;
+    made_path_from(base, 0);
+    let printed_path = base ++ "/.directory.out";
+    let written_path = base ++ "/.directory.err";
+    match run_image(runner, [test_subcommand, directory], ".", printed_path, written_path) {
+      interrupted() => {
+        print(read_file(printed_path));
+        halt(status_failure)
+      },
+      exited(_) => {
+        let printed = read_file(printed_path);
+        let last = counts_line_of(printed);
+        if is_counts_line(last) {
+          print(without_counts_line(printed));
+          counted(last, so_far)
+        } else {
+          print("FAIL " ++ directory ++ "\n  " ++ first_line_of(read_file(written_path)) ++ "\n");
+          tally(passed: so_far.passed, failed: so_far.failed + 1)
+        }
       }
     }
   }
@@ -333,7 +328,9 @@ fn ran_directories(runner: int, directories: list[bytes], so_far: tally) -> tall
 
 fn tested_workspace() -> int {
   let runner = kernel_call@std/sys(sys_open@std/sys, raw_addr("/proc/self/exe"), open_read_only@std/sys, 0);
-  let result = ran_directories(runner, test_directories("", file_names(".")), tally(passed: 0, failed: 0));
+  let dirs = region { test_directories("", file_names(".")) };
+  let result = ran_directories(runner, dirs, tally(passed: 0, failed: 0));
+  kernel_call@std/sys(sys_close@std/sys, runner, 0, 0);
   print(summary_of(result));
   if result.failed == 0 { 0 } else { status_failure }
 }

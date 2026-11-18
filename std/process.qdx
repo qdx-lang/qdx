@@ -1,10 +1,17 @@
+fn spawned_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
+  -> int {
+  region {
+    let argv = pointer_array@std/sys(cons(head: path, tail: arguments));
+    let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
+    if pid < 0 { panic("cannot start a new process") }
+    else if pid == 0 { run_as_child(path, argv, output_path, error_path) }
+    else { pid }
+  }
+}
+
 pub fn run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
   -> int {
-  let argv = pointer_array@std/sys(cons(head: path, tail: arguments));
-  let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
-  if pid < 0 { panic("cannot start a new process") }
-  else if pid == 0 { run_as_child(path, argv, output_path, error_path) }
-  else { exit_status_of(pid) }
+  exit_status_of(spawned_program(path, arguments, output_path, error_path))
 }
 
 fn run_as_child(path: bytes, argv: bytes, output_path: bytes, error_path: bytes) -> never {
@@ -66,28 +73,50 @@ fn became_readable(entries: bytes, index: int) -> bool {
 
 pub fn run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> run_outcome {
-  let mask = watched_signals();
-  signal_mask_changed(signal_block@std/sys, mask);
-  let signals = raw_kernel_call(sys_signalfd4@std/sys, -1, raw_addr(mask), signal_set_size, 0, 0, 0);
-  let argv = pointer_array@std/sys(cons(head: directory, tail: arguments));
-  let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
-  if pid < 0 { panic("cannot start a new process") }
-  else if pid == 0 {
-    signal_mask_changed(signal_unblock@std/sys, mask);
-    image_as_child(image, argv, directory, output_path, error_path)
-  }
-  else {
-    let process = kernel_call@std/sys(sys_pidfd_open@std/sys, pid, 0, 0);
-    let entries = poll_entries(process, signals);
-    raw_kernel_call(sys_poll@std/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0);
-    let stopped_early = became_readable(entries, 1);
-    if stopped_early { kernel_call@std/sys(sys_kill@std/sys, pid, signal_terminate@std/sys, 0) } else { 0 };
-    let status = exit_status_of(pid);
-    kernel_call@std/sys(sys_close@std/sys, process, 0, 0);
-    kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
-    if stopped_early { interrupted() } else {
+  region {
+    let mask = watched_signals();
+    signal_mask_changed(signal_block@std/sys, mask);
+    let signals = raw_kernel_call(sys_signalfd4@std/sys, -1, raw_addr(mask), signal_set_size, 0, 0, 0);
+    if signals < 0 {
       signal_mask_changed(signal_unblock@std/sys, mask);
-      exited(status: status)
+      panic("cannot watch signals")
+    } else { 0 };
+    let argv = pointer_array@std/sys(cons(head: directory, tail: arguments));
+    let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
+    if pid < 0 {
+      kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
+      signal_mask_changed(signal_unblock@std/sys, mask);
+      panic("cannot start a new process")
+    }
+    else if pid == 0 {
+      signal_mask_changed(signal_unblock@std/sys, mask);
+      image_as_child(image, argv, directory, output_path, error_path)
+    }
+    else {
+      let process = kernel_call@std/sys(sys_pidfd_open@std/sys, pid, 0, 0);
+      if process < 0 {
+        kernel_call@std/sys(sys_kill@std/sys, pid, signal_kill@std/sys, 0);
+        exit_status_of(pid);
+        kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
+        signal_mask_changed(signal_unblock@std/sys, mask);
+        panic("cannot wait on the running process")
+      } else { 0 };
+      let entries = poll_entries(process, signals);
+      if raw_kernel_call(sys_poll@std/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0) < 0 {
+        kernel_call@std/sys(sys_kill@std/sys, pid, signal_kill@std/sys, 0);
+        exit_status_of(pid);
+        kernel_call@std/sys(sys_close@std/sys, process, 0, 0);
+        kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
+        signal_mask_changed(signal_unblock@std/sys, mask);
+        panic("cannot wait for a signal or process")
+      } else { 0 };
+      let stopped_early = became_readable(entries, 1);
+      if stopped_early { kernel_call@std/sys(sys_kill@std/sys, pid, signal_terminate@std/sys, 0) } else { 0 };
+      let status = exit_status_of(pid);
+      kernel_call@std/sys(sys_close@std/sys, process, 0, 0);
+      kernel_call@std/sys(sys_close@std/sys, signals, 0, 0);
+      signal_mask_changed(signal_unblock@std/sys, mask);
+      if stopped_early { interrupted() } else { exited(status: status) }
     }
   }
 }
@@ -106,9 +135,12 @@ fn image_as_child(image: int, argv: bytes, directory: bytes, output_path: bytes,
 }
 
 fn exit_status_of(pid: int) -> int {
-  let status = raw_alloc(word_size@std/sys);
-  kernel_call@std/sys(sys_wait4@std/sys, pid, raw_addr(status), 0);
-  status_in(status)
+  region {
+    let status = raw_alloc(word_size@std/sys);
+    if kernel_call@std/sys(sys_wait4@std/sys, pid, raw_addr(status), 0) < 0 {
+      panic("cannot wait for child process")
+    } else { status_in(status) }
+  }
 }
 
 fn status_in(status: bytes) -> int {
@@ -121,21 +153,32 @@ pub record program_usage { status: int, cpu_microseconds: int, minor_faults: int
 
 pub fn run_program_measured(path: bytes, arguments: list[bytes], output_path: bytes,
   error_path: bytes) -> program_usage {
-  let argv = pointer_array@std/sys(cons(head: path, tail: arguments));
-  let pid = kernel_call@std/sys(sys_fork@std/sys, 0, 0, 0);
-  if pid < 0 { panic("cannot start a new process") }
-  else if pid == 0 { run_as_child(path, argv, output_path, error_path) }
-  else { usage_of(pid) }
+  usage_of(spawned_program(path, arguments, output_path, error_path))
+}
+
+fn status_word(code: int, signal: int) -> bytes {
+  let raw = raw_alloc(word_size@std/sys);
+  raw_poke(raw_addr(raw), signal);
+  raw_poke(raw_addr(raw) + 1, code);
+  raw
+}
+test status_in_decodes_exit_codes_and_signals {
+  status_in(status_word(42, 0)) == 42 and status_in(status_word(0, 15)) == 143
 }
 
 fn usage_of(pid: int) -> program_usage {
-  let status = raw_alloc(word_size@std/sys);
-  let usage = raw_alloc(usage_size@std/sys);
-  raw_kernel_call(sys_wait4@std/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0);
-  program_usage(status: status_in(status),
-    cpu_microseconds: microseconds_at(usage, usage_user_time_offset@std/sys)
-      + microseconds_at(usage, usage_system_time_offset@std/sys),
-    minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@std/sys))
+  region {
+    let status = raw_alloc(word_size@std/sys);
+    let usage = raw_alloc(usage_size@std/sys);
+    if raw_kernel_call(sys_wait4@std/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0) < 0 {
+      panic("cannot wait for measured process")
+    } else {
+      program_usage(status: status_in(status),
+        cpu_microseconds: microseconds_at(usage, usage_user_time_offset@std/sys)
+          + microseconds_at(usage, usage_system_time_offset@std/sys),
+        minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@std/sys))
+    }
+  }
 }
 
 fn microseconds_at(usage: bytes, offset: int) -> int {
