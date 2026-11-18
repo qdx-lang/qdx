@@ -92,8 +92,8 @@ The largest decimal literal is 9223372036854775807. The smallest `int` is writte
 ### a bytes literal must end on the line it starts on
 
 ```qdx
-fn main() -> int { len("abc
-") }
+fn main() -> int { "abc
+".len() }
 ```
 
 ```error
@@ -105,7 +105,7 @@ Close the quote on the same line. For a line end inside the text, write `\n`.
 ### unknown escape
 
 ```qdx
-fn main() -> int { len("a\qb") }
+fn main() -> int { "a\qb".len() }
 ```
 
 ```error
@@ -129,7 +129,7 @@ A character literal is one byte or one escape. For text, use double quotes: `"ab
 ### \x must be followed by two hexadecimal digits
 
 ```qdx
-fn main() -> int { len("\x4") }
+fn main() -> int { "\x4".len() }
 ```
 
 ```error
@@ -898,7 +898,7 @@ A world stores each component's fields as words of known kinds, so a component's
 ### ... is not pub
 
 ```qdx
-fn main() -> int { len(low_bytes_first@std(2, 513)) }
+fn main() -> int { low_bytes_first@std(2, 513).len() }
 ```
 
 ```error
@@ -910,7 +910,7 @@ The name exists in that directory, but only for that directory's own files. Mark
 ### ... is not declared in ...
 
 ```qdx
-fn main() -> int { len(sorted_fast@std([2, 1])) }
+fn main() -> int { [2, 1].sorted_fast@std().len() }
 ```
 
 ```error
@@ -1122,7 +1122,7 @@ a test's claim is its value; write the condition as the claim, not inside 'expec
 ### a test cannot read command-line arguments
 
 ```qdx
-fn first_length() -> int { len(arg(0)) }
+fn first_length() -> int { arg(0).len() }
 
 fn measured() -> int { first_length() + 1 }
 test measures { measured() > 0 }
@@ -1297,7 +1297,7 @@ constant 'moved' shifts by a negative count
 ```qdx
 const greeting = embed("greeting.txt")
 
-fn main() -> int { len(greeting) }
+fn main() -> int { greeting.len() }
 ```
 
 ```error
@@ -1311,7 +1311,7 @@ The path is relative to the directory of the file that holds the constant, not t
 ```qdx
 const settings = embed("../settings.txt")
 
-fn main() -> int { len(settings) }
+fn main() -> int { settings.len() }
 ```
 
 ```error
@@ -1325,7 +1325,7 @@ A path may not start with `/` or contain `..`. Move the file next to the source,
 ```qdx
 const page = embed(4096)
 
-fn main() -> int { len(page) }
+fn main() -> int { page.len() }
 ```
 
 ```error
@@ -1335,7 +1335,7 @@ embed takes one bytes value made of literals and constants: the file's path
 ### embed can only be used in a constant
 
 ```qdx
-fn main() -> int { len(embed("greeting.txt")) }
+fn main() -> int { embed("greeting.txt").len() }
 ```
 
 ```error
@@ -1478,11 +1478,11 @@ Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the
 ### outside the bytes, outside the arguments, outside 0 to 255
 
 ```qdx
-fn main() -> int { byte_at("abc", 3) }
+fn main() -> int { "abc".byte_at(3) }
 ```
 
 ```stops
-1:20: error: byte_at: index is outside the bytes
+1:26: error: byte_at: index is outside the bytes
 ```
 
 Raised by the built-ins that take a position or a byte value. The position is the call in the source.
@@ -1520,7 +1520,7 @@ A library function that cannot do what it was asked calls `panic`. These message
 | `write failed`, `read failed` | Any output or input |
 
 ```qdx
-fn main() -> int { text_to_int("12a") }
+fn main() -> int { "12a".text_to_int() }
 ```
 
 ```stops

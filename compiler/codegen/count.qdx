@@ -4,18 +4,18 @@ const flags_saved = "\x9C"
 
 const flags_restored = "\x9D"
 
-fn counted_by_one() -> bytes { flags_saved ++ "\x49\xFF\x45" ++ imm8(count_slot) ++ flags_restored }
+fn counted_by_one() -> bytes { flags_saved ++ "\x49\xFF\x45" ++ count_slot.imm8() ++ flags_restored }
 
-fn counted_by_rcx() -> bytes { flags_saved ++ "\x49\x01\x4D" ++ imm8(count_slot) ++ flags_restored }
+fn counted_by_rcx() -> bytes { flags_saved ++ "\x49\x01\x4D" ++ count_slot.imm8() ++ flags_restored }
 
-fn uncounted_by_rcx() -> bytes { flags_saved ++ "\x49\x29\x4D" ++ imm8(count_slot) ++ flags_restored }
+fn uncounted_by_rcx() -> bytes { flags_saved ++ "\x49\x29\x4D" ++ count_slot.imm8() ++ flags_restored }
 
-fn count_to_rax() -> code { raw("\x49\x8B\x45" ++ imm8(count_slot)) }
+fn count_to_rax() -> code { ("\x49\x8B\x45" ++ count_slot.imm8()).raw() }
 
-fn before_leaf(c: code) -> bytes {
-  match c {
+fn before_leaf(self: code) -> bytes {
+  match self {
     c_empty() => "",
-    c_raw(data) => if len(data) == 0 { "" } else { counted_by_one() },
+    c_raw(data) => if data.len() == 0 { "" } else { counted_by_one() },
     c_data(_) => "",
     c_repeat(_) => counted_by_rcx(),
     c_seq(_, _, _) => panic("a sequence is not a leaf"),
@@ -28,8 +28,8 @@ fn before_leaf(c: code) -> bytes {
   }
 }
 
-fn after_leaf(c: code) -> bytes {
-  match c {
+fn after_leaf(self: code) -> bytes {
+  match self {
     c_empty() => "",
     c_raw(_) => "",
     c_data(_) => "",
@@ -46,81 +46,82 @@ fn after_leaf(c: code) -> bytes {
 
 record walked { old: int, new: int, starts: map[int, int] }
 
-fn leaf_walked(c: code, w: walked) -> walked {
-  if size(c) == 0 { w } else {
-    walked(old: w.old + size(c), new: w.new + len(before_leaf(c)) + size(c) + len(after_leaf(c)),
-      starts: with_entry(w.starts, w.old, w.new))
+fn leaf_walked(self: code, w: walked) -> walked {
+  if self.size() == 0 { w } else {
+    walked(old: w.old + self.size(), new: w.new + self.before_leaf().len() + self.size() + self.after_leaf().len(),
+      starts: w.starts.with_entry(w.old, w.new))
   }
 }
 
-fn walked_over(c: code, w: walked) -> walked {
-  match c {
-    c_seq(_, first, second) => walked_over(second, walked_over(first, w)),
-    c_empty() => leaf_walked(c, w),
-    c_raw(_) => leaf_walked(c, w),
-    c_data(_) => leaf_walked(c, w),
-    c_repeat(_) => leaf_walked(c, w),
-    c_call(_) => leaf_walked(c, w),
-    c_branch(_, _) => leaf_walked(c, w),
-    c_rip(_, _) => leaf_walked(c, w),
-    c_relative(_, _) => leaf_walked(c, w),
-    c_site(_, _, _, _) => leaf_walked(c, w),
-    c_jump_to_body_start() => leaf_walked(c, w)
+fn walked_over(self: code, w: walked) -> walked {
+  match self {
+    c_seq(_, first, second) => second.walked_over(first.walked_over(w)),
+    c_empty() => self.leaf_walked(w),
+    c_raw(_) => self.leaf_walked(w),
+    c_data(_) => self.leaf_walked(w),
+    c_repeat(_) => self.leaf_walked(w),
+    c_call(_) => self.leaf_walked(w),
+    c_branch(_, _) => self.leaf_walked(w),
+    c_rip(_, _) => self.leaf_walked(w),
+    c_relative(_, _) => self.leaf_walked(w),
+    c_site(_, _, _, _) => self.leaf_walked(w),
+    c_jump_to_body_start() => self.leaf_walked(w)
   }
 }
 
-fn new_start(starts: map[int, int], old: int) -> int {
-  match value_of(starts, old) {
+fn new_start(self: map[int, int], old: int) -> int {
+  match self.value_of(old) {
     missing() => panic("a jump lands inside an instruction"),
     found(value) => value
   }
 }
 
-fn moved_jump(starts: map[int, int], old: int, prefix: bytes, old_target: int) -> code {
-  let jump_end = new_start(starts, old) + len(counted_by_one()) + len(prefix) + imm32_size;
-  c_relative(prefix: prefix, distance: new_start(starts, old_target) - jump_end)
+fn moved_jump(self: map[int, int], old: int, prefix: bytes, old_target: int) -> code {
+  let jump_end = self.new_start(old) + counted_by_one().len() + prefix.len() + imm32_size;
+  c_relative(prefix: prefix, distance: self.new_start(old_target) - jump_end)
 }
 
-fn counted_leaf(c: code, at: code) -> code {
-  seq3(raw(before_leaf(c)), at, raw(after_leaf(c)))
+fn counted_leaf(self: code, at: code) -> code {
+  self.before_leaf().raw().seq3(at, self.after_leaf().raw())
 }
 
-fn counted_code(c: code, starts: map[int, int], old: int) -> code {
-  match c {
-    c_seq(_, first, second) => seq(counted_code(first, starts, old),
-      counted_code(second, starts, old + size(first))),
+fn counted_code(self: code, starts: map[int, int], old: int) -> code {
+  match self {
+    c_seq(_, first, second) => first.counted_code(starts, old)
+      .seq(second.counted_code(starts, old + first.size())),
     c_relative(prefix, distance) =>
-      counted_leaf(c, moved_jump(starts, old, prefix, old + size(c) + distance)),
-    c_jump_to_body_start() => counted_leaf(c, moved_jump(starts, old, "\xE9", size(prologue()))),
-    c_empty() => c,
-    c_raw(_) => counted_leaf(c, c),
-    c_data(_) => c,
-    c_repeat(_) => counted_leaf(c, c),
-    c_call(_) => counted_leaf(c, c),
-    c_branch(_, _) => counted_leaf(c, c),
-    c_rip(_, _) => counted_leaf(c, c),
-    c_site(_, _, _, _) => counted_leaf(c, c)
+      self.counted_leaf(starts.moved_jump(old, prefix, old + self.size() + distance)),
+    c_jump_to_body_start() => self.counted_leaf(starts.moved_jump(old, "\xE9", prologue().size())),
+    c_empty() => self,
+    c_raw(_) => self.counted_leaf(self),
+    c_data(_) => self,
+    c_repeat(_) => self.counted_leaf(self),
+    c_call(_) => self.counted_leaf(self),
+    c_branch(_, _) => self.counted_leaf(self),
+    c_rip(_, _) => self.counted_leaf(self),
+    c_site(_, _, _, _) => self.counted_leaf(self)
   }
 }
 
-fn counted_body(body: code) -> code {
-  let w = walked_over(body, walked(old: 0, new: 0, starts: empty_map()));
-  counted_code(body, with_entry(w.starts, w.old, w.new), 0)
+fn counted_body(self: code) -> code {
+  let w = self.walked_over(walked(old: 0, new: 0, starts: empty_map()));
+  self.counted_code(w.starts.with_entry(w.old, w.new), 0)
 }
 
-fn counted_parts(parts: list[part]) -> list[part] {
-  match parts {
+fn counted_parts(self: list[part]) -> list[part] {
+  match self {
     nil() => [],
     cons(head, tail) =>
-      cons(head: part(to: head.to, body: counted_body(head.body)), tail: counted_parts(tail))
+      cons(head: part(to: head.to, body: head.body.counted_body()), tail: tail.counted_parts())
   }
 }
 
 fn counted_if(counting: bool, parts: list[part]) -> list[part] {
-  if counting { counted_parts(parts) } else { parts }
+  if counting { parts.counted_parts() } else { parts }
 }
 
 fn count_report() -> code {
-  seq6(push_rax(), text_to_stderr("instructions "), count_to_rax(),
-    c_call(to: to_write_number()), text_to_stderr("\n"), pop_rax())
+  push_rax()
+    .seq6("instructions ".text_to_stderr(), count_to_rax(),
+    c_call(to: to_write_number()), "\n".text_to_stderr(), pop_rax())
 }

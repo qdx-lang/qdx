@@ -10,38 +10,38 @@ The usual way to write the things qdx asks you to build yourself. Every program 
 A function over a [list]({{< relref "language#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
 
 ```qdx
-fn sum(items: list[int], total: int) -> int {
-  match items {
+fn sum(self: list[int], total: int) -> int {
+  match self {
     nil() => total,
-    cons(head, tail) => sum(tail, total + head)
+    cons(head, tail) => tail.sum(total + head)
   }
 }
 
-fn doubled(items: list[int]) -> list[int] {
-  match items {
+fn doubled(self: list[int]) -> list[int] {
+  match self {
     nil() => [],
-    cons(head, tail) => cons(head: head * 2, tail: doubled(tail))
+    cons(head, tail) => cons(head: head * 2, tail: tail.doubled())
   }
 }
 
-fn reversed_ints(items: list[int], done: list[int]) -> list[int] {
-  match items {
+fn reversed_ints(self: list[int], done: list[int]) -> list[int] {
+  match self {
     nil() => done,
-    cons(head, tail) => reversed_ints(tail, cons(head: head, tail: done))
+    cons(head, tail) => tail.reversed_ints(cons(head: head, tail: done))
   }
 }
 
-fn text_of(items: list[int], done: bytes) -> bytes {
-  match items {
+fn text_of(self: list[int], done: bytes) -> bytes {
+  match self {
     nil() => done,
-    cons(head, tail) => text_of(tail, done ++ " " ++ int_to_text(head))
+    cons(head, tail) => tail.text_of(done ++ " " ++ head.int_to_text())
   }
 }
 
 fn main() -> int {
   let rolls = [3, 5, 6];
-  print(int_to_text(sum(rolls, 0)) ++ " /" ++ text_of(doubled(rolls), "") ++ " /"
-    ++ text_of(reversed_ints(rolls, []), ""));
+  print(rolls.sum(0).int_to_text() ++ " /" ++ rolls.doubled().text_of("") ++ " /"
+    ++ rolls.reversed_ints([]).text_of(""));
   print("\n")
 }
 ```
@@ -65,25 +65,25 @@ A function that may have nothing to return says so in its type, with the library
 ```qdx
 record result { player: bytes, points: int }
 
-fn points_of(player: bytes, all: list[result]) -> maybe[int] {
+fn points_of(self: bytes, all: list[result]) -> maybe[int] {
   match all {
     nil() => missing(),
     cons(head, tail) =>
-      if head.player == player { found(value: head.points) }
-      else { points_of(player, tail) }
+      if head.player == self { found(value: head.points) }
+      else { self.points_of(tail) }
   }
 }
 
-fn standing(player: bytes, all: list[result]) -> bytes {
-  match points_of(player, all) {
-    missing() => player ++ " has not played",
-    found(points) => player ++ " has " ++ int_to_text(points)
+fn standing(self: bytes, all: list[result]) -> bytes {
+  match self.points_of(all) {
+    missing() => self ++ " has not played",
+    found(points) => self ++ " has " ++ points.int_to_text()
   }
 }
 
 fn main() -> int {
   let sheet = [result(player: "mira", points: 17)];
-  print(standing("mira", sheet) ++ "\n" ++ standing("ines", sheet) ++ "\n")
+  print("mira".standing(sheet) ++ "\n" ++ "ines".standing(sheet) ++ "\n")
 }
 ```
 
@@ -103,14 +103,14 @@ A function returns one value. When it has two results, declare a record that hol
 ```qdx
 record halves { before: bytes, after: bytes }
 
-fn split_at_first(text: bytes, separator: int) -> halves {
-  let at = index_of_byte(text, separator, 0);
-  if at == len(text) { halves(before: text, after: "") }
-  else { halves(before: slice(text, 0, at), after: slice(text, at + 1, len(text))) }
+fn split_at_first(self: bytes, separator: int) -> halves {
+  let at = self.index_of_byte(separator, 0);
+  if at == self.len() { halves(before: self, after: "") }
+  else { halves(before: self.slice(0, at), after: self.slice(at + 1, self.len())) }
 }
 
 fn main() -> int {
-  let parts = split_at_first("mira=17", '=');
+  let parts = "mira=17".split_at_first('=');
   print(parts.before ++ " and " ++ parts.after ++ "\n")
 }
 ```
@@ -128,8 +128,8 @@ Text is built by joining pieces into new bytes, using `++` for pieces written in
 ```qdx
 fn main() -> int {
   let names = ["mira", "tomas", "ines"];
-  print("players: " ++ joined(sorted(names), ", ") ++ "\n");
-  print("rounds: " ++ int_to_text(4) ++ ", best: " ++ int_to_text(24) ++ "\n")
+  print("players: " ++ names.sorted().joined(", ") ++ "\n");
+  print("rounds: " ++ 4.int_to_text() ++ ", best: " ++ 24.int_to_text() ++ "\n")
 }
 ```
 
@@ -145,13 +145,13 @@ One chain of `++` copies each piece once. Growing a text one piece at a time in 
 There is nothing to store a running value in, so it is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
 
 ```qdx
-fn highest(scores: bytes, index: int, best: int) -> int {
-  if index == len(scores) { best }
-  else if byte_at(scores, index) > best { highest(scores, index + 1, byte_at(scores, index)) }
-  else { highest(scores, index + 1, best) }
+fn highest(self: bytes, index: int, best: int) -> int {
+  if index == self.len() { best }
+  else if self.byte_at(index) > best { self.highest(index + 1, self.byte_at(index)) }
+  else { self.highest(index + 1, best) }
 }
 
-fn main() -> int { highest("\x03\x09\x04", 0, 0) }
+fn main() -> int { "\x03\x09\x04".highest(0, 0) }
 ```
 
 ```status

@@ -32,18 +32,18 @@ fn mover(x: int, dx: int) -> arena_change {
     arena_with_velocity(value: velocity(dx: dx, dy: 0))])
 }
 
-fn moved(w: arena, e: entity) -> arena_change {
-  let p = arena_get_position(w, e);
-  let v = arena_get_velocity(w, e);
+fn moved(self: arena, e: entity) -> arena_change {
+  let p = self.arena_get_position(e);
+  let v = self.arena_get_velocity(e);
   arena_set_position(target: e, value: position(x: p.x + v.dx, y: p.y + v.dy))
 }
 
 fn main() -> int {
-  let first = arena_step(arena_new(), [mover(0, 3)]);
-  let e = arena_spawned(first, 0);
-  let second = arena_step(first, [moved(first, e)]);
-  print("tick " ++ int_to_text(arena_tick(second)) ++ ", x "
-    ++ int_to_text(arena_get_position(second, e).x) ++ "\n")
+  let first = arena_new().arena_step([mover(0, 3)]);
+  let e = first.arena_spawned(0);
+  let second = first.arena_step([first.moved(e)]);
+  print("tick " ++ second.arena_tick().int_to_text() ++ ", x "
+    ++ second.arena_get_position(e).x.int_to_text() ++ "\n")
 }
 ```
 
@@ -113,8 +113,8 @@ component position { x: int, y: int }
 world arena keeps 8 { position }
 
 fn replay() -> arena {
-  let first = arena_step(arena_new(), [arena_spawn(parts: [arena_with_position(value: position(x: 1, y: 2))])]);
-  arena_step(first, [arena_set_position(target: arena_spawned(first, 0), value: position(x: 3, y: 2))])
+  let first = arena_new().arena_step([arena_spawn(parts: [arena_with_position(value: position(x: 1, y: 2))])]);
+  first.arena_step([arena_set_position(target: first.arena_spawned(0), value: position(x: 3, y: 2))])
 }
 
 fn main() -> int { if replay() == replay() { 1 } else { 0 } }
@@ -137,17 +137,17 @@ fn spawned_at(x: int) -> list[arena_change] {
   [arena_spawn(parts: [arena_with_position(value: position(x: x, y: 0))])]
 }
 
-fn run(w: arena, remaining: int) -> arena {
-  if remaining == 0 { w } else {
-    run(region { arena_step(w, spawned_at(remaining)) }, remaining - 1)
+fn run(self: arena, remaining: int) -> arena {
+  if remaining == 0 { self } else {
+    (region { self.arena_step(spawned_at(remaining)) }).run(remaining - 1)
   }
 }
 
 fn main() -> int {
-  let w = run(arena_new(), 60);
+  let w = arena_new().run(60);
   let held = heap_size();
-  print("tick " ++ int_to_text(arena_tick(w)) ++ ", entities " ++ int_to_text(arena_count(w))
-    ++ ", heap " ++ int_to_text(held) ++ " bytes\n")
+  print("tick " ++ w.arena_tick().int_to_text() ++ ", entities " ++ w.arena_count().int_to_text()
+    ++ ", heap " ++ held.int_to_text() ++ " bytes\n")
 }
 ```
 

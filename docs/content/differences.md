@@ -46,11 +46,11 @@ A record cannot be modified. Make a new record from the old one.
 ```qdx
 record player { points: int, rounds: int }
 
-fn after_round(p: player, scored: int) -> player {
-  player(points: p.points + scored, rounds: p.rounds + 1)
+fn after_round(self: player, scored: int) -> player {
+  player(points: self.points + scored, rounds: self.rounds + 1)
 }
 
-fn main() -> int { after_round(player(points: 10, rounds: 1), 7).points }
+fn main() -> int { player(points: 10, rounds: 1).after_round(7).points }
 ```
 
 ```status
@@ -93,7 +93,7 @@ fn main() -> int {
 
 ```qdx
 fn main() -> int {
-  print("round " ++ int_to_text(3) ++ " is over\n")
+  print("round " ++ 3.int_to_text() ++ " is over\n")
 }
 ```
 
@@ -120,11 +120,11 @@ Write `print(int_to_text(5))`.
 Every `if` produces a value, so it needs both branches. When there is nothing to do in one of them, produce a value that says so.
 
 ```qdx
-fn warned(points: int) -> int {
-  if points < 0 { print("negative points\n") } else { 0 }
+fn warned(self: int) -> int {
+  if self < 0 { print("negative points\n") } else { 0 }
 }
 
-fn main() -> int { warned(-1) }
+fn main() -> int { (-1).warned() }
 ```
 
 ```output
@@ -157,15 +157,15 @@ There is no `_` or `default` arm. A `match` names every case. When several cases
 ```qdx
 union light { red(), amber(), green() }
 
-fn may_go(l: light) -> bool {
-  match l {
+fn may_go(self: light) -> bool {
+  match self {
     red() => false,
     amber() => false,
     green() => true
   }
 }
 
-fn main() -> int { if may_go(green()) { 1 } else { 0 } }
+fn main() -> int { if green().may_go() { 1 } else { 0 } }
 ```
 
 ```status
@@ -203,14 +203,14 @@ Functions are not values, so there are no lambdas, closures or function pointers
 ```qdx
 union operation { adding(), multiplying() }
 
-fn applied(how: operation, a: int, b: int) -> int {
-  match how {
+fn applied(self: operation, a: int, b: int) -> int {
+  match self {
     adding() => a + b,
     multiplying() => a * b
   }
 }
 
-fn main() -> int { applied(adding(), 6, 7) + applied(multiplying(), 6, 7) }
+fn main() -> int { adding().applied(6, 7) + multiplying().applied(6, 7) }
 ```
 
 ```status
@@ -240,7 +240,7 @@ fn main() -> int { dice_sides * 2 }
 A character literal such as `'a'` is one byte, and its type is `int`. There is no `char` type, no `text[i]`, and no `.length`. Use `byte_at` and `len`.
 
 ```qdx
-fn main() -> int { byte_at("abc", 1) - 'a' + len("abc") }
+fn main() -> int { "abc".byte_at(1) - 'a' + "abc".len() }
 ```
 
 ```status

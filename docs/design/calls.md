@@ -1,6 +1,6 @@
 # Calls with `self`
 
-Status: decided 18 November 2026. The compiler accepts `self` parameters and dot calls, alongside plain calls to the same functions. The rest of the order of work is not built.
+Status: decided 18 November 2026. The compiler accepts `self` parameters and dot calls, alongside plain calls to the same functions, and the repository is written in the new form. The compile errors for the wrong form are not built.
 
 Every call in qdx is written `f(x, y)` today, so a value that passes through several functions reads inside out, with the first step written last. [compiler/main.qdx](../../compiler/main.qdx) shows it plainly.
 
@@ -42,6 +42,14 @@ These follow the ranking used in `commands.md` and `reflection.md`.
 
 A function takes `self` when its first parameter is the value it works on, which is the value a reader would name as the subject of the call, as with `items.len()`, `text.slice(0, 4)`, `n.int_to_text()` or `tree.with_entry(key, value)`. A function whose first argument is a message, a number that selects something or an instruction to the system stays a plain call, as with `print("done")`, `panic("negative score")`, `arg(0)`, `halt(7)` and `expect(holds)`.
 
+Rewriting the repository showed where those three cases reach.
+
+- **Messages** include a position that an error is reported at, as in `fail(at, message)`, and a name used only to label output, as the file name is in `tokenize(file, source)`.
+- **Numbers that select** include a `bool` that picks a variant, a slot or displacement, and a count that sets a size, as in `little_endian(count, value)`.
+- **Instructions to the system** are functions that hand their first argument to the kernel, such as a path, a file descriptor, a process id or a raw address (`read_file(path)`, `run_program(path, ...)`), and every x86 encoder in `compiler/codegen/x86.qdx`, whose first argument is an operand.
+- **Builders** that put a value together from parts, none of which is a subject, also stay plain, as with `field(name, t)` and `builtin_signature(name, ...)`. So do functions whose first two arguments play the same part, such as `area(width, height)`.
+- A read-only context such as the parser's `ctx` or the resolver's `r` does take `self`, as `self` does in a Rust method on a parser or resolver.
+
 The library page shows each function in the form it is called, so an agent never has to guess.
 
 ## Traits
@@ -68,10 +76,9 @@ Two other kinds of manual data flow in the codebase need their own design and ar
 
 ## Order of work
 
-The compiler cannot use a feature in the change that adds it, so the parser change that accepts both forms came first, with the cases `dot_call_*`, `dot_calls_chain_in_the_order_they_run` and `dot_cannot_make_a_record`. Two steps remain.
+The compiler cannot use a feature in the change that adds it, so the parser change that accepts both forms came first, with the cases `dot_call_*`, `dot_calls_chain_in_the_order_they_run` and `dot_cannot_make_a_record`. Then `std`, `engine`, `compiler`, `tasks`, the examples, the cases and the code on the documentation pages moved to the new form. A case or an `errors.md` example that tests the language keeps its own functions plain, so that the positions in its expected errors stay meaningful, and only its calls to library and built-in functions moved. One step remains.
 
-1. Rewrite `std`, `engine`, `compiler`, `tasks`, the examples and the docs into the new form, deciding for each library function whether it takes `self` by the rule above. Reseed.
-2. Make the wrong form of each call a compile error, with cases for both directions and for the field rule, and document the rules in `language.md`. Reseed.
+1. Make the wrong form of each call a compile error, with cases for both directions and for the field rule. Mark which built-ins take `self` in `compiler/builtins/builtins.qdx`, where they have no parameter names today. Document the rules in `language.md`, and change the function tables on `library.md` and `engine.md` to the called form, along with the check in `tasks/docs.qdx` that looks for each name there. Reseed.
 
 ## Evidence
 
