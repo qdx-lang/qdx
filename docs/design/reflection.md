@@ -12,7 +12,7 @@ The requirements apply to both sides, the agent writing generic code and the age
 
 1. **Right on the first attempt.** An agent that has read the docs once writes a derived function such as a generic `hash` or `serialize` correctly, and calling one is no different from calling any other function. The forms follow what agents already know, which in practice means Rust's traits and derives and Zig's `comptime` field loops, rather than anything invented for qdx.
 2. **Mistakes caught where they are made.** Generic code is type-checked once at its definition, the way qdx generics already are, so an error never surfaces later at a distant use as it does with C++ templates or Zig `comptime`. When a type cannot have a trait, using it where the trait is required fails at that use, with the reason.
-3. **Fewest tokens over the whole task**, weighted as in `commands.md`, so learning counts most, then retries, then reading and writing. The goal is that `hash(value)` works for every type, and that the whole feature fits in one short section of the docs.
+3. **Fewest tokens over the whole task**, weighted as in `commands.md`, so learning counts most, then retries, then reading and writing. The goal is that `value.hash(state)` works for every type, and that the whole feature fits in one short section of the docs.
 4. **No drift.** Behaviour derived from a type follows the type automatically, so adding a field or a case needs no edit anywhere else. This is the main reason for the feature, because it removes the bugs that come from forgetting to update an equality, a hash or a serializer.
 5. **The module rules hold.** Reflection cannot see inside an `opaque` type from another directory and uses the type's declared view instead, just as `==` does. It cannot reach names that are not `pub`. An implementation of a trait for a type lives next to the type or next to the trait, never in a third directory, so there is at most one per type and trait in a workspace.
 6. **Zero run-time cost.** Everything is resolved and specialized at compile time, with no type information at run time and no indirect calls, so the generated code costs no more than the hand-written version, as requirement 1 of `performance.md` demands.
@@ -37,31 +37,31 @@ Two things stay as they are. Region copying and scanning remain in the compiler,
 
 ## Traits
 
-A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it.
+A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it, and a first parameter written as plain `self` is a value of that type, so the function is called with a dot as `calls.md` describes.
 
 ```text
 trait hashed {
-  fn hash(value: self, state: digest) -> digest
+  fn hash(self, state: digest) -> digest
 }
 ```
 
-An `impl` gives a type its own version of the functions, written as ordinary functions with `self` replaced by the type.
+An `impl` gives a type its own version of the functions, written as ordinary functions with the type filled in.
 
 ```text
 impl hashed for int {
-  fn hash(value: int, state: digest) -> digest { mixed(state, value) }
+  fn hash(self: int, state: digest) -> digest { state.mixed(self) }
 }
 ```
 
 A generic function asks for a trait the way it asks for `ordered` today, and several traits are joined with `+`.
 
 ```text
-fn fingerprint[T: hashed](value: T) -> digest { hash(value, empty_digest()) }
+fn fingerprint[T: hashed](value: T) -> digest { value.hash(empty_digest()) }
 
 fn logged[T: hashed + shown](value: T) -> bytes { ... }
 ```
 
-- **Calls are ordinary calls.** `hash(p, s)` calls the version for the type of `p`, chosen at compile time. There is no method syntax, so `p.hash(s)` is refused with the right form.
+- **Calls are ordinary calls.** `p.hash(s)` calls the version for the type of `p`, chosen at compile time, and means exactly `hash(p, s)`. A trait function without a `self` parameter, such as `decode` below, is called plainly with the type given, as in `decode[point](input)`.
 - **Names.** A trait's function names belong to the trait's directory, like any other declaration there, and another directory writes them with the address, as in `hash@std/hashing(p, s)`.
 - **Coherence.** An `impl` of trait `C` for type `T` is legal only in the directory that declares `T` or the one that declares `C`. Two `impl`s for the same pair are a compile error naming both places. This is the role Rust's orphan rule plays, and it is what keeps collisions impossible.
 - **Value signatures.** qdx values never change and dot syntax only reads fields, so trait functions take values and return values, as in `with_bytes(state: self, data: bytes) -> self`.
@@ -76,9 +76,9 @@ A trait can give a function a `derived` body. That body is used for every record
 
 ```text
 trait hashed {
-  fn hash(value: self, state: digest) -> digest derived {
-    let tagged = mixed(state, case_index(value));
-    fold field in value from state = tagged { hash(field.value, state) }
+  fn hash(self, state: digest) -> digest derived {
+    let tagged = state.mixed(self.case_index());
+    fold field in self from state = tagged { field.value.hash(state) }
   }
 }
 ```
@@ -89,13 +89,13 @@ A derived body is the only place reflection appears, together with the `others` 
 - **`fold field in left, right from state = start { body } else { other }`** goes through the fields of two values of the same type side by side, as `field.left` and `field.right`. When the two are different cases of a union, it gives `other` instead.
 - **`build self from state = start { body }`** makes a record. `body` runs once per field in declaration order and gives a `part(value: ..., state: ...)`, whose `value` becomes that field and whose `state` goes to the next field. The result is a `part[self, S]` holding the new record and the final state. Inside the body, `field.name`, `field.index` and `field.type` describe the field being made.
 - **`build self case index from state = start { body } else { other }`** makes the case at `index` of a union in the same way, and gives `other` when `index` is not a case.
-- **`build self like value from state = start { body }`** makes a new value of the same case as `value`, with `field.value` also giving the old field, which is what a pass that rewrites a tree needs.
+- **`build like value from state = start { body }`** makes a new value of the same type and case as `value`, with `field.value` also giving the old field, which is what a pass that rewrites a tree needs.
 
-A few built-in functions describe the shape directly. `case_index(value)` and `case_name(value)` give the case a union value holds, or 0 and the record's name for a record. `case_count[T]()` gives the number of cases. `case_named[T](name)` gives the index of the case with that name as a `maybe[int]`. `type_name[T]()` gives the type's name as written in the source. `part[V, S]` is a record declared in the prelude.
+A few built-in functions describe the shape directly. `value.case_index()` and `value.case_name()` give the case a union value holds, or 0 and the record's name for a record. `case_count[T]()` gives the number of cases. `case_named[T](name)` gives the index of the case with that name as a `maybe[int]`. `type_name[T]()` gives the type's name as written in the source. `part[V, S]` is a record declared in the prelude.
 
 ### Checking
 
-A derived body is checked once, where it is written. Each field's type is unknown there except that it has the trait being derived, so `hash(field.value, state)` type-checks and anything else on `field.value` is refused at the definition. A derived body that needs other traits on the fields names them, as in `derived needs shown`.
+A derived body is checked once, where it is written. Each field's type is unknown there except that it has the trait being derived, so `field.value.hash(state)` type-checks and anything else on `field.value` is refused at the definition. A derived body that needs other traits on the fields names them, as in `derived needs shown`.
 
 Whether a particular type has the trait is decided where the type is used. The compiler follows the type's fields, visiting each type once so that a type which holds itself is decided, and when some field's type lacks the trait, the use fails with the path to it.
 
@@ -120,19 +120,19 @@ A pass over a tree usually handles a few cases and rebuilds the rest unchanged. 
 
 ```text
 trait renamed {
-  fn rename(value: self, names: name_map) -> self derived {
-    let rebuilt = build self like value from state = names {
-      part(value: rename(field.value, state), state: state)
+  fn rename(self, names: name_map) -> self derived {
+    let rebuilt = build like self from state = names {
+      part(value: field.value.rename(state), state: state)
     };
     rebuilt.value
   }
 }
 
 impl renamed for expr {
-  fn rename(value: expr, names: name_map) -> expr {
-    match value {
-      e_name(name) => e_name(name: renamed_name(names, name)),
-      others => derived rename(value, names)
+  fn rename(self: expr, names: name_map) -> expr {
+    match self {
+      e_name(name) => e_name(name: names.renamed_name(name)),
+      others => derived self.rename(names)
     }
   }
 }
@@ -148,11 +148,11 @@ An `others` arm is allowed only as the last arm of a `match` inside an `impl`, a
 
 ```text
 trait shown {
-  fn show(value: self) -> bytes derived {
-    let inside = fold field in value from text = "" {
-      text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ show(field.value)
+  fn show(self) -> bytes derived {
+    let inside = fold field in self from text = "" {
+      text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ field.value.show()
     };
-    case_name(value) ++ "(" ++ inside ++ ")"
+    self.case_name() ++ "(" ++ inside ++ ")"
   }
 }
 ```
@@ -161,14 +161,14 @@ trait shown {
 
 ```text
 trait encoded {
-  fn encode(value: self, out: bytes) -> bytes derived {
-    fold field in value from out = out ++ int_to_bytes(case_index(value)) { encode(field.value, out) }
+  fn encode(self, out: bytes) -> bytes derived {
+    fold field in self from out = out ++ self.case_index().int_to_bytes() { field.value.encode(out) }
   }
 }
 
 trait decoded {
   fn decode(input: bytes) -> part[self, bytes] derived {
-    let tag = read_int(input);
+    let tag = input.read_int();
     build self case tag.value from rest = tag.state {
       decode[field.type](rest)
     } else { panic("unknown case") }
