@@ -87,9 +87,7 @@ These are intended, and nothing below works today.
 
 ## Undecided
 
-- **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.
-- **An impl for a generic type.** An `impl` is for a type without type arguments today, so `list[T]` cannot have one that works for every `T`.
-- **Function values.** Whether functions can be passed as values, and in what form, is open.
+- **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.- **Function values.** Whether functions can be passed as values, and in what form, is open.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
@@ -112,6 +110,7 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- Added generic impls. `impl[T: shown] shown for list[T]` gives every `list[T]` whose `T` has `shown` the trait. A generic function may now call itself with a part of its type arguments, as such an impl does for the items of a `list[list[int]]`.
 - Added traits. `trait shown { fn show(self) -> bytes }` names a function, `impl shown for point { ... }` gives a type its version, and a generic function asks for it as `T: shown`, with several joined by `+`. `equatable` and `ordered` are now traits declared in the prelude, with the same meaning. **Breaking:** an unknown constraint now says `'sortable' is not a trait`, and `trait`, `impl` and `for` start items.
 
 - Added calls with `self`. A function whose first parameter is named `self` is called as `value.name(rest)`, and every other function as `name(arguments)`. The standard library, the engine and the compiler are written in the new form. **Breaking:** the built-ins `len`, `byte`, `byte_at`, `slice` and the rotations, the library functions shown with a dot on [the library page]({{< relref "library" >}}), and the functions a world declaration makes that take a version are now called with a dot, as in `text.len()`, and their plain form is an error that shows the right one.

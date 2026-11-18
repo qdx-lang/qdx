@@ -867,7 +867,7 @@ item 2 of the list must be int but is bool
 
 All items of a list have one type: the type the list's position asks for, or else the type of the first item. The same message comes from `[1] ++ ["a"]`, where the right side must be a list of the left side's type.
 
-### ... calls itself with other type arguments
+### ... calls itself with type arguments that are not smaller
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
@@ -878,10 +878,10 @@ fn main() -> int { deeper(1) }
 ```
 
 ```error
-'deeper' calls itself with other type arguments; pass its type parameters on unchanged
+'deeper' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them
 ```
 
-Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are.
+Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[int]]` as a `list[int]`.
 
 ### ... needs ... to be ordered
 
@@ -1084,7 +1084,7 @@ fn main() -> int { 0 }
 
 A record or union is equatable and ordered when its fields are. An opaque type names its comparison with `compared as` or `ordered as`.
 
-### an impl is for a type without type arguments
+### an impl for a generic type takes the type's parameters
 
 ```qdx
 trait shown {
@@ -1099,8 +1099,48 @@ fn main() -> int { 0 }
 ```
 
 ```error
-an impl is for a type without type arguments, but 'list[int]' has them
+an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[int]'
 ```
+
+One `impl` serves every instance of a generic type, so `list[int]` and `list[bytes]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
+
+### each type parameter of an impl appears once in its type
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl[T, U] shown for list[T] {
+  fn show(self: list[T]) -> bytes { "list" }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+each type parameter of an impl appears once in its type, as in impl[K, V] shown for map[K, V]
+```
+
+### impl ... needs ... to have ...
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl[T: shown] shown for list[T] {
+  fn show(self: list[T]) -> bytes { "list" }
+}
+
+fn main() -> int { [true].show().len() }
+```
+
+```error
+'impl shown for list[T]' needs 'T' to have 'shown', but 'bool' has no impl of it
+```
+
+A generic `impl` has the trait for a type only when its type arguments meet the `impl`'s constraints.
 
 ### an impl of ... belongs in the directory that declares ...
 

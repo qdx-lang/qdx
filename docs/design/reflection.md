@@ -39,7 +39,7 @@ Two things stay as they are. Region copying and scanning remain in the compiler,
 
 Traits are built as [traits](../content/language.md#traits) describes. A trait function call checks against the trait like a generic function whose type parameter is `self`, and becomes the call `name[type]`, which is the label each `impl` function is compiled under, so monomorphization in `compiler/check/instances.qdx` needs nothing new.
 
-An `impl` is for a type without type arguments. A derived body covers generic records and unions such as `list[T]`, and whether a hand-written `impl` should also take type parameters is open until a need appears.
+A generic `impl` such as `impl[T: shown] shown for list[T]` compiles its functions as generic functions labelled `show[list]`, and a trait call for `list[int]` becomes the call `show[list][int]` once instantiation knows the type.
 
 ## Derived functions
 
