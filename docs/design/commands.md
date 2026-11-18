@@ -169,7 +169,7 @@ The second line carries the fix, which is the closest declared spelling as above
 
 ## Order of work
 
-1. Build the language feature with a case for each rule and each error, document it in `language.md`, and reseed.
+1. Build the language feature on top of reflection (`reflection.md`), which comes first. The compiler turns each `command` declaration into an ordinary union with its spellings and descriptions, and a reflective library in `std` does the parsing, help, errors and construction, so a tool's author never sees reflection. Add a case for each rule and each error, document it in `language.md`, and reseed.
 2. Move `compiler/main.qdx` and `tasks/main.qdx` to it, drop `build --tests` (which nothing uses), rewrite `docs/content/commands.md`, and reseed.
 
 ## Sources
