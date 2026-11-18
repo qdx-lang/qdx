@@ -92,10 +92,29 @@ fn world_places(self: program@compiler/ast, worlds: list[world_decl@compiler/ast
   }
 }
 
+fn trait_places(self: program@compiler/ast, traits: list[trait_decl@compiler/ast], places: map[bytes, place])
+  -> map[bytes, place] {
+  match traits {
+    nil() => places,
+    cons(head, tail) => {
+      let public = self.is_public(head.name);
+      self.trait_places(tail, places.placed(head.at, head.name, public).trait_func_places(head.funcs, public))
+    }
+  }
+}
+
+fn trait_func_places(self: map[bytes, place], funcs: list[trait_func@compiler/ast], public: bool)
+  -> map[bytes, place] {
+  match funcs {
+    nil() => self,
+    cons(head, tail) => self.placed(head.at, head.name, public).trait_func_places(tail, public)
+  }
+}
+
 fn program_places(self: program@compiler/ast) -> map[bytes, place] {
-  self.world_places(self.worlds, self.declared_union_places(self.unions,
+  self.trait_places(self.traits, self.world_places(self.worlds, self.declared_union_places(self.unions,
     self.record_places(self.records, self.const_places(self.consts,
-      self.func_places(self.funcs, empty_map())))))
+      self.func_places(self.funcs, empty_map()))))))
 }
 
 fn builtin_names(self: list[signature@compiler/builtins], names: map[bytes, bool])
@@ -239,10 +258,7 @@ fn funcs_resolved(self: resolver, funcs: list[func@compiler/ast]) -> list[func@c
     nil() => [],
     cons(head, tail) => {
       let here = self.in_module(head.at.file.module_of@compiler/names());
-      cons(head: func(at: head.at, name: head.name, type_params: head.type_params,
-        ordered: head.ordered, equatable: head.equatable, params: head.params, ret: head.ret,
-        body: here.block_resolved(head.params.param_names@compiler/ast(), head.body),
-        test: head.test),
+      cons(head: head.with_body@compiler/ast(here.block_resolved(head.params.param_names@compiler/ast(), head.body)),
         tail: self.funcs_resolved(tail))
     }
   }
@@ -449,9 +465,45 @@ fn world_suggestions(self: program@compiler/ast, worlds: list[world_decl@compile
   }
 }
 
+fn trait_suggestions(self: program@compiler/ast, traits: list[trait_decl@compiler/ast],
+  suggestions: map[bytes, bytes]) -> map[bytes, bytes] {
+  match traits {
+    nil() => suggestions,
+    cons(head, tail) => self.trait_suggestions(tail,
+      suggestions.trait_func_suggestions(head.funcs, self.is_public(head.name)))
+  }
+}
+
+fn trait_func_suggestions(self: map[bytes, bytes], funcs: list[trait_func@compiler/ast], public: bool)
+  -> map[bytes, bytes] {
+  match funcs {
+    nil() => self,
+    cons(head, tail) => self.suggested(head.name, public, head.at).trait_func_suggestions(tail, public)
+  }
+}
+
 pub fn program_suggestions(self: program@compiler/ast) -> map[bytes, bytes] {
-  self.world_suggestions(self.worlds, self.union_suggestions(self.unions, self.record_suggestions(self.records,
-    self.const_suggestions(self.consts, self.func_suggestions(self.funcs, empty_map())))))
+  self.trait_suggestions(self.traits, self.world_suggestions(self.worlds, self.union_suggestions(self.unions,
+    self.record_suggestions(self.records, self.const_suggestions(self.consts,
+    self.func_suggestions(self.funcs, empty_map()))))))
+}
+
+fn trait_func_types(self: list[trait_func@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.ret, tail: head.params.param_types@compiler/ast()) ++ tail.trait_func_types()
+  }
+}
+
+fn check_public_traits(self: resolver, prog: program@compiler/ast, traits: list[trait_decl@compiler/ast]) -> int {
+  match traits {
+    nil() => 0,
+    cons(head, tail) => {
+      if prog.is_public(head.name) { self.no_private_types(head.at, head.name, head.funcs.trait_func_types()) }
+      else { 0 };
+      self.check_public_traits(prog, tail)
+    }
+  }
 }
 
 pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes)
@@ -465,9 +517,11 @@ pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes)
     r.check_public_unions(self, self.unions);
     r.check_public_worlds(self, self.worlds)
   };
+  region { r.check_public_traits(self, self.traits) };
   let resolved = program@compiler/ast(records: self.records, unions: self.unions,
     funcs: r.funcs_resolved(self.funcs), components: self.components, worlds: self.worlds,
-    consts: r.consts_resolved(self.consts), public: self.public);
+    consts: r.consts_resolved(self.consts), traits: self.traits, impls: self.impls,
+    public: self.public);
   region { r.check_no_cycles(resolved) };
   resolved
 }

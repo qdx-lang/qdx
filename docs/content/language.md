@@ -497,7 +497,7 @@ fn main() -> int {
 
 A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter can carry one of two constraints:
+A function's type parameter can carry constraints, each of which names a [trait](#traits), and several are joined with `+`, as in `T: shown + equatable`. The prelude declares two traits that come from a type's structure rather than from an `impl`.
 
 - `T: equatable` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
 - `T: ordered` takes any type that has an order, and lets the function use all six comparisons. An ordered type is always equatable.
@@ -516,9 +516,47 @@ fn main() -> int {
 5
 ```
 
-`equatable` and `ordered` are the only constraints. There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
+There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
 A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite.
+
+## Traits
+
+A trait names functions that a type can have. Inside a trait, `self` stands for the type that has it, so a first parameter written as plain `self` is a value of that type and the function is [called with a dot](#calls-with-self). An `impl` gives one type its own version of each function, written as an ordinary function with the type filled in.
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+record point { x: int, y: int }
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+impl shown for point {
+  fn show(self: point) -> bytes { "(" ++ self.x.show() ++ ", " ++ self.y.show() ++ ")" }
+}
+
+fn twice[T: shown](value: T) -> bytes { value.show() ++ " " ++ value.show() }
+
+fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
+```
+
+```output
+(1, 2) (1, 2)
+```
+
+- **Calls.** `p.show()` calls the version for the type of `p`, chosen when the program is compiled, so it costs the same as a call to an ordinary function. A trait function without a `self` parameter, such as `fn start() -> self`, is called with its type in brackets, as in `start[point]()`.
+- **Constraints.** A generic function that calls a trait function on its `T` declares `T` with that trait, and each call to the generic function needs an `impl` for the type it is given.
+- **The impl.** It gives every function of the trait, each with the trait's parameters and result where `self` is the type, and nothing else. It takes no `pub`, and it is for a named type without type arguments.
+- **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
+- **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
+
+`equatable` and `ordered` take no `impl`, because they come from a type's fields, or from `compared as` and `ordered as` on an opaque type.
+
+Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
 ## Lists
 
@@ -700,8 +738,12 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
-program     = { [ "pub" ] ( function | constant | record | union | component | world )
-              | "pub" "opaque" ( record | union ) } ;
+program     = { [ "pub" ] ( function | constant | record | union | component | world | trait )
+              | "pub" "opaque" ( record | union ) | impl } ;
+trait       = "trait" name "{" { trait-function } "}" ;
+trait-function = "fn" name "(" [ trait-params ] ")" "->" type ;
+trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
+impl        = "impl" reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
@@ -713,7 +755,7 @@ union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
 view        = ( "compared" | "ordered" ) "as" name ;
 type-params = "[" name { "," name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
-fn-type-param  = name [ ":" ( "ordered" | "equatable" ) ] ;
+fn-type-param  = name [ ":" reference { "+" reference } ] ;
 type-args   = "[" type { "," type } "]" ;
 case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
@@ -754,4 +796,5 @@ region         = "region" block ;
 - With nothing between the parentheses, `point()` makes a record or union case if `point` is one, and calls a function otherwise.
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
+- `trait`, `impl` and `for` are words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
 - An address is one token: no space comes between the name, the `@` and the path.
