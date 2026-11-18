@@ -1,6 +1,6 @@
 # Calls with `self`
 
-Status: decided 18 November 2026. Nothing is built.
+Status: decided 18 November 2026. The compiler accepts `self` parameters and dot calls, alongside plain calls to the same functions. The rest of the order of work is not built.
 
 Every call in qdx is written `f(x, y)` today, so a value that passes through several functions reads inside out, with the first step written last. [compiler/main.qdx](../../compiler/main.qdx) shows it plainly.
 
@@ -68,11 +68,10 @@ Two other kinds of manual data flow in the codebase need their own design and ar
 
 ## Order of work
 
-The compiler cannot use a feature in the change that adds it, so this takes three steps.
+The compiler cannot use a feature in the change that adds it, so the parser change that accepts both forms came first, with the cases `dot_call_*`, `dot_calls_chain_in_the_order_they_run` and `dot_cannot_make_a_record`. Two steps remain.
 
-1. Accept `self` parameters and dot calls, alongside plain calls to the same functions, with a case for each rule. Reseed.
-2. Rewrite `std`, `engine`, `compiler`, `tasks`, the examples and the docs into the new form, deciding for each library function whether it takes `self` by the rule above. Reseed.
-3. Make the wrong form of each call a compile error, with cases for both directions and for the field rule, and document the rules in `language.md`. Reseed.
+1. Rewrite `std`, `engine`, `compiler`, `tasks`, the examples and the docs into the new form, deciding for each library function whether it takes `self` by the rule above. Reseed.
+2. Make the wrong form of each call a compile error, with cases for both directions and for the field rule, and document the rules in `language.md`. Reseed.
 
 ## Evidence
 
