@@ -1,10 +1,10 @@
 # Roadmap and open proposals
 
-Status: draft, 18 November 2026. This file links the open plans in `modules.md`, `performance.md`, `testing.md` and `docs/content/status.md`, and lists design ideas that are not approved. Nothing under "Open proposals" is decided.
+Status: draft, 18 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 ## How the design files connect
 
-Current `tasks -- bench` numbers, after the IR round-trip and single-site inlining: `sha256_records` runs `62,591,937` instructions, about 3.1x the `20,104,078` of `sha256_parameters`, and `compiler_builds_tasks` runs `102,276,610`. `std/` holds flat top-level modules, except `std/sys`. The open work falls into four tracks.
+As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,591,937` instructions for `sha256_records` against `20,104,078` for `sha256_parameters`, so the record version still costs about 3.1x as much. `compiler_builds_tasks` runs `102,276,610`. `std/` is made of flat top-level modules apart from `std/sys`. The open work falls into the tracks below.
 
 | ID | Item | Source | Depends on | Enables |
 | --- | --- | --- | --- | --- |
@@ -16,6 +16,7 @@ Current `tasks -- bench` numbers, after the IR round-trip and single-site inlini
 | `P9` | Direct IR backend with SSA linear-scan registers | `performance.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
+| `K1` | Command lines declared in the language | `commands.md` | none | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
 | `M0` | Recursive `std/` discovery in tooling | `tasks/docs.qdx` | none | `std/crypto/...` or `std/hash/...` submodules without breaking `qdx test` or doc checks |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/sha256.qdx`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `std/sys` network calls, `std/sha256.qdx`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`C1`) |
@@ -30,79 +31,91 @@ Current `tasks -- bench` numbers, after the IR round-trip and single-site inlini
 
 ### Dependencies between tracks
 
-1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`) and library work (`L1`, `H2`) do not wait on `P7` to `P11`. The performance work changes the IR and backend under them.
-2. The IR passes (`P6b`, `P7`, `P8`) should settle on ANF (`compiler/ir/`) before `P9` removes `raise.qdx`. `T2` mutates `compiler/checked/`, which comes before lowering, so `P9` does not affect it.
-3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` allocates 3x scratch (`compiler/codegen/regions.qdx`). A `region` around a phase whose kept output is close to its total allocation, or whose lifetime ends just before process exit (`checked_func`, `gen_program`), is slower today. The fix (`P3b`) comes after `P7` and `P8` reduce allocations (`performance.md`, Step 3).
-4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to match outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users (`T1` cache, `E2` world hash, compiler and build fingerprints) have no protocol to match and can use a faster hash (`H2`).
+1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`), library work (`L1`, `H2`) and command lines (`K1`) do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them.
+2. The IR passes `P6b`, `P7` and `P8` should settle on ANF (`compiler/ir/`) before `P9` removes `raise.qdx`. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected.
+3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). As a result a `region` currently slows down any phase whose kept output is close to its total allocation, or whose lifetime ends just before the process exits, which describes both `checked_func` and `gen_program`. The fix, `P3b`, has to wait until `P7` and `P8` have reduced allocations (`performance.md`, Step 3).
+4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
 
 ## Development order
 
-Tracks A to D can move in parallel where dependencies allow. Inside a track, follow the numbered order.
+The tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
-1. `P1a`: add an instruction-class breakdown to `--count-instructions`, and a seeded code layout mode, so timing changes under 5% can be judged.
-2. `P6b`: add the small-callee size rule in `compiler/ir/inline.qdx`.
-3. `P7`: build record unboxing (worker/wrapper, CPR, read-only record scalarization) and measure `sha256_records` against `sha256_parameters`.
-4. `P8`: build dead record reuse, TRMC for list constructors, and loop-carried regions.
-5. `P3b`: re-measure `region` exit zeroing (`rep stosb` or zeroing at allocation) and 3x scratch after `P7` and `P8` remove temporary records.
-6. `P9`: generate x86-64 directly from ANF IR with SSA linear-scan register allocation, and remove `compiler/ir/raise.qdx`.
-7. `P10`, then `P11`: condition-proven check removal (only if `P1a` numbers justify it), then deterministic fork-join parallelism.
+1. `P1a` adds an instruction-class breakdown to `--count-instructions` and a seeded code layout mode, so that timing changes under 5% can be judged.
+2. `P6b` adds the small-callee size rule in `compiler/ir/inline.qdx`.
+3. `P7` builds record unboxing (worker/wrapper, CPR and read-only record scalarization) and measures `sha256_records` against `sha256_parameters`.
+4. `P8` builds dead record reuse, TRMC for list constructors, and loop-carried regions.
+5. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
+6. `P9` generates x86-64 directly from ANF IR with SSA linear-scan register allocation, which retires `compiler/ir/raise.qdx`.
+7. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
 ### Track B: modules, cryptography and packages (`modules.md`)
 
-1. `M0` and `M1`: make `tasks/docs.qdx:library_sources()` handle `std` submodules (`M0`), and build local library pinning (`qdx get/update/verify`, `build/libs/`, `qdx.lock`) with the existing `sha256` (`M1`).
-2. `H2`, if chosen: add `std/crypto/blake2b` or `std/crypto/blake3`, or both, under the module layout in proposal 1. Leave `tasks/benchmarks/sha256_*` unchanged.
-3. `M2`: add TLS 1.3 (X25519, ChaCha20-Poly1305), DNS and TCP (`std/sys`), HTTP/1.1, gzip and tar for GitHub sources. Note whether `M2` and `H2` show the streaming interface that `C1` would need.
+1. `M0` makes `tasks/docs.qdx:library_sources()` handle `std` submodules, and `M1` builds local library pinning (`qdx get`, `qdx update`, `qdx verify`, `build/libs/` and `qdx.lock`) on top of the existing `sha256`.
+2. `H2`, if we take it, adds `std/crypto/blake2b`, `std/crypto/blake3` or both under the module layout from proposal 1, leaving `tasks/benchmarks/sha256_*` untouched.
+3. `M2` adds what GitHub sources need, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `std/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that `C1` would need.
 
 ### Track C: testing (`testing.md`)
 
-1. `T1`: cache test results by hash, so `qdx test` skips unchanged reachable declarations and embedded files. It can start with `sha256` and switch to `H2` later.
-2. `T2`: add `qdx test --mutants <program> <function>` over `compiler/checked/`, using `T1` for speed.
-3. `T3`: add seeded generated inputs with shrinking after `E1` settles the engine's PRNG design.
+1. `T1` caches test results by hash, so `qdx test` skips any test whose reachable declarations and embedded files have not changed. It can start on `sha256` and move to `H2` later.
+2. `T2` adds `qdx test --mutants <program> <function>` over `compiler/checked/`, relying on `T1` for speed.
+3. `T3` adds seeded generated inputs with shrinking once `E1` has settled the engine's PRNG design.
 
 ### Track D: library, engine and language (`status.md`)
 
-- Any time (`L1`): replace insertion sort in `std/list.qdx:sorted` with merge sort; in `std/bytes.qdx:contains`, jump between occurrences of the first byte; add `stdin` reading to `std/io.qdx`; report more than one compiler error, and handle stack overflow.
-- Engine (`E1`, then `E2`): component queries, step skip reasons, seeded PRNG, a distinct `fixed` type (`status.md`), world freeing, then deterministic world hashing (`E2`, which can use `H2`) and serialization.
-- Contracts (`C1`): revisit only after `H2`, `M2` streams and `fixed` exist and show which signatures are needed.
+- `L1` can be done at any time. It replaces the insertion sort in `std/list.qdx:sorted` with merge sort, makes `std/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io.qdx`, and lets the compiler report more than one error and handle stack overflow.
+- The engine work runs from `E1` to `E2`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
+- Contracts (`C1`) are worth revisiting only after `H2`, `M2` streams and `fixed` exist, since those will show which signatures are actually needed.
+
+### Track E: command lines (`commands.md`)
+
+1. `K1` follows the order of work in `commands.md`, building the language feature first and then moving the compiler and `tasks/` onto it. It should land before `P1a` so that `--layout-seed` is declared the new way.
 
 ## Open proposals
 
-None of these are decided. Each records options and limits found in the current compiler.
+None of these are decided. Each records the options, and the limits found in the current compiler, so later work starts from facts.
 
 ### Proposal 1: module layout for cryptography and fast hashing (`M0`, `H2`)
 
-- Reasons not to add new algorithms as flat files in `std/`:
-  - `compiler/workspace/workspace.qdx` (`library_tokens`) loads every `.qdx` file in root `std/` into every compilation. Crypto and compression code there adds parse, resolve and check time to every build, even though `compiler/ir/reach.qdx` removes unused code later.
-  - Every `pub` name in root `std/` shares one namespace, which forces long prefixes such as `sha256_*` in `std/sha256.qdx`.
-- Limit from `compiler/resolve/cycles.qdx`:
-  - Subdirectories such as `std/crypto/blake3` (or `std/blake3`) already work in `compiler/workspace/workspace.qdx` (`directory_of`) and `compiler/lex/lexer.qdx` (`continues_address`). They load only when code addresses them with `@...`.
-  - `is_outside_the_rule` in `cycles.qdx` exempts only the `<...>` internal modules (`<prelude>`, `<world runtime>`, `<test runtime>`), not `std`. So dependencies must go one way: `std/crypto/*` may call helpers in `std/` (`little_endian`, `hex_of`, `slice`, `reversed`) as long as `std/` never calls into `std/crypto/*`.
-- Possible layout:
-  - Root `std/` keeps core data types and system wrappers (`bytes`, `list`, `map`, `maybe`, `io`, `process`).
-  - Hashes, MACs, ciphers and key exchange go under `std/crypto/<alg>/`, or flat `@std/<alg>` if short addresses matter more than grouping. Modules with the same role use the same names, for example `hash(...)`, `hasher`, `init(...)`, `with_bytes(...)`, `digest(...)` and `keyed(...)`.
-  - `std/sha256.qdx` stays where it is. Moving it to `std/crypto/sha256` behind a wrapper in `std/` would create a cycle unless the moved module used no helpers from root `std/`. `tasks/benchmarks/sha256_*` stay unchanged as compiler baselines.
-- Hash candidates:
-  - BLAKE2b: 64-bit `int` arithmetic with no `& 0xffffffff` mask per operation (unlike `std/sha256.qdx`), `rotate_right_64` as one instruction (already built), little-endian byte order, 12 rounds over 128-byte blocks. It suits scalar single-core code, which is what qdx produces today.
-  - BLAKE3: 7 rounds of 32-bit ARX and a Merkle tree over 1 KiB chunks. Slower per word than BLAKE2b without SIMD, but its tree splits across cores once `P11` lands. One function covers plain, keyed and extendable output.
+There are two reasons not to add new algorithms as flat files in `std/`.
+
+- `compiler/workspace/workspace.qdx` (`library_tokens`) loads every `.qdx` file in root `std/` into every compilation, so crypto and compression code placed there adds parse, resolve and check time to every build, even though `compiler/ir/reach.qdx` later removes whatever is unused.
+- Every `pub` name in root `std/` shares one namespace, which is what forces long prefixes like `sha256_*` in `std/sha256.qdx`.
+
+Subdirectories avoid both problems, and they already work. `compiler/workspace/workspace.qdx` (`directory_of`) and `compiler/lex/lexer.qdx` (`continues_address`) handle paths such as `std/crypto/blake3` or `std/blake3`, and those modules are loaded only when code addresses them with `@...`. The constraint comes from `compiler/resolve/cycles.qdx`, where `is_outside_the_rule` exempts only the internal `<...>` modules (`<prelude>`, `<world runtime>` and `<test runtime>`) and not `std`. Dependencies therefore have to run one way, so `std/crypto/*` may use helpers in `std/` such as `little_endian`, `hex_of`, `slice` and `reversed`, but `std/` can never call back into `std/crypto/*`.
+
+A possible layout follows from that.
+
+- Root `std/` keeps the core data types and system wrappers, such as `bytes`, `list`, `map`, `maybe`, `io` and `process`.
+- Hashes, MACs, ciphers and key exchange go under `std/crypto/<alg>/`, or under a flat `@std/<alg>` if short addresses turn out to matter more than grouping.
+- Modules with the same role share names, for example `hash(...)`, `hasher`, `init(...)`, `with_bytes(...)`, `digest(...)` and `keyed(...)`.
+- `std/sha256.qdx` stays where it is, because moving it to `std/crypto/sha256` behind a wrapper in `std/` would create a cycle unless the moved module used no helpers from root `std/`. `tasks/benchmarks/sha256_*` also stay as they are, as compiler baselines.
+
+Two hashes are candidates.
+
+- **BLAKE2b** works in 64-bit `int` arithmetic, so it needs none of the `& 0xffffffff` masking that `std/sha256.qdx` does on every operation, and its rotation is a single `rotate_right_64` instruction, which is already built. With little-endian byte order and 12 rounds over 128-byte blocks, it suits the scalar single-core code that qdx produces today.
+- **BLAKE3** runs 7 rounds of 32-bit ARX over a Merkle tree of 1 KiB chunks. Without SIMD it gets less done per word than BLAKE2b, but the tree splits across cores once `P11` lands, and a single function covers plain, keyed and extendable output.
 
 ### Proposal 2: static contracts (`C1`)
 
-- Open question: build contracts now, before two concrete implementations exist, or wait until `H2` (two hashers) and `M2` (streams over files, `bytes`, TLS, gzip) show real shared signatures. Today the two constraints, `equatable` and `ordered`, are hardcoded in `compiler/check/instances.qdx`.
-- Constraints a design would need to meet:
-  1. Static monomorphization only, no vtables. `compiler/codegen/regions.qdx` (type-specific copy and scan) and structural `==` and `<` need every concrete type at compile time, and qdx has no function values (`docs/content/differences.md`). A user contract would extend `[T: ordered]` through the monomorphization in `compiler/check/instances.qdx`. That keeps calls direct and keeps the finite-instantiation rule (`docs/content/language.md`).
-  2. Coherence. Following the module rule that collisions must be impossible, an implementation of contract `C` for type `T` would be legal only in the directory that defines `T` or the one that defines `C`, never a third. That would allow at most one implementation per type and contract pair in a workspace.
-  3. Value signatures. qdx values are immutable and dot syntax reads fields only. Contract functions take and return values, for example `with_bytes(state: self, data: bytes) -> self` and `digest(state: self) -> bytes`, in the same way as `pub opaque ... ordered as map_entries` in `std/map.qdx`.
-  4. Small contracts. Prefer narrow ones (`hasher`, `byte_source`, `shown`, and `numeric` if `fixed` becomes distinct) over large bundles. Where the set of choices is closed and small, keep using `union` and `match` (`differences.md`).
+The open question is timing. Contracts could be built now, before two concrete implementations exist, or they could wait until `H2` provides two hashers and `M2` provides streams over files, `bytes`, TLS and gzip, so that real shared signatures are visible. For now the only two constraints, `equatable` and `ordered`, are hardcoded in `compiler/check/instances.qdx`.
+
+Whatever the timing, a design would have to meet four constraints.
+
+1. **Static monomorphization only, with no vtables.** `compiler/codegen/regions.qdx` copies and scans values by type, structural `==` and `<` need every concrete type at compile time, and qdx has no function values (`docs/content/differences.md`). A user contract would therefore generalize `[T: ordered]` through the monomorphization in `compiler/check/instances.qdx`, which keeps every call direct and preserves the finite-instantiation rule (`docs/content/language.md`).
+2. **Coherence.** Since the module rule says collisions must be impossible, an implementation of contract `C` for type `T` would be legal only in the directory that defines `T` or the one that defines `C`, never in a third, which guarantees at most one implementation per type and contract in a workspace.
+3. **Value signatures.** qdx values are immutable and dot syntax only reads fields, so contract functions take and return values, as in `with_bytes(state: self, data: bytes) -> self` and `digest(state: self) -> bytes`. This is the same approach as `pub opaque ... ordered as map_entries` in `std/map.qdx`.
+4. **Small contracts.** Narrow contracts such as `hasher`, `byte_source`, `shown`, and `numeric` if `fixed` becomes distinct, are preferable to large bundles. Where the set of choices is small and closed, `union` and `match` remain the better tool (`differences.md`).
 
 ### Proposal 3: region exit overhead (`P3b`)
 
-- Profiling during the compiler refactor: regions that return an `int` or `bool`, use about 8 to 500 KB and keep `0` bytes caused no regression. Regions around `checked_func` (`+5.72M` instructions) and `gen_program` (`+18.45M` instructions, `+2,983` page faults, `6.1 MB` used, `60 KB` kept) slow things down, because of `rep stosb` clearing on exit and the 3x scratch reservation.
-- Until `P3b`, use regions only around multi-phase work with small kept outputs. When `P3b` runs, test `rep stosq` and zeroing at allocation (`raw_alloc`, `new_bytes`) as `performance.md` describes.
+Profiling during the compiler refactor showed that regions which return an `int` or `bool`, use somewhere between 8 and 500 KB and keep nothing caused no regression. The regions around `checked_func` and `gen_program` did slow things down, by `+5.72M` instructions for the first and by `+18.45M` instructions and `+2,983` page faults for the second, which used `6.1 MB` and kept `60 KB`. Both costs come from `rep stosb` clearing on exit and from the 3x scratch reservation.
+
+Until `P3b`, regions belong only around multi-phase work that keeps a small output. When `P3b` runs, it should try `rep stosq` and zeroing at allocation (`raw_alloc`, `new_bytes`), as `performance.md` describes.
 
 ### Proposal 4: library and compiler fixes (`L1`)
 
 - Replace the $O(n^2)$ insertion sort in `std/list.qdx:sorted` with merge sort (`docs/content/status.md`, Known problems).
-- Speed up `std/bytes.qdx:contains` by jumping to each occurrence of the first byte with `index_of_byte` before calling `starts_at`.
-- Close other gaps from `docs/content/status.md` when there is time: `stdin` reading in `std/io.qdx`, a distinct `opaque fixed` type with overflow handling in `engine/fixed.qdx`, and reporting more than one compiler error.
+- Speed up `std/bytes.qdx:contains` by using `index_of_byte` to jump to each occurrence of the first byte before calling `starts_at`.
+- Close the other gaps listed in `docs/content/status.md` as time allows, namely `stdin` reading in `std/io.qdx`, a distinct `opaque fixed` type with overflow handling in `engine/fixed.qdx`, and reporting more than one compiler error.

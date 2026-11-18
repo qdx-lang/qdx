@@ -20,9 +20,10 @@ The language is at an early stage. [Status]({{< relref "status" >}}) says exactl
 | See the usual way to build a list, a lookup or a test | [Patterns]({{< relref "patterns" >}}) |
 | Find a function | [Library]({{< relref "library" >}}) |
 | Understand a message from the compiler | [Errors]({{< relref "errors" >}}) |
-| Use the compiler, the build and the tests | [Tools]({{< relref "tools" >}}) |
+| Compile, run and test a program | [The qdx command]({{< relref "commands" >}}) |
 | Use the engine | [Engine]({{< relref "engine" >}}) |
 | Work on the compiler itself | [Internals]({{< relref "internals" >}}) |
+| Build qdx, run its tests or add one | [Building and testing qdx]({{< relref "building" >}}) |
 
 ## Checked examples
 

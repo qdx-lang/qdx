@@ -13,7 +13,7 @@ file.qdx:2:7: error: right operand must be int but is bool
 
 On this page the file name is left out of each message.
 
-A message writes each name the way the file it points at would: a name from another directory with its address, as in `box@shapes`, and a name from the file's own directory or the standard library without one.
+A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory or the standard library has none.
 
 ## Reading the source
 
@@ -973,7 +973,7 @@ Another directory could call `opened` but could not name what it returns. Mark t
 
 ### directories depend on each other
 
-Say three directories `cycle_a`, `cycle_b` and `cycle_c` use each other in a circle: `a` calls a function of `b`, `b` uses a record of `c`, and `c` calls a function of `a`. A program that uses `start@cycle_a` is refused with:
+Say three directories `cycle_a`, `cycle_b` and `cycle_c` use each other in a circle, where `a` calls a function of `b`, `b` uses a record of `c`, and `c` calls a function of `a`. A program that uses `start@cycle_a` is refused with:
 
 ```text
 directories depend on each other:

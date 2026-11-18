@@ -3,11 +3,11 @@ title: Library
 weight: 5
 ---
 
-Every function a program can call without an address: the ones the compiler provides, and the `pub` names of the standard library in `std/`. The standard library is ordinary qdx source, and the compiler adds it to every program.
+This page lists every function a program can call without an address, which means the ones the compiler provides and the `pub` names of the standard library in `std/`. The standard library is ordinary qdx source that the compiler adds to every program.
 
 The directory `std/sys` is a separate part of the library that holds the Linux numbers and the functions that work on raw addresses. Its names always take an address, as in `page_size@std/sys`. See [the system layer](#the-system-layer).
 
-A built-in's name cannot be declared again. A library name can: a program's own `sorted` wins in its directory, and the library's is then written `sorted@std`. What the library's files declare without `pub` is private to it.
+A built-in's name cannot be declared again, but a library name can, in which case a program's own `sorted` wins in its directory and the library's is written `sorted@std`. What the library's files declare without `pub` is private to it.
 
 ## Built in
 
@@ -288,7 +288,7 @@ fn main() -> int {
 
 Provided by the compiler. These work on memory addresses and the operating system directly, and nothing checks their arguments. A wrong address or length ends the program without a message, or corrupts it.
 
-The standard library uses them only to talk to the kernel: to pass a buffer or a path to a system call, and to read what the kernel filled in. Text, lists and everything else are built on the safe built-ins. Use the raw functions only to reach something the kernel offers that the library does not, and keep them behind a function with an ordinary name.
+The standard library uses them only to talk to the kernel, passing a buffer or a path to a system call and reading what the kernel filled in. Text, lists and everything else are built on the safe built-ins. Use the raw functions only to reach something the kernel offers that the library does not, and keep them behind a function with an ordinary name.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -341,7 +341,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
-- **Resource use**, as `wait4` writes it: `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
+- **Resource use from `wait4`:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.

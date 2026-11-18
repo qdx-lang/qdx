@@ -123,7 +123,7 @@ The same shape serves any function that uses up part of its input: return what i
 
 ## Building text
 
-Text is built by joining pieces into new bytes: pieces written in the code with `++`, and a list of pieces with `joined`.
+Text is built by joining pieces into new bytes, using `++` for pieces written in the code and `joined` for a list of pieces.
 
 ```qdx
 fn main() -> int {
@@ -177,7 +177,7 @@ bootstrap/qdx run game
 
 ## A program that checks itself
 
-For checks that belong next to a function, write a [`test` declaration]({{< relref "language#tests" >}}) and run it with [`qdx test`]({{< relref "tools#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
+For checks that belong next to a function, write a [`test` declaration]({{< relref "language#tests" >}}) and run it with [`qdx test`]({{< relref "commands#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
 
 ```qdx
 fn round_score(first_die: int, second_die: int) -> int {

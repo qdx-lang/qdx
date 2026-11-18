@@ -3,9 +3,9 @@ title: Engine
 weight: 8
 ---
 
-The quadx engine is the reason qdx exists. It has two parts today:
+The quadx engine is the reason qdx exists, and today it has two parts.
 
-- **Worlds**, which are part of the language: entities, their components, and versions of the whole world that change only one tick at a time.
+- **Worlds** are part of the language. A world holds entities and their components, and keeps versions of itself that change only one tick at a time.
 - **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `fixed_mul@engine(a, b)`. See [modules]({{< relref "language#modules" >}}).
 
 There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) lists what exists and what does not.
