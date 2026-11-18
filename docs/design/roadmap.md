@@ -69,7 +69,7 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 ### Track E: traits, reflection and command lines (`reflection.md`, `commands.md`)
 
-1. `R1` builds traits and reflection together, following the order of work in `reflection.md`.
+1. `R1` has traits built. Derived functions, `others` and the `std` traits follow, in the order of work in `reflection.md`.
 2. `K1` then builds the `command` declaration on top of it, with the parser, help and errors written in `std`, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
 
 ## Open proposals

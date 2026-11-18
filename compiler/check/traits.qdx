@@ -1,0 +1,267 @@
+fn declare_trait_funcs(self: map[bytes, symbol], trait: trait_decl@compiler/ast,
+  funcs: list[trait_func@compiler/ast]) -> map[bytes, symbol] {
+  match funcs {
+    nil() => self,
+    cons(head, tail) => self.declared_once(head.at, head.name, d_function(sig: head.trait_signature(trait.name)).plain())
+      .declare_trait_funcs(trait, tail)
+  }
+}
+
+fn declare_traits(self: map[bytes, symbol], traits: list[trait_decl@compiler/ast]) -> map[bytes, symbol] {
+  match traits {
+    nil() => self,
+    cons(head, tail) => self.declared_once(head.at, head.name, d_trait(decl: head).plain())
+      .declare_trait_funcs(head, head.funcs)
+      .declare_traits(tail)
+  }
+}
+
+fn check_self_first(self: list[param@compiler/ast], at: pos@compiler/ast, index: int) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) =>
+      if index > 0 and head.name == self_param@compiler/ast {
+        fail@compiler/report(at, "'self' can only be the first parameter")
+      } else { tail.check_self_first(at, index + 1) }
+  }
+}
+
+fn check_trait_func_types(self: context, funcs: list[trait_func@compiler/ast]) -> int {
+  match funcs {
+    nil() => 0,
+    cons(head, tail) => {
+      head.params.check_self_first(head.at, 0);
+      self.check_field_types(head.at, head.params);
+      self.check_type_written(head.at, head.ret);
+      self.check_trait_func_types(tail)
+    }
+  }
+}
+
+fn check_trait_types(self: context, traits: list[trait_decl@compiler/ast]) -> int {
+  match traits {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_trait_func_types(head.funcs);
+      self.check_trait_types(tail)
+    }
+  }
+}
+
+fn trait_named(self: context, name: bytes) -> trait_decl@compiler/ast {
+  match self.declared_named(name) {
+    found(value) => match value {
+      d_trait(decl) => decl,
+      d_builtin_type() => panic("an impl names no trait"),
+      d_builtin_function(_) => panic("an impl names no trait"),
+      d_world(_) => panic("an impl names no trait"),
+      d_record(_) => panic("an impl names no trait"),
+      d_union(_) => panic("an impl names no trait"),
+      d_case(_, _, _) => panic("an impl names no trait"),
+      d_constant() => panic("an impl names no trait"),
+      d_function(_) => panic("an impl names no trait"),
+      d_test() => panic("an impl names no trait")
+    },
+    missing() => panic("an impl names no trait")
+  }
+}
+
+fn declared_home(self: context, name: bytes) -> bytes {
+  match self.symbols.value_of(name) {
+    missing() => "",
+    found(s) => match s.at {
+      found(at) => at.file.module_of@compiler/names(),
+      missing() => ""
+    }
+  }
+}
+
+fn type_home(self: context, t: ty@compiler/ast) -> maybe[bytes] {
+  match t {
+    t_record(name, _) => found(value: self.declared_home(name)),
+    t_union(name, _) => found(value: self.declared_home(name)),
+    t_world(name) => found(value: self.declared_home(name)),
+    t_int() => missing(),
+    t_bool() => missing(),
+    t_bytes() => missing(),
+    t_never() => missing(),
+    t_entity() => missing(),
+    t_param(_) => missing()
+  }
+}
+
+fn is_prelude_trait(self: bytes) -> bool {
+  self == equatable_constraint@compiler/ast or self == ordered_constraint@compiler/ast
+}
+
+fn check_impl_place(self: context, i: impl_decl@compiler/ast, trait: trait_decl@compiler/ast) -> int {
+  let here = i.at.file.module_of@compiler/names();
+  let type_text = i.for_type.type_name@compiler/ast();
+  if i.trait.is_prelude_trait() {
+    fail@compiler/report(i.at, "'" ++ i.trait ++ "' comes from a type's fields, or from '" ++ i.trait
+      ++ " as' on an opaque type, so it takes no impl")
+  }
+  else if i.for_type.type_args_of().len() > 0 {
+    fail@compiler/report(i.at, "an impl is for a type without type arguments, but '" ++ type_text ++ "' has them")
+  }
+  else {
+    let trait_home = trait.at.file.module_of@compiler/names();
+    match self.type_home(i.for_type) {
+      missing() =>
+        if here == trait_home { 0 }
+        else {
+          fail@compiler/report(i.at, "an impl of '" ++ i.trait ++ "' for '" ++ type_text
+            ++ "' belongs in the directory that declares '" ++ i.trait ++ "', because '" ++ type_text ++ "' is built in")
+        },
+      found(type_module) =>
+        if here == trait_home or here == type_module { 0 }
+        else {
+          fail@compiler/report(i.at, "an impl of '" ++ i.trait ++ "' for '" ++ type_text
+            ++ "' belongs in the directory that declares '" ++ i.trait ++ "' or the one that declares '"
+            ++ type_text ++ "'")
+        }
+    }
+  }
+}
+
+fn written_names(self: list[impl_func@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.written, tail: tail.written_names())
+  }
+}
+
+fn trait_func_named(self: list[trait_func@compiler/ast], written: bytes) -> maybe[trait_func@compiler/ast] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) =>
+      if head.name.bare_name@compiler/names() == written { found(value: head) } else { tail.trait_func_named(written) }
+  }
+}
+
+fn check_every_func_given(self: impl_decl@compiler/ast, funcs: list[trait_func@compiler/ast]) -> int {
+  match funcs {
+    nil() => 0,
+    cons(head, tail) => {
+      let bare = head.name.bare_name@compiler/names();
+      if not self.funcs.written_names().has_item(bare) {
+        fail@compiler/report(self.at, "the impl of '" ++ self.trait ++ "' for '" ++ self.for_type.type_name@compiler/ast()
+          ++ "' has no '" ++ bare ++ "'")
+      } else { self.check_every_func_given(tail) }
+    }
+  }
+}
+
+fn params_text(self: list[param@compiler/ast]) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => head.name ++ ": " ++ head.type.type_name@compiler/ast()
+      ++ (if tail.len() == 0 { "" } else { ", " ++ tail.params_text() })
+  }
+}
+
+fn declared_at(self: context, name: bytes, otherwise: pos@compiler/ast) -> pos@compiler/ast {
+  match self.symbols.value_of(name) {
+    missing() => otherwise,
+    found(s) => match s.at {
+      missing() => otherwise,
+      found(at) => at
+    }
+  }
+}
+
+fn check_impl_func(self: context, i: impl_decl@compiler/ast, trait: trait_decl@compiler/ast,
+  part: impl_func@compiler/ast) -> int {
+  let at = self.declared_at(part.name, i.at);
+  match trait.funcs.trait_func_named(part.written) {
+    missing() => fail@compiler/report(at, "'" ++ i.trait ++ "' has no function '" ++ part.written ++ "'"),
+    found(wanted) => {
+      let b = [self_param@compiler/ast].bindings_of@compiler/ast([i.for_type]);
+      let params = wanted.params.fields_substituted@compiler/ast(b);
+      let ret = wanted.ret.substituted@compiler/ast(b);
+      let fits = match self.function_signature(part.name) {
+        missing() => false,
+        found(sig) => sig.type_params.len() == 0 and sig.params == params.param_types@compiler/ast()
+          and sig.ret == ret and sig.takes_self == wanted.params.takes_self@compiler/ast()
+      };
+      if fits { 0 }
+      else {
+        fail@compiler/report(at, "'" ++ part.written ++ "' in this impl must be written fn " ++ part.written ++ "("
+          ++ params.params_text() ++ ") -> " ++ ret.type_name@compiler/ast())
+      }
+    }
+  }
+}
+
+fn check_impl_funcs(self: context, i: impl_decl@compiler/ast, trait: trait_decl@compiler/ast,
+  parts: list[impl_func@compiler/ast]) -> int {
+  match parts {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_impl_func(i, trait, head);
+      self.check_impl_funcs(i, trait, tail)
+    }
+  }
+}
+
+fn check_impls_distinct(self: list[impl_decl@compiler/ast], seen: map[bytes, pos@compiler/ast]) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) => {
+      let key = head.trait.impl_key(head.for_type);
+      match seen.value_of(key) {
+        found(earlier) => fail@compiler/report(head.at, "'" ++ head.trait ++ "' already has an impl for '"
+          ++ head.for_type.type_name@compiler/ast() ++ "' at " ++ position_text@compiler/report(earlier)),
+        missing() => tail.check_impls_distinct(seen.with_entry(key, head.at))
+      }
+    }
+  }
+}
+
+fn impl_table(self: context, impls: list[impl_decl@compiler/ast], table: map[bytes, pos@compiler/ast])
+  -> map[bytes, pos@compiler/ast] {
+  match impls {
+    nil() => table,
+    cons(head, tail) => {
+      let trait = self.trait_named(head.trait);
+      self.check_impl_place(head, trait);
+      self.check_impl_funcs(head, trait, head.funcs);
+      head.check_every_func_given(trait.funcs);
+      self.impl_table(tail, table.with_entry(head.trait.impl_key(head.for_type), head.at))
+    }
+  }
+}
+
+fn with_impls(self: context, impls: map[bytes, pos@compiler/ast]) -> context {
+  context(symbols: self.symbols, constraints: self.constraints, impls: impls,
+    suggestions: self.suggestions, module: self.module)
+}
+
+fn check_trait_arg(self: context, at: pos@compiler/ast, name: bytes, param: bytes, trait: bytes,
+  arg: ty@compiler/ast) -> int {
+  match arg {
+    t_param(own) =>
+      if self.has_constraint(own, trait) { 0 }
+      else {
+        fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait
+          ++ "'; declare it as '" ++ own ++ ": " ++ trait ++ "'")
+      },
+    t_int() => self.check_impl_exists(at, name, param, trait, arg),
+    t_bool() => self.check_impl_exists(at, name, param, trait, arg),
+    t_bytes() => self.check_impl_exists(at, name, param, trait, arg),
+    t_never() => self.check_impl_exists(at, name, param, trait, arg),
+    t_entity() => self.check_impl_exists(at, name, param, trait, arg),
+    t_record(_, _) => self.check_impl_exists(at, name, param, trait, arg),
+    t_union(_, _) => self.check_impl_exists(at, name, param, trait, arg),
+    t_world(_) => self.check_impl_exists(at, name, param, trait, arg)
+  }
+}
+
+fn check_impl_exists(self: context, at: pos@compiler/ast, name: bytes, param: bytes, trait: bytes,
+  arg: ty@compiler/ast) -> int {
+  if self.impls.has_key(trait.impl_key(arg)) { 0 }
+  else {
+    fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
+      ++ arg.type_name@compiler/ast() ++ "' has no impl of it")
+  }
+}

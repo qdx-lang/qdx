@@ -231,6 +231,10 @@ fn main() -> int { 40.plus(1).plus(1) }
 42
 ```
 
+## An interface
+
+There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so there is no value whose type is a trait: a function that takes any type with the trait has a type parameter, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "language#traits" >}}).
+
 ## Returning several values
 
 There are no tuples. Declare a record and return that. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).

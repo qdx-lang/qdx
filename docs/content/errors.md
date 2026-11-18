@@ -911,7 +911,7 @@ fn main() -> int { 0 }
 
 A record or union only holds its values. The functions that compare them ask for `ordered` or `equatable`.
 
-### unknown constraint
+### ... is not a trait
 
 ```qdx
 fn first[T: sortable](a: T) -> T { a }
@@ -920,7 +920,238 @@ fn main() -> int { first(0) }
 ```
 
 ```error
-unknown constraint 'sortable' (the constraints are 'ordered' and 'equatable')
+'sortable' is not a trait (the prelude declares 'equatable' and 'ordered')
+```
+
+A constraint names a trait, which is declared with `trait`, or one of the prelude's.
+
+### ... is a trait, not a type
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+fn twice(value: shown) -> bytes { "" }
+
+fn main() -> int { 0 }
+```
+
+```error
+'shown' is a trait, not a type; a generic function asks for it as [T: shown]
+```
+
+A value always has one concrete type. Take any type that has the trait with a type parameter, as in `fn twice[T: shown](value: T)`.
+
+### ... needs ... to have ..., but ... has no impl of it
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+fn main() -> int { true.show().len() }
+```
+
+```error
+'show' needs 'self' to have 'shown', but 'bool' has no impl of it
+```
+
+A trait function, or a generic function with a constraint, is called with a type that has no `impl` of the trait. Write one, beside the trait or beside the type.
+
+### ... needs ... to have ...; declare it as ...
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+fn twice[T](value: T) -> bytes { value.show() ++ value.show() }
+
+fn main() -> int { 0 }
+```
+
+```error
+'show' needs 'self' to have 'shown'; declare it as 'T: shown'
+```
+
+A generic function uses a trait function on its type parameter, so the parameter needs the trait as a constraint.
+
+### the impl of ... for ... has no ...
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+  fn width(self) -> int
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+the impl of 'shown' for 'int' has no 'width'
+```
+
+An `impl` gives every function of its trait.
+
+### ... has no function ...
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+  fn width(self: int) -> int { 1 }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'shown' has no function 'width'
+```
+
+An `impl` holds only the trait's functions. Declare any other function outside it.
+
+### ... in this impl must be written ...
+
+```qdx
+trait shown {
+  fn show(self, width: int) -> bytes
+}
+
+impl shown for int {
+  fn show(self: int, width: bool) -> bytes { self.int_to_text() }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'show' in this impl must be written fn show(self: int, width: int) -> bytes
+```
+
+Each function of an `impl` has the trait's parameter types and result, with `self` replaced by the type.
+
+### ... already has an impl for ...
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { "int" }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'shown' already has an impl for 'int'
+```
+
+A type has at most one `impl` of each trait, so every call names one function.
+
+### ... comes from a type's fields ... so it takes no impl
+
+```qdx
+record reading { value: int }
+
+impl ordered for reading {
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'ordered' comes from a type's fields, or from 'ordered as' on an opaque type, so it takes no impl
+```
+
+A record or union is equatable and ordered when its fields are. An opaque type names its comparison with `compared as` or `ordered as`.
+
+### an impl is for a type without type arguments
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+impl shown for list[int] {
+  fn show(self: list[int]) -> bytes { "list" }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+an impl is for a type without type arguments, but 'list[int]' has them
+```
+
+### an impl of ... belongs in the directory that declares ...
+
+An `impl` written in a third directory, neither the trait's nor the type's, is refused, as is an `impl` for a built-in type outside the trait's directory. This keeps two directories from giving the same type two versions of one function.
+
+```text
+an impl of 'shown@texts' for 'point@shapes' belongs in the directory that declares 'shown@texts' or the one that declares 'point@shapes'
+```
+
+### an impl takes no 'pub'
+
+```qdx
+trait shown {
+  fn show(self) -> bytes
+}
+
+pub impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+an impl takes no 'pub': it is visible wherever its trait and type are
+```
+
+### 'self' needs its type
+
+```qdx
+fn doubled(self) -> int { 2 }
+
+fn main() -> int { 0 }
+```
+
+```error
+'self' needs its type, as in 'self: point'; only a function in a trait leaves it out
+```
+
+### 'self' can only be the first parameter
+
+```qdx
+trait sized {
+  fn size(base: int, self) -> int
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'self' can only be the first parameter
 ```
 
 ### component ... cannot take type parameters
@@ -1037,7 +1268,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-expected 'fn', 'record', 'union', 'component', 'world' or 'const' after 'pub' but found keyword 'let'
+expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after 'pub' but found keyword 'let'
 ```
 
 `pub` goes only before a top-level declaration.
