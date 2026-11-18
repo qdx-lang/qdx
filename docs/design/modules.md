@@ -13,7 +13,7 @@ In order of importance, unchanged from the module system:
 
 ## The qdx commands
 
-Built: `run`, `build`, `test` and `clean`, and the `tasks/` build program, documented in `docs/content/tools.md`. The tests' later steps are in `testing.md`.
+`run`, `build`, `test` and `clean` are built and documented in `docs/content/commands.md`, and the `tasks/` build program in `docs/content/building.md`. The later steps for tests are in `testing.md`, and the command lines themselves are being redesigned in `commands.md` next to this file.
 
 ## Libraries
 
@@ -47,11 +47,11 @@ qdx verify                check every library in build/libs/ against its pin
 ### Sources
 
 - **A local path**, copied with what qdx has today.
-- **A GitHub repository at a commit**, fetched as the tarball `github.com/<owner>/<repo>/archive/<commit>.tar.gz`, which redirects to `codeload.github.com`. GitHub serves only HTTPS, so qdx carries the one TLS path GitHub uses, checked on 17 November 2026: TLS 1.3, X25519, and ChaCha20-Poly1305, which GitHub accepts besides AES-128-GCM. Then HTTP/1.1 with redirects, gzip decompression and tar reading. No other host and no other TLS options.
+- **A GitHub repository at a commit**, fetched as the tarball `github.com/<owner>/<repo>/archive/<commit>.tar.gz`, which redirects to `codeload.github.com`. GitHub serves only HTTPS, so qdx carries the one TLS path GitHub used when checked on 17 November 2026, which is TLS 1.3 with X25519 and ChaCha20-Poly1305 (GitHub also accepts AES-128-GCM). On top of that come HTTP/1.1 with redirects, gzip decompression and tar reading, and qdx supports no other host and no other TLS options.
 
 ### Trust
 
-Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SHA-256 over the library's files in path order. TLS is used only because GitHub requires it, and the server's certificate is not checked: that would need X.509 parsing and ECDSA over P-256 and P-384, about as much code as the rest, and it breaks when GitHub changes certificate authorities.
+Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SHA-256 over the library's files in path order. TLS is used only because GitHub requires it, and the server's certificate is not checked, since that would need X.509 parsing and ECDSA over P-256 and P-384, roughly as much code as everything else together, and would break whenever GitHub changed certificate authorities.
 
 - **Later fetches** of a pinned library must match its hash, so nothing on the network can change them.
 - **The first fetch** is trusted as it arrives, and its hash becomes the pin. On a hostile network this one download is open to tampering. This is accepted.
@@ -63,6 +63,6 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 ## Order of work
 
 1. Libraries from local paths, with `qdx.lock`. The hash is `sha256` in `std`, written with `hex_of`.
-2. GitHub sources: DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
+2. GitHub sources, which need DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.

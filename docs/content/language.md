@@ -8,7 +8,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 ## Programs
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the standard library, and every other directory its code [addresses]({{< relref "#modules" >}}).
-- A file contains only declarations: functions, constants, records, unions, components and worlds. They can appear in any order, in any file.
+- A file contains nothing but declarations of functions, constants, records, unions, components and worlds, and they can appear in any order and in any file.
 - Execution starts at `main`, declared exactly as `fn main() -> int` in the program's own directory. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -61,9 +61,9 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 ## Names
 
-A name is letters, digits and underscores, not starting with a digit. These words are reserved: `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
+A name is made of letters, digits and underscores and cannot start with a digit. The reserved words are `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
 
-Every top-level name is unique within its directory: functions, constants, records, unions and union cases share one set there, and none of them can take the name of a built-in function, a built-in type, or `list`, `nil` and `cons`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory, because functions, constants, records, unions and union cases all share one set of names there, and none of them can take the name of a built-in function, a built-in type, or `list`, `nil` and `cons`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Modules
 
@@ -151,7 +151,7 @@ fn main() -> int { round_score(1, 2) }
 - **Where:** a test can stand only after a function's body, or after another test of the same function. That function is its subject. Since qdx has no comments, a function's tests are also its documentation, and moving or deleting a function takes its tests with it.
 - **Name:** a test's name shares the directory's names with its functions, so it must be unique there. Name it after the rule, as above. A test cannot be called.
 - **Body:** a block of `let`s, then the claim, which is the block's value and must be a `bool`.
-- **The claim:** comparisons and calls, joined with `and` without parentheses around any group of them, each call optionally after `not`. There is no `or`, `if` or `match` in it: write one test for each case, and put any other work in a `let` or a function. `expect` cannot be used in a test.
+- **The claim** is made of comparisons and calls joined with `and`, with no parentheses around any group of them, and any call may follow `not`. It cannot contain `or`, `if` or `match`, so write one test for each case and put any other work in a `let` or a function. `expect` cannot be used in a test.
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
 - **Arguments:** a test cannot use `arg`, `arg_count` or `raw_args`, directly or through any function it calls, so its result never depends on the command line.
 
@@ -162,7 +162,7 @@ fn checked_score(points: int) -> int { if points < 0 { panic("negative score") }
 test negative_scores_stop stops "negative score" { checked_score(-1) }
 ```
 
-Tests are checked every time a program is compiled, and never run as part of it: an executable holds only `main` and what it reaches. [`qdx test`]({{< relref "tools#run-the-tests" >}}) runs them, each in its own process, and reports a failing claim with the values it compared.
+Tests are checked every time a program is compiled, and never run as part of it: an executable holds only `main` and what it reaches. [`qdx test`]({{< relref "commands#run-the-tests" >}}) runs them, each in its own process, and reports a failing claim with the values it compared.
 
 `test` and `stops` are not reserved: they mean this only in these places.
 
@@ -492,7 +492,7 @@ Every program has this union, declared by the compiler:
 union list[T] { nil(), cons(head: T, tail: list[T]) }
 ```
 
-`[a, b, c]` is the list of those items, in order: `cons(head: a, tail: cons(head: b, tail: cons(head: c, tail: nil())))`. All items have one type. `[]` is `nil()`, and its item type comes from where it stands: an argument, a field, a function's result, a `let` with a type, or the other side of `++`. A list is read with `match` on `nil()` and `cons(head, tail)`.
+`[a, b, c]` is the list of those items, in order: `cons(head: a, tail: cons(head: b, tail: cons(head: c, tail: nil())))`. All items have one type. `[]` is `nil()`, and it takes its item type from where it stands, which can be an argument, a field, a function's result, a `let` with a type, or the other side of `++`. A list is read with `match` on `nil()` and `cons(head, tail)`.
 
 `xs ++ ys` is the items of `xs` followed by those of `ys`. It copies `xs` and shares `ys`, so its cost grows with the length of `xs`. Neither list changes.
 
@@ -590,7 +590,7 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 - The value can have any type. A value of type `int`, `bool`, `never`, `entity` or a world keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
 - Leaving a region zeroes the space the region used. When the value stays on the heap, it reserves scratch memory of three times what the region used, copies the kept part once, and zeroes the temporary space; when it stays off the heap, such as an `int` or a world, it reserves nothing.
-- Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "tools#profile-regions" >}}).
+- Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "commands#profile-regions" >}}).
 - Nothing made before a region and still in use is freed. A value that a loop replaces on every round, and passes from one round to the next outside any region, stays on the heap for the rest of the run. Keep such state in the [engine's world]({{< relref "engine" >}}).
 - An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
 
@@ -625,7 +625,7 @@ The compiler also provides the `raw_` functions, which work on memory and the op
 
 ## How a program runs
 
-**Order.** Evaluation is strict and left to right: operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
+**Order.** Evaluation is strict and left to right, so operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
 
 **Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `int` divided by -1 gives the smallest `int`.
 

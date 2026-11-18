@@ -25,7 +25,7 @@ A function that calls itself last, as this one does, runs in constant stack. See
 
 ## Changing a variable
 
-There is no assignment: no `x = x + 1`, no `x += 1`, no `x++`. Give the new value a name with another `let`. The same name may be reused.
+There is no assignment, so `x = x + 1`, `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name.
 
 ```qdx
 fn main() -> int {
@@ -198,7 +198,7 @@ There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< 
 
 ## Passing a function
 
-Functions are not values: there are no lambdas, closures or function pointers. Name the choices with a union and decide with a `match`.
+Functions are not values, so there are no lambdas, closures or function pointers. Name the choices with a union and decide between them with a `match`.
 
 ```qdx
 union operation { adding(), multiplying() }
@@ -281,7 +281,7 @@ Write `point(x: 3, y: 4)`.
 
 ## A comma after the last item
 
-Not accepted anywhere: not in parameters, arguments, fields, cases or arms.
+A trailing comma is not accepted anywhere, whether in parameters, arguments, fields, cases or arms.
 
 ```qdx
 fn add(a: int, b: int,) -> int { a + b }

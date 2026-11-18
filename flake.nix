@@ -36,9 +36,10 @@
         "patterns"
         "library"
         "errors"
-        "tools"
+        "commands"
         "engine"
         "internals"
+        "building"
         "status"
       ];
 

@@ -1,6 +1,6 @@
 # Testing
 
-Status: mostly built, 17 November 2026. `test` declarations, the test executable, its reports and `qdx test`, with or without a program, are documented in `docs/content/language.md` under Tests and in `docs/content/tools.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: mostly built, 17 November 2026. `test` declarations, the test executable, its reports and `qdx test`, with or without a program, are documented in `docs/content/language.md` under Tests and in `docs/content/commands.md`. What remains is below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements still to meet
 

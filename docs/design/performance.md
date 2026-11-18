@@ -1,32 +1,32 @@
 # Performance
 
-Status: started 17 November 2026. The exact instruction count, `--count-instructions`, is built and documented in `docs/content/tools.md`. Everything below is not built yet.
+Status: started 17 November 2026. The exact instruction count, `--count-instructions`, is built and documented in `docs/content/commands.md`. Nothing else in this file is built yet.
 
 ## Requirements
 
 1. Clean code is never slower than hand-flattened code. A program written with records costs no more instructions than the same program with the records' fields passed one by one.
 2. No optimisation changes what a program does, writes or where it stops, on any machine.
-3. Every decision is a function of the program alone. No profiling, no learned model, and no number picked by feel: a limit comes from a measured size or from the machine.
+3. Every decision is a function of the program alone. There is no profiling, no learned model and no number picked by feel, so any limit comes from a measured size or from the machine.
 4. Everything is built here, as the rest of the compiler is.
 5. Every step is measured before and after, and a step that does not pay is dropped.
 
 ## Measuring
 
-- **The gate:** the instruction count of each benchmark, from `--count-instructions`. It is exact, so one run is enough and any change is real.
-- **What the count misses:** cache misses, branch prediction, page faults and slow instructions such as `div`. `rep` instructions count once per byte, which overstates them. A claim about time is made only with the paired timing harness below.
-- **Benchmarks:** each runs with fixed arguments and must print its expected output. Kept permanently:
-  - SHA-256 of 64 KB written three ways: with lists (the first version), with a state record and a window record (the clean version), and with 24 parameters (the version in `std`). Requirement 1 is met when the record version costs no more than the parameter version.
+- **The gate** is each benchmark's instruction count from `--count-instructions`. The count is exact, so one run is enough and any change in it is real.
+- **The count misses** cache misses, branch prediction, page faults and slow instructions such as `div`, and it overstates `rep` instructions by charging them once per byte. Claims about time are therefore made only with the paired timing harness below.
+- **Benchmarks** run with fixed arguments and must print their expected output. These are kept permanently:
+  - SHA-256 of 64 KB, written three ways. The first version uses lists, the clean version uses a state record and a window record, and the version in `std` passes 24 parameters. Requirement 1 is met when the record version costs no more than the parameter version.
   - Allocating a million 8-field records without a region.
   - The compiler building `tasks`.
-  - Later: a world step at two sizes, one that fits in cache and one that does not, and ports of the Perceus benchmarks (red-black tree, deriv, nqueens, cfold).
-- **Later in this stage:**
-  - Counts per class of instruction (push and pop, other loads and stores, branches, calls, `div`, `rep` bytes), so a change in the count can be explained.
-  - Paired timing, written in qdx: A and B run in random order per round on one pinned CPU, with the median ratio and a bootstrap interval.
+  - Later, a world step at two sizes, one that fits in cache and one that does not, along with ports of the Perceus benchmarks (red-black tree, deriv, nqueens and cfold).
+- **Still to come in this stage** are three measuring tools.
+  - Counts per class of instruction (push and pop, other loads and stores, branches, calls, `div` and `rep` bytes), so that a change in the count can be explained.
+  - Paired timing written in qdx, where A and B run in a random order each round on one pinned CPU and the result is the median ratio with a bootstrap interval.
   - A seeded layout mode that pads and reorders functions, never the default build. Layout alone has moved results by 7 to 57% in published studies, so a time claim must beat the spread across seeds.
 
 ## Baseline, 17 November 2026
 
-From `tasks -- bench`, documented in `docs/content/tools.md`:
+These counts come from `tasks -- bench`, which `docs/content/building.md` documents.
 
 | Benchmark | Instructions |
 | --- | --- |
@@ -45,23 +45,25 @@ A call to a small function such as `rotated(x, 7)` costs about 35 instructions. 
 | Baseline | 98,735,145 | 55,382,756 | 153,977,710 |
 | Rotation built-ins | 76,431,145 | 33,078,756 | 153,041,572 |
 
-Inlining functions called from one place, step 6, with unreached functions dropped before code generation: instructions `sha256_parameters` 0.893, `sha256_records` 0.949, `sha256_lists` 0.982. CPU time `sha256_parameters` 0.885 (0.870 to 0.899), `sha256_records` 0.897 (0.876 to 0.930). The compiler, which now runs both passes, builds `tasks` in 0.966 of the time (0.957 to 0.970), and an empty program in 0.899 of the instructions, since the unused library is no longer generated. Persistent maps keyed by names cost about a thousand instructions an operation, so the pass looks a call up in a table of only the functions it can inline. The second rule, a call whose callee's code is no larger than the call, is not built: the benchmarks' small helpers are each called from one place.
+Each entry below gives new/old ratios. Instruction ratios come from `tasks -- bench`, and CPU time ratios come from `tasks -- compare` with the 95% range in brackets.
 
-Bytes compared by the comparison routines' own step, with `repe cmpsb`, instead of `bytes_order` in the prelude, which spent about 45 instructions a byte. Found while measuring step 6: every map in the compiler keys on names, so most of its time went there. `compiler_builds_tasks` ran 0.579 of its instructions, and the count still charges `repe cmpsb` once per byte.
+**Inlining functions called from one place (step 6),** with unreached functions dropped before code generation, brought instructions down to 0.893 for `sha256_parameters`, 0.949 for `sha256_records` and 0.982 for `sha256_lists`. CPU time fell to 0.885 (0.870 to 0.899) for `sha256_parameters` and 0.897 (0.876 to 0.930) for `sha256_records`. The compiler now runs both passes and still builds `tasks` in 0.966 of the time (0.957 to 0.970), while an empty program takes 0.899 of the instructions because the unused library is no longer generated. Persistent maps keyed by names cost about a thousand instructions per operation, so the pass looks each call up in a table holding only the functions it can inline. The second rule, for a call whose callee's code is no larger than the call itself, is not built, since every small helper in the benchmarks is called from one place.
 
-The IR round trip, step 5: every benchmark builds byte for byte as before. The compiler itself takes 5.3% longer (1.038 to 1.063) and about 340 more pages to build `tasks`, the price of lowering and raising every function before any pass pays for it.
+**Byte comparison with `repe cmpsb`** inside the comparison routines replaced `bytes_order` in the prelude, which had spent about 45 instructions per byte. Measuring step 6 exposed it, because every map in the compiler is keyed on names and most of the compiler's time went into those comparisons. `compiler_builds_tasks` dropped to 0.579 of its instructions, even though the count still charges `repe cmpsb` once per byte.
 
-The left side of an operator kept in `rdx` while a right side that uses only `rax` and `rcx` runs, from step 4: instructions `sha256_parameters` 0.933, `sha256_records` 0.972, `sha256_lists` 0.987. CPU time `sha256_records` 0.931 (0.876 to 0.975), `sha256_parameters` 0.949 (0.910 to 0.996), and `sha256_lists` 1.010 (1.006 to 1.019), slower again with fewer instructions, as with the fused comparisons. A general register stack is not built: step 9 allocates registers on the IR and would replace it.
+**The IR round trip (step 5)** leaves every benchmark byte for byte as it was. The compiler itself takes 5.3% longer (1.038 to 1.063) and about 340 more pages to build `tasks`, which is the price of lowering and raising every function before any pass pays it back.
 
-Rotations and `byte_at` with their arguments in registers, and rotations by a written count as one instruction, from step 4: instructions `sha256_parameters` 0.870, `compiler_builds_tasks` 0.901, `sha256_records` 0.950. CPU time `sha256_parameters` 0.869 (0.839 to 0.890), `sha256_records` 0.913 (0.875 to 0.947), `compiler_builds_tasks` 0.973 (0.965 to 0.990), `sha256_lists` 0.977 (0.970 to 0.988).
+**Keeping an operator's left side in `rdx`** while a right side that only uses `rax` and `rcx` runs (step 4) brought instructions to 0.933 for `sha256_parameters`, 0.972 for `sha256_records` and 0.987 for `sha256_lists`. CPU time went to 0.931 (0.876 to 0.975) for `sha256_records` and 0.949 (0.910 to 0.996) for `sha256_parameters`, but `sha256_lists` got slower at 1.010 (1.006 to 1.019) despite running fewer instructions, as it did with the fused comparisons. A general register stack is not built, because step 9 allocates registers on the IR and would replace it.
 
-Failure code moved out of line, from step 4: the same instruction count, since a passing check now runs one jump not taken where it ran one jump taken. CPU time `sha256_lists` 0.990 (0.981 to 0.999), `allocation` 0.990 (0.986 to 0.998), the others no change shown.
+**Rotations and `byte_at` with their arguments in registers,** with a rotation by a written count emitted as one instruction (step 4), brought instructions to 0.870 for `sha256_parameters`, 0.901 for `compiler_builds_tasks` and 0.950 for `sha256_records`. CPU time fell to 0.869 (0.839 to 0.890) for `sha256_parameters`, 0.913 (0.875 to 0.947) for `sha256_records`, 0.973 (0.965 to 0.990) for `compiler_builds_tasks` and 0.977 (0.970 to 0.988) for `sha256_lists`.
 
-A comparison that decides an `if` jumps on the flags, with no 0 or 1 made and tested, from step 4: instructions new/old `compiler_builds_tasks` 0.912, `sha256_lists` 0.959, `allocation` 0.961, the other two 0.99 or more. CPU time: `compiler_builds_tasks` 0.968 (0.957 to 0.981), `sha256_parameters` 0.986 (0.962 to 0.998), and `sha256_lists` 1.016 (1.011 to 1.021), slower with 4% fewer instructions. That is inside the range code layout alone moves a program, so the layout mode is the next measuring tool to build.
+**Moving failure code out of line (step 4)** left the instruction count unchanged, since a passing check now runs one jump not taken instead of one jump taken. CPU time fell to 0.990 for both `sha256_lists` (0.981 to 0.999) and `allocation` (0.986 to 0.998), with no change shown for the others.
 
-Simple operands in `rcx` with no push, and no checks on written shift counts and divisors, from step 4: instructions new/old `allocation` 0.728, `sha256_parameters` 0.835, `sha256_lists` 0.857, `sha256_records` 0.935, `compiler_builds_tasks` 0.941. CPU time new/old: `sha256_parameters` 0.882 (0.858 to 0.906), `sha256_records` 0.904 (0.886 to 0.914), `allocation` 0.950 (0.940 to 0.957), and no change shown for `sha256_lists` and the compiler.
+**Jumping on the flags when a comparison decides an `if` (step 4),** instead of making a 0 or 1 and testing it, brought instructions to 0.912 for `compiler_builds_tasks`, 0.959 for `sha256_lists` and 0.961 for `allocation`, with the other two at 0.99 or above. CPU time fell to 0.968 (0.957 to 0.981) for `compiler_builds_tasks` and 0.986 (0.962 to 0.998) for `sha256_parameters`, but `sha256_lists` ran slower at 1.016 (1.011 to 1.021) with 4% fewer instructions. That difference is within what code layout alone can do to a program, which is why the layout mode is the next measuring tool to build.
 
-Heap doubling saved few instructions but much time. CPU time new/old from `tasks -- compare`, with the 95% range: `allocation` 0.817 (0.808 to 0.827), `sha256_lists` 0.869 (0.857 to 0.880), `compiler_builds_tasks` 0.927 (0.915 to 0.952), `sha256_records` 0.983 (0.941 to 0.998). Page faults did not change: each page is still touched once.
+**Simple operands in `rcx` with no push,** and no checks on written shift counts and divisors (step 4), brought instructions to 0.728 for `allocation`, 0.835 for `sha256_parameters`, 0.857 for `sha256_lists`, 0.935 for `sha256_records` and 0.941 for `compiler_builds_tasks`. CPU time fell to 0.882 (0.858 to 0.906) for `sha256_parameters`, 0.904 (0.886 to 0.914) for `sha256_records` and 0.950 (0.940 to 0.957) for `allocation`, with no change shown for `sha256_lists` or the compiler.
+
+**Heap doubling** saved few instructions but a lot of time, bringing CPU time to 0.817 (0.808 to 0.827) for `allocation`, 0.869 (0.857 to 0.880) for `sha256_lists`, 0.927 (0.915 to 0.952) for `compiler_builds_tasks` and 0.983 (0.941 to 0.998) for `sha256_records`. Page faults did not change, because each page is still touched once.
 
 The rotations saved 22,304,000 instructions in both SHA-256 versions, about 38 for each of the 590,400 rotations. The record version still costs 2.3 times the parameter version, which steps 6 and 7 are for.
 
@@ -69,26 +71,26 @@ The rotations saved 22,304,000 instructions in both SHA-256 versions, about 38 f
 
 Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. The benchmarks and `tasks -- bench` are built.
 
-1. **Measuring, the rest:** paired timing is built as `tasks -- compare`. Counts per class of instruction come with step 4, and the layout mode when a time claim is smaller than the spread `compare` shows with no change, which is 2 to 5% today. Instruction counts overstate time saved in this code: a loop of 30 counted instructions runs at about 6 per cycle, because the processor fuses and eliminates much of the push and pop traffic.
-2. **Bit built-ins:** the four rotations are built, and `std/sha256.qdx` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` come when a program needs them, in the same form: a count modulo the width where there is one, a result defined for every input including 0, one instruction where the target has one, and a case whose expected values are worked out apart from qdx. `count_ones` and `leading_zeros` have no instruction in baseline x86-64, so they need a plain sequence until a target level is chosen at build time. Recognising the written shift-and-or form instead was rejected: LLVM's rotate matching needed repeated miscompile fixes, and in qdx it would need a proof that the count is between 1 and 31.
-3. **The heap:** built as doubling with `brk`, which needs no reserved size picked in advance, and with a stop on out of memory where the kernel's refusal used to be ignored. Zeroing on region exit stays for now. Without it, `sha256_records` counted half its instructions but ran only about 10% faster, since `rep stosb` clears many bytes per cycle, and the other benchmarks did not change. Steps 7 and 8 remove most of the records those regions hold, so it is measured again after them. Dropping it means `raw_alloc` and new bytes must clear what they rely on being zero.
-4. **The current emitter:** each expression compiled for where its value goes (destination-driven code generation), constants and locals as direct operands, a comparison fused with its branch, the top of the operand stack kept in registers, failure code for checks placed after the function, and no check where an operand is a constant that cannot fail.
-5. **An IR:** built as A-normal form in `compiler/ir`, lowered from the checked tree and raised back to it, so code generation is unchanged until step 9. The raise is exact: with no pass in between, every program builds byte for byte as before, which is how the lowering is checked. Branches, blocks and regions stay nested terms, so no name needs renaming; a value bound by `let` and computed by an `if` or `match` is the join point, and step 9 makes it explicit as blocks with parameters. Values never change, so that is already SSA without a construction algorithm.
-6. **Inlining with two rules and no constant:** a function with one call site, and a call whose callee's code is no larger than the call sequence it replaces, both measured by the emitter.
-7. **Unboxing records:** record parameters passed as their fields (worker/wrapper), record results returned in registers (constructed product results), and records that are only read kept as their fields. A record is unboxed only where that never adds an allocation. qdx is strict and records have no identity, so the analyses other compilers need for safety are not needed.
-8. **Reuse and loops:** a dead record overwritten in place where the compiler can prove no other name holds it, lists built front to back in constant stack (tail recursion modulo cons), and a loop of regions that keeps only its newest state.
-9. **Registers:** arguments in registers, then linear scan on the IR.
-10. **Checks:** remove a check that an enclosing condition proves, only if the counts show checks matter.
-11. **Parallelism:** deterministic fork-join with a heap chunk per worker and results joined in a fixed order. A parallel reduction accepts only a combiner whose result does not depend on the order.
+1. **The rest of the measuring.** Paired timing is built as `tasks -- compare`. Counts per class of instruction come with step 4, and the layout mode becomes necessary once a time claim is smaller than the spread `compare` shows with no change at all, which is 2 to 5% today. In this code instruction counts overstate the time saved, because the processor fuses and eliminates much of the push and pop traffic, so a loop of 30 counted instructions runs at about 6 per cycle.
+2. **Bit built-ins.** The four rotations are built and `std/sha256.qdx` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` will come when a program needs them, and in the same form, which means a count taken modulo the width where there is one, a result defined for every input including 0, a single instruction where the target has one, and a case whose expected values were worked out independently of qdx. `count_ones` and `leading_zeros` have no instruction in baseline x86-64, so they need a plain sequence until a target level can be chosen at build time. Recognising the hand-written shift-and-or form instead was rejected, because LLVM's rotate matching needed repeated miscompile fixes and qdx would also need to prove that the count lies between 1 and 31.
+3. **The heap.** It is built as doubling with `brk`, which needs no reserved size picked in advance, and it now stops on out of memory where the kernel's refusal used to be ignored. Zeroing on region exit stays for now. Without it `sha256_records` counted half as many instructions but ran only about 10% faster, since `rep stosb` clears many bytes per cycle, and the other benchmarks did not move. Steps 7 and 8 remove most of the records those regions hold, so it gets measured again after them, bearing in mind that dropping it means `raw_alloc` and new bytes must clear whatever they rely on being zero.
+4. **The current emitter.** Each expression is compiled for the place its value goes (destination-driven code generation), with constants and locals as direct operands and each comparison fused with its branch. The top of the operand stack lives in registers, failure code for checks sits after the function, and no check is emitted where an operand is a constant that cannot fail.
+5. **An IR.** It is built as A-normal form in `compiler/ir`, lowered from the checked tree and raised back to it, so code generation stays unchanged until step 9. The raise is exact, meaning that with no pass in between every program builds byte for byte as before, and that is how the lowering is checked. Branches, blocks and regions remain nested terms, so no name needs renaming, and a value bound by `let` and computed by an `if` or `match` acts as the join point that step 9 turns into explicit blocks with parameters. Since values never change, this is already SSA without any construction algorithm.
+6. **Inlining with two rules and no constant.** One rule inlines a function with a single call site, and the other inlines a call whose callee's code is no larger than the call sequence it replaces, with both sizes measured by the emitter.
+7. **Unboxing records.** Record parameters are passed as their fields (worker/wrapper), record results come back in registers (constructed product results), and records that are only read are kept as their fields. A record is unboxed only where doing so never adds an allocation. Because qdx is strict and records have no identity, none of the safety analyses other compilers need for this apply.
+8. **Reuse and loops.** A dead record is overwritten in place wherever the compiler can prove no other name holds it, lists are built front to back in constant stack (tail recursion modulo cons), and a loop of regions keeps only its newest state.
+9. **Registers.** Arguments move into registers first, followed by linear scan on the IR.
+10. **Checks.** A check that an enclosing condition already proves is removed, but only if the counts show that checks matter.
+11. **Parallelism.** Deterministic fork-join gives each worker its own heap chunk and joins results in a fixed order, and a parallel reduction only accepts a combiner whose result does not depend on that order.
 
 ## Rejected
 
-- **Reference counting** (Perceus, Lean): it needs a count in every block and a test at run time, against the bump heap and regions.
-- **E-graphs:** in Cranelift, keeping several forms of a value gained about 0.1%.
-- **Sea of nodes:** V8 left it for a plain control-flow graph and halved its compile time.
-- **Graph colouring and backtracking register allocators:** 10 to 20% more for thousands of lines more than linear scan.
-- **Copy-and-patch, learned inlining, superoptimisation in the compiler:** each needs a tool from outside.
-- **Inline assembly:** it ties a program to one target, and the compiler cannot check it.
+- **Reference counting** (Perceus, Lean) needs a count in every block and a test at run time, which works against the bump heap and regions.
+- **E-graphs** gained about 0.1% in Cranelift, where several forms of each value were kept.
+- **Sea of nodes** was abandoned by V8 in favour of a plain control-flow graph, which halved its compile time.
+- **Graph colouring and backtracking register allocators** give 10 to 20% more than linear scan for thousands of extra lines.
+- **Copy-and-patch, learned inlining and superoptimisation** in the compiler would each need a tool from outside.
+- **Inline assembly** ties a program to one target, and the compiler cannot check it.
 
 ## Sources
 

@@ -1,6 +1,6 @@
 ---
 title: Status
-weight: 10
+weight: 11
 ---
 
 What exists, what does not, and what has changed. These pages describe the `main` branch as of 18 November 2026. The language has no version numbers yet.
@@ -21,7 +21,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Lists of any type, with literals and `++`.
 - Bit operators on `int`, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
-- Modules: a directory is a module, names are private to it unless `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
+- Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
 - Errors reported with file, line and column. The compiler stops at the first.
 - A defined runtime error for division by zero.
 - Regions, which give back the memory a block used and keep only its value.
@@ -36,7 +36,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes: slicing, joining, comparing, searching, numbers to and from text, hexadecimal text, and bytes literals.
+- Bytes, with slicing, joining, comparing and searching, numbers to and from text, hexadecimal text, and bytes literals.
 - SHA-256.
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `has_item`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
@@ -62,18 +62,18 @@ These are intended, and nothing below works today.
 
 - Pinned libraries in `build/libs/` with `qdx.lock`.
 - A compiler that reports more than one error at a time.
-- Commands that describe the language from the tool itself: its grammar, its built-ins, and why a given program was rejected.
+- Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than Linux on x86-64.
 
 **The standard library**
 
 - Reading from standard input.
-- Text handling beyond bytes: there is no notion of characters or encodings.
+- Text handling beyond bytes, since there is no notion of characters or encodings.
 
 **The engine**
 
-- The game language: a declarative layer in which a game's rules are written, and which produces the changes a step applies. Today the caller writes that part in qdx.
+- The game language, a declarative layer for writing a game's rules that produces the changes a step applies. Today the caller writes that part in qdx.
 - Going through the entities that have a given component.
 - The reason each skipped change was skipped. A step gives only a count.
 - Text values in components.
@@ -142,7 +142,7 @@ Newest first. A change that can break an existing program is marked.
 - Added `qdx --tests <program> -o <output>`, which builds the program's tests into an executable that lists them, or runs the one it is given and reports a failure with the claim and the values it compared.
 - Added `test` declarations: `test name { claim }` after a function, or `test name stops "message" { ... }`. Each is checked when compiling and must call its function and use the result. Running them is not there yet.
 - An executable holds only `main` and what it reaches, so unused library functions and every test are left out.
-- `==` and `!=` compare two world versions by their contents: tick, entities, components and the result of the last step. A version that is no longer kept is equal only to itself. A record or union that holds a world can now be compared too.
+- `==` and `!=` compare two world versions by their contents, meaning the tick, the entities, the components and the result of the last step. A version that is no longer kept is equal only to itself. A record or union that holds a world can now be compared too.
 - `map` is an opaque type. Two maps are equal when they hold the same entries, in whatever order the entries went in. Added `map_entry` and `map_entries`. **Breaking:** a program can no longer `match` on a map or make `map_node`; `empty_map()` is now a function, so a call like `let m: map[bytes, int] = empty_map();` is unchanged.
 - `has_item` takes any equatable item type. **Breaking:** `same_texts` is gone. Write `a == b`.
 - Added opaque types: `pub opaque record` and `pub opaque union` hide their cases and fields from other directories. An opaque type is compared through a function of its directory, named with `compared as` or `ordered as`, or not at all.
@@ -154,7 +154,7 @@ Newest first. A change that can break an existing program is marked.
 - No two directories may depend on each other, directly or through others. The compiler rejects a program whose directories use each other in a circle, and names each step. **Breaking:** two functions in different directories that call each other must move into one directory.
 - The library's Linux numbers and raw-address helpers moved to `std/sys`, a directory written with its address: `page_size@std/sys`, `kernel_call@std/sys(...)`. `status_failure`, `mode_plain`, `mode_executable` and `write_fully` stay bare. **Breaking:** the `sys_`, `fd_`, `open_`, `seek_`, `protect_` and `map_` numbers, `kernel_call`, `word_size`, `page_size`, `byte_values`, `longest_path`, `environment_addr` and `pointer_array` need `@std/sys`, and `files_equal` is gone: compare two `read_file` results with `==`.
 - Added `has_item`, `with_first_entry`, `is_file`, `is_directory`, `directory_part` and `after_last_slash` to the library.
-- Added modules. A directory is a module, and a program is a directory or one file. A declaration is private to its directory unless `pub` comes before it. A name from another directory is written with its path from the workspace: `step@engine/physics(w)`. A bare name is looked up in the file's own directory, then in the standard library. **Breaking:** the command line takes one program, as in `qdx run game`, and no longer lists files; the standard library is added by the compiler; `pub` is a reserved word; the engine's names need `@engine`; and the library's helper functions are private.
+- Added modules. A directory is a module, and a program is a directory or one file. A declaration is private to its directory unless `pub` comes before it. A name from another directory is written with its path from the workspace: `step@engine/physics(w)`. A bare name is looked up in the file's own directory, then in the standard library. **Breaking:** the command line takes one program, as in `qdx run game`, instead of a list of files, and the compiler now adds the standard library itself. `pub` is a reserved word, the engine's names need `@engine`, and the library's helper functions are private.
 - The names the library and the prelude declare are no longer taken. A program can declare its own `sorted`, `found` or `map`, and reaches the library's with `sorted@std`.
 
 **16 November 2026**
@@ -192,7 +192,7 @@ Newest first. A change that can break an existing program is marked.
 
 - The engine's world is stored in typed pools addressed by handles, and changed in place. **Breaking:** the earlier world, which returned a new world from every change, is gone, and components can no longer hold text.
 - Added `raw_store`, `raw_copy`, `raw_heap_mark` and `raw_heap_reset`.
-- Added the engine: fixed-point numbers, the world, and ticks.
+- Added the engine, with fixed-point numbers, the world and ticks.
 - Division by zero stops the program with a message naming the place. Before, the processor ended the program. Dividing the smallest `int` by -1 now wraps around.
 - The build is a qdx program, `build.qdx`. `make` and the shell test runner are gone.
 - Added `run` to the compiler.
@@ -204,4 +204,4 @@ Newest first. A change that can break an existing program is marked.
 - Added `bytes`, the `raw_` functions, programs of several files, and the standard library. **Breaking:** `put` is a library function, no longer built in.
 - Added unions and `match`. **Breaking:** every top-level name must now be unique across types, cases and functions.
 - Added records.
-- First compiler: functions, `int`, `bool`, `let`, `if`, and arithmetic.
+- The first compiler, with functions, `int`, `bool`, `let`, `if` and arithmetic.
