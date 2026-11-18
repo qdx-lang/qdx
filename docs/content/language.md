@@ -559,6 +559,51 @@ fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
+### Derived functions
+
+A trait function can have a `derived` body, written once over a type's fields. Every record and union without its own `impl` of the trait then has the trait, provided every field type has it too, so adding a field or a case needs no edit anywhere else.
+
+```qdx
+trait shown {
+  fn show(self) -> bytes derived {
+    let inside = fold field in self from text = "" {
+      text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ field.value.show()
+    };
+    self.case_name() ++ "(" ++ inside ++ ")"
+  }
+}
+
+impl shown for int {
+  fn show(self: int) -> bytes { self.int_to_text() }
+}
+
+record point { x: int, y: int }
+
+union shape { circle(centre: point, radius: int), dot() }
+
+fn main() -> int { print(circle(centre: point(x: 1, y: 2), radius: 3).show() ++ "\n") }
+```
+
+```output
+circle(centre: point(x: 1, y: 2), radius: 3)
+```
+
+Inside a derived body, `self` is a value of some record or union whose shape is not known, and these forms work on it.
+
+- **`fold field in value from state = start { body }`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes and `field.index` its position from 0.
+- **`fold field in left, right from state = start { body } else { other }`** goes through two values side by side as `field.left` and `field.right`, and gives `other` when they hold different cases of a union.
+- **`build self from state = start { body }`** makes a record. The body runs once per field and gives a `part(value: ..., state: ...)`, whose value becomes that field and whose state goes on to the next field. The result is a `part[self, S]` with the new record and the last state.
+- **`build self case index from state = start { body } else { other }`** makes the case at `index`, and gives `other` when there is no such case.
+- **`build like value from state = start { body }`** makes a value of the same case as `value`, with `field.value` giving each old field.
+
+In a `build`, `field.type` is the type of the field being made, written where a type goes, as in `decode[field.type](input)`. `value.case_index()` and `value.case_name()` give the case a value holds, or 0 and the record's name for a record. `case_count[self]()` counts the cases, `case_named[self](name)` finds one by name as a `maybe[int]`, and `type_name[self]()` gives the type's name. `part[V, S]` is a record of the prelude.
+
+The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
+
+- **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the trait and the needs. Otherwise a use of the trait for it is refused with the field that lacks it.
+- **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so a `map` is shown as its entries. An opaque type without a view needs an `impl` beside it.
+- **Cost.** Each `fold` and `build` becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
+
 ## Lists
 
 Every program has this union, declared by the compiler:
@@ -742,7 +787,7 @@ hex     = digit | "a" ... "f" | "A" ... "F" ;
 program     = { [ "pub" ] ( function | constant | record | union | component | world | trait )
               | "pub" "opaque" ( record | union ) | impl } ;
 trait       = "trait" name "{" { trait-function } "}" ;
-trait-function = "fn" name "(" [ trait-params ] ")" "->" type ;
+trait-function = "fn" name "(" [ trait-params ] ")" "->" type [ "derived" [ "needs" reference { "+" reference } ] block ] ;
 trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
 impl        = "impl" [ fn-type-params ] reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
@@ -781,8 +826,11 @@ multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = ( "-" | "~" ) unary | access ;
 access         = primary { "." ( call | name ) } ;
 primary        = integer | bytes | character | "true" | "false" | reference
-               | call | make | if | match | region | block | list
+               | call | make | if | match | region | block | list | fold | build
                | "(" expression ")" ;
+fold           = "fold" name "in" expression [ "," expression ] from [ "else" block ] ;
+build          = "build" ( "self" [ "case" expression ] | "like" expression ) from [ "else" block ] ;
+from           = "from" name "=" expression block ;
 list           = "[" [ expression { "," expression } ] "]" ;
 call           = reference [ type-args ] "(" [ expression { "," expression } ] ")" ;
 make           = reference [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
@@ -798,4 +846,5 @@ region         = "region" block ;
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - `trait`, `impl` and `for` are words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
+- `fold` and `build` start an expression only when a name follows them, and `derived` and `needs` only after a trait function's result type. In a type, `field.type` names the type of the field a `build` is making.
 - An address is one token: no space comes between the name, the `@` and the path.
