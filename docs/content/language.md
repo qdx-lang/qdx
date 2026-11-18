@@ -397,7 +397,7 @@ fn main() -> int { point(x: 3, y: 4).moved_right(10).x }
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
 
-`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type. Write `_` in place of a field the arm does not use: it binds nothing and may appear more than once. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it has an arm for the new case.
+`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type. Write `_` in place of a field the arm does not use: it binds nothing and may appear more than once. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it has an arm for the new case. The one exception is [`others`](#derived-functions), which hands the remaining cases to a derived function inside an `impl`.
 
 ```qdx
 union shape { circle(radius: int), rectangle(width: int, height: int), nothing() }
@@ -603,6 +603,47 @@ The body is checked once, where the trait is written. All a field is known to ha
 - **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the trait and the needs. Otherwise a use of the trait for it is refused with the field that lacks it.
 - **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so a `map` is shown as its entries. An opaque type without a view needs an `impl` beside it.
 - **Cost.** Each `fold` and `build` becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
+
+A pass over a tree usually handles a few cases and rebuilds the rest unchanged. Inside an `impl`, a `match` can end with an `others` arm that gives every case not written out to the derived version of the same function, which applies the function to each field and rebuilds the case. Calls on the fields still reach the `impl`, so the cases written out are used all the way down.
+
+```qdx
+trait renamed {
+  fn rename(self, suffix: bytes) -> self derived {
+    let rebuilt = build like self from state = suffix { part(value: field.value.rename(state), state: state) };
+    rebuilt.value
+  }
+}
+
+impl renamed for int {
+  fn rename(self: int, suffix: bytes) -> int { self }
+}
+
+impl renamed for bytes {
+  fn rename(self: bytes, suffix: bytes) -> bytes { self }
+}
+
+union term { name(text: bytes), number(value: int), add(left: term, right: term) }
+
+impl renamed for term {
+  fn rename(self: term, suffix: bytes) -> term {
+    match self {
+      name(text) => name(text: text ++ suffix),
+      others => derived self.rename(suffix)
+    }
+  }
+}
+
+fn main() -> int {
+  let t = add(left: name(text: "x"), right: add(left: number(value: 1), right: name(text: "y")));
+  if t.rename("1") == add(left: name(text: "x1"), right: add(left: number(value: 1), right: name(text: "y1"))) { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+`others` is allowed only as the last arm of a `match` in an `impl`, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand.
 
 ## Lists
 
@@ -836,7 +877,8 @@ call           = reference [ type-args ] "(" [ expression { "," expression } ] "
 make           = reference [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;
 match          = "match" expression "{" arm { "," arm } "}" ;
-arm            = name "(" [ name { "," name } ] ")" "=>" expression ;
+arm            = name "(" [ name { "," name } ] ")" "=>" expression
+               | "others" "=>" "derived" expression ;
 region         = "region" block ;
 ```
 

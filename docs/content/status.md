@@ -111,6 +111,7 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- Added the `others` arm. Inside an `impl`, a `match` may end with `others => derived self.f(...)`, which hands every case not written out to the derived version of `f`, so a pass over a tree writes only the cases it changes.
 - Added derived functions. A trait function written `fn show(self) -> bytes derived { ... }` goes through a type's fields with `fold`, makes values with `build`, and asks about the type with `case_index`, `case_name`, `case_count`, `case_named` and `type_name`, so every record and union whose fields have the trait has it with no `impl`. **Breaking:** the prelude declares `part[V, S]`, so a program's own directory can no longer declare a top-level `part`.
 - Added generic impls. `impl[T: shown] shown for list[T]` gives every `list[T]` whose `T` has `shown` the trait. A generic function may now call itself with a part of its type arguments, as such an impl does for the items of a `list[list[int]]`.
 - Added traits. `trait shown { fn show(self) -> bytes }` names a function, `impl shown for point { ... }` gives a type its version, and a generic function asks for it as `T: shown`, with several joined by `+`. `equatable` and `ordered` are now traits declared in the prelude, with the same meaning. **Breaking:** an unknown constraint now says `'sortable' is not a trait`, and `trait`, `impl` and `for` start items.
