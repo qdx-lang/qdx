@@ -1290,6 +1290,59 @@ fn main() -> int { 0 }
 
 A one-value `fold` and a `build like` give `name`, `index` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name` and `index`. `field.type` is a type, written where a type goes.
 
+### 'others' is only the last arm of a match in an impl
+
+```qdx
+trait renamed {
+  fn rename(self) -> self derived {
+    let rebuilt = build like self from n = 0 { part(value: field.value.rename(), state: n) };
+    rebuilt.value
+  }
+}
+
+impl renamed for int {
+  fn rename(self: int) -> int { self }
+}
+
+union term { name(value: int), number(value: int) }
+
+impl renamed for term {
+  fn rename(self: term) -> term {
+    match self {
+      others => derived self.rename(),
+      name(value) => self
+    }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'others' is only the last arm of a match in an impl, where it calls the derived version of the function
+```
+
+### an 'others' arm calls the derived version of its function
+
+```qdx
+union term { name(text: bytes), number(value: int) }
+
+fn first(t: term) -> int {
+  match t {
+    number(value) => value,
+    others => derived t.first()
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+an 'others' arm calls the derived version of its function, but only a function in an impl has one
+```
+
+The same message, with its own reason, comes when the arm is written without `derived` and a call of the same function, or when the type cannot have the derived version, for example because a field type lacks the trait.
+
 ### component ... cannot take type parameters
 
 ```qdx

@@ -4,9 +4,14 @@ record derivation { funcs: list[func@compiler/ast], impls: map[bytes, impl_decl@
 
 record field_view { name: bytes, index: int, type: ty@compiler/ast, value: expr@compiler/ast, right: expr@compiler/ast }
 
+record others_site { trait_func: bytes, derived_name: bytes, cases: list[case_decl@compiler/ast] }
+
 record swap {
-  ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/ast], fields: map[bytes, field_view]
+  ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/ast], fields: map[bytes, field_view],
+  reflect: bool, others: maybe[others_site]
 }
+
+const derived_suffix = "#derived"
 
 const fold_mark = "fold#"
 
@@ -325,7 +330,7 @@ fn only_block(self: expr@compiler/ast) -> block@compiler/ast { block@compiler/as
 fn with_field(self: swap, name: bytes, view: field_view) -> swap {
   swap(ctx: self.ctx, decl: self.decl,
     types: self.types.with_entry(name ++ field_type_mark@compiler/ast, view.type),
-    fields: self.fields.with_entry(name, view))
+    fields: self.fields.with_entry(name, view), reflect: self.reflect, others: self.others)
 }
 
 fn type_now(self: swap, t: ty@compiler/ast) -> ty@compiler/ast { t.substituted@compiler/ast(self.types) }
@@ -398,7 +403,9 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
     e_if(cond, then_block, else_block) => node_at(e.at, e_if(cond: self.expanded(cond),
       then_block: self.expanded_block(then_block), else_block: self.expanded_block(else_block))),
     e_call(name, type_args, args, dotted) =>
-      if self.ctx.is_shape_call(name) { self.shape_expanded(e.at, name.bare_name@compiler/names(), self.expanded_all(args)) }
+      if self.reflect and self.ctx.is_shape_call(name) {
+        self.shape_expanded(e.at, name.bare_name@compiler/names(), self.expanded_all(args))
+      }
       else {
         node_at(e.at, e_call(name: name, type_args: self.types_now(type_args), args: self.expanded_all(args), dotted: dotted))
       },
@@ -409,13 +416,153 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
       missing() => node_at(e.at, e_field(target: self.expanded(target), name: name))
     },
     e_match(scrutinee, arms) =>
-      node_at(e.at, e_match(scrutinee: self.expanded(scrutinee), arms: self.expanded_arms(arms))),
+      node_at(e.at, e_match(scrutinee: self.expanded(scrutinee), arms: self.others_filled(self.expanded_arms(arms)))),
     e_block(body) => node_at(e.at, e_block(body: self.expanded_block(body))),
     e_region(body) => node_at(e.at, e_region(body: self.expanded_block(body))),
     e_list(items) => node_at(e.at, e_list(items: self.expanded_all(items))),
     e_fold(field, values, state, start, body, other) =>
-      self.fold_expanded(e.at, field, self.expanded_all(values), state, self.expanded(start), body, other),
-    e_build(form, state, start, body, other) => self.build_expanded(e.at, form, state, self.expanded(start), body, other)
+      if not self.reflect { e }
+      else { self.fold_expanded(e.at, field, self.expanded_all(values), state, self.expanded(start), body, other) },
+    e_build(form, state, start, body, other) =>
+      if not self.reflect { e } else { self.build_expanded(e.at, form, state, self.expanded(start), body, other) }
+  }
+}
+
+fn arm_names(self: list[arm@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.case_name, tail: tail.arm_names())
+  }
+}
+
+fn last_arm(self: list[arm@compiler/ast]) -> maybe[arm@compiler/ast] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if tail.len() == 0 { found(value: head) } else { tail.last_arm() }
+  }
+}
+
+fn without_last(self: list[arm@compiler/ast]) -> list[arm@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if tail.len() == 0 { [] } else { cons(head: head, tail: tail.without_last()) }
+  }
+}
+
+fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast) -> expr@compiler/ast {
+  match body.kind {
+    e_call(name, _, args, dotted) =>
+      if name == self.trait_func {
+        node_at(at, e_call(name: self.derived_name, type_args: [], args: args, dotted: dotted))
+      } else { self.not_the_derived_call(at) },
+    e_int(_) => self.not_the_derived_call(at),
+    e_bool(_) => self.not_the_derived_call(at),
+    e_bytes(_) => self.not_the_derived_call(at),
+    e_var(_) => self.not_the_derived_call(at),
+    e_neg(_) => self.not_the_derived_call(at),
+    e_complement(_) => self.not_the_derived_call(at),
+    e_not(_) => self.not_the_derived_call(at),
+    e_binary(_, _, _) => self.not_the_derived_call(at),
+    e_if(_, _, _) => self.not_the_derived_call(at),
+    e_make(_, _, _) => self.not_the_derived_call(at),
+    e_field(_, _) => self.not_the_derived_call(at),
+    e_match(_, _) => self.not_the_derived_call(at),
+    e_block(_) => self.not_the_derived_call(at),
+    e_region(_) => self.not_the_derived_call(at),
+    e_list(_) => self.not_the_derived_call(at),
+    e_fold(_, _, _, _, _, _) => self.not_the_derived_call(at),
+    e_build(_, _, _, _, _) => self.not_the_derived_call(at)
+  }
+}
+
+fn not_the_derived_call(self: others_site, at: pos@compiler/ast) -> never {
+  fail@compiler/report(at, "an 'others' arm calls the derived version of '" ++ self.trait_func.bare_name@compiler/names()
+    ++ "' itself, as in others => derived self." ++ self.trait_func.bare_name@compiler/names() ++ "(...)")
+}
+
+fn others_arms(self: list[case_decl@compiler/ast], written: list[bytes], call: expr@compiler/ast)
+  -> list[arm@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let bare = head.name.bare_name@compiler/names();
+      let later = tail.others_arms(written, call);
+      if written.has_item(bare) { later }
+      else { cons(head: arm@compiler/ast(at: call.at, case_name: bare, binders: head.fields.ignored(), body: call), tail: later) }
+    }
+  }
+}
+
+fn others_filled(self: swap, arms: list[arm@compiler/ast]) -> list[arm@compiler/ast] {
+  match self.others {
+    missing() => arms,
+    found(site) => match arms.last_arm() {
+      missing() => arms,
+      found(last) =>
+        if last.case_name != others_arm@compiler/ast { arms }
+        else {
+          let rest = arms.without_last();
+          rest ++ site.cases.others_arms(rest.arm_names(), site.derived_call(last.at, last.body))
+        }
+    }
+  }
+}
+
+fn has_others(self: expr@compiler/ast) -> bool {
+  match self.kind {
+    e_match(scrutinee, arms) => scrutinee.has_others() or arms.arm_names().has_item(others_arm@compiler/ast) or arms.arms_have_others(),
+    e_int(_) => false,
+    e_bool(_) => false,
+    e_bytes(_) => false,
+    e_var(_) => false,
+    e_neg(operand) => operand.has_others(),
+    e_complement(operand) => operand.has_others(),
+    e_not(operand) => operand.has_others(),
+    e_binary(_, left, right) => left.has_others() or right.has_others(),
+    e_if(cond, then_block, else_block) => cond.has_others() or then_block.block_has_others() or else_block.block_has_others(),
+    e_call(_, _, args, _) => args.any_has_others(),
+    e_make(_, _, inits) => inits.inits_have_others(),
+    e_field(target, _) => target.has_others(),
+    e_block(body) => body.block_has_others(),
+    e_region(body) => body.block_has_others(),
+    e_list(items) => items.any_has_others(),
+    e_fold(_, _, _, _, _, _) => false,
+    e_build(_, _, _, _, _) => false
+  }
+}
+
+fn any_has_others(self: list[expr@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.has_others() or tail.any_has_others()
+  }
+}
+
+fn inits_have_others(self: list[init@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.has_others() or tail.inits_have_others()
+  }
+}
+
+fn arms_have_others(self: list[arm@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.has_others() or tail.arms_have_others()
+  }
+}
+
+fn block_has_others(self: block@compiler/ast) -> bool {
+  self.stmts.stmts_have_others() or self.result.has_others()
+}
+
+fn stmts_have_others(self: list[stmt@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      s_let(_, _, _, value) => value.has_others(),
+      s_expr(value) => value.has_others()
+    } or tail.stmts_have_others()
   }
 }
 
@@ -789,7 +936,7 @@ fn view_body(self: context, f: trait_func@compiler/ast, decl: shape_decl, at: po
 record derived_part { decl: impl_decl@compiler/ast, funcs: list[func@compiler/ast] }
 
 fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, funcs: list[trait_func@compiler/ast],
-  constraints: list[type_constraint@compiler/ast]) -> derived_part {
+  constraints: list[type_constraint@compiler/ast], suffix: bytes) -> derived_part {
   match funcs {
     nil() => derived_part(decl: impl_decl@compiler/ast(at: decl.decl_at(), trait: t.name, type_params: decl.decl_params(),
       constraints: constraints, for_type: decl.decl_type(), funcs: []), funcs: []),
@@ -797,19 +944,96 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let own = decl.decl_type();
       let at = decl.decl_at();
       let b = [self_param@compiler/ast].bindings_of@compiler/ast([own]);
-      let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map());
+      let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block@compiler/ast()) };
-      let name = head.name.impl_label@compiler/ast(own);
+      let name = head.name.impl_label@compiler/ast(own) ++ suffix;
       let made: func@compiler/ast = func(at: at, name: name, type_params: decl.decl_params(), constraints: constraints,
         params: head.params.fields_substituted@compiler/ast(b), ret: head.ret.substituted@compiler/ast(b), body: body,
         test: missing(), impl_of: found(value: t.name));
-      let more = self.derived_funcs(t, decl, tail, constraints);
+      let more = self.derived_funcs(t, decl, tail, constraints, suffix);
       let part = impl_func@compiler/ast(written: head.name.bare_name@compiler/names(), name: name);
       derived_part(decl: impl_decl@compiler/ast(at: more.decl.at, trait: t.name, type_params: more.decl.type_params,
         constraints: constraints, for_type: own, funcs: cons(head: part, tail: more.decl.funcs)),
         funcs: cons(head: made, tail: more.funcs))
     }
+  }
+}
+
+record others_done { funcs: list[func@compiler/ast], extra: list[func@compiler/ast], seen: list[bytes] }
+
+fn impl_holding(self: list[impl_decl@compiler/ast], name: bytes) -> maybe[impl_decl@compiler/ast] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.funcs.holds_func(name) { found(value: head) } else { tail.impl_holding(name) }
+  }
+}
+
+fn holds_func(self: list[impl_func@compiler/ast], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.name == name or tail.holds_func(name)
+  }
+}
+
+fn written_name_of(self: list[impl_func@compiler/ast], name: bytes) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => if head.name == name { head.written } else { tail.written_name_of(name) }
+  }
+}
+
+fn others_refused(at: pos@compiler/ast, reason: bytes) -> never {
+  fail@compiler/report(at, "an 'others' arm calls the derived version of its function, but " ++ reason)
+}
+
+fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@compiler/ast], done: others_done)
+  -> others_done {
+  match impls.impl_holding(f.name) {
+    missing() => others_refused(f.at, "only a function in an impl has one"),
+    found(i) => match self.trait_decl_named(i.trait) {
+      missing() => others_refused(f.at, "'" ++ i.trait ++ "' is not a trait"),
+      found(t) =>
+        if not t.is_derived_trait() {
+          others_refused(f.at, "'" ++ i.trait ++ "' has a function without a derived body")
+        } else {
+          match self.shape_decl_named(i.for_type.base_name()) {
+            missing() => others_refused(f.at, "'" ++ i.for_type.type_name@compiler/ast() ++ "' is not a union"),
+            found(decl) => match decl {
+              sd_record(_) => others_refused(f.at, "'" ++ i.for_type.type_name@compiler/ast() ++ "' is not a union"),
+              sd_union(u) => match self.whole_blocker(t, decl) {
+                found(reason) => others_refused(f.at, "it cannot be made: " ++ reason),
+                missing() => {
+                  let written = i.funcs.written_name_of(f.name);
+                  let trait_func_name = match t.funcs.trait_func_named(written) {
+                    missing() => panic("an impl function names no trait function"),
+                    found(tf) => tf.name
+                  };
+                  let site = others_site(trait_func: trait_func_name,
+                    derived_name: trait_func_name.impl_label@compiler/ast(i.for_type) ++ derived_suffix, cases: u.cases);
+                  let sw = swap(ctx: self, decl: decl, types: empty_map(), fields: empty_map(), reflect: false,
+                    others: found(value: site));
+                  let key = t.name.impl_key(i.for_type);
+                  let extra = if done.seen.has_item(key) { done.extra }
+                    else { self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t), derived_suffix).funcs ++ done.extra };
+                  others_done(funcs: cons(head: f.with_body@compiler/ast(sw.expanded_block(f.body)), tail: done.funcs),
+                    extra: extra, seen: cons(head: key, tail: done.seen))
+                }
+              }
+            }
+          }
+        }
+    }
+  }
+}
+
+fn with_others(self: context, funcs: list[func@compiler/ast], impls: list[impl_decl@compiler/ast], done: others_done)
+  -> others_done {
+  match funcs {
+    nil() => others_done(funcs: done.funcs.reversed(), extra: done.extra, seen: done.seen),
+    cons(head, tail) => self.with_others(tail, impls,
+      if head.body.block_has_others() { self.func_with_others(head, impls, done) }
+      else { others_done(funcs: cons(head: head, tail: done.funcs), extra: done.extra, seen: done.seen) })
   }
 }
 
@@ -820,7 +1044,7 @@ fn derived_one(self: context, t: trait_decl@compiler/ast, decl: shape_decl, d: d
     match self.whole_blocker(t, decl) {
       found(reason) => derivation(funcs: d.funcs, impls: d.impls, reasons: d.reasons.with_entry(key, reason)),
       missing() => {
-        let made = self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t));
+        let made = self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t), "");
         derivation(funcs: made.funcs ++ d.funcs, impls: d.impls.with_entry(key, made.decl), reasons: d.reasons)
       }
     }
