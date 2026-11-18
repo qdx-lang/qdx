@@ -1,6 +1,5 @@
 union shape_decl { sd_record(decl: record_decl@compiler/ast), sd_union(decl: union_decl@compiler/ast) }
 
-record derivation { funcs: list[func@compiler/ast], impls: map[bytes, impl_decl@compiler/ast], reasons: map[bytes, bytes] }
 
 record field_view { name: bytes, index: int, type: ty@compiler/ast, value: expr@compiler/ast, right: expr@compiler/ast }
 
@@ -58,19 +57,6 @@ fn decl_type(self: shape_decl) -> ty@compiler/ast {
   }
 }
 
-fn shape_decls(self: list[record_decl@compiler/ast], unions: list[union_decl@compiler/ast]) -> list[shape_decl] {
-  match self {
-    nil() => unions.union_shapes(),
-    cons(head, tail) => cons(head: sd_record(decl: head), tail: tail.shape_decls(unions))
-  }
-}
-
-fn union_shapes(self: list[union_decl@compiler/ast]) -> list[shape_decl] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: sd_union(decl: head), tail: tail.union_shapes())
-  }
-}
 
 fn is_derived_trait(self: trait_decl@compiler/ast) -> bool {
   self.funcs.len() > 0 and self.funcs.all_derived()
@@ -1037,39 +1023,170 @@ fn with_others(self: context, funcs: list[func@compiler/ast], impls: list[impl_d
   }
 }
 
-fn derived_one(self: context, t: trait_decl@compiler/ast, decl: shape_decl, d: derivation) -> derivation {
-  let key = t.name.impl_key(decl.decl_type());
-  if self.impls.has_key(key) { d }
-  else {
-    match self.whole_blocker(t, decl) {
-      found(reason) => derivation(funcs: d.funcs, impls: d.impls, reasons: d.reasons.with_entry(key, reason)),
-      missing() => {
-        let made = self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t), "");
-        derivation(funcs: made.funcs ++ d.funcs, impls: d.impls.with_entry(key, made.decl), reasons: d.reasons)
+union derivable { can_derive(t: trait_decl@compiler/ast, decl: shape_decl), cannot_derive(reason: bytes), not_derived() }
+
+fn derivable_for(self: context, trait: bytes, arg: ty@compiler/ast) -> derivable {
+  match self.trait_decl_named(trait) {
+    missing() => not_derived(),
+    found(t) =>
+      if not t.is_derived_trait() { not_derived() }
+      else {
+        match self.shape_decl_named(arg.base_name()) {
+          missing() => not_derived(),
+          found(decl) => match self.whole_blocker(t, decl) {
+            found(reason) => cannot_derive(reason: reason),
+            missing() => can_derive(t: t, decl: decl)
+          }
+        }
       }
+  }
+}
+
+fn derived_impl_of(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[impl_decl@compiler/ast] {
+  match self.derivable_for(trait, arg) {
+    can_derive(t, decl) => found(value: impl_decl@compiler/ast(at: decl.decl_at(), trait: trait,
+      type_params: decl.decl_params(), constraints: decl.decl_params().constraints_needed(t), for_type: decl.decl_type(),
+      funcs: [])),
+    cannot_derive(_) => missing(),
+    not_derived() => missing()
+  }
+}
+
+fn derive_refusal(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[bytes] {
+  match self.derivable_for(trait, arg) {
+    cannot_derive(reason) => found(value: reason),
+    can_derive(_, _) => missing(),
+    not_derived() => missing()
+  }
+}
+
+record wanted { t: trait_decl@compiler/ast, decl: shape_decl, key: bytes }
+
+fn traits_by_func(self: list[trait_decl@compiler/ast], m: map[bytes, trait_decl@compiler/ast])
+  -> map[bytes, trait_decl@compiler/ast] {
+  match self {
+    nil() => m,
+    cons(head, tail) => tail.traits_by_func(head.funcs.funcs_of_trait(head, m))
+  }
+}
+
+fn funcs_of_trait(self: list[trait_func@compiler/ast], t: trait_decl@compiler/ast, m: map[bytes, trait_decl@compiler/ast])
+  -> map[bytes, trait_decl@compiler/ast] {
+  match self {
+    nil() => m,
+    cons(head, tail) => tail.funcs_of_trait(t, m.with_entry(head.name, t))
+  }
+}
+
+fn wanted_for(self: context, trait: bytes, t: ty@compiler/ast, acc: list[wanted]) -> list[wanted] {
+  match t {
+    t_record(_, args) => self.wanted_in(trait, t, args, acc),
+    t_union(_, args) => self.wanted_in(trait, t, args, acc),
+    t_int() => acc,
+    t_bool() => acc,
+    t_bytes() => acc,
+    t_never() => acc,
+    t_entity() => acc,
+    t_world(_) => acc,
+    t_param(_) => acc
+  }
+}
+
+fn wanted_in(self: context, trait: bytes, t: ty@compiler/ast, args: list[ty@compiler/ast], acc: list[wanted]) -> list[wanted] {
+  let inner = self.wanted_in_args(trait, args, acc);
+  if self.impls.has_key(trait.impl_key(t)) { inner }
+  else {
+    match self.derivable_for(trait, t) {
+      can_derive(found_trait, decl) =>
+        self.wanted_in_needs(found_trait.funcs.trait_needs(), args,
+          cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(t)), tail: inner)),
+      cannot_derive(_) => inner,
+      not_derived() => inner
     }
   }
 }
 
-fn derived_for(self: context, t: trait_decl@compiler/ast, decls: list[shape_decl], d: derivation) -> derivation {
-  match decls {
-    nil() => d,
-    cons(head, tail) => self.derived_for(t, tail, self.derived_one(t, head, d))
+fn wanted_in_args(self: context, trait: bytes, args: list[ty@compiler/ast], acc: list[wanted]) -> list[wanted] {
+  match args {
+    nil() => acc,
+    cons(head, tail) => self.wanted_in_args(trait, tail, self.wanted_for(trait, head, acc))
   }
 }
 
-fn derivations(self: context, traits: list[trait_decl@compiler/ast], decls: list[shape_decl], d: derivation) -> derivation {
-  match traits {
-    nil() => d,
-    cons(head, tail) => self.derivations(tail, decls,
-      if head.is_derived_trait() { self.derived_for(head, decls, d) } else { d })
+fn wanted_in_needs(self: context, needs: list[bytes], args: list[ty@compiler/ast], acc: list[wanted]) -> list[wanted] {
+  match needs {
+    nil() => acc,
+    cons(head, tail) => self.wanted_in_needs(tail, args, self.wanted_in_args(head, args, acc))
   }
 }
 
-fn merged(self: map[bytes, impl_decl@compiler/ast], entries: list[map_entry[bytes, impl_decl@compiler/ast]])
-  -> map[bytes, impl_decl@compiler/ast] {
-  match entries {
-    nil() => self,
-    cons(head, tail) => self.with_entry(head.key, head.value).merged(tail)
+fn wanted_by_constraints(self: context, constraints: list[type_constraint@compiler/ast], b: map[bytes, ty@compiler/ast],
+  acc: list[wanted]) -> list[wanted] {
+  match constraints {
+    nil() => acc,
+    cons(head, tail) => self.wanted_by_constraints(tail, b, match b.value_of(head.param) {
+      missing() => acc,
+      found(bound) => self.wanted_for(head.trait, bound, acc)
+    })
+  }
+}
+
+fn wanted_at(self: context, sites: list[instance], by_func: map[bytes, trait_decl@compiler/ast], acc: list[wanted])
+  -> list[wanted] {
+  match sites {
+    nil() => acc,
+    cons(head, tail) => self.wanted_at(tail, by_func, match by_func.value_of(head.name) {
+      found(t) => self.wanted_for(t.name, head.args.first_type(), acc),
+      missing() => match self.find_signature(head.name) {
+        missing() => acc,
+        found(sig) => self.wanted_by_constraints(sig.constraints, sig.type_params.bindings_of@compiler/ast(head.args), acc)
+      }
+    })
+  }
+}
+
+fn wanted_in_funcs(self: context, shapes: shapes@compiler/checked, funcs: list[generic],
+  by_func: map[bytes, trait_decl@compiler/ast], acc: list[wanted]) -> list[wanted] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => self.wanted_in_funcs(shapes, tail, by_func,
+      self.wanted_at(shapes.calls_in_block(head.value.body, []), by_func, acc))
+  }
+}
+
+fn fresh(self: list[wanted], made: list[bytes]) -> list[wanted] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if made.has_item(head.key) { tail.fresh(made) }
+      else { cons(head: head, tail: tail.fresh(cons(head: head.key, tail: made))) }
+  }
+}
+
+fn wanted_keys(self: list[wanted]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.key, tail: tail.wanted_keys())
+  }
+}
+
+fn wanted_funcs(self: context, wants: list[wanted]) -> list[func@compiler/ast] {
+  match wants {
+    nil() => [],
+    cons(head, tail) =>
+      self.derived_funcs(head.t, head.decl, head.t.funcs, head.decl.decl_params().constraints_needed(head.t), "").funcs
+        ++ self.wanted_funcs(tail)
+  }
+}
+
+fn derived_rounds(self: context, shapes: shapes@compiler/checked, checked: list[generic],
+  by_func: map[bytes, trait_decl@compiler/ast], made: list[bytes]) -> list[generic] {
+  let wants = self.wanted_in_funcs(shapes, checked, by_func, []).fresh(made);
+  match wants {
+    nil() => [],
+    cons(_, _) => {
+      let more = self.checked_funcs(self.wanted_funcs(wants));
+      more ++ self.derived_rounds(shapes, more, by_func, made ++ wants.wanted_keys())
+    }
   }
 }
