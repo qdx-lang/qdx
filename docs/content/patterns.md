@@ -119,7 +119,7 @@ fn main() -> int {
 mira and 17
 ```
 
-The same shape serves any function that uses up part of its input: return what it made together with what is left. The compiler's parser is written this way throughout. See `compiler/parser.qdx`.
+The same shape serves any function that uses up part of its input: return what it made together with what is left. The compiler's parser is written this way throughout. See `compiler/parse/`.
 
 ## Building text
 
@@ -177,7 +177,7 @@ bootstrap/qdx run game
 
 ## A program that checks itself
 
-A test is a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
+For checks that belong next to a function, write a [`test` declaration]({{< relref "language#tests" >}}) and run it with [`qdx test`]({{< relref "tools#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
 
 ```qdx
 fn round_score(first_die: int, second_die: int) -> int {

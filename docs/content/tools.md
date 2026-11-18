@@ -37,7 +37,7 @@ game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
 game.qdx:16:14: region runs 1, bytes used 2464, most at once 2464, kept 56
 ```
 
-The position is the `region` keyword. A region inside another counts toward the outer one's use, including what it keeps. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
+The position is the `region` keyword. What an inner region keeps stays on the outer heap and counts toward the outer one's use; what it freed does not. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
 
 A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
 
@@ -222,7 +222,7 @@ Run it before reseeding: once the new compiler is committed, both sides are the 
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions of `std` and `engine`. The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
+- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions across the workspace (`std`, `engine`, `compiler`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.

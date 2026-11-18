@@ -1,0 +1,451 @@
+fn typed_call(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast])
+  -> typed {
+  match constructor(ctx, name) {
+    found(_) =>
+      if len(args) != 0 {
+        fail@compiler/report(e.at, "fields of '" ++ name ++ "' must be named, as in " ++ name ++ "(field: value)")
+      } else {
+        typed_make(ctx, env, e, name, type_args, [], expected)
+      },
+    missing() =>
+      if name == length_function and len(type_args) == 0 and len(args) == 1 {
+        typed_length(ctx, env, e, args, expected)
+      } else if name == embed_function {
+        embed_outside_a_constant(e.at)
+      } else {
+        typed_function_call(ctx, env, e, name, type_args, args, expected)
+      }
+  }
+}
+
+fn embed_outside_a_constant(at: pos@compiler/ast) -> never {
+  fail@compiler/report(at, "embed can only be used in a constant")
+}
+
+const length_function = "len"
+
+const list_length_function = "list_length" ++ address_mark@compiler/names ++ prelude_name@compiler/names
+
+fn typed_length(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
+  args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast]) -> typed {
+  match args {
+    nil() => panic("len reached its check without an argument"),
+    cons(head, _) => {
+      let items = typed_expr(ctx, env, head, missing());
+      if base_name(items.type) == list_type_name@compiler/builtins {
+        let start = rebuilt(e, k_int(value: 0));
+        typed(type: t_int(), value: rebuilt(e, k_call(name: list_length_function,
+          type_args: type_args_of(items.type),
+          args: [items.value, start])))
+      } else {
+        typed_function_call(ctx, env, e, length_function, [], args, expected)
+      }
+    }
+  }
+}
+
+record checked_args { value: list[expr@compiler/checked], bindings: map[bytes, ty@compiler/ast] }
+
+fn call_kind(ctx: context, at: pos@compiler/ast, name: bytes, s: signature@compiler/builtins,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/checked])
+  -> expr_kind@compiler/checked {
+  match s.builtin {
+    missing() => k_call(name: name, type_args: type_args, args: args),
+    found(which) => match which {
+      b_code(op) => k_builtin(which: op, args: args),
+      b_embed() => embed_outside_a_constant(at),
+      b_world(op, world_name, component_index) => k_world(op: op, name: name,
+        component_index: component_index, layout: world_layout_of(ctx, world_name), args: args)
+    }
+  }
+}
+
+fn typed_function_call(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
+  name: bytes, explicit: list[ty@compiler/ast], args: list[expr@compiler/ast],
+  expected: maybe[ty@compiler/ast]) -> typed {
+  match find_signature(ctx, name) {
+    missing() =>
+      if is_world(ctx, name) { not_made_by_hand(e.at, name) }
+      else if declared_named(ctx, name) == found(value: d_test()) {
+        fail@compiler/report(e.at, "'" ++ bare_name@compiler/names(name)
+          ++ "' is a test; tests are run by the test runner, not called")
+      }
+      else {
+        fail@compiler/report(e.at, "unknown function '" ++ bare_name@compiler/names(name) ++ "'"
+          ++ suggestion_for(ctx, name))
+      },
+    found(value) =>
+      if len(args) != len(value.params) {
+        fail@compiler/report(e.at, "'" ++ name ++ "' takes " ++ int_to_text(len(value.params))
+          ++ " argument(s) but was given " ++ int_to_text(len(args)))
+      } else {
+        let start = call_bindings(ctx, e.at, name, value, explicit, expected);
+        let checked = typed_args(ctx, env, name, args, value.params, value.type_params, start);
+        let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
+        check_constrained_args(ctx, e.at, name, value, value.type_params, type_args);
+        typed(type: substituted@compiler/ast(value.ret, checked.bindings),
+          value: rebuilt(e, call_kind(ctx, e.at, name, value, type_args, checked.value)))
+      }
+  }
+}
+
+fn check_constrained_arg(ctx: context, at: pos@compiler/ast, name: bytes, param: bytes,
+  ordering: bool, arg: ty@compiler/ast) -> int {
+  match comparison_blocker(ctx, ordering, arg, []) {
+    missing() => 0,
+    found(reason) => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to be "
+      ++ constraint_for(ordering) ++ ", but it is '" ++ type_name@compiler/ast(arg) ++ "'" ++ reason)
+  }
+}
+
+fn check_constrained_args(ctx: context, at: pos@compiler/ast, name: bytes,
+  s: signature@compiler/builtins, params: list[bytes], args: list[ty@compiler/ast]) -> int {
+  match params {
+    nil() => 0,
+    cons(param, later_params) => match args {
+      nil() => 0,
+      cons(arg, later_args) => {
+        if has_item(s.ordered, param) { check_constrained_arg(ctx, at, name, param, true, arg) }
+        else if has_item(s.equatable, param) {
+          check_constrained_arg(ctx, at, name, param, false, arg)
+        } else { 0 };
+        check_constrained_args(ctx, at, name, s, later_params, later_args)
+      }
+    }
+  }
+}
+
+fn call_bindings(ctx: context, at: pos@compiler/ast, name: bytes, s: signature@compiler/builtins,
+  explicit: list[ty@compiler/ast], expected: maybe[ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+  if len(explicit) != 0 {
+    if len(explicit) != len(s.type_params) {
+      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ int_to_text(len(s.type_params))
+        ++ " type argument(s) but was given " ++ int_to_text(len(explicit)))
+    } else {
+      check_types_written(ctx, at, explicit);
+      bindings_of@compiler/ast(s.type_params, explicit)
+    }
+  } else {
+    match expected {
+      missing() => empty_map(),
+      found(value) =>
+        if len(s.type_params) == 0 { empty_map() } else { unified(s.ret, value, empty_map()) }
+    }
+  }
+}
+
+fn typed_args(ctx: context, env: map[bytes, ty@compiler/ast], name: bytes,
+  args: list[expr@compiler/ast], params: list[ty@compiler/ast], type_params: list[bytes],
+  bindings: map[bytes, ty@compiler/ast]) -> checked_args {
+  match args {
+    nil() => checked_args(value: [], bindings: bindings),
+    cons(head, tail) => match params {
+      nil() => checked_args(value: [], bindings: bindings),
+      cons(raw, later) => {
+        let want: maybe[ty@compiler/ast] = if mentions_unbound(raw, type_params, bindings) { missing() }
+          else { expecting(substituted@compiler/ast(raw, bindings)) };
+        let arg = typed_expr(ctx, env, head, want);
+        let now = unified(raw, arg.type, bindings);
+        expect_type(head.at, "argument of '" ++ name ++ "'", substituted@compiler/ast(raw, now), arg.type);
+        let rest = typed_args(ctx, env, name, tail, later, type_params, now);
+        checked_args(value: cons(head: arg.value, tail: rest.value), bindings: rest.bindings)
+      }
+    }
+  }
+}
+
+fn init_names(inits: list[init@compiler/ast]) -> list[bytes] {
+  match inits {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name, tail: init_names(tail))
+  }
+}
+
+record checked_inits {
+  value: list[placed@compiler/checked], bindings: map[bytes, ty@compiler/ast]
+}
+
+fn typed_make(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
+  explicit: list[ty@compiler/ast], inits: list[init@compiler/ast], expected: maybe[ty@compiler/ast])
+  -> typed {
+  let target = make_target(ctx, e.at, name);
+  check_representation_visible(ctx, e.at, if target.tagged { "cases" } else { "fields" },
+    base_name(target.type), target.home, target.hidden);
+  let start = start_bindings(ctx, e.at, name, target, explicit, expected);
+  let checked = typed_inits(ctx, env, name, inits, target, [], start);
+  check_all_given(e.at, name, target.fields, init_names(inits));
+  bound_args(e.at, name, target.params, checked.bindings);
+  typed(type: substituted@compiler/ast(target.type, checked.bindings),
+    value: rebuilt(e, k_make(tagged: target.tagged, case_index: target.case_index,
+      fields: checked.value)))
+}
+
+fn start_bindings(ctx: context, at: pos@compiler/ast, name: bytes, target: made,
+  explicit: list[ty@compiler/ast], expected: maybe[ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+  if len(explicit) != 0 {
+    if len(explicit) != len(target.params) {
+      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ int_to_text(len(target.params))
+        ++ " type argument(s) but was given " ++ int_to_text(len(explicit)))
+    } else {
+      check_types_written(ctx, at, explicit);
+      bindings_of@compiler/ast(target.params, explicit)
+    }
+  } else {
+    match expected {
+      missing() => empty_map(),
+      found(value) =>
+        if base_name(value) == base_name(target.type) {
+          bindings_of@compiler/ast(target.params, type_args_of(value))
+        } else { empty_map() }
+    }
+  }
+}
+
+fn bound_args(at: pos@compiler/ast, name: bytes, params: list[bytes],
+  bindings: map[bytes, ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match params {
+    nil() => [],
+    cons(head, tail) => match value_of(bindings, head) {
+      found(value) => cons(head: value, tail: bound_args(at, name, tail, bindings)),
+      missing() => fail@compiler/report(at, "type parameter '" ++ head ++ "' of '" ++ name
+        ++ "' is not known here; write it in brackets after '" ++ name ++ "'")
+    }
+  }
+}
+
+fn unified(raw: ty@compiler/ast, actual: ty@compiler/ast, bindings: map[bytes, ty@compiler/ast])
+  -> map[bytes, ty@compiler/ast] {
+  match raw {
+    t_param(name) => match value_of(bindings, name) {
+      found(_) => bindings,
+      missing() => if is_never(actual) { bindings } else {
+        with_entry(bindings, name, actual)
+      }
+    },
+    t_record(name, args) =>
+      if base_name(actual) == name { all_unified(args, type_args_of(actual), bindings) }
+      else { bindings },
+    t_union(name, args) =>
+      if base_name(actual) == name { all_unified(args, type_args_of(actual), bindings) }
+      else { bindings },
+    t_int() => bindings,
+    t_bool() => bindings,
+    t_bytes() => bindings,
+    t_never() => bindings,
+    t_entity() => bindings,
+    t_world(_) => bindings
+  }
+}
+
+fn all_unified(raws: list[ty@compiler/ast], actuals: list[ty@compiler/ast],
+  bindings: map[bytes, ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+  match raws {
+    nil() => bindings,
+    cons(head, tail) => match actuals {
+      nil() => bindings,
+      cons(actual, later) => all_unified(tail, later, unified(head, actual, bindings))
+    }
+  }
+}
+
+fn mentions_unbound(t: ty@compiler/ast, params: list[bytes], bindings: map[bytes, ty@compiler/ast])
+  -> bool {
+  match t {
+    t_param(name) => has_item(params, name) and not has_key(bindings, name),
+    t_record(_, args) => any_unbound(args, params, bindings),
+    t_union(_, args) => any_unbound(args, params, bindings),
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_entity() => false,
+    t_world(_) => false
+  }
+}
+
+fn any_unbound(types: list[ty@compiler/ast], params: list[bytes], bindings: map[bytes, ty@compiler/ast])
+  -> bool {
+  match types {
+    nil() => false,
+    cons(head, tail) =>
+      mentions_unbound(head, params, bindings) or any_unbound(tail, params, bindings)
+  }
+}
+
+fn typed_inits(ctx: context, env: map[bytes, ty@compiler/ast], name: bytes,
+  inits: list[init@compiler/ast], target: made, seen: list[bytes],
+  bindings: map[bytes, ty@compiler/ast]) -> checked_inits {
+  match inits {
+    nil() => checked_inits(value: [], bindings: bindings),
+    cons(head, tail) =>
+      if has_item(seen, head.name) {
+        fail@compiler/report(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "' is given more than once")
+      } else {
+        match field_position(target.fields, head.name, 0) {
+          missing() => fail@compiler/report(head.value.at, "'" ++ name ++ "' has no field '" ++ head.name ++ "'"),
+          found(found) => {
+            let want: maybe[ty@compiler/ast] = if mentions_unbound(found.type, target.params, bindings) { missing() }
+              else { expecting(substituted@compiler/ast(found.type, bindings)) };
+            let value = typed_expr(ctx, env, head.value, want);
+            let now = unified(found.type, value.type, bindings);
+            expect_type(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "'",
+              substituted@compiler/ast(found.type, now), value.type);
+            let rest = typed_inits(ctx, env, name, tail, target,
+              cons(head: head.name, tail: seen), now);
+            checked_inits(value: cons(head: placed(slot: found.index, value: value.value),
+              tail: rest.value), bindings: rest.bindings)
+          }
+        }
+      }
+  }
+}
+
+fn check_all_given(at: pos@compiler/ast, name: bytes, fields: list[param@compiler/ast],
+  given: list[bytes]) -> int {
+  match fields {
+    nil() => 0,
+    cons(head, tail) =>
+      if has_item(given, head.name) { check_all_given(at, name, tail, given) }
+      else { fail@compiler/report(at, "'" ++ name ++ "' is missing field '" ++ head.name ++ "'") }
+  }
+}
+
+fn no_fields_in(target: expr@compiler/ast, t: ty@compiler/ast) -> never {
+  fail@compiler/report(target.at, "only records have fields, but this is " ++ type_name@compiler/ast(t))
+}
+
+fn field_of(ctx: context, at: pos@compiler/ast, target: expr@compiler/ast, t: ty@compiler/ast,
+  name: bytes) -> found_field {
+  match t {
+    t_record(record_name, args) => {
+      match record_named(ctx, record_name) {
+        found(decl) =>
+          check_representation_visible(ctx, at, "fields", record_name, decl.at, decl.hidden),
+        missing() => 0
+      };
+      match field_position(fields_of(ctx, record_name, args), name, 0) {
+        found(found) => found,
+        missing() => fail@compiler/report(at, "record '" ++ type_name@compiler/ast(t) ++ "' has no field '" ++ name ++ "'")
+      }
+    },
+    t_int() => no_fields_in(target, t),
+    t_bool() => no_fields_in(target, t),
+    t_bytes() => no_fields_in(target, t),
+    t_never() => no_fields_in(target, t),
+    t_entity() => no_fields_in(target, t),
+    t_union(_, _) => no_fields_in(target, t),
+    t_world(_) => no_fields_in(target, t),
+    t_param(_) => no_fields_in(target, t)
+  }
+}
+
+fn not_a_union(scrutinee: expr@compiler/ast, t: ty@compiler/ast) -> never {
+  fail@compiler/report(scrutinee.at, "only unions can be matched, but this is " ++ type_name@compiler/ast(t))
+}
+
+fn union_of(ctx: context, scrutinee: expr@compiler/ast, t: ty@compiler/ast) -> matched {
+  match t {
+    t_union(name, args) => {
+      let decl = union_named(ctx, name);
+      check_representation_visible(ctx, scrutinee.at, "cases", name, decl.at, decl.hidden);
+      matched(name: type_name@compiler/ast(t), cases: cases_of(ctx, name, args))
+    },
+    t_int() => not_a_union(scrutinee, t),
+    t_bool() => not_a_union(scrutinee, t),
+    t_bytes() => not_a_union(scrutinee, t),
+    t_never() => not_a_union(scrutinee, t),
+    t_entity() => not_a_union(scrutinee, t),
+    t_record(_, _) => not_a_union(scrutinee, t),
+    t_world(_) => not_a_union(scrutinee, t),
+    t_param(_) => not_a_union(scrutinee, t)
+  }
+}
+
+fn missing_cases(cases: list[case_decl@compiler/ast], seen: list[bytes]) -> list[bytes] {
+  match cases {
+    nil() => [],
+    cons(head, tail) =>
+      if has_item(seen, bare_name@compiler/names(head.name)) { missing_cases(tail, seen) }
+      else { cons(head: bare_name@compiler/names(head.name), tail: missing_cases(tail, seen)) }
+  }
+}
+
+fn typed_match(ctx: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
+  scrutinee: expr@compiler/ast, arms: list[arm@compiler/ast], expected: maybe[ty@compiler/ast])
+  -> typed {
+  let s = typed_expr(ctx, env, scrutinee, missing());
+  let m = union_of(ctx, scrutinee, s.type);
+  match arms {
+    nil() => panic("a match has no arms"),
+    cons(head, tail) => {
+      let first = arm_typed(ctx, env, m, head, expected);
+      let later = typed_later_arms(ctx, env, m, tail, [head.case_name], first.type, expected);
+      let missing = missing_cases(m.cases, later.seen);
+      if len(missing) != 0 {
+        fail@compiler/report(e.at, "match on '" ++ m.name ++ "' is missing: " ++ joined(missing, ", "))
+      } else {
+        typed(type: later.result, value: rebuilt(e,
+          k_switch(scrutinee: s.value, arms: cons(head: first.value, tail: later.value))))
+      }
+    }
+  }
+}
+
+fn typed_later_arms(ctx: context, env: map[bytes, ty@compiler/ast], m: matched,
+  arms: list[arm@compiler/ast], seen: list[bytes], result: ty@compiler/ast,
+  expected: maybe[ty@compiler/ast]) -> typed_arms {
+  match arms {
+    nil() => typed_arms(seen: seen, result: result, value: []),
+    cons(head, tail) =>
+      if has_item(seen, head.case_name) {
+        fail@compiler/report(head.at, "case '" ++ head.case_name ++ "' is matched more than once")
+      } else {
+        let checked = arm_typed(ctx, env, m, head, expected);
+        let result_now = if is_never(result) { checked.type } else {
+          expect_type(head.body.at, "'" ++ head.case_name ++ "' arm", result, checked.type);
+          result
+        };
+        let rest = typed_later_arms(ctx, env, m, tail, cons(head: head.case_name, tail: seen),
+          result_now, expected);
+        typed_arms(seen: rest.seen, result: rest.result,
+          value: cons(head: checked.value, tail: rest.value))
+      }
+  }
+}
+
+fn arm_env(env: map[bytes, ty@compiler/ast], a: arm@compiler/ast, found: found_case)
+  -> map[bytes, ty@compiler/ast] {
+  if len(a.binders) != len(found.fields) {
+    fail@compiler/report(a.at, "'" ++ a.case_name ++ "' has " ++ int_to_text(len(found.fields))
+      ++ " field(s) but the pattern names " ++ int_to_text(len(a.binders)))
+  } else {
+    bind_pattern(a, env, a.binders, found.fields, [])
+  }
+}
+
+fn arm_typed(ctx: context, env: map[bytes, ty@compiler/ast], m: matched, a: arm@compiler/ast,
+  expected: maybe[ty@compiler/ast]) -> typed_arm {
+  let found = arm_case(m.name, m.cases, a);
+  let body = typed_expr(ctx, arm_env(env, a, found), a.body, expected);
+  typed_arm(type: body.type,
+    value: arm(case_index: found.index, binders: a.binders, body: body.value))
+}
+
+fn bind_pattern(a: arm@compiler/ast, env: map[bytes, ty@compiler/ast], binders: list[bytes],
+  fields: list[param@compiler/ast], seen: list[bytes]) -> map[bytes, ty@compiler/ast] {
+  match binders {
+    nil() => env,
+    cons(head, tail) => match fields {
+      nil() => env,
+      cons(field, later) =>
+        if head == ignored_field@compiler/ast { bind_pattern(a, env, tail, later, seen) }
+        else if has_item(seen, head) {
+          fail@compiler/report(a.at, "pattern names '" ++ head ++ "' more than once")
+        } else {
+          bind_pattern(a, with_entry(env, head, field.type), tail, later,
+            cons(head: head, tail: seen))
+        }
+    }
+  }
+}

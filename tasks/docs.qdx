@@ -20,8 +20,6 @@ fn library_sources() -> list[bytes] { sources_in("std") ++ sources_in("std/sys")
 
 record doc_block { kind: bytes, body: bytes }
 
-union doc_blocks { no_doc_blocks(), doc_block_then(first: doc_block, rest: doc_blocks) }
-
 record fenced { block: doc_block, after: list[bytes] }
 
 const fence = "```"
@@ -32,27 +30,27 @@ const page_ending = ".md"
 
 fn is_fence(line: bytes) -> bool { starts_at(line, fence, 0) }
 
-fn no_doc_block() -> doc_block { doc_block(kind: "", body: "") }
-
-fn doc_blocks_in(remaining: list[bytes]) -> doc_blocks {
+fn doc_blocks_in(remaining: list[bytes], done: list[doc_block]) -> list[doc_block] {
   match remaining {
-    nil() => no_doc_blocks(),
+    nil() => reversed(done),
     cons(head, tail) =>
       if is_fence(head) {
-        let read = fenced_block(slice(head, len(fence), len(head)), tail, "");
-        doc_block_then(first: read.block, rest: doc_blocks_in(read.after))
+        let read = fenced_block(slice(head, len(fence), len(head)), tail, []);
+        doc_blocks_in(read.after, cons(head: read.block, tail: done))
       } else {
-        doc_blocks_in(tail)
+        doc_blocks_in(tail, done)
       }
   }
 }
 
-fn fenced_block(kind: bytes, remaining: list[bytes], body: bytes) -> fenced {
+fn fenced_block(kind: bytes, remaining: list[bytes], pieces: list[bytes]) -> fenced {
   match remaining {
     nil() => panic("a documentation page has an unclosed code block of kind " ++ kind),
     cons(head, tail) =>
-      if is_fence(head) { fenced(block: doc_block(kind: kind, body: body), after: tail) }
-      else { fenced_block(kind, tail, body ++ head ++ "\n") }
+      if is_fence(head) {
+        let body = if len(pieces) == 0 { "" } else { joined(reversed(pieces), "\n") ++ "\n" };
+        fenced(block: doc_block(kind: kind, body: body), after: tail)
+      } else { fenced_block(kind, tail, cons(head: head, tail: pieces)) }
   }
 }
 
@@ -62,11 +60,11 @@ fn is_doc_expectation(kind: bytes) -> bool {
   kind == "output" or kind == "status" or kind == "error" or kind == "stops"
 }
 
-fn expectation_after(rest: doc_blocks) -> doc_block {
+fn expectation_after(rest: list[doc_block]) -> maybe[doc_block] {
   match rest {
-    no_doc_blocks() => no_doc_block(),
-    doc_block_then(first, later) =>
-      if is_doc_expectation(first.kind) { first } else { no_doc_block() }
+    nil() => missing(),
+    cons(first, _) =>
+      if is_doc_expectation(first.kind) { found(value: first) } else { missing() }
   }
 }
 
@@ -79,57 +77,69 @@ fn has_every_line(text: bytes, wanted: list[bytes]) -> bool {
 
 fn first_line(text: bytes) -> bytes { slice(text, 0, index_of_byte(text, '\n', 0)) }
 
-fn check_doc_run(label: bytes, program: bytes, expected: doc_block, t: tally) -> tally {
-  if len(expected.kind) == 0 { passed(t) } else {
-    let status = run_program(program, [], program ++ ".out",
-      program ++ ".stderr");
-    let output = read_file(program ++ ".out");
-    let errors = read_file(program ++ ".stderr");
-    let seen = "status " ++ int_to_text(status) ++ ", printed: " ++ output ++ errors;
-    if expected.kind == "output" {
-      if status == 0 and output == expected.body { passed(t) }
-      else { failed(t, label, seen) }
+fn doc_run_passes(label: bytes, program: bytes, expected_block: maybe[doc_block]) -> bool {
+  match expected_block {
+    missing() => true,
+    found(expected) => {
+      let status = run_program(program, [], program ++ ".out", program ++ ".stderr");
+      let output = read_file(program ++ ".out");
+      let errors = read_file(program ++ ".stderr");
+      let seen = "status " ++ int_to_text(status) ++ ", printed: " ++ output ++ errors;
+      if expected.kind == "output" {
+        if status == 0 and output == expected.body { true }
+        else { report_failure(label, seen) }
+      }
+      else if expected.kind == "status" {
+        if status == text_to_int(first_line(expected.body)) { true }
+        else { report_failure(label, seen) }
+      }
+      else if status == status_failure and has_every_line(errors, lines(expected.body)) {
+        true
+      }
+      else { report_failure(label, seen) }
     }
-    else if expected.kind == "status" {
-      if status == text_to_int(first_line(expected.body)) { passed(t) }
-      else { failed(t, label, seen) }
-    }
-    else if status == status_failure and has_every_line(errors, lines(expected.body)) {
-      passed(t)
-    }
-    else { failed(t, label, seen) }
   }
 }
 
-fn check_doc_program(page: bytes, number: int, written: doc_block, expected: doc_block,
-  t: tally) -> tally {
-  let stem = slice(page, 0, len(page) - len(page_ending));
-  let program = test_output("doc_" ++ stem ++ "_" ++ int_to_text(number));
-  let source = program ++ source_ending;
-  let label = page ++ " program " ++ int_to_text(number);
-  write_file(source, written.body, mode_plain);
-  if expected.kind == "error" {
-    if compile_test(source, program) == 0 {
-      failed(t, label, "compiled, but the page says the compiler rejects it")
+fn doc_program_passes(page: bytes, number: int, written: doc_block,
+  expected_block: maybe[doc_block]) -> bool {
+  region {
+    let stem = slice(page, 0, len(page) - len(page_ending));
+    let program = test_output("doc_" ++ stem ++ "_" ++ int_to_text(number));
+    let source = program ++ source_ending;
+    let label = page ++ " program " ++ int_to_text(number);
+    write_file(source, written.body, mode_plain);
+    match expected_block {
+      found(expected) =>
+        if expected.kind == "error" {
+          if compile_test(source, program) == 0 {
+            report_failure(label, "compiled, but the page says the compiler rejects it")
+          }
+          else if not has_every_line(read_file(program ++ ".err"), lines(expected.body)) {
+            report_failure(label, "wrong message: " ++ read_file(program ++ ".err"))
+          }
+          else { true }
+        }
+        else if compile_test(source, program) != 0 {
+          report_failure(label, "did not compile: " ++ read_file(program ++ ".err"))
+        }
+        else { doc_run_passes(label, program, expected_block) },
+      missing() =>
+        if compile_test(source, program) != 0 {
+          report_failure(label, "did not compile: " ++ read_file(program ++ ".err"))
+        }
+        else { true }
     }
-    else if not has_every_line(read_file(program ++ ".err"), lines(expected.body)) {
-      failed(t, label, "wrong message: " ++ read_file(program ++ ".err"))
-    }
-    else { passed(t) }
   }
-  else if compile_test(source, program) != 0 {
-    failed(t, label, "did not compile: " ++ read_file(program ++ ".err"))
-  }
-  else { check_doc_run(label, program, expected, t) }
 }
 
-fn check_doc_blocks(page: bytes, blocks: doc_blocks, number: int, t: tally) -> tally {
+fn check_doc_blocks(page: bytes, blocks: list[doc_block], number: int, t: tally) -> tally {
   match blocks {
-    no_doc_blocks() => t,
-    doc_block_then(first, rest) =>
+    nil() => t,
+    cons(first, rest) =>
       if is_doc_program(first.kind) {
-        check_doc_blocks(page, rest, number + 1,
-          check_doc_program(page, number, first, expectation_after(rest), t))
+        let ok = doc_program_passes(page, number, first, expectation_after(rest));
+        check_doc_blocks(page, rest, number + 1, tallied(t, ok))
       } else {
         check_doc_blocks(page, rest, number, t)
       }
@@ -141,8 +151,8 @@ fn check_doc_pages(pages: list[bytes], t: tally) -> tally {
     nil() => t,
     cons(head, tail) =>
       if not ends_with(head, page_ending) { check_doc_pages(tail, t) } else {
-        let text = read_file(pages_directory ++ "/" ++ head);
-        check_doc_pages(tail, check_doc_blocks(head, doc_blocks_in(lines(text)), 1, t))
+        let blocks = region { doc_blocks_in(lines(read_file(pages_directory ++ "/" ++ head)), []) };
+        check_doc_pages(tail, check_doc_blocks(head, blocks, 1, t))
       }
   }
 }
@@ -197,9 +207,12 @@ fn library_functions_missing(page: bytes, files: list[bytes], missing: list[byte
 }
 
 fn check_names_are_documented(t: tally) -> tally {
-  let page = read_file(pages_directory ++ "/library.md");
-  let missing = builtins_missing_from(page, lines(read_file("compiler/builtins/builtins.qdx")),
-    library_functions_missing(page, library_sources(), []));
-  if len(missing) == 0 { passed(t) }
-  else { failed(t, "library.md", "does not name: " ++ joined(sorted(missing), ", ")) }
+  let ok = region {
+    let page = read_file(pages_directory ++ "/library.md");
+    let missing = builtins_missing_from(page, lines(read_file("compiler/builtins/builtins.qdx")),
+      library_functions_missing(page, library_sources(), []));
+    if len(missing) == 0 { true }
+    else { report_failure("library.md", "does not name: " ++ joined(sorted(missing), ", ")) }
+  };
+  tallied(t, ok)
 }
