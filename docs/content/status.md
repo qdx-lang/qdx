@@ -112,6 +112,7 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- A function in a directory the program only uses is checked when the program reaches it, so unused library code no longer costs every build. The program's own directories are still checked in full. Building `tasks/` runs 11% fewer instructions.
 - Added the traits `hashed`, `shown`, `encoded` and `decoded` to the standard library, with `digest`, `fingerprint`, `encoded_value` and `decoded_value`, so any value can be hashed, shown and turned into bytes and back. A program's own declaration of one of these names still wins in its directory.
 - A program's `test` can now reach a derived function. Before, the test runner dropped every function it had not read from source.
 - The fields of a `pub opaque` type may use private types of its directory.

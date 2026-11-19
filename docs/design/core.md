@@ -67,9 +67,7 @@ A dot call can only be settled once the type of `value` is known. Today the reso
 
 ### Checking what is reached
 
-Every declaration in the directories being compiled or tested is checked, used or not. A declaration in any other directory is checked when something reaches it, from `main`, from a test, or from another declaration being checked. The checker works through a list of declarations to check, which grows as calls are found, in the same way the derived functions are already made in rounds. It ends because a program has finitely many declarations.
-
-`core` and `std` are still checked in full, because `tasks -- check` runs `qdx test` on them.
+Built, and documented in [modules](../content/language.md#modules). `compiler/check/demand.qdx` checks the program's own directories in full, then works through what the checked code calls, the `impl`s of the trait functions it calls and the derived `impl`s it needs, until nothing new is reached. `core` and `std` are still checked in full, because `tasks -- check` runs `qdx test` on them.
 
 ## What goes where
 
@@ -91,9 +89,8 @@ The world runtime and the test runtime stay inside the compiler. They are not vo
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, and a reseed.
+Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached came first and is built.
 
-1. Check only what is reached, with the rule above, and cases for an unreached function in another directory that is not checked and one in the program's own directory that is.
 2. Settle dot calls in the checker by the type of the receiver, move the cycle check after checking, and refuse a redundant address. Cases for each rule.
 3. Let a trait function take type parameters of its own, with cases for a call, an `impl` and a derived body.
 4. Add `core` beside `std`, searched after the file's own directory, with `@core` refused. Move the prelude, then the vocabulary in the table, with `hashed` over `hasher`, while the old bare rule for `std` still stands, so the compiler can move its own source across.
