@@ -45,6 +45,7 @@ fn check_trait_func_types(self: context, funcs: list[trait_func@compiler/ast]) -
     nil() => 0,
     cons(head, tail) => {
       head.params.check_self_first(head.at, 0);
+      self.symbols.check_type_params(head.at, head.name, head.type_params, [self_param@compiler/ast]);
       self.check_field_types(head.at, head.params);
       self.check_type_written(head.at, head.ret);
       self.check_trait_func_types(tail)
@@ -190,6 +191,67 @@ fn params_text(self: list[param@compiler/ast]) -> bytes {
   }
 }
 
+fn after_count(self: list[bytes], count: int) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(_, tail) => if count == 0 { self } else { tail.after_count(count - 1) }
+  }
+}
+
+fn as_params(self: list[bytes]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: t_param(name: head), tail: tail.as_params())
+  }
+}
+
+fn renaming(self: list[bytes], to: list[bytes], names: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self {
+    nil() => names,
+    cons(head, tail) => match to {
+      nil() => names,
+      cons(other, later) => tail.renaming(later, names.with_entry(head, other))
+    }
+  }
+}
+
+fn constraints_renamed(self: list[type_constraint@compiler/ast], names: map[bytes, bytes])
+  -> list[type_constraint@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: type_constraint@compiler/ast(param: match names.value_of(head.param) {
+        found(other) => other,
+        missing() => head.param
+      }, trait: head.trait),
+      tail: tail.constraints_renamed(names))
+  }
+}
+
+fn traits_of_param(self: list[type_constraint@compiler/ast], param: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.param == param { cons(head: head.trait, tail: tail.traits_of_param(param)) }
+      else { tail.traits_of_param(param) }
+  }
+}
+
+fn params_listed(self: list[bytes], constraints: list[type_constraint@compiler/ast]) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => {
+      let traits = constraints.traits_of_param(head);
+      head ++ (if traits.len() == 0 { "" } else { ": " ++ traits.joined(" + ") })
+        ++ (if tail.len() == 0 { "" } else { ", " ++ tail.params_listed(constraints) })
+    }
+  }
+}
+
+fn type_params_text(self: list[bytes], constraints: list[type_constraint@compiler/ast]) -> bytes {
+  if self.len() == 0 { "" } else { "[" ++ self.params_listed(constraints) ++ "]" }
+}
+
 fn declared_at(self: context, name: bytes, otherwise: pos@compiler/ast) -> pos@compiler/ast {
   match self.symbols.value_of(name) {
     missing() => otherwise,
@@ -206,19 +268,26 @@ fn check_impl_func(self: context, i: impl_decl@compiler/ast, trait: trait_decl@c
   match trait.funcs.trait_func_named(part.written) {
     missing() => fail@compiler/report(at, "'" ++ i.trait ++ "' has no function '" ++ part.written ++ "'"),
     found(wanted) => {
-      let b = [self_param@compiler/ast].bindings_of@compiler/ast([i.for_type]);
-      let params = wanted.params.fields_substituted@compiler/ast(b);
-      let ret = wanted.ret.substituted(b);
+      let in_type = i.for_type.params_in_order();
       let fits = match self.function_signature(part.name) {
         missing() => false,
-        found(sig) => sig.type_params == i.for_type.params_in_order()
-          and sig.params == params.param_types@compiler/ast()
-          and sig.ret == ret and sig.takes_self == wanted.params.takes_self@compiler/ast()
+        found(sig) => {
+          let own = sig.type_params.after_count(in_type.len());
+          let b = cons(head: self_param@compiler/ast, tail: wanted.type_params)
+            .bindings_of@compiler/ast(cons(head: i.for_type, tail: own.as_params()));
+          let names = wanted.type_params.renaming(own, empty_map());
+          sig.type_params == in_type ++ own and own.len() == wanted.type_params.len()
+            and sig.constraints == i.constraints ++ wanted.constraints.constraints_renamed(names)
+            and sig.params == wanted.params.fields_substituted@compiler/ast(b).param_types@compiler/ast()
+            and sig.ret == wanted.ret.substituted(b) and sig.takes_self == wanted.params.takes_self@compiler/ast()
+        }
       };
       if fits { 0 }
       else {
-        fail@compiler/report(at, "'" ++ part.written ++ "' in this impl must be written fn " ++ part.written ++ "("
-          ++ params.params_text() ++ ") -> " ++ ret.type_name())
+        let b = [self_param@compiler/ast].bindings_of@compiler/ast([i.for_type]);
+        fail@compiler/report(at, "'" ++ part.written ++ "' in this impl must be written fn " ++ part.written
+          ++ wanted.type_params.type_params_text(wanted.constraints) ++ "("
+          ++ wanted.params.fields_substituted@compiler/ast(b).params_text() ++ ") -> " ++ wanted.ret.substituted(b).type_name())
       }
     }
   }
