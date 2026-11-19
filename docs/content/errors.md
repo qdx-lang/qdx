@@ -518,6 +518,32 @@ fn main() -> int { 0 }
 
 Otherwise `s.area` and `s.area()` would both be written for one `square` and mean different things. Rename the function or the field.
 
+### ... is found by the type of the value before the dot, so it takes no address
+
+```qdx
+fn main() -> int { if empty_map[int, int]().has_key@std(1) { 1 } else { 0 } }
+```
+
+```error
+'has_key' is found by the type of the value before the dot, so it takes no address, as in value.has_key(...)
+```
+
+A dot call looks first in the directory that declares the type of its value, and `map` is declared in `std`, so `has_key` is already found there. Write `m.has_key(1)`. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+
+### the value before ... takes its type from this call
+
+Say a directory `shapes` declares `pub record point { x: int, y: int }` and `pub fn moved(self: point, dx: int) -> point`, and a program declares its own `fn moved(self: point@shapes, dx: int) -> int` and calls it on a bare case:
+
+```text
+fn main() -> int { point(x: 1, y: 2).moved(3) }
+```
+
+```text
+the value before '.moved' takes its type from this call, and 'shapes' declares its own 'moved', so give the value its type, as in point@shapes(...).moved(...)
+```
+
+`point(x: 1, y: 2)` has no type of its own, so the call is found by name and the program's `moved` gives the value its type. That type's directory also declares `moved`, and a dot call looks there first, so the call could mean either. Write the value with its address, and `shapes`'s `moved` is called.
+
 ## Records and unions
 
 ### fields of ... must be named
@@ -1041,7 +1067,7 @@ fn main() -> int { 0 }
 'show' in this impl must be written fn show(self: int, width: int) -> bytes
 ```
 
-Each function of an `impl` has the trait's parameter types and result, with `self` replaced by the type.
+Each function of an `impl` has the trait's parameter types and result, with `self` replaced by the type. A trait function with type parameters of its own, such as `fn fed[M: mixer](self, state: M) -> M`, keeps them in the `impl` in the same order and with the same constraints, and the message shows them as the trait names them.
 
 ### ... already has an impl for ...
 
