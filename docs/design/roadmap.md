@@ -53,7 +53,7 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 ### Track B: modules, cryptography and packages (`modules.md`)
 
 1. `S1` splits the library into `core` and `std` as `core.md` describes, and `M1` builds local library pinning (`qdx get`, `qdx update`, `qdx verify`, `build/libs/` and `qdx.lock`) on top of the existing `sha256`.
-2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as subdirectories of `core` behind `digest`, leaving `tasks/benchmarks/sha256_*` untouched.
+2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as `std/crypto/<algorithm>` with an `impl hasher`, beside `std/crypto/sha256`, leaving `tasks/benchmarks/sha256_*` untouched.
 3. `M2` adds what GitHub sources need, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `std/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
 
 ### Track C: testing (`testing.md`)
@@ -78,7 +78,7 @@ None of these are decided. Each records the options, and the limits found in the
 
 ### Proposal 1: fast hashing (`H2`)
 
-Where new algorithms go is decided in `core.md`: behind `digest` in `core`, with their private parts in a subdirectory such as `core/sha256`. `tasks/benchmarks/sha256_*` stay as they are, as compiler baselines. Which algorithm is still open, and two are candidates.
+Where new algorithms go is decided in `core.md`. Each is a directory of `std/crypto` with an `impl` of `core`'s `hasher`. `tasks/benchmarks/sha256_*` stay as they are, as compiler baselines. Which algorithm is still open, and two are candidates.
 
 - **BLAKE2b** works in 64-bit `int` arithmetic, so it needs none of the `& 0xffffffff` masking that `std/sha256.qdx` does on every operation, and its rotation is a single `rotate_right_64` instruction, which is already built. With little-endian byte order and 12 rounds over 128-byte blocks, it suits the scalar single-core code that qdx produces today.
 - **BLAKE3** runs 7 rounds of 32-bit ARX over a Merkle tree of 1 KiB chunks. Without SIMD it gets less done per word than BLAKE2b, but the tree splits across cores once `P11` lands, and a single function covers plain, keyed and extendable output.
