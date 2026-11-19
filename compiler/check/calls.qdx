@@ -80,15 +80,49 @@ fn first_visible(self: context, candidates: list[bytes]) -> maybe[bytes] {
 
 record receiver { shape: ty@compiler/ast, typed: maybe[typed] }
 
+fn undeclared(self: context, name: bytes) -> bool {
+  match self.declared_named(name) {
+    missing() => true,
+    found(_) => false
+  }
+}
+
+fn typed_by_use(self: context, e: expr@compiler/ast) -> bool {
+  match e.kind {
+    e_call(name, _, _, _, lookup) => lookup != by_type() and self.undeclared(name),
+    e_make(name, _, _) => self.undeclared(name),
+    e_int(_) => false,
+    e_bool(_) => false,
+    e_bytes(_) => false,
+    e_var(_) => false,
+    e_neg(_) => false,
+    e_complement(_) => false,
+    e_not(_) => false,
+    e_binary(_, _, _) => false,
+    e_if(_, _, _) => false,
+    e_field(_, _) => false,
+    e_match(_, _) => false,
+    e_block(_) => false,
+    e_region(_) => false,
+    e_list(_) => false,
+    e_fold(_, _, _, _, _, _) => false,
+    e_build(_, _, _, _, _) => false
+  }
+}
+
 fn callee_of(self: context, env: map[bytes, ty@compiler/ast], name: bytes, args: list[expr@compiler/ast],
   lookup: call_lookup@compiler/ast) -> bytes {
   match lookup {
     by_type() => match args {
       nil() => name,
-      cons(head, _) => match self.first_visible(self.home_candidates(self.receiver_of(env, head).shape, name.bare_name@compiler/names())) {
-        found(value) => value,
-        missing() => name
-      }
+      cons(head, _) =>
+        if self.typed_by_use(head) { name }
+        else {
+          match self.first_visible(self.home_candidates(self.receiver_of(env, head).shape, name.bare_name@compiler/names())) {
+            found(value) => value,
+            missing() => name
+          }
+        }
     },
     by_name() => name,
     by_address() => name
@@ -152,12 +186,72 @@ fn typed_call_by_type(self: context, env: map[bytes, ty@compiler/ast], e: expr@c
   match args {
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
-      let seen = self.receiver_of(env, head);
-      let chosen = match self.first_visible(self.home_candidates(seen.shape, name.bare_name@compiler/names())) {
-        found(value) => value,
-        missing() => name
-      };
-      self.typed_call(env, e, self.named_as_expected(chosen, expected), type_args, args, true, expected, seen.typed)
+      let chosen = self.named_as_expected(name, expected);
+      let settled: maybe[signature@compiler/builtins] = if self.typed_by_use(head) { self.find_signature(chosen) } else { missing() };
+      match settled {
+        found(sig) => {
+          self.check_one_home(e.at, chosen, sig, head);
+          self.typed_call(env, e, chosen, type_args, args, true, expected, missing())
+        },
+        missing() => self.typed_call_by_receiver(env, e, name, type_args, args, expected, head)
+      }
+    }
+  }
+}
+
+fn typed_call_by_receiver(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast],
+  head: expr@compiler/ast) -> typed {
+  let seen = self.receiver_of(env, head);
+  match self.first_visible(self.home_candidates(seen.shape, name.bare_name@compiler/names())) {
+    found(chosen) => self.typed_call(env, e, chosen, type_args, args, true, expected, seen.typed),
+    missing() =>
+      if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, true) }
+      else { self.typed_call(env, e, self.named_as_expected(name, expected), type_args, args, true, expected, seen.typed) }
+  }
+}
+
+fn receiver_name(self: expr@compiler/ast) -> bytes {
+  match self.kind {
+    e_call(name, _, _, _, _) => name,
+    e_make(name, _, _) => name,
+    e_int(_) => "",
+    e_bool(_) => "",
+    e_bytes(_) => "",
+    e_var(_) => "",
+    e_neg(_) => "",
+    e_complement(_) => "",
+    e_not(_) => "",
+    e_binary(_, _, _) => "",
+    e_if(_, _, _) => "",
+    e_field(_, _) => "",
+    e_match(_, _) => "",
+    e_block(_) => "",
+    e_region(_) => "",
+    e_list(_) => "",
+    e_fold(_, _, _, _, _, _) => "",
+    e_build(_, _, _, _, _) => ""
+  }
+}
+
+fn check_one_home(self: context, at: pos@compiler/ast, chosen: bytes, sig: signature@compiler/builtins,
+  head: expr@compiler/ast) -> int {
+  match sig.params {
+    nil() => 0,
+    cons(first, _) => {
+      let bare = chosen.bare_name@compiler/names();
+      match self.first_visible(self.home_candidates(first, bare)) {
+        missing() => 0,
+        found(other) =>
+          if other == chosen { 0 }
+          else {
+            let home = other.address_part@compiler/names();
+            let written = head.receiver_name().bare_name@compiler/names();
+            fail@compiler/report(at, "the value before '." ++ bare ++ "' takes its type from this call, and '" ++ home
+              ++ "' declares its own '" ++ bare ++ "', so give the value its type, as in " ++ written
+              ++ address_mark@compiler/names ++ home ++ "(...)." ++ bare ++ "(...)")
+          }
+      }
     }
   }
 }
@@ -167,12 +261,15 @@ fn typed_addressed_dot_call(self: context, env: map[bytes, ty@compiler/ast], e: 
   match args {
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
-      let seen = self.receiver_of(env, head);
-      let bare = name.bare_name@compiler/names();
-      if self.first_visible(self.home_candidates(seen.shape, bare)) == found(value: name) {
-        print("redundant address at " ++ position_text@compiler/report(e.at) ++ "\n")
-      } else { 0 };
-      self.typed_call(env, e, name, type_args, args, true, expected, seen.typed)
+      if self.typed_by_use(head) { self.typed_call(env, e, name, type_args, args, true, expected, missing()) }
+      else {
+        let seen = self.receiver_of(env, head);
+        let bare = name.bare_name@compiler/names();
+        if self.first_visible(self.home_candidates(seen.shape, bare)) == found(value: name) {
+          print("redundant address at " ++ position_text@compiler/report(e.at) ++ "\n")
+        } else { 0 };
+        self.typed_call(env, e, name, type_args, args, true, expected, seen.typed)
+      }
     }
   }
 }
@@ -266,7 +363,7 @@ fn typed_function_call(self: context, env: map[bytes, ty@compiler/ast], e: expr@
         let checked = self.typed_args_after(env, name, args, value.params, value.type_params, start, first);
         let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
         self.check_constrained_args(e.at, name, value, value.type_params, type_args);
-        typed(type: value.ret.substituted@compiler/ast(checked.bindings),
+        typed(type: value.ret.substituted(checked.bindings),
           value: e.rebuilt(self.call_kind(e.at, name, value, type_args, checked.value)))
       }
   }
@@ -339,7 +436,7 @@ fn typed_args_after(self: context, env: map[bytes, ty@compiler/ast], name: bytes
         nil() => checked_args(value: [], bindings: bindings),
         cons(raw, later) => {
           let now = raw.unified(arg.type, bindings);
-          expect_type(head.at, "argument of '" ++ name ++ "'", raw.substituted@compiler/ast(now), arg.type);
+          expect_type(head.at, "argument of '" ++ name ++ "'", raw.substituted(now), arg.type);
           let rest = self.typed_args(env, name, tail, later, type_params, now);
           checked_args(value: cons(head: arg.value, tail: rest.value), bindings: rest.bindings)
         }
@@ -357,10 +454,10 @@ fn typed_args(self: context, env: map[bytes, ty@compiler/ast], name: bytes,
       nil() => checked_args(value: [], bindings: bindings),
       cons(raw, later) => {
         let want: maybe[ty@compiler/ast] = if raw.mentions_unbound(type_params, bindings) { missing() }
-          else { raw.substituted@compiler/ast(bindings).expecting() };
+          else { raw.substituted(bindings).expecting() };
         let arg = self.typed_expr(env, head, want);
         let now = raw.unified(arg.type, bindings);
-        expect_type(head.at, "argument of '" ++ name ++ "'", raw.substituted@compiler/ast(now), arg.type);
+        expect_type(head.at, "argument of '" ++ name ++ "'", raw.substituted(now), arg.type);
         let rest = self.typed_args(env, name, tail, later, type_params, now);
         checked_args(value: cons(head: arg.value, tail: rest.value), bindings: rest.bindings)
       }
@@ -389,7 +486,7 @@ fn typed_make(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
   let checked = self.typed_inits(env, name, inits, target, [], start);
   check_all_given(e.at, name, target.fields, inits.init_names());
   bound_args(e.at, name, target.params, checked.bindings);
-  typed(type: target.type.substituted@compiler/ast(checked.bindings),
+  typed(type: target.type.substituted(checked.bindings),
     value: e.rebuilt(k_make(tagged: target.tagged, case_index: target.case_index,
       fields: checked.value)))
 }
@@ -499,11 +596,11 @@ fn typed_inits(self: context, env: map[bytes, ty@compiler/ast], name: bytes,
           missing() => fail@compiler/report(head.value.at, "'" ++ name ++ "' has no field '" ++ head.name ++ "'"),
           found(found) => {
             let want: maybe[ty@compiler/ast] = if found.type.mentions_unbound(target.params, bindings) { missing() }
-              else { found.type.substituted@compiler/ast(bindings).expecting() };
+              else { found.type.substituted(bindings).expecting() };
             let value = self.typed_expr(env, head.value, want);
             let now = found.type.unified(value.type, bindings);
             expect_type(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "'",
-              found.type.substituted@compiler/ast(now), value.type);
+              found.type.substituted(now), value.type);
             let rest = self.typed_inits(env, name, tail, target,
               cons(head: head.name, tail: seen), now);
             checked_inits(value: cons(head: placed(slot: found.index, value: value.value),

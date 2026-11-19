@@ -63,7 +63,9 @@ A dot call `value.name(...)` looks for `name` in three places, in this order, an
 
 So once a program holds a value from any library, that value's functions are written bare. `s.finished()` works on a SHA-256 state, `w.step()` on an `engine/physics` world, and a type's own functions win over a function of the same name declared elsewhere, as inherent methods do in Rust. A dot call that this finds takes no address, and writing one is refused with the bare form. A function declared anywhere else is written with its address, as `p.show@texts()` for a trait from another directory.
 
-A dot call can only be settled once the type of `value` is known. Today the resolver turns every name into an identity before checking, so dot calls move into the checker. The rule that no two directories depend on each other must then also count the directories that type-directed calls reach, because `make@a()` can return a type of `b` whose function is then called without `b` being named. The cycle check therefore runs after checking.
+A dot call can only be settled once the type of `value` is known, so the resolver leaves every dot call without an address to the checker. A value can also take its type from where it is used, as a bare case name such as `box(width: 2, height: 3)` does, and then it has no type of its own to look in. Such a call is settled by name in the file's own directory and then `core`, and the function's `self` gives the value its type. If that type's directory declares a function of the same name, the call is refused, because writing it would silently pick the other one, and the error shows the value written with its address.
+
+The rule that no two directories depend on each other still runs in the resolver, before checking. A dot call that finds its function beside the value's type adds no edge, because a directory can only hold a value of a type from `b` if something it names already leads to `b`. That is a type it writes itself, or the signature or field type of a name it uses, and the walk already counts both. A call to `make@a()` that returns a type of `b` counts `a`, and `a`'s signature counts `b`, so any cycle through the dot call is already a cycle through those names. A dot call that falls back to a bare name counts that name, as any other call does.
 
 ### Checking what is reached
 
@@ -91,7 +93,7 @@ The world runtime and the test runtime stay inside the compiler. They are not vo
 
 Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached came first and is built.
 
-2. Settle dot calls in the checker by the type of the receiver, move the cycle check after checking, and refuse a redundant address. Cases for each rule.
+2. Dot calls are settled in the checker by the type of the receiver, which is built. What is left is to remove the addresses this makes redundant in `compiler/`, then refuse a redundant address, with a case for the refusal.
 3. Let a trait function take type parameters of its own, with cases for a call, an `impl` and a derived body.
 4. Add `core` beside `std`, searched after the file's own directory, with `@core` refused. Move the prelude, then the vocabulary in the table, with `hashed` over `hasher`, while the old bare rule for `std` still stands, so the compiler can move its own source across.
 5. Move `std/io`, `std/process`, `std/crypto/sha256` and `core/sys`, add the addresses in `compiler/`, `tasks/`, `engine/`, the examples and the docs, then remove the bare rule for `std` and the code that loads it into every program. Document the result in `language.md` and `library.md`, and delete this file.
