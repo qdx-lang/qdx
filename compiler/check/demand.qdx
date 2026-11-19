@@ -1,0 +1,231 @@
+fn names_in_expr(self: expr@compiler/checked, acc: list[bytes]) -> list[bytes] {
+  match self.kind {
+    k_int(_) => acc,
+    k_bool(_) => acc,
+    k_bytes(_) => acc,
+    k_var(_) => acc,
+    k_neg(operand) => operand.names_in_expr(acc),
+    k_not(operand) => operand.names_in_expr(acc),
+    k_binary(_, left, right) => right.names_in_expr(left.names_in_expr(acc)),
+    k_compare(_, _, left, right) => right.names_in_expr(left.names_in_expr(acc)),
+    k_if(cond, then_block, else_block) =>
+      else_block.names_in_block(then_block.names_in_block(cond.names_in_expr(acc))),
+    k_call(name, _, args) => args.names_in_exprs(cons(head: name, tail: acc)),
+    k_builtin(_, args) => args.names_in_exprs(acc),
+    k_world(_, _, _, _, args) => args.names_in_exprs(acc),
+    k_make(_, _, fields) => fields.names_in_fields(acc),
+    k_block(body) => body.names_in_block(acc),
+    k_get(target, _) => target.names_in_expr(acc),
+    k_region(body, _) => body.names_in_block(acc),
+    k_switch(scrutinee, arms) => arms.names_in_arms(scrutinee.names_in_expr(acc))
+  }
+}
+
+fn names_in_exprs(self: list[expr@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_exprs(head.names_in_expr(acc))
+  }
+}
+
+fn names_in_fields(self: list[placed@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_fields(head.value.names_in_expr(acc))
+  }
+}
+
+fn names_in_arms(self: list[arm@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_arms(head.body.names_in_expr(acc))
+  }
+}
+
+fn names_in_block(self: block@compiler/checked, acc: list[bytes]) -> list[bytes] {
+  self.result.names_in_expr(self.stmts.names_in_stmts(acc))
+}
+
+fn names_in_stmts(self: list[stmt@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_stmts(match head {
+      s_bind(_, value) => value.names_in_expr(acc),
+      s_run(value) => value.names_in_expr(acc)
+    })
+  }
+}
+
+fn names_in_generics(self: list[generic], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_generics(head.value.body.names_in_block(acc))
+  }
+}
+
+fn is_compiled_here(self: bytes, program_module: bytes) -> bool {
+  self == program_module or self.is_privileged_address@compiler/names()
+    or (program_module.len() > 0 and self.starts_at(program_module ++ "/", 0))
+}
+
+fn funcs_compiled_here(self: list[func@compiler/ast], program_module: bytes) -> list[func@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.at.file.module_of@compiler/names().is_compiled_here(program_module) {
+        cons(head: head, tail: tail.funcs_compiled_here(program_module))
+      } else { tail.funcs_compiled_here(program_module) }
+  }
+}
+
+fn func_table(self: list[func@compiler/ast], table: map[bytes, func@compiler/ast]) -> map[bytes, func@compiler/ast] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.func_table(table.with_entry(head.name, head))
+  }
+}
+
+fn impl_names_by_trait_func(self: context, impls: list[impl_decl@compiler/ast], table: map[bytes, list[bytes]])
+  -> map[bytes, list[bytes]] {
+  match impls {
+    nil() => table,
+    cons(head, tail) => self.impl_names_by_trait_func(tail, match self.trait_decl_named(head.trait) {
+      missing() => table,
+      found(t) => head.funcs.impl_parts_into(t, table)
+    })
+  }
+}
+
+fn impl_parts_into(self: list[impl_func@compiler/ast], t: trait_decl@compiler/ast, table: map[bytes, list[bytes]])
+  -> map[bytes, list[bytes]] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.impl_parts_into(t, match t.funcs.trait_func_named(head.written) {
+      missing() => table,
+      found(tf) => table.with_entry(tf.name, cons(head: head.name, tail: match table.value_of(tf.name) {
+        missing() => [],
+        found(known) => known
+      }))
+    })
+  }
+}
+
+fn view_names(self: list[record_decl@compiler/ast], unions: list[union_decl@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => unions.union_view_names(),
+    cons(head, tail) => match head.hidden.view {
+      missing() => tail.view_names(unions),
+      found(v) => cons(head: v.function, tail: tail.view_names(unions))
+    }
+  }
+}
+
+fn union_view_names(self: list[union_decl@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.hidden.view {
+      missing() => tail.union_view_names(),
+      found(v) => cons(head: v.function, tail: tail.union_view_names())
+    }
+  }
+}
+
+record demand {
+  funcs: map[bytes, func@compiler/ast], impls_of: map[bytes, list[bytes]],
+  by_func: map[bytes, trait_decl@compiler/ast], shapes: shapes@compiler/checked
+}
+
+record checking { done: map[bytes, bool], made: list[bytes], traits: list[bytes], checked: list[generic] }
+
+fn with_impls_called(self: list[bytes], impls_of: map[bytes, list[bytes]]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head, tail: match impls_of.value_of(head) {
+      missing() => [],
+      found(names) => names
+    } ++ tail.with_impls_called(impls_of))
+  }
+}
+
+record picked { funcs: list[func@compiler/ast], done: map[bytes, bool] }
+
+fn picked_funcs(self: list[bytes], d: demand, done: map[bytes, bool]) -> picked {
+  match self {
+    nil() => picked(funcs: [], done: done),
+    cons(head, tail) =>
+      if done.has_key(head) { tail.picked_funcs(d, done) }
+      else {
+        match d.funcs.value_of(head) {
+          missing() => tail.picked_funcs(d, done),
+          found(f) => {
+            let rest = tail.picked_funcs(d, done.with_entry(head, true));
+            picked(funcs: cons(head: f, tail: rest.funcs), done: rest.done)
+          }
+        }
+      }
+  }
+}
+
+fn traits_wanted(self: list[wanted], seen: list[bytes]) -> list[trait_decl@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if seen.has_item(head.t.name) { tail.traits_wanted(seen) }
+      else { cons(head: head.t, tail: tail.traits_wanted(cons(head: head.t.name, tail: seen))) }
+  }
+}
+
+fn trait_names(self: list[trait_decl@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name, tail: tail.trait_names())
+  }
+}
+
+fn checked_rounds(self: context, d: demand, fresh: list[generic], state: checking) -> list[generic] {
+  let named = fresh.names_in_generics([]).with_impls_called(d.impls_of).picked_funcs(d, state.done);
+  let wants = self.wanted_in_funcs(d.shapes, fresh, d.by_func, []).fresh(state.made);
+  let new_traits = wants.traits_wanted(state.traits);
+  region { self.check_derived_bodies(new_traits) };
+  let next = self.checked_funcs(named.funcs ++ self.wanted_funcs(wants));
+  let now = checking(done: named.done, made: state.made ++ wants.wanted_keys(),
+    traits: state.traits ++ new_traits.trait_names(), checked: state.checked ++ fresh);
+  match next {
+    nil() => now.checked,
+    cons(_, _) => self.checked_rounds(d, next, now)
+  }
+}
+
+fn checked_reached(self: context, d: demand, written: list[func@compiler/ast], program_module: bytes,
+  traits: list[trait_decl@compiler/ast], views: list[bytes]) -> list[generic] {
+  let roots = written.funcs_compiled_here(program_module);
+  let first = views.picked_funcs(d, roots.func_names().done_table(empty_map()));
+  let local_traits = traits.traits_compiled_here(program_module);
+  region { self.check_derived_bodies(local_traits) };
+  self.checked_rounds(d, self.checked_funcs(roots ++ first.funcs),
+    checking(done: first.done, made: [], traits: local_traits.trait_names(), checked: []))
+}
+
+fn func_names(self: list[func@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name, tail: tail.func_names())
+  }
+}
+
+fn done_table(self: list[bytes], table: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.done_table(table.with_entry(head, true))
+  }
+}
+
+fn traits_compiled_here(self: list[trait_decl@compiler/ast], program_module: bytes) -> list[trait_decl@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.at.file.module_of@compiler/names().is_compiled_here(program_module) {
+        cons(head: head, tail: tail.traits_compiled_here(program_module))
+      } else { tail.traits_compiled_here(program_module) }
+  }
+}
