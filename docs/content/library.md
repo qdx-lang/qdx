@@ -111,6 +111,78 @@ fn main() -> int {
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
+In `std/hashed.qdx`, a `digest` takes values one by one and gives the SHA-256 of all of them at the end. The trait `hashed` feeds any value into one, so `value.fingerprint()` is a stable hash of any value whose types have it, the same on every machine and in every build.
+
+```text
+pub trait hashed {
+  fn hash(self, state: digest) -> digest derived { ... }
+}
+```
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `empty_digest()` | `digest` | A digest that has taken nothing yet. | |
+| `d.mixed(value: int)` | `digest` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest` | `d` after taking the length of `data` as an `int`, then `data`. | Proportional to the length of `data`. |
+| `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
+| `value.fingerprint()` | `bytes` | `value.hash(empty_digest()).finished()`, for any `T: hashed`. | Proportional to the size of `value`. |
+
+`int`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+
+## Showing
+
+In `std/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `int`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+
+```text
+pub trait shown {
+  fn show(self) -> bytes derived { ... }
+}
+```
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int {
+  print([found(value: point(x: 1, y: -2)), missing()].show() ++ " " ++ "tab\t".show() ++ "\n")
+}
+```
+
+```output
+[found(value: point(x: 1, y: -2)), missing()] "tab\t"
+```
+
+## Encoding
+
+In `std/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `int` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+
+```text
+pub trait encoded {
+  fn encode(self, out: bytes) -> bytes derived { ... }
+}
+
+pub trait decoded {
+  fn decode(input: bytes) -> part[self, bytes] derived { ... }
+}
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
+| `data.decoded_value[T]()` | `T` | The value `data` encodes, for any `T: decoded`. Stops the program if `data` ends early, holds a case or bool that does not exist, or has bytes left over. |
+
+```qdx
+union move { step(dx: int, dy: int), wait() }
+
+fn main() -> int {
+  let moves = [step(dx: 1, dy: -1), wait()];
+  if moves.encoded_value().decoded_value[list[move]]() == moves { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
 ## Lists
 
 In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of the language. See [lists]({{< relref "language#lists" >}}).

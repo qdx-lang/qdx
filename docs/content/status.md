@@ -41,6 +41,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 - Bytes, with slicing, joining, comparing and searching, numbers to and from text, hexadecimal text, and bytes literals.
 - SHA-256.
+- Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded`.
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `has_item`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
 - Files, directories, command-line arguments, and running other programs.
@@ -111,6 +112,9 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- Added the traits `hashed`, `shown`, `encoded` and `decoded` to the standard library, with `digest`, `fingerprint`, `encoded_value` and `decoded_value`, so any value can be hashed, shown and turned into bytes and back. A program's own declaration of one of these names still wins in its directory.
+- A program's `test` can now reach a derived function. Before, the test runner dropped every function it had not read from source.
+- The fields of a `pub opaque` type may use private types of its directory.
 - Added the `others` arm. Inside an `impl`, a `match` may end with `others => derived self.f(...)`, which hands every case not written out to the derived version of `f`, so a pass over a tree writes only the cases it changes.
 - Added derived functions. A trait function written `fn show(self) -> bytes derived { ... }` goes through a type's fields with `fold`, makes values with `build`, and asks about the type with `case_index`, `case_name`, `case_count`, `case_named` and `type_name`, so every record and union whose fields have the trait has it with no `impl`. **Breaking:** the prelude declares `part[V, S]`, so a program's own directory can no longer declare a top-level `part`.
 - Added generic impls. `impl[T: shown] shown for list[T]` gives every `list[T]` whose `T` has `shown` the trait. A generic function may now call itself with a part of its type arguments, as such an impl does for the items of a `list[list[int]]`.
