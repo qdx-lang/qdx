@@ -1,6 +1,6 @@
 # core and std
 
-Status: decided 19 November 2026. Checking only what is reached and dot calls found by type are built and documented in `docs/content`, and the rest is not. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
+Status: decided 19 November 2026. Checking only what is reached, dot calls found by type and trait functions with type parameters of their own are built and documented in `docs/content`, and the rest is not. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
 
 Today the standard library is one flat directory, `std/`, whose `pub` names are written bare everywhere. That causes two problems. All of it is loaded and checked in every compilation, so the 200 lines of `shown`, `hashed` and `encoded` made every build of `tasks/` about 14% slower whether it used them or not. And everything in it shares one namespace, private helpers included, which is why `std/sha256.qdx` puts `sha256_` in front of every name. Both come from the same mistake, which is that `std` holds two different kinds of code behind one special rule in the compiler.
 
@@ -51,7 +51,7 @@ pub trait hashed {
 
 Each algorithm is a directory of `std/crypto` with its state type and an `impl hasher` for it, which is allowed there because that directory declares the type. `std/crypto/sha256` holds `data.sha256()` and a SHA-256 state, so a value is hashed as `value.hash(sha256_start@std/crypto/sha256()).finished()`. The address appears once, where the algorithm is chosen, and `.finished()` is found by its type. `H2` adds BLAKE2b or BLAKE3 the same way, as `std/crypto/blake3` beside it. Every algorithm depends on `core` and `core` on none of them, so the directories keep their layers.
 
-`hash[H: hasher]` needs a trait function with a type parameter of its own, which traits do not allow yet. A call keeps the `impl` label of its `self` type, and the function's own type arguments follow it as they do for any generic function, so an `impl` function becomes generic over the `impl`'s parameters and then the function's.
+`hash[H: hasher]` is a trait function with a type parameter of its own, which [traits](../content/language.md#traits) allow.
 
 ### Dot calls on the language's types
 
@@ -77,8 +77,7 @@ The world runtime and the test runtime stay inside the compiler. They are not vo
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached and dot calls found by type came first and are built.
+Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached, dot calls found by type and trait functions with type parameters of their own came first and are built.
 
-3. Let a trait function take type parameters of its own, with cases for a call, an `impl` and a derived body.
 4. Add `core` beside `std`, searched after the file's own directory, with `@core` refused. Move the prelude, then the vocabulary in the table, with `hashed` over `hasher`, while the old bare rule for `std` still stands, so the compiler can move its own source across.
 5. Move `std/io`, `std/process`, `std/crypto/sha256` and `core/sys`, add the addresses in `compiler/`, `tasks/`, `engine/`, the examples and the docs, then remove the bare rule for `std` and the code that loads it into every program. Document the result in `language.md` and `library.md`, and delete this file.
