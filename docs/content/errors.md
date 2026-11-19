@@ -1397,6 +1397,20 @@ fn main() -> int { low_bytes_first@std(2, 513).len() }
 
 The name exists in that directory, but only for that directory's own files. Mark the declaration `pub` if other directories should use it.
 
+### ... is part of the language in core, so it takes no address
+
+```qdx
+fn fed[H: hasher@core](state: H) -> H { state }
+
+fn main() -> int { 0 }
+```
+
+```error
+'hasher' is part of the language in core, so it takes no address, as in hasher
+```
+
+A name in `core` is always written bare. A directory that declares the same name uses its own in its own code.
+
 ### ... is not declared in ...
 
 ```qdx

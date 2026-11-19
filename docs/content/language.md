@@ -7,7 +7,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 
 ## Programs
 
-- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the standard library, and every other directory its code [addresses]({{< relref "#modules" >}}).
+- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, the standard library, and every other directory its code [addresses]({{< relref "#modules" >}}).
 - A file contains nothing but declarations of functions, constants, records, unions, components and worlds, and they can appear in any order and in any file.
 - Execution starts at `main`, declared exactly as `fn main() -> int` in the program's own directory. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
@@ -71,8 +71,8 @@ A directory is a module. All the `.qdx` files in it share their names, with no i
 
 A name is written in one of two ways.
 
-- **Bare**, as `joined(parts, ", ")`. It is looked up in the directory of the file, then in the standard library, and the directory wins. So a program can declare its own `sorted` or `found`, and a name added to the library later can never break it.
-- **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace: the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
+- **Bare**, as `joined(parts, ", ")`. It is looked up in the directory of the file, then in `core`, then in the standard library, and the directory wins. So a program can declare its own `sorted` or `found`, and a name added to `core` or the library later can never break it.
+- **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
 
 A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `component` and `world`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
 
@@ -85,16 +85,17 @@ arena/                 a program
                        fn rounded(value: int) -> int { ... }
 ```
 
-- An address follows the name and comes before type arguments: `pair@shapes[int, int]`, `first@shapes(items, 0)`.
+- An address follows the name and comes before type arguments, as in `pair@shapes[int, int]` and `first@shapes(items, 0)`.
+- `core` is part of the language. It sits beside `std` and is found the same way, but its names are always written bare, so `hasher@core` is refused. It is also the directory of `int`, `bool` and `bytes` for [dot calls](#calls-with-self).
 - The standard library is the root `std`. Its public names can be written bare. A program that declares the same name reaches the library's with `sorted@std`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
 - Every function in the program's own directory, and in the directories inside it that the program uses, is checked whether anything calls it or not. A function in any other directory is checked when the program reaches it, from `main`, a test or another function being checked, so a large library costs only what is used.
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
-- The library's Linux numbers and raw-address helpers are in `std/sys`, a directory of its own, and are written with that address: `page_size@std/sys`. See the [library]({{< relref "library#the-system-layer" >}}).
+- The library's Linux numbers and raw-address helpers are in `std/sys`, a directory of its own, and are written with that address, as in `page_size@std/sys`. The [library]({{< relref "library#the-system-layer" >}}) lists them.
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`. A bare name after a dot is searched for in the directory of the value's type before either.
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`, then `std/`. A bare name after a dot is searched for in the directory of the value's type before either.
 
 ### Opaque types
 
@@ -153,7 +154,7 @@ fn main() -> int {
 
 - **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> int`.
 - **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
-- **Finding the function.** A dot call looks first in the directory that declares the type of the value before the dot, then in the file's own directory, then in the standard library, and the first that declares the name wins. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **Finding the function.** A dot call looks first in the directory that declares the type of the value before the dot, then in the file's own directory, then in `core`, then in the standard library, and the first that declares the name wins. The directory of `int`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
 - **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then the library, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.

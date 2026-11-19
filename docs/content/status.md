@@ -112,6 +112,10 @@ Newest first. A change that can break an existing program is marked.
 
 **19 November 2026**
 
+- Added `core`, the part of the language kept as source beside `std`. A bare name is looked up in the file's own directory, then in `core`, then in `std`, and `core` is the directory of `int`, `bool` and `bytes` for dot calls. It starts with the trait `hasher`. **Breaking:** a name with the address `core` is refused, since `core`'s names are written bare.
+- A trait function can take type parameters of its own, as in `fn hash[H: hasher](self, state: H) -> H`, and its `impl`s and derived bodies take them too.
+- A dot call looks for its function in the directory of the value's type first, then in the file's own directory, then in the library. **Breaking:** an address that a dot call does not need is refused, and a call on a value that takes its type from its use is refused when the type's directory declares a function of the same name.
+
 - A function in a directory the program only uses is checked when the program reaches it, so unused library code no longer costs every build. The program's own directories are still checked in full. Building `tasks/` runs 11% fewer instructions.
 - Added the traits `hashed`, `shown`, `encoded` and `decoded` to the standard library, with `digest`, `fingerprint`, `encoded_value` and `decoded_value`, so any value can be hashed, shown and turned into bytes and back. A program's own declaration of one of these names still wins in its directory.
 - A program's `test` can now reach a derived function. Before, the test runner dropped every function it had not read from source.

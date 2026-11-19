@@ -1,6 +1,6 @@
 # core and std
 
-Status: decided 19 November 2026, revised the same day. Checking only what is reached, dot calls found by type and trait functions with type parameters of their own are built and documented in `docs/content`, and the rest is not. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
+Status: decided 19 November 2026, revised the same day. Checking only what is reached, dot calls found by type, trait functions with type parameters of their own and `core` as a root with its lookup rules are built and documented in `docs/content`, and the rest is not. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
 
 Today the standard library is one flat directory, `std/`, whose `pub` names are written bare everywhere. That causes two problems. All of it is loaded and checked in every compilation, so the 200 lines of `shown`, `hashed` and `encoded` made every build of `tasks/` about 14% slower whether it used them or not. And everything in it shares one namespace, private helpers included, which is why `std/sha256.qdx` puts `sha256_` in front of every name. Both come from the same mistake, which is that `std` holds two different kinds of code behind one special rule in the compiler.
 
@@ -108,9 +108,8 @@ The world runtime and the test runtime stay inside the compiler for now, as code
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, and a reseed. A seed reads `core` and `std` from beside itself, so a step that moves code into `core` comes after the seed that knows `core`. Checking only what is reached, dot calls found by type and trait functions with type parameters of their own came first and are built.
+Each step ends with the full suite, `tasks -- bench`, and a reseed. A seed reads `core` and `std` from beside itself, so a step that moves code into `core` comes after the seed that knows `core`. Checking only what is reached, dot calls found by type, trait functions with type parameters of their own and `core` as a root, holding `hasher`, came first and are built. Dot calls on `int`, `bool` and `bytes` find `core` already, and get their case when step 8 gives `core` functions on those types.
 
-4. Add `core` beside `std`, searched after the file's own directory and before `std`, with `@core` refused, and `core` as the dot-call directory of `int`, `bool` and `bytes`. `std` stays whole, so the seed before this one can still build it.
 5. Make the syntax stand for names. Move `list`, `part` and the list functions into `core`, delete the prelude, write `len` on lists and `case_named` in `core`, the second over a new shape function `case_name_at`, and remove every constant in the compiler that names a library declaration.
 6. Move comparison into `core`. Write `equatable` and `ordered` as derived traits with `impl`s for the primitives, reading opaque types through their views, and delete the compiler's comparison code. `tasks -- bench` must show no cost. If it does, the inlining and unboxing steps of `performance.md` come first, and the compiler's comparison code stays only until they land.
 7. Show test reports with `shown`, and delete the printers in `check/runner.qdx`.
