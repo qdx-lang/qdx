@@ -3,7 +3,7 @@ title: Library
 weight: 5
 ---
 
-This page lists every function a program can call without an address, which means the ones the compiler provides and the `pub` names of the standard library in `std/`. The standard library is ordinary qdx source that the compiler adds to every program.
+This page lists every function a program can call without an address, which means the ones the compiler provides, the `pub` names of `core/` and the `pub` names of the standard library in `std/`. Both are ordinary qdx source that the compiler adds to every program. `core` is part of the language, so its names never take an address, and it is searched before `std`.
 
 The directory `std/sys` is a separate part of the library that holds the Linux numbers and the functions that work on raw addresses. Its names always take an address, as in `page_size@std/sys`. See [the system layer](#the-system-layer).
 
@@ -128,6 +128,15 @@ pub trait hashed {
 | `value.fingerprint()` | `bytes` | `value.hash(empty_digest()).finished()`, for any `T: hashed`. | Proportional to the size of `value`. |
 
 `int`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+
+In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without saying which algorithm it runs. A state type gives an `impl` of it, and code that hashes asks for `H: hasher`.
+
+```text
+pub trait hasher {
+  fn mixed(self, value: int) -> self
+  fn mixed_bytes(self, data: bytes) -> self
+}
+```
 
 ## Showing
 
