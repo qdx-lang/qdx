@@ -94,7 +94,7 @@ arena/                 a program
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
 - The library's Linux numbers and raw-address helpers are in `std/sys`, a directory of its own, and are written with that address: `page_size@std/sys`. See the [library]({{< relref "library#the-system-layer" >}}).
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`.
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `std/`. A bare name after a dot is searched for in the directory of the value's type before either.
 
 ### Opaque types
 
@@ -152,7 +152,9 @@ fn main() -> int {
 ```
 
 - **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> int`.
-- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `w.step@engine/physics()` and `items.count[bytes]()`.
+- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
+- **Finding the function.** A dot call looks first in the directory that declares the type of the value before the dot, then in the file's own directory, then in the standard library, and the first that declares the name wins. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then the library, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
 - **Records and union cases** are not functions, so they are always made as `point(x: 1, y: 2)`.

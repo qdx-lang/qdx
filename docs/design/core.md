@@ -1,6 +1,6 @@
 # core and std
 
-Status: decided 19 November 2026. Nothing is built. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
+Status: decided 19 November 2026. Checking only what is reached and dot calls found by type are built and documented in `docs/content`, and the rest is not. This settles where the library's code lives, which Proposal 1 of `roadmap.md` left open, and replaces the old `M0`.
 
 Today the standard library is one flat directory, `std/`, whose `pub` names are written bare everywhere. That causes two problems. All of it is loaded and checked in every compilation, so the 200 lines of `shown`, `hashed` and `encoded` made every build of `tasks/` about 14% slower whether it used them or not. And everything in it shares one namespace, private helpers included, which is why `std/sha256.qdx` puts `sha256_` in front of every name. Both come from the same mistake, which is that `std` holds two different kinds of code behind one special rule in the compiler.
 
@@ -53,23 +53,9 @@ Each algorithm is a directory of `std/crypto` with its state type and an `impl h
 
 `hash[H: hasher]` needs a trait function with a type parameter of its own, which traits do not allow yet. A call keeps the `impl` label of its `self` type, and the function's own type arguments follow it as they do for any generic function, so an `impl` function becomes generic over the `impl`'s parameters and then the function's.
 
-### Dot calls find the type's functions
+### Dot calls on the language's types
 
-A dot call `value.name(...)` looks for `name` in three places, in this order, and the first that declares it wins.
-
-1. The directory that declares the type of `value`. For a type of the language, such as `bytes` or `int`, that is `core`. For a type parameter `T`, it is the directory of each trait `T` is constrained by.
-2. The file's own directory.
-3. `core`.
-
-So once a program holds a value from any library, that value's functions are written bare. `s.finished()` works on a SHA-256 state, `w.step()` on an `engine/physics` world, and a type's own functions win over a function of the same name declared elsewhere, as inherent methods do in Rust. A dot call that this finds takes no address, and writing one is refused with the bare form. A function declared anywhere else is written with its address, as `p.show@texts()` for a trait from another directory.
-
-A dot call can only be settled once the type of `value` is known, so the resolver leaves every dot call without an address to the checker. A value can also take its type from where it is used, as a bare case name such as `box(width: 2, height: 3)` does, and then it has no type of its own to look in. Such a call is settled by name in the file's own directory and then `core`, and the function's `self` gives the value its type. If that type's directory declares a function of the same name, the call is refused, because writing it would silently pick the other one, and the error shows the value written with its address.
-
-The rule that no two directories depend on each other still runs in the resolver, before checking. A dot call that finds its function beside the value's type adds no edge, because a directory can only hold a value of a type from `b` if something it names already leads to `b`. That is a type it writes itself, or the signature or field type of a name it uses, and the walk already counts both. A call to `make@a()` that returns a type of `b` counts `a`, and `a`'s signature counts `b`, so any cycle through the dot call is already a cycle through those names. A dot call that falls back to a bare name counts that name, as any other call does.
-
-### Checking what is reached
-
-Built, and documented in [modules](../content/language.md#modules). `compiler/check/demand.qdx` checks the program's own directories in full, then works through what the checked code calls, the `impl`s of the trait functions it calls and the derived `impl`s it needs, until nothing new is reached. `core` and `std` are still checked in full, because `tasks -- check` runs `qdx test` on them.
+Dot calls are found by the type of the value, as [calls with `self`](../content/language.md#calls-with-self) describes, and the library takes the last place in that order. With `core`, `core` takes that place, and it is also the directory of the language's own types, so `text.starts_at(...)` and `n.int_to_text()` look in `core` first, as `s.finished()` looks in `std/crypto/sha256` for a SHA-256 state.
 
 ## What goes where
 
@@ -91,9 +77,8 @@ The world runtime and the test runtime stay inside the compiler. They are not vo
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached came first and is built.
+Each step ends with the full suite, `tasks -- bench`, and a reseed. Checking only what is reached and dot calls found by type came first and are built.
 
-2. Dot calls are settled in the checker by the type of the receiver, which is built. What is left is to remove the addresses this makes redundant in `compiler/`, then refuse a redundant address, with a case for the refusal.
 3. Let a trait function take type parameters of its own, with cases for a call, an `impl` and a derived body.
 4. Add `core` beside `std`, searched after the file's own directory, with `@core` refused. Move the prelude, then the vocabulary in the table, with `hashed` over `hasher`, while the old bare rule for `std` still stands, so the compiler can move its own source across.
 5. Move `std/io`, `std/process`, `std/crypto/sha256` and `core/sys`, add the addresses in `compiler/`, `tasks/`, `engine/`, the examples and the docs, then remove the bare rule for `std` and the code that loads it into every program. Document the result in `language.md` and `library.md`, and delete this file.
