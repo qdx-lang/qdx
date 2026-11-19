@@ -238,7 +238,7 @@ fn main() -> int { 0 }
 3:1: error: 'point' is already a record
 ```
 
-Every top-level name is declared once in its directory, and cannot take a built-in name or `list`, `nil` and `cons`. The ending says what holds the name: a record, a union, a union case, a function, a constant, a built-in function, a built-in type or a world, and then where the earlier declaration is, unless the name is built in: in a file `main.qdx`, the message above ends `, declared at main.qdx:1:1`. A name a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can reuse names from the standard library: see [modules]({{< relref "language#modules" >}}).
+Every top-level name is declared once in its directory, and no directory can take a built-in name or `list`, `nil` and `cons`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
 
 ### field ... is declared more than once
 

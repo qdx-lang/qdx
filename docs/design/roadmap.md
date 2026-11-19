@@ -2,6 +2,8 @@
 
 Status: draft, 18 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
+Every track follows the principle in `core.md`, which says that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
+
 ## How the design files connect
 
 As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,591,937` instructions for `sha256_records` against `20,104,078` for `sha256_parameters`, so the record version still costs about 3.1x as much. `compiler_builds_tasks` runs `102,276,610`. `std/` is made of flat top-level modules apart from `std/sys`. The open work falls into the tracks below.
@@ -16,9 +18,9 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 | `P9` | Direct IR backend with SSA linear-scan registers | `performance.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
-| `R1` | Traits and reflection, reading and constructing values | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; generic traversal in compiler passes |
-| `K1` | Command lines declared in the language | `commands.md` | `R1` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
-| `S1` | `core` beside `std`, after checking only what is reached and dot calls found by type, which are built | `core.md` | none | Library code costs nothing where unused; private names per directory; one form for every library name; the layout `H2` and `K1`'s parser land in |
+| `R1` | Traits and reflection, reading and constructing values, with notes and refusals still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
+| `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
+| `S1` | `core` beside `std`, with the syntax standing for `core` names and comparison, list literals and test printers moved out of the compiler, after checking only what is reached and dot calls found by type, which are built | `core.md` | `P6b`, `P7` if derived comparison costs more | A compiler that knows only primitives; library code costs nothing where unused; private names per directory; one form for every library name; the layout `H2` and `K1`'s parser land in |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/sha256.qdx`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `std/sys` network calls, `std/sha256.qdx`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
 | `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
@@ -34,7 +36,8 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`), library work (`L1`, `H2`), reflection (`R1`) and command lines (`K1`) do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them.
 2. The IR passes `P6b`, `P7` and `P8` should settle on ANF (`compiler/ir/`) before `P9` removes `raise.qdx`. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected.
 3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). As a result a `region` currently slows down any phase whose kept output is close to its total allocation, or whose lifetime ends just before the process exits, which describes both `checked_func` and `gen_program`. The fix, `P3b`, has to wait until `P7` and `P8` have reduced allocations (`performance.md`, Step 3).
-4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
+4. Moving comparison into `core` (step 6 of `core.md`) must not slow `tasks -- bench`. If derived equality and order cost more than the compiler's routines, `P6b` and `P7` come first, because performance requirement 6 makes the optimiser, not the compiler's feature set, responsible for that gap.
+5. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
 
 ## Development order
 
@@ -69,8 +72,8 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 ### Track E: traits, reflection and command lines (`reflection.md`, `commands.md`)
 
-1. `R1` has traits, derived functions and `others` built. The `std` traits follow, in the order of work in `reflection.md`.
-2. `K1` then builds the `command` declaration on top of it, with the parser, help and errors written in `std`, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
+1. `R1` has traits, derived functions and `others` built. Notes and refusals follow, in the order of work in `reflection.md`.
+2. `K1` then writes `command_line` in `std` over an ordinary union and its notes, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
 
 ## Open proposals
 
@@ -94,3 +97,9 @@ Until `P3b`, regions belong only around multi-phase work that keeps a small outp
 - Replace the $O(n^2)$ insertion sort in `std/list.qdx:sorted` with merge sort (`docs/content/status.md`, Known problems).
 - Speed up `std/bytes.qdx:contains` by using `index_of_byte` to jump to each occurrence of the first byte before calling `starts_at`.
 - Close the other gaps listed in `docs/content/status.md` as time allows, namely `stdin` reading in `std/io.qdx`, a distinct `opaque fixed` type with overflow handling in `engine/fixed.qdx`, and reporting more than one compiler error.
+
+### Proposal 4: worlds as engine code
+
+Worlds are the largest feature the compiler still holds that is not a primitive. The compiler parses `component` and `world` declarations, makes each world's unions and functions in `compiler/builtins`, generates `k_world` operations in the code generator, and adds the 648-line world runtime in `compiler/runtime/world.qdx` to any program that declares a world. Under the principle of `core.md`, a world belongs in `engine/` as library code. Its components would be ordinary records, and the world a type whose storage, spawning, queries and steps the engine derives by reflecting over the components it holds.
+
+Before this is decided, it needs two facts. The first is which world operations reflection cannot express today, which would name the general primitive to add, if any. The second is what the engine's world benchmark costs as library code against the compiler's version, which performance requirement 6 makes the optimiser's problem rather than a reason to keep worlds in the compiler. `E1` and `E2` add to worlds, so the answer is best known before they start.
