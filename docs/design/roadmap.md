@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 18 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 18 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 ## How the design files connect
 
@@ -18,13 +18,13 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
 | `R1` | Traits and reflection, reading and constructing values | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; generic traversal in compiler passes |
 | `K1` | Command lines declared in the language | `commands.md` | `R1` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
-| `M0` | Recursive `std/` discovery in tooling | `tasks/docs.qdx` | none | `std/crypto/...` or `std/hash/...` submodules without breaking `qdx test` or doc checks |
+| `S1` | `core` beside `std`, dot calls found by type, checking only what is reached | `core.md` | none | Library code costs nothing where unused; private names per directory; one form for every library name; the layout `H2` and `K1`'s parser land in |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/sha256.qdx`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `std/sys` network calls, `std/sha256.qdx`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
 | `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
 | `T2` | Mutation runs (`qdx test --mutants`) | `testing.md` | `compiler/checked` (built); faster with `T1` | Checks that inline `test` blocks fail on real bugs |
 | `T3` | Generated inputs with shrinking, and DST | `testing.md`, `status.md` | Seeded PRNG (`E1`) | Property tests and deterministic simulation tests for `engine` and `std` |
-| `H2` | Proposal: fast internal hash (BLAKE2b or BLAKE3) | New proposal | `M0` (`rotate_right_64` is built) | Fingerprints for the `T1` cache and `E2` world hashing; BLAKE3 scales with `P11` |
+| `H2` | Proposal: fast internal hash (BLAKE2b or BLAKE3) | New proposal | `S1` (`rotate_right_64` is built) | Fingerprints for the `T1` cache and `E2` world hashing; BLAKE3 scales with `P11` |
 | `E1` | Engine primitives (component iteration, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | none | PRNG for `T3`, `fixed` for `R1`, declarative game rules |
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none | Removes $O(n^2)$ library paths; better compiler errors |
@@ -38,7 +38,7 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 
 ## Development order
 
-Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` build on, and `P1a` waits for `K1`. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
+Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` build on, and `P1a` waits for `K1`. `S1` comes before `K1`, because `K1` adds library code and should be written in the new layout. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
@@ -52,8 +52,8 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 ### Track B: modules, cryptography and packages (`modules.md`)
 
-1. `M0` makes `tasks/docs.qdx:library_sources()` handle `std` submodules, and `M1` builds local library pinning (`qdx get`, `qdx update`, `qdx verify`, `build/libs/` and `qdx.lock`) on top of the existing `sha256`.
-2. `H2`, if we take it, adds `std/crypto/blake2b`, `std/crypto/blake3` or both under the module layout from proposal 1, leaving `tasks/benchmarks/sha256_*` untouched.
+1. `S1` splits the library into `core` and `std` as `core.md` describes, and `M1` builds local library pinning (`qdx get`, `qdx update`, `qdx verify`, `build/libs/` and `qdx.lock`) on top of the existing `sha256`.
+2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as subdirectories of `core` behind `digest`, leaving `tasks/benchmarks/sha256_*` untouched.
 3. `M2` adds what GitHub sources need, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `std/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
 
 ### Track C: testing (`testing.md`)
@@ -76,23 +76,9 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 None of these are decided. Each records the options, and the limits found in the current compiler, so later work starts from facts.
 
-### Proposal 1: module layout for cryptography and fast hashing (`M0`, `H2`)
+### Proposal 1: fast hashing (`H2`)
 
-There are two reasons not to add new algorithms as flat files in `std/`.
-
-- `compiler/workspace/workspace.qdx` (`library_tokens`) loads every `.qdx` file in root `std/` into every compilation, so crypto and compression code placed there adds parse, resolve and check time to every build, even though `compiler/ir/reach.qdx` later removes whatever is unused.
-- Every `pub` name in root `std/` shares one namespace, which is what forces long prefixes like `sha256_*` in `std/sha256.qdx`.
-
-Subdirectories avoid both problems, and they already work. `compiler/workspace/workspace.qdx` (`directory_of`) and `compiler/lex/lexer.qdx` (`continues_address`) handle paths such as `std/crypto/blake3` or `std/blake3`, and those modules are loaded only when code addresses them with `@...`. The constraint comes from `compiler/resolve/cycles.qdx`, where `is_outside_the_rule` exempts only the internal `<...>` modules (`<prelude>`, `<world runtime>` and `<test runtime>`) and not `std`. Dependencies therefore have to run one way, so `std/crypto/*` may use helpers in `std/` such as `little_endian`, `hex_of`, `slice` and `reversed`, but `std/` can never call back into `std/crypto/*`.
-
-A possible layout follows from that.
-
-- Root `std/` keeps the core data types and system wrappers, such as `bytes`, `list`, `map`, `maybe`, `io` and `process`.
-- Hashes, MACs, ciphers and key exchange go under `std/crypto/<alg>/`, or under a flat `@std/<alg>` if short addresses turn out to matter more than grouping.
-- Modules with the same role share names, for example `hash(...)`, `hasher`, `init(...)`, `with_bytes(...)`, `digest(...)` and `keyed(...)`.
-- `std/sha256.qdx` stays where it is, because moving it to `std/crypto/sha256` behind a wrapper in `std/` would create a cycle unless the moved module used no helpers from root `std/`. `tasks/benchmarks/sha256_*` also stay as they are, as compiler baselines.
-
-Two hashes are candidates.
+Where new algorithms go is decided in `core.md`: behind `digest` in `core`, with their private parts in a subdirectory such as `core/sha256`. `tasks/benchmarks/sha256_*` stay as they are, as compiler baselines. Which algorithm is still open, and two are candidates.
 
 - **BLAKE2b** works in 64-bit `int` arithmetic, so it needs none of the `& 0xffffffff` masking that `std/sha256.qdx` does on every operation, and its rotation is a single `rotate_right_64` instruction, which is already built. With little-endian byte order and 12 rounds over 128-byte blocks, it suits the scalar single-core code that qdx produces today.
 - **BLAKE3** runs 7 rounds of 32-bit ARX over a Merkle tree of 1 KiB chunks. Without SIMD it gets less done per word than BLAKE2b, but the tree splits across cores once `P11` lands, and a single function covers plain, keyed and extendable output.
