@@ -2,7 +2,7 @@
 
 Status: decided 20 November 2026, not built.
 
-qdx has no function values. A function can only be called by its name, so behaviour a caller wants to choose has to be a new type with its own `impl`, and a list of things to run, such as a program's tests, can only be written by the compiler. Function values are first-class: a function can be passed, kept in a record or a list, compared, hashed, shown and saved, and called through the value. This design gives their meaning, how they live with regions, traits and the optimiser, and how the test harness of `testing.md` uses them first.
+qdx has no function values. A function can only be called by its name, so behaviour a caller wants to choose has to be a new type with its own `impl`, and a list of things to run, such as a program's tests, can only be written by the compiler. With function values, a function is a value like any other, which can be passed, kept in a record or a list, compared, hashed, shown and saved, and called through the value. This design gives their meaning, how they live with regions, traits and the optimiser, and how the test harness of `testing.md` uses them first.
 
 ## Requirements
 
@@ -44,7 +44,7 @@ A closure has `equatable`, `hashed`, `shown` or `encoded` when every value it ca
 
 ### Traits and function values
 
-A trait is a property of a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call, so `items.sorted_by(key)` sorts by whatever this caller asks. The library offers both where both are wanted, and they are two meanings, not two spellings of one. A function value never replaces an `impl`: when every caller would pass the same function, the behaviour belongs to the type.
+A trait is a property of a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call, so `items.sorted_by(key)` sorts by whatever this caller asks. The library offers both where both are wanted, and they are two meanings, not two spellings of one. A function value never replaces an `impl`, because when every caller would pass the same function, the behaviour belongs to the type.
 
 ## Memory and calls
 
@@ -64,7 +64,7 @@ qdx compiles the whole program and already copies each generic function for each
 
 A function used as a value is written by name, so `rg "score_of"` finds every place it is passed, and the parameter's type says what any value passed there must be. What a call through a parameter reaches is found by searching for the callers of the function that takes it. That is one step more than a direct call needs, and the reason a trait stays the form for behaviour that belongs to a type.
 
-## The first user: the list of tests
+## The list of tests, the first user
 
 `testing.md` uses function values to give the program's tests to `std/testing` as data. The built-in `program_tests()` stands for a list literal of records the compiler writes, `[test_case(name: "...", ..., run: some_test), ...]`, with `test_case` looked up from the file that calls it, as a list literal's names are, and `run_tests` walks it as an ordinary list. Only function values, not closures, are needed for this, so it can be built as soon as the first step below lands.
 
@@ -72,8 +72,8 @@ A function used as a value is written by name, so `rg "score_of"` finds every pl
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. They change `compiler/codegen/emit.qdx`, which `backend.md` is also reworking, so they are not built at the same time as a step of `P9`.
 
-1. **Function values** (`F1a`): the type, taking a named function's value, calls through a value, equality, hashing, showing and encoding by identity, the descriptors, and copying a function for a known function argument. Document them in `language.md`, `internals.md` and `library.md`.
-2. **Closures** (`F1b`): the written form chosen with the benchmark, captures, closure blocks with their own copy and scan routines, comparison by place and captures, and copying a function for a known closure.
+1. **Function values** (`F1a`) bring the type, taking a named function's value and calls through a value. They also bring equality, hashing, showing and encoding by identity, the descriptors, and copying a function for a known function argument, all documented in `language.md`, `internals.md` and `library.md`.
+2. **Closures** (`F1b`) bring the written form chosen with the benchmark, captures, and closure blocks with their own copy and scan routines. They are compared by place and captures, and a function is copied for a known closure as for a known function.
 3. **The library:** `sorted_by`, `mapped` and the other functions that take a caller's choice, where callers need them.
 
 ## Rejected
