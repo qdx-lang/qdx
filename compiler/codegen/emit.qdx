@@ -957,14 +957,37 @@ fn read_from(self: list[spot_move], old: spot, new: spot) -> list[spot_move] {
   }
 }
 
+fn is_register(self: spot) -> bool {
+  match self {
+    at_register(_) => true,
+    at_slot(_) => false
+  }
+}
+
+fn read_into_registers(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => (head.source != wanted or head.target.is_register()) and tail.read_into_registers(wanted)
+  }
+}
+
+fn cheapest_to_save(self: list[spot_move], all: list[spot_move], first: spot_move) -> spot_move {
+  match self {
+    nil() => first,
+    cons(head, tail) => if head.target.is_register() and all.read_into_registers(head.target) { head }
+      else { tail.cheapest_to_save(all, first) }
+  }
+}
+
 fn spot_moves_done(self: list[spot_move], depth: int) -> code {
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
       found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth)),
       missing() => {
+        let blocked = self.cheapest_to_save(self, first).target;
         let saved = at_slot(disp: local_disp(depth));
-        first.target.pushed_spot().seq(self.read_from(first.target, saved).spot_moves_done(depth + 1))
+        blocked.pushed_spot().seq(self.read_from(blocked, saved).spot_moves_done(depth + 1))
       }
     }
   }
@@ -1005,9 +1028,9 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: int, tail: bool, l
 }
 
 fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: pending, cond: atom@compiler/ir,
-  then_term: term@compiler/ir, else_term: term@compiler/ir) -> code {
-  let else_code = self.emitted_term(env, depth, tail, else_term);
-  let then_code = self.emitted_term(env, depth, tail, then_term).seq(jmp_over(else_code.size()));
+  then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[int]) -> code {
+  let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
+  let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(jmp_over(else_code.size()));
   let fused: maybe[code] = match cond.atom_name() {
     missing() => missing(),
     found(name) => match p.compares.value_of(name) {
@@ -1040,14 +1063,14 @@ fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: 
 }
 
 fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, subject: int,
-  arms: list[ir_arm@compiler/ir]) -> code {
+  arms: list[ir_arm@compiler/ir], into: maybe[int]) -> code {
   match arms {
     nil() => c_empty(),
     cons(head, later) => match later {
-      nil() => self.emitted_arm(env, depth, tail, subject, head),
+      nil() => self.emitted_arm(env, depth, tail, subject, head, into),
       cons(_, _) => {
-        let later_code = self.emitted_arms(env, depth, tail, subject, later);
-        let arm_code = self.emitted_arm(env, depth, tail, subject, head).seq(jmp_over(later_code.size()));
+        let later_code = self.emitted_arms(env, depth, tail, subject, later, into);
+        let arm_code = self.emitted_arm(env, depth, tail, subject, head, into).seq(jmp_over(later_code.size()));
         mov_rax_from_frame(subject)
           .seq6(mov_rax_from_rax_plus(0), cmp_rax_imm32(head.case_index), jump_over(if_not_zero, arm_code.size()),
           arm_code, later_code)
@@ -1056,18 +1079,30 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, s
   }
 }
 
-fn emitted_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, subject: int, a: ir_arm@compiler/ir)
-  -> code {
-  let count = a.binders.len();
-  load_fields(subject, 0, count)
-    .seq3(self.emitted_term(env.framed_binders(depth, a.binders), depth + count, tail, a.body), pop_words(count))
+record bound_fields { code: code, env: map[bytes, place], pushed: int }
+
+fn fields_bound(self: fn_info, binders: list[bytes], subject: int, index: int, depth: int, done: bound_fields)
+  -> bound_fields {
+  match binders {
+    nil() => done,
+    cons(head, tail) => {
+      let field = mov_rax_from_frame(subject);
+      let disp = word * (union_tag_words + index);
+      let next = match self.registers.value_of(head) {
+        found(number) => bound_fields(code: done.code.seq3(field, field_into(number, register_rax, disp)),
+          env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed),
+        missing() => bound_fields(code: done.code.seq4(field, mov_rax_from_rax_plus(disp), push_rax()),
+          env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1)
+      };
+      self.fields_bound(tail, subject, index + 1, depth, next)
+    }
+  }
 }
 
-fn framed_binders(self: map[bytes, place], depth: int, binders: list[bytes]) -> map[bytes, place] {
-  match binders {
-    nil() => self,
-    cons(head, tail) => self.with_entry(head, in_frame(disp: local_disp(depth))).framed_binders(depth + 1, tail)
-  }
+fn emitted_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, subject: int, a: ir_arm@compiler/ir,
+  into: maybe[int]) -> code {
+  let bound = self.fields_bound(a.binders, subject, 0, depth, bound_fields(code: c_empty(), env: env, pushed: 0));
+  bound.code.seq3(self.emitted_term_to(bound.env, depth + bound.pushed, tail, a.body, into), pop_words(bound.pushed))
 }
 
 fn smaller(self: int, other: int) -> int { if self < other { self } else { other } }
@@ -1095,7 +1130,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
       env.load_rax(left).seq3(test_rax_rax(), jump_over(decided, right_code.size())).seq(right_code)
     },
     v_compare(op, compared, left, right) => self.emitted_compare(env, op, compared, left, right),
-    v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term),
+    v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term, missing()),
     v_call(name, type_args, args) => self.emitted_call(env, depth, tail, name.instance_label@compiler/ast(type_args), args),
     v_builtin(which, args) => env.emitted_builtin(v.at, which, args),
     v_world(op, name, component_index, layout, args) =>
@@ -1105,7 +1140,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     v_get(target, index) => env.load_rax(target).seq(mov_rax_from_rax_plus(word * index)),
     v_region(body, kept) => self.emitted_region(env, depth, v.at, body, kept),
     v_switch(scrutinee, arms) => env.load_rax(scrutinee)
-      .seq4(push_rax(), self.emitted_arms(env, depth + 1, tail, local_disp(depth), arms), pop_words(1))
+      .seq4(push_rax(), self.emitted_arms(env, depth + 1, tail, local_disp(depth), arms, missing()), pop_words(1))
   }
 }
 
@@ -1158,38 +1193,73 @@ fn read_next(self: shapes@compiler/checked, p: pending, name: bytes, later: list
   }
 }
 
-fn emitted_steps(self: fn_info, env: map[bytes, place], block_depth: int, depth: int, tail: bool, p: pending,
-  steps: list[step@compiler/ir], result: value@compiler/ir) -> code {
-  match steps {
-    nil() => self.emitted_value(env, depth, tail, p, result).seq(pop_words(depth - block_depth)),
-    cons(head, later) => match head {
-      st_let(name, made, bound) => match p.deferred(name, made, bound) {
-        found(waiting) => self.emitted_steps(env, block_depth, depth, tail, waiting, later, result),
-        missing() => if made and self.shapes.read_next(p, name, later, result) {
-          self.emitted_value(env, depth, false, p, bound)
-            .seq(self.emitted_steps(env.with_entry(name, in_rax()), block_depth, depth, tail, p, later, result))
-        } else if made and self.unread.contains(name) {
-          self.emitted_steps(env, block_depth, depth, tail, p, later, result)
-        } else { match self.registers.value_of(name) {
-          found(number) => match env.emitted_into(p, bound, number) {
-            found(direct) => direct,
-            missing() => self.emitted_value(env, depth, false, p, bound).seq(mov_register_from_rax(number))
-          }.seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), block_depth, depth, tail, p, later,
-            result)),
-          missing() => self.emitted_value(env, depth, false, p, bound)
-            .seq3(push_rax(),
-            self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), block_depth, depth + 1, tail, p,
-              later, result))
-        } }
-      },
-      st_run(ran) => self.emitted_value(env, depth, false, p, ran)
-        .seq(self.emitted_steps(env, block_depth, depth, tail, p, later, result))
+fn value_to(self: fn_info, env: map[bytes, place], depth: int, p: pending, v: value@compiler/ir, target: int) -> code {
+  match env.emitted_into(p, v, target) {
+    found(direct) => direct,
+    missing() => match v.kind {
+      v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, found(value: target)),
+      v_switch(scrutinee, arms) => env.load_rax(scrutinee)
+        .seq4(push_rax(), self.emitted_arms(env, depth + 1, false, local_disp(depth), arms, found(value: target)), pop_words(1)),
+      v_block(body) => self.emitted_term_to(env, depth, false, body, found(value: target)),
+      v_atom(_) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_neg(_) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_not(_) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_binary(_, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_short(_, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_compare(_, _, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_call(_, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_builtin(_, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_world(_, _, _, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_make(_, _, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_get(_, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
+      v_region(_, _) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target))
     }
   }
 }
 
+fn result_to(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: pending, v: value@compiler/ir,
+  into: maybe[int]) -> code {
+  match into {
+    found(target) => self.value_to(env, depth, p, v, target),
+    missing() => self.emitted_value(env, depth, tail, p, v)
+  }
+}
+
+fn emitted_steps(self: fn_info, env: map[bytes, place], block_depth: int, depth: int, tail: bool, p: pending,
+  steps: list[step@compiler/ir], result: value@compiler/ir, into: maybe[int]) -> code {
+  match steps {
+    nil() => self.result_to(env, depth, tail, p, result, into).seq(pop_words(depth - block_depth)),
+    cons(head, later) => match head {
+      st_let(name, made, bound) => match p.deferred(name, made, bound) {
+        found(waiting) => self.emitted_steps(env, block_depth, depth, tail, waiting, later, result, into),
+        missing() => if made and self.shapes.read_next(p, name, later, result) {
+          self.emitted_value(env, depth, false, p, bound)
+            .seq(self.emitted_steps(env.with_entry(name, in_rax()), block_depth, depth, tail, p, later, result, into))
+        } else if made and self.unread.contains(name) {
+          self.emitted_steps(env, block_depth, depth, tail, p, later, result, into)
+        } else { match self.registers.value_of(name) {
+          found(number) => self.value_to(env, depth, p, bound, number)
+            .seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), block_depth, depth, tail, p, later,
+            result, into)),
+          missing() => self.emitted_value(env, depth, false, p, bound)
+            .seq3(push_rax(),
+            self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), block_depth, depth + 1, tail, p,
+              later, result, into))
+        } }
+      },
+      st_run(ran) => self.emitted_value(env, depth, false, p, ran)
+        .seq(self.emitted_steps(env, block_depth, depth, tail, p, later, result, into))
+    }
+  }
+}
+
+fn emitted_term_to(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t: term@compiler/ir, into: maybe[int])
+  -> code {
+  self.emitted_steps(env, depth, depth, tail, t.steps.noted_steps(no_pending(), t.result), t.steps, t.result, into)
+}
+
 fn emitted_term(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t: term@compiler/ir) -> code {
-  self.emitted_steps(env, depth, depth, tail, t.steps.noted_steps(no_pending(), t.result), t.steps, t.result)
+  self.emitted_term_to(env, depth, tail, t, missing())
 }
 
 fn emitted_func(self: shapes@compiler/checked, profile: bool, named: ir_func@compiler/ir) -> code {
@@ -1373,10 +1443,18 @@ fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
   }
 }
 
+fn binders_defined(self: live, binders: list[bytes]) -> live {
+  match binders {
+    nil() => self,
+    cons(head, tail) => self.defining(head, false, self.next).binders_defined(tail)
+  }
+}
+
 fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], switch: int, index: int) -> live {
   match arms {
     nil() => self.within(outer),
-    cons(head, tail) => self.in_arm(outer, switch, index).live_term(head.body).live_arms(tail, outer, switch, index + 1)
+    cons(head, tail) => self.in_arm(outer, switch, index).binders_defined(head.binders).live_term(head.body)
+      .live_arms(tail, outer, switch, index + 1)
   }
 }
 

@@ -200,6 +200,18 @@ Most values are now computed straight into the register they were given instead 
 
 Measured as above, against the commit before it. `sha256_records` gained the most, because each of its rounds read fields and made values that all passed through `rax` before.
 
+### Step 3, third part
+
+Every branch of an `if` or `match` whose value has a register now ends with its value in that register, and the fields an arm binds take registers. That put the new window word of `sha256_parameters` in `rcx`, which closed its tail call's moves into one circle through `rcx`, the window slots, `r12` and `r11`. The move code broke the circle by saving `rcx`, whose value goes to a slot, so each round paid a store and a memory to memory copy and ran 5% slower with no fewer instructions. It now saves a register whose value goes only to registers, which costs one store and one load.
+
+| Variant | Instructions (`64 KiB`) | Time, `tasks -- compare` |
+| --- | --- | --- |
+| `sha256_parameters` | 10,920,517 → **10,854,059** (0.994) | 1.013 and 1.006, both intervals including 1 |
+| `sha256_records` | 28,029,319 → **27,569,261** (0.984) | **0.959** and **0.960** |
+| `sha256_lists` | 121,394,473 → **117,720,013** (0.970) | **0.973** and **0.974** |
+
+The times are new over old from two runs of `tasks -- compare` against the commit before it, which times the suite's own input sizes, not the 1 MiB wrapper of the earlier sections. Building `tasks` took 1.5% fewer instructions and the same time.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How it was measured
