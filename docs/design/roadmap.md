@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 18 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 18 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md`, `stack.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the principle in `core.md`, which says that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -16,6 +16,7 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 | `P8` | Dead record reuse, TRMC and loop regions | `performance.md` | `P7` | Constant-stack list building in `std/list.qdx`; fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
 | `P9` | Direct IR backend with SSA linear-scan registers | `performance.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
+| `D1` | A stack that grows on a fault with no check per call, and general tail calls through callee-removes-arguments | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
 | `R1` | Traits and reflection, reading and constructing values, with notes and refusals still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
