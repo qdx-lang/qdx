@@ -247,6 +247,10 @@ The code now starts on a cache line, and each function that calls itself last is
 
 `sha256_records` got back the 2% that the frame had cost it, and the others moved within their spread. The compiler grew by 2%, from 1,000,750 to 1,021,422 bytes.
 
+### Frame offsets in one byte
+
+With the loops on a cache line, every frame offset within 128 bytes of `rbp` now takes one byte instead of four, the change that had made `sha256_parameters` 25% slower before the alignment. No benchmark moved outside its spread, `sha256_parameters` ran 861.6M cycles against 862.2M, and the compiler shrank by 9%, from 1,021,422 to 930,863 bytes. So the earlier loss came from where the loop fell, not from the encoding.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How it was measured
