@@ -238,7 +238,7 @@ fn main() -> int { 0 }
 3:1: error: 'point' is already a record
 ```
 
-Every top-level name is declared once in its directory, and no directory can take a built-in name or `list`, `nil` and `cons`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
+Every top-level name is declared once in its directory, and no directory can take a built-in name or `list`, `nil` and `cons`. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
 
 ### field ... is declared more than once
 
@@ -543,6 +543,32 @@ the value before '.moved' takes its type from this call, and 'shapes' declares i
 ```
 
 `point(x: 1, y: 2)` has no type of its own, so the call is found by name and the program's `moved` gives the value its type. That type's directory also declares `moved`, and a dot call looks there first, so the call could mean either. Write the value with its address, and `shapes`'s `moved` is called.
+
+The same holds when the directory the call is found in declares the name for more than one `self` type, because nothing says which one the value is:
+
+```text
+the value before '.grown' takes its type from this call, and 'grown' is declared for more than one type, so give the value its type, as in box@directory(...).grown(...)
+```
+
+Write the case with the address of its type's directory, such as `box@shapes(width: 1, height: 2).grown(3)`.
+
+### ... is not declared for ...
+
+```qdx
+record point { x: int, y: int }
+
+record box { width: int, height: int }
+
+fn size(self: box) -> int { self.width * self.height }
+
+fn main() -> int { point(x: 1, y: 2).size() }
+```
+
+```error
+'size' is not declared for 'point'
+```
+
+A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> int` beside the other, or call a function that `point` has.
 
 ## Records and unions
 
@@ -1396,6 +1422,8 @@ fn main() -> int { low_bytes_first@std(2, 513).len() }
 ```
 
 The name exists in that directory, but only for that directory's own files. Mark the declaration `pub` if other directories should use it.
+
+A dot call with an address finds the function for the type of its value, so the message names that type when only the function for it is private, as in `'size' for 'strip@sizes' in sizes is not pub`.
 
 ### ... is part of the language in core, so it takes no address
 

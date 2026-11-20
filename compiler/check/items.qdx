@@ -14,7 +14,7 @@ fn declared_once(self: map[bytes, symbol], at: pos@compiler/ast, name: bytes, s:
   -> map[bytes, symbol] {
   match self.value_of(not_ignored_name(at, name)) {
     found(earlier) => fail@compiler/report(at, "'" ++ name.bare_name@compiler/names() ++ "' is already " ++ earlier.symbol_text()),
-    missing() => match self.value_of(name.bare_name@compiler/names()) {
+    missing() => match self.value_of(name.bare_name@compiler/names() ++ name.label_of@compiler/names()) {
       found(language) =>
         if language.is_language() {
           fail@compiler/report(at, "'" ++ name.bare_name@compiler/names() ++ "' is already " ++ language.symbol_text())
@@ -35,7 +35,72 @@ fn is_language(self: symbol) -> bool {
     d_constant() => false,
     d_function(_) => false,
     d_test() => false,
-    d_trait(decl) => decl.at.file == prelude_name@compiler/names
+    d_trait(decl) => decl.at.file == prelude_name@compiler/names,
+    d_family(_, language) => language
+  }
+}
+
+fn with_family(self: map[bytes, symbol], at: maybe[pos@compiler/ast], label: bytes, language: bool)
+  -> map[bytes, symbol] {
+  if not label.is_labelled@compiler/names() { self }
+  else {
+    let family = label.unlabelled@compiler/names();
+    let bare = family.bare_name@compiler/names();
+    match self.value_of(bare) {
+      found(other) =>
+        if not language and other.is_language() and not other.is_family() { self.family_taken(at, family, other) }
+        else { 0 },
+      missing() => 0
+    };
+    match self.value_of(family) {
+      missing() => self.with_entry(family, d_family(variants: [label], language: language).plain()),
+      found(earlier) => match earlier.declared {
+        d_family(variants, was_language) => self.with_entry(family,
+          d_family(variants: cons(head: label, tail: variants), language: was_language or language).plain()),
+        d_builtin_type() => self.family_taken(at, family, earlier),
+        d_builtin_function(_) => self.family_taken(at, family, earlier),
+        d_world(_) => self.family_taken(at, family, earlier),
+        d_record(_) => self.family_taken(at, family, earlier),
+        d_union(_) => self.family_taken(at, family, earlier),
+        d_case(_, _, _) => self.family_taken(at, family, earlier),
+        d_constant() => self.family_taken(at, family, earlier),
+        d_function(_) => self.family_taken(at, family, earlier),
+        d_test() => self.family_taken(at, family, earlier),
+        d_trait(_) => self.family_taken(at, family, earlier)
+      }
+    }
+  }
+}
+
+fn family_name(self: func@compiler/ast) -> bytes {
+  match self.impl_of {
+    missing() => self.name,
+    found(_) => self.name.unlabelled@compiler/names()
+  }
+}
+
+fn is_family(self: symbol) -> bool {
+  match self.declared {
+    d_family(_, _) => true,
+    d_builtin_type() => false,
+    d_builtin_function(_) => false,
+    d_world(_) => false,
+    d_record(_) => false,
+    d_union(_) => false,
+    d_case(_, _, _) => false,
+    d_constant() => false,
+    d_function(_) => false,
+    d_test() => false,
+    d_trait(_) => false
+  }
+}
+
+fn family_taken(self: map[bytes, symbol], at: maybe[pos@compiler/ast], family: bytes, earlier: symbol)
+  -> never {
+  match at {
+    missing() => panic("two built-ins share the name " ++ family),
+    found(value) => fail@compiler/report(value, "'" ++ family.bare_name@compiler/names() ++ "' is already "
+      ++ earlier.symbol_text())
   }
 }
 
@@ -53,6 +118,7 @@ fn with_builtin_functions(self: map[bytes, symbol], signatures: list[signature@c
   match signatures {
     nil() => self,
     cons(head, tail) => self.with_entry(head.name, d_builtin_function(sig: head).plain())
+      .with_family(missing(), head.name, true)
       .with_builtin_functions(tail)
   }
 }
@@ -139,6 +205,7 @@ fn declare_funcs(self: map[bytes, symbol], funcs: list[func@compiler/ast]) -> ma
         missing() => d_function(sig: head.signature_of()).plain(),
         found(_) => d_test().plain()
       })
+      .with_family(found(value: head.at), head.family_name(), false)
       .declare_funcs(tail)
   }
 }
@@ -147,7 +214,7 @@ fn param_env(self: func@compiler/ast, params: list[param@compiler/ast], env: map
   match params {
     nil() => env,
     cons(head, tail) => match env.value_of(not_ignored_name(self.at, head.name)) {
-      found(_) => fail@compiler/report(self.at, "parameter '" ++ head.name ++ "' of '" ++ self.name
+      found(_) => fail@compiler/report(self.at, "parameter '" ++ head.name ++ "' of '" ++ self.name.unlabelled@compiler/names()
         ++ "' is declared more than once"),
       missing() => self.param_env(tail, env.with_entry(head.name, head.type))
     }
@@ -166,7 +233,7 @@ fn checked_func(self: context, f: func@compiler/ast) -> generic {
     .typed_block_of(f.param_env(f.params, empty_map()),
     f.body, expected);
   match f.test {
-    missing() => expect_type(f.body.result.at, "result of '" ++ f.name ++ "'", f.ret, body.type),
+    missing() => expect_type(f.body.result.at, "result of '" ++ f.name.unlabelled@compiler/names() ++ "'", f.ret, body.type),
     found(t) => f.check_test_body(t, body)
   };
   generic(type_params: f.type_params,
@@ -351,7 +418,7 @@ fn check_self_is_no_field(self: context, f: func@compiler/ast) -> int {
 }
 
 pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
-  tests_of: maybe[bytes], program_module: bytes) -> program@compiler/checked {
+  tests_of: maybe[bytes], program_module: bytes, layers: layers@compiler/resolve) -> program@compiler/checked {
   let prog = self.with_constants_resolved();
   prog.worlds.check_worlds(prog.components);
   let unions = prog.unions ++ prog.worlds.world_union_decls([]);
@@ -362,7 +429,7 @@ pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   region { prog.impls.check_impls_distinct(empty_map()) };
   let symbols = with_types.declare_traits(prog.traits).declare_consts(prog.consts).declare_funcs(prog.funcs);
   let declared = context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
-    suggestions: suggestions, module: "", derived: missing());
+    suggestions: suggestions, module: "", derived: missing(), layers: layers);
   region {
     symbols.check_record_params(prog.records);
     symbols.check_union_params(prog.unions);
