@@ -207,6 +207,17 @@ Step 2 made programs need an x1 machine, stopping with a message from a `SIGILL`
 
 Measured as above. Installing the handler costs each process one `rt_sigaction`, 64 ns. `sha256_parameters` again lost instructions but no time, which points at the same limit, the chain through `a` and `e` and the window kept in memory.
 
+### Step 3, first part
+
+The allocator gave `rcx` and `rdx` to values wherever no operation needs them as scratch, and when the registers run out, the value whose life ends last now gives up its register instead of the newest one.
+
+| Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
+| --- | --- | --- | --- | --- |
+| `sha256_parameters` | 12,624,236 → **12,298,286** (0.974) | 190 → **186** | 10.26 → **8.88 ms** (0.866) | 97 → **113 MiB/s** |
+| `sha256_records` | 32,424,688 → 32,490,288 (1.002) | 493 → 494 | 11.58 → 11.64 ms | ~86 MiB/s (unchanged) |
+
+Measured as above, against the commit before it on the same day. The machine ran these old builds faster than in the earlier sections, so the ratios matter more than the absolute times. This is the first step that sped up `sha256_parameters`. Every register in a round had held a parameter live across the whole round, so each short temporary was pushed and read straight back, a store and a load on the chain the round waits for. Now those parameters are read from their frame slots and the temporaries stay in registers.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How we measured

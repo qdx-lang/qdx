@@ -40,7 +40,7 @@ Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a r
 
 1. *(Built)* **Live ranges by branch, self tail calls and 32-bit masks,** documented under Generated code in `docs/content/internals.md`, with its numbers in `performance.md`.
 2. *(Built)* **x1,** the `SIGILL` handler that gives an older machine its message and the instructions `rorx`, `andn`, `shlx`, `shrx` and `sarx`, documented in `docs/content/internals.md`.
-3. **All eleven value registers**, with fixed-register constraints, join-point coalescing, one `sub rsp, N` frame and the narrow clobber set for allocation.
+3. **All eleven value registers**, partly built. `rcx` and `rdx` hold values where no operation uses them as scratch, and the name whose life ends last gives up its register, both documented in `docs/content/internals.md`. Left are `rax`, which stays the accumulator until operations write their result straight to the register a value was given, join-point coalescing, one `sub rsp, N` frame and the narrow clobber set for allocation.
 4. **Constructed product results.**
 5. **Reuse in place,** from step 8 of `performance.md`, measured again now that its values live in registers.
 
