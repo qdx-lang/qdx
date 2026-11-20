@@ -378,10 +378,10 @@ fn main() -> int { 0 }
 ```
 
 ```error
-values of type 'box[T]' cannot be compared with '==' or '!=': its field 'value' has type 'T', which cannot be compared; declare it as 'T: equatable'
+values of type 'box[T]' cannot be compared with '==' or '!='; declare it as 'T: equatable'
 ```
 
-`==` and `!=` work on every type except a type parameter without `equatable` or `ordered`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message follows the fields down to the one that blocks the comparison, and ends with the fix when there is one.
+`==` and `!=` on a record or union call its `equals`, which the trait `equatable` derives from the fields when there is no `impl`. They work on every type except a type parameter without `equatable` or `ordered`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
 
 ### values of type ... cannot be ordered
 
@@ -394,10 +394,10 @@ fn main() -> int {
 ```
 
 ```error
-values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': its field 'seen' has type 'bool', which cannot be ordered
+values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
 ```
 
-`<`, `<=`, `>` and `>=` work on `int`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on `int`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
 
 ### condition of 'if' must be bool
 
@@ -929,20 +929,6 @@ fn main() -> int { deeper(1) }
 
 Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[int]]` as a `list[int]`.
 
-### ... needs ... to be ordered
-
-```qdx
-fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
-
-fn main() -> int { if smaller(true, false) { 1 } else { 0 } }
-```
-
-```error
-'smaller' needs 'T' to be ordered, but it is 'bool'
-```
-
-An ordered type parameter takes any type that `<` works on: see [values of type ... cannot be ordered](#values-of-type--cannot-be-ordered). An equatable one takes any type that `==` works on, and the message then says `to be equatable`. When the caller passes one of its own type parameters without the constraint, the message ends with the declaration to add.
-
 ### ... cannot put a constraint on a type parameter
 
 ```qdx
@@ -966,10 +952,10 @@ fn main() -> int { first(0) }
 ```
 
 ```error
-'sortable' is not a trait (the prelude declares 'equatable' and 'ordered')
+'sortable' is not a trait
 ```
 
-A constraint names a trait, which is declared with `trait`, or one of the prelude's.
+A constraint names a trait, which is declared with `trait`, such as `equatable` and `ordered`.
 
 ### ... is a trait, not a type
 
@@ -1112,23 +1098,6 @@ fn main() -> int { 0 }
 ```
 
 A type has at most one `impl` of each trait, so every call names one function.
-
-### ... comes from a type's fields ... so it takes no impl
-
-```qdx
-record reading { value: int }
-
-impl ordered for reading {
-}
-
-fn main() -> int { 0 }
-```
-
-```error
-'ordered' comes from a type's fields, or from 'ordered as' on an opaque type, so it takes no impl
-```
-
-A record or union is equatable and ordered when its fields are. An opaque type names its comparison with `compared as` or `ordered as`.
 
 ### an impl for a generic type takes the type's parameters
 
@@ -1711,7 +1680,7 @@ the cases of 'map' are not visible outside std, because it is opaque
 
 An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making an opaque record or reading one of its fields. Use the functions its directory makes `pub`.
 
-### ... is opaque and its directory gives no 'compared as'
+### ... is opaque and gives no 'compared as'
 
 ```qdx
 pub opaque record reading { value: int }
@@ -1722,7 +1691,7 @@ fn main() -> int {
 ```
 
 ```error
-values of type 'reading' cannot be compared with '==' or '!=': it is opaque and its directory gives no 'compared as' or 'ordered as'
+values of type 'reading' cannot be compared with '==' or '!=': 'reading' is opaque and gives no 'compared as' or 'ordered as' view
 ```
 
 An opaque type is compared only the way its directory says. Without `compared as` or `ordered as`, it cannot be compared at all. With `compared as` but not `ordered as`, it can be compared but not ordered, and the message ends with `gives 'compared as' but no 'ordered as'`.

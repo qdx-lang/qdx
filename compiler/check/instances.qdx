@@ -2,28 +2,6 @@ record instance { at: pos@compiler/ast, name: bytes, args: list[ty@compiler/ast]
 
 record generic { type_params: list[bytes], value: func@compiler/checked, result: ty@compiler/ast }
 
-fn view_calls(self: shapes@compiler/checked, at: pos@compiler/ast, t: ty@compiler/ast,
-  visiting: list[bytes], acc: list[instance]) -> list[instance] {
-  let label = t.type_name();
-  if visiting.has_item(label) { acc } else {
-    let inner = cons(head: label, tail: visiting);
-    match self.view_of(t) {
-      found(v) => self.view_calls(at, v.view_result(t), inner,
-        if t.args_of@compiler/checked().len() == 0 { acc }
-        else { cons(head: instance(at: at, name: v.function, args: t.args_of@compiler/checked()), tail: acc) }),
-      missing() => self.view_calls_in(at, self.field_types_of(t), inner, acc)
-    }
-  }
-}
-
-fn view_calls_in(self: shapes@compiler/checked, at: pos@compiler/ast, types: list[ty@compiler/ast],
-  visiting: list[bytes], acc: list[instance]) -> list[instance] {
-  match types {
-    nil() => acc,
-    cons(head, tail) => self.view_calls_in(at, tail, visiting, self.view_calls(at, head, visiting, acc))
-  }
-}
-
 fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: list[instance]) -> list[instance] {
   match e.kind {
     k_int(value) => acc,
@@ -33,8 +11,7 @@ fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: l
     k_neg(operand) => self.calls_in_expr(operand, acc),
     k_not(operand) => self.calls_in_expr(operand, acc),
     k_binary(op, left, right) => self.calls_in_expr(right, self.calls_in_expr(left, acc)),
-    k_compare(op, compared, left, right) =>
-      self.view_calls(e.at, compared, [], self.calls_in_expr(right, self.calls_in_expr(left, acc))),
+    k_compare(op, compared, left, right) => self.calls_in_expr(right, self.calls_in_expr(left, acc)),
     k_if(cond, then_block, else_block) =>
       self.calls_in_block(else_block, self.calls_in_block(then_block, self.calls_in_expr(cond, acc))),
     k_call(name, type_args, args) => self.calls_in_exprs(args,
@@ -47,7 +24,8 @@ fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: l
     k_get(target, index) => self.calls_in_expr(target, acc),
     k_region(body, kept) => self.calls_in_block(body, acc),
     k_switch(scrutinee, arms) => self.calls_in_arms(arms, self.calls_in_expr(scrutinee, acc)),
-    k_shape(_, _, args) => self.calls_in_exprs(args, acc)
+    k_shape(_, _, args) => self.calls_in_exprs(args, acc),
+    k_by_type(_, machine, other) => self.calls_in_expr(other, self.calls_in_expr(machine, acc))
   }
 }
 
@@ -246,7 +224,15 @@ fn expr_substituted(self: expr@compiler/checked, b: substitution)
       k_region(body: body.block_substituted(b), kept: kept.substituted(b.types)),
     k_switch(scrutinee, arms) =>
       k_switch(scrutinee: scrutinee.expr_substituted(b), arms: arms.arms_substituted(b)),
-    k_shape(name, of, args) => b.shape_substituted(self.at, name, of, args)
+    k_shape(name, of, args) => b.shape_substituted(self.at, name, of, args),
+    k_by_type(of, machine, other) => {
+      let t = of.substituted(b.types);
+      if t.is_type_param() {
+        k_by_type(of: t, machine: machine.expr_substituted(b), other: other.expr_substituted(b))
+      }
+      else if t.compared_by_machine() { machine.expr_substituted(b).kind }
+      else { other.expr_substituted(b).kind }
+    }
   })
 }
 
