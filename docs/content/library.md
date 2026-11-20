@@ -30,6 +30,8 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.rotate_left_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated left by `count` modulo 32. | One instruction. |
 | `x.rotate_right_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated right by `count` modulo 64. | One instruction. |
 | `x.rotate_left_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated left by `count` modulo 64. | One instruction. |
+| `x.compare_with(y: int)` | `int` | -1, 0 or 1 as the `int` `x` is less than, equal to or greater than `y`. The `order` of `int` is written with it. | One comparison. |
+| `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 

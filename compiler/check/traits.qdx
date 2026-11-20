@@ -106,18 +106,10 @@ fn type_home(self: context, t: ty@compiler/ast) -> maybe[bytes] {
   }
 }
 
-fn is_prelude_trait(self: bytes) -> bool {
-  self == equatable_constraint@compiler/ast or self == ordered_constraint@compiler/ast
-}
-
 fn check_impl_place(self: context, i: impl_decl@compiler/ast, trait: trait_decl@compiler/ast) -> int {
   let here = i.at.file.module_of@compiler/names();
   let type_text = i.for_type.type_name();
-  if i.trait.is_prelude_trait() {
-    fail@compiler/report(i.at, "'" ++ i.trait ++ "' comes from a type's fields, or from '" ++ i.trait
-      ++ " as' on an opaque type, so it takes no impl")
-  }
-  else if i.for_type.params_in_order().len() != i.for_type.type_args_of().len() {
+  if i.for_type.params_in_order().len() != i.for_type.type_args_of().len() {
     fail@compiler/report(i.at, "an impl for a generic type takes the type's parameters, as in impl[T] "
       ++ i.trait ++ " for list[T], but this one is for '" ++ type_text ++ "'")
   }
@@ -341,6 +333,51 @@ fn with_symbols(self: context, symbols: map[bytes, symbol]) -> context {
 fn with_impls(self: context, impls: map[bytes, impl_decl@compiler/ast]) -> context {
   context(symbols: self.symbols, constraints: self.constraints, impls: impls, public: self.public,
     suggestions: self.suggestions, module: self.module, derived: self.derived, layers: self.layers)
+}
+
+fn trait_missing(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[bytes] {
+  match arg {
+    t_param(own) =>
+      if self.has_constraint(own, trait) { missing() }
+      else if own.ends_with(field_type_mark@compiler/ast) { found(value: "; write 'derived needs " ++ trait ++ "'") }
+      else { found(value: "; declare it as '" ++ own ++ ": " ++ trait ++ "'") },
+    t_int() => self.impl_missing(trait, arg),
+    t_bool() => self.impl_missing(trait, arg),
+    t_bytes() => self.impl_missing(trait, arg),
+    t_never() => missing(),
+    t_entity() => self.impl_missing(trait, arg),
+    t_world(_) => self.impl_missing(trait, arg),
+    t_record(_, _) => self.impl_missing(trait, arg),
+    t_union(_, _) => self.impl_missing(trait, arg)
+  }
+}
+
+fn needs_missing(self: context, needs: list[type_constraint@compiler/ast], bindings: map[bytes, ty@compiler/ast])
+  -> maybe[bytes] {
+  match needs {
+    nil() => missing(),
+    cons(head, tail) => match bindings.value_of(head.param) {
+      missing() => self.needs_missing(tail, bindings),
+      found(t) => match self.trait_missing(head.trait, t) {
+        found(reason) => found(value: reason),
+        missing() => self.needs_missing(tail, bindings)
+      }
+    }
+  }
+}
+
+fn impl_missing(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[bytes] {
+  if self.impls.has_key(trait.impl_key(arg)) { missing() }
+  else {
+    match self.derived_impl_of(trait, arg) {
+      found(made) => self.needs_missing(made.constraints,
+        made.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of())),
+      missing() => found(value: match self.derive_refusal(trait, arg) {
+        missing() => ": it has no impl of '" ++ trait ++ "'",
+        found(reason) => ": " ++ reason
+      })
+    }
+  }
 }
 
 fn check_trait_arg(self: context, at: pos@compiler/ast, name: bytes, param: bytes, trait: bytes,

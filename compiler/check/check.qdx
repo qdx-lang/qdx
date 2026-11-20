@@ -62,12 +62,7 @@ fn typed_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
       op_mul() => self.typed_binary(env, e, op, left, right),
       op_div() => self.typed_binary(env, e, op, left, right),
       op_mod() => self.typed_binary(env, e, op, left, right),
-      op_eq() => self.typed_binary(env, e, op, left, right),
-      op_ne() => self.typed_binary(env, e, op, left, right),
-      op_lt() => self.typed_binary(env, e, op, left, right),
-      op_le() => self.typed_binary(env, e, op, left, right),
-      op_gt() => self.typed_binary(env, e, op, left, right),
-      op_ge() => self.typed_binary(env, e, op, left, right),
+      op_compare(kind, by) => self.typed_compare(env, e, kind, by, left, right),
       op_and() => self.typed_binary(env, e, op, left, right),
       op_or() => self.typed_binary(env, e, op, left, right),
       op_bit_and() => self.typed_binary(env, e, op, left, right),
@@ -245,12 +240,7 @@ fn compared_type(self: ty@compiler/ast, right: ty@compiler/ast) -> ty@compiler/a
 
 fn is_comparison(self: binop@compiler/ast) -> bool {
   match self {
-    op_eq() => true,
-    op_ne() => true,
-    op_lt() => true,
-    op_le() => true,
-    op_gt() => true,
-    op_ge() => true,
+    op_compare(_, _) => true,
     op_add() => false,
     op_sub() => false,
     op_mul() => false,
@@ -289,12 +279,132 @@ fn binary_kind(self: binop@compiler/ast, compared: ty@compiler/ast, left: expr@c
     op_shift_left() => k_binary(op: arith_shift_left(), left: left, right: right),
     op_shift_right() => k_binary(op: arith_shift_right(), left: left, right: right),
     op_shift_right_zero() => k_binary(op: arith_shift_right_zero(), left: left, right: right),
-    op_eq() => k_compare(op: cmp_eq(), compared: compared, left: left, right: right),
-    op_ne() => k_compare(op: cmp_ne(), compared: compared, left: left, right: right),
-    op_lt() => k_compare(op: cmp_lt(), compared: compared, left: left, right: right),
-    op_le() => k_compare(op: cmp_le(), compared: compared, left: left, right: right),
-    op_gt() => k_compare(op: cmp_gt(), compared: compared, left: left, right: right),
-    op_ge() => k_compare(op: cmp_ge(), compared: compared, left: left, right: right)
+    op_compare(kind, _) => k_compare(op: kind.compare_op(), compared: compared, left: left, right: right)
+  }
+}
+
+fn compare_op(self: comparison@compiler/ast) -> compare_op@compiler/checked {
+  match self {
+    c_eq() => cmp_eq(),
+    c_ne() => cmp_ne(),
+    c_lt() => cmp_lt(),
+    c_le() => cmp_le(),
+    c_gt() => cmp_gt(),
+    c_ge() => cmp_ge()
+  }
+}
+
+fn compared_by_machine(self: ty@compiler/ast) -> bool {
+  match self {
+    t_int() => true,
+    t_bool() => true,
+    t_bytes() => true,
+    t_never() => true,
+    t_entity() => true,
+    t_world(_) => true,
+    t_record(_, _) => false,
+    t_union(_, _) => false,
+    t_param(_) => false
+  }
+}
+
+fn ordered_by_machine(self: ty@compiler/ast) -> bool {
+  self == t_int() or self == t_bytes() or self.is_never()
+}
+
+fn comparison_words(self: comparison@compiler/ast) -> bytes {
+  if self.is_equality() { "compared with '==' or '!='" } else { "ordered with '<', '<=', '>' or '>='" }
+}
+
+fn typed_compare(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, kind: comparison@compiler/ast,
+  by: compared_by@compiler/ast, left: expr@compiler/ast, right: expr@compiler/ast) -> typed {
+  let l = self.typed_expr(env, left, missing());
+  if l.type.is_never() or l.type.compared_by_machine() {
+    let r = self.typed_expr(env, right, if l.type.is_never() { missing() } else { l.type.expecting() });
+    let t = l.type.compared_type(r.type);
+    if not kind.is_equality() and not t.ordered_by_machine() {
+      fail@compiler/report(left.at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
+    } else { 0 };
+    expect_type(right.at, "right operand", t, r.type);
+    typed(type: t_bool(), value: e.rebuilt(k_compare(op: kind.compare_op(), compared: t, left: l.value, right: r.value)))
+  } else {
+    let first = if kind.is_equality() { by.equals } else { by.order };
+    let preferred = self.comparing_with(l.type, first);
+    let usable = if preferred.reason.len() == 0 or not kind.is_equality() { preferred }
+      else {
+        let ordered = self.comparing_with(l.type, by.order);
+        if ordered.reason.len() == 0 { ordered } else { preferred }
+      };
+    if usable.reason.len() != 0 {
+      fail@compiler/report(left.at, "values of type '" ++ l.type.type_name() ++ "' cannot be "
+        ++ kind.comparison_words() ++ usable.reason)
+    } else { 0 };
+    self.check_operator_layers(e.at, usable.chosen, self.home_candidates(l.type, usable.chosen.bare_name@compiler/names()));
+    let call = self.typed_call(env, e, usable.chosen, [], [left, right], true, missing(), found(value: l)).value;
+    let by_equals = usable.chosen.bare_name@compiler/names() == by.equals.bare_name@compiler/names();
+    let zero = e.rebuilt(k_int(value: 0));
+    let by_call = e.rebuilt(
+      if by_equals {
+        if kind == c_eq@compiler/ast() { call.kind } else { k_not(operand: call) }
+      } else { k_compare(op: kind.compare_op(), compared: t_int(), left: call, right: zero) });
+    typed(type: t_bool(), value: e.rebuilt(k_by_type(of: l.type,
+      machine: e.rebuilt(k_compare(op: kind.compare_op(), compared: l.type, left: l.value, right: call.right_argument())),
+      other: by_call)))
+  }
+}
+
+fn right_argument(self: expr@compiler/checked) -> expr@compiler/checked {
+  match self.kind {
+    k_call(_, _, args) => match args {
+      cons(_, rest) => match rest {
+        cons(second, _) => second,
+        nil() => panic("a comparison call lost its right side")
+      },
+      nil() => panic("a comparison call lost its arguments")
+    },
+    k_int(_) => panic("a comparison is not a call"),
+    k_bool(_) => panic("a comparison is not a call"),
+    k_bytes(_) => panic("a comparison is not a call"),
+    k_var(_) => panic("a comparison is not a call"),
+    k_neg(_) => panic("a comparison is not a call"),
+    k_not(_) => panic("a comparison is not a call"),
+    k_binary(_, _, _) => panic("a comparison is not a call"),
+    k_compare(_, _, _, _) => panic("a comparison is not a call"),
+    k_if(_, _, _) => panic("a comparison is not a call"),
+    k_builtin(_, _) => panic("a comparison is not a call"),
+    k_world(_, _, _, _, _) => panic("a comparison is not a call"),
+    k_make(_, _, _) => panic("a comparison is not a call"),
+    k_block(_) => panic("a comparison is not a call"),
+    k_get(_, _) => panic("a comparison is not a call"),
+    k_region(_, _) => panic("a comparison is not a call"),
+    k_switch(_, _) => panic("a comparison is not a call"),
+    k_shape(_, _, _) => panic("a comparison is not a call"),
+    k_by_type(_, _, _) => panic("a comparison is not a call")
+  }
+}
+
+record comparing { chosen: bytes, reason: bytes }
+
+fn comparing_with(self: context, t: ty@compiler/ast, name: bytes) -> comparing {
+  match self.first_visible(self.dot_candidates(t, name)) {
+    missing() => comparing(chosen: "", reason: ": nothing named '" ++ name.bare_name@compiler/names() ++ "' takes it"),
+    found(chosen) => match self.find_signature(chosen) {
+      missing() => comparing(chosen: chosen, reason: ""),
+      found(sig) => match sig.constraints.trait_on_self() {
+        missing() => comparing(chosen: chosen, reason: ""),
+        found(trait) => match self.trait_missing(trait, t) {
+          missing() => comparing(chosen: chosen, reason: ""),
+          found(reason) => comparing(chosen: chosen, reason: reason)
+        }
+      }
+    }
+  }
+}
+
+fn trait_on_self(self: list[type_constraint@compiler/ast]) -> maybe[bytes] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.param == self_param@compiler/ast { found(value: head.trait) } else { tail.trait_on_self() }
   }
 }
 
@@ -308,8 +418,7 @@ fn typed_append(self: context, env: map[bytes, ty@compiler/ast], e: expr@compile
   } else {
     match self.first_visible(self.dot_candidates(l.type, appended)) {
       found(chosen) => {
-        self.check_dot_layers(e.at, appended, chosen,
-          self.home_candidates(l.type, appended.bare_name@compiler/names()));
+        self.check_operator_layers(e.at, chosen, self.home_candidates(l.type, appended.bare_name@compiler/names()));
         self.typed_call(env, e, chosen, [], [left, right], true, expected, found(value: l))
       },
       missing() => fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
@@ -328,12 +437,7 @@ fn binary_type(self: context, op: binop@compiler/ast, left: expr@compiler/ast,
     op_div() => left.check_arithmetic(right, left_type, right_type),
     op_mod() => left.check_arithmetic(right, left_type, right_type),
     op_append(_) => left.check_append(right, left_type, right_type),
-    op_lt() => self.check_ordering(left, right, left_type, right_type),
-    op_le() => self.check_ordering(left, right, left_type, right_type),
-    op_gt() => self.check_ordering(left, right, left_type, right_type),
-    op_ge() => self.check_ordering(left, right, left_type, right_type),
-    op_eq() => self.check_equality(left, right, left_type, right_type),
-    op_ne() => self.check_equality(left, right, left_type, right_type),
+    op_compare(_, _) => panic("a comparison reached the arithmetic check"),
     op_and() => left.check_logic(right, left_type, right_type),
     op_or() => left.check_logic(right, left_type, right_type),
     op_bit_and() => op.check_bits("and", left, right, left_type, right_type),

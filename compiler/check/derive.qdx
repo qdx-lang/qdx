@@ -105,7 +105,14 @@ fn view_ready(self: list[trait_func@compiler/ast]) -> bool {
   match self {
     nil() => true,
     cons(head, tail) => head.params.takes_self@compiler/ast() and not head.ret.mentions_self()
-      and not head.params.param_types@compiler/ast().after_first().any_mentions_self() and tail.view_ready()
+      and head.params.param_types@compiler/ast().after_first().only_whole_self() and tail.view_ready()
+  }
+}
+
+fn only_whole_self(self: list[ty@compiler/ast]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => (head == self_type() or not head.mentions_self()) and tail.only_whole_self()
   }
 }
 
@@ -208,7 +215,10 @@ fn decl_blocker(self: context, t: trait_decl@compiler/ast, decl: shape_decl, vis
     match hidden.view {
       missing() => found(value: "'" ++ own.type_name() ++ "' is opaque and gives no 'compared as' or 'ordered as' view"),
       found(v) =>
-        if not t.funcs.view_ready() {
+        if t.name == v.order_trait and not v.ordered {
+          found(value: "'" ++ own.type_name() ++ "' is opaque and gives 'compared as' but no 'ordered as'")
+        }
+        else if not t.funcs.view_ready() {
           found(value: "'" ++ own.type_name() ++ "' is opaque, and '" ++ t.name
             ++ "' makes or takes more than one value of it, which its view cannot stand in for")
         } else {
@@ -269,18 +279,11 @@ fn needs_blocker(self: context, needs: list[bytes], field: param@compiler/ast, v
   match needs {
     nil() => missing(),
     cons(head, tail) => {
-      let blocked = if head == ordered_constraint@compiler/ast or head == equatable_constraint@compiler/ast {
-        match self.comparison_blocker(head == ordered_constraint@compiler/ast, field.type, []) {
+      let blocked = match self.trait_decl_named(head) {
+        missing() => missing[bytes](),
+        found(other) => match self.derive_blocker(other, field.type, visiting) {
           missing() => missing[bytes](),
-          found(_) => found(value: field.field_text() ++ "which is not " ++ head)
-        }
-      } else {
-        match self.trait_decl_named(head) {
-          missing() => missing[bytes](),
-          found(other) => match self.derive_blocker(other, field.type, visiting) {
-            missing() => missing[bytes](),
-            found(_) => found(value: field.field_text() ++ "which has no '" ++ head ++ "'")
-          }
+          found(_) => found(value: field.field_text() ++ "which has no '" ++ head ++ "'")
         }
       };
       match blocked {
@@ -307,8 +310,19 @@ fn block_at(at: pos@compiler/ast, stmts: list[stmt@compiler/ast], result: expr@c
   node_at(at, e_block(body: block@compiler/ast(stmts: stmts, result: result)))
 }
 
+fn state_block(self: list[stmt@compiler/ast], at: pos@compiler/ast, state: bytes) -> expr@compiler/ast {
+  match self.reversed() {
+    nil() => var_node(at, state),
+    cons(last, earlier) => match last {
+      s_let(_, name, _, value) =>
+        if name == state { block_at(at, earlier.reversed(), value) } else { block_at(at, self, var_node(at, state)) },
+      s_expr(_) => block_at(at, self, var_node(at, state))
+    }
+  }
+}
+
 fn equals_at(at: pos@compiler/ast, left: expr@compiler/ast, right: expr@compiler/ast) -> expr@compiler/ast {
-  node_at(at, e_binary(op: op_eq(), left: left, right: right))
+  node_at(at, e_binary(op: op_compare(kind: c_eq(), by: compared_by_syntax@compiler/ast()), left: left, right: right))
 }
 
 fn only_block(self: expr@compiler/ast) -> block@compiler/ast { block@compiler/ast(stmts: [], result: self) }
@@ -613,10 +627,10 @@ fn fold_arms(self: swap, at: pos@compiler/ast, field: bytes, cases: list[case_de
     cons(head, tail) => {
       let left_names = head.fields.binders_named(fold_mark ++ field ++ "#0#", 0);
       let steps = match other {
-        missing() => block_at(at, self.fold_steps(at, field, head.fields, 0, left_names.vars_named(at), [], state, body),
-          var_node(at, state)),
+        missing() => self.fold_steps(at, field, head.fields, 0, left_names.vars_named(at), [], state, body)
+          .state_block(at, state),
         found(value) => node_at(at, e_match(scrutinee: var_node(at, fold_mark ++ field ++ "#1"),
-          arms: self.paired_arms(at, field, head, all, left_names, state, body, value)))
+          arms: self.paired_arms(at, field, head, all, left_names, state, body, value).same_case_first(head.name)))
       };
       cons(head: arm@compiler/ast(at: at, case_name: head.name.bare_name@compiler/names(), binders: left_names, body: steps),
         tail: self.fold_arms(at, field, tail, all, state, body, other))
@@ -633,14 +647,28 @@ fn paired_arms(self: swap, at: pos@compiler/ast, field: bytes, left: case_decl@c
       let made = if head.name == left.name {
         let right_names = head.fields.binders_named(fold_mark ++ field ++ "#1#", 0);
         arm@compiler/ast(at: at, case_name: head.name.bare_name@compiler/names(), binders: right_names,
-          body: block_at(at, self.fold_steps(at, field, head.fields, 0, left_names.vars_named(at),
-            right_names.vars_named(at), state, body), var_node(at, state)))
+          body: self.fold_steps(at, field, head.fields, 0, left_names.vars_named(at),
+            right_names.vars_named(at), state, body).state_block(at, state))
       } else {
         arm@compiler/ast(at: at, case_name: head.name.bare_name@compiler/names(), binders: head.fields.ignored(),
           body: node_at(at, e_block(body: self.expanded_block(other))))
       };
       cons(head: made, tail: self.paired_arms(at, field, left, tail, left_names, state, body, other))
     }
+  }
+}
+
+fn same_case_first(self: list[arm@compiler/ast], case_name: bytes) -> list[arm@compiler/ast] {
+  let bare = case_name.bare_name@compiler/names();
+  self.arms_named(bare, true) ++ self.arms_named(bare, false)
+}
+
+fn arms_named(self: list[arm@compiler/ast], bare: bytes, wanted: bool) -> list[arm@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if (head.case_name == bare) == wanted { cons(head: head, tail: tail.arms_named(bare, wanted)) }
+      else { tail.arms_named(bare, wanted) }
   }
 }
 
@@ -659,8 +687,8 @@ fn fold_expanded(self: swap, at: pos@compiler/ast, field: bytes, values: list[ex
   let left = var_node(at, fold_mark ++ field ++ "#0");
   let right = var_node(at, fold_mark ++ field ++ "#1");
   match self.decl {
-    sd_record(decl) => block_at(at, stmts ++ self.fold_steps(at, field, decl.fields, 0, decl.fields.fields_of_value(at, left),
-      if paired { decl.fields.fields_of_value(at, right) } else { [] }, state, body), var_node(at, state)),
+    sd_record(decl) => (stmts ++ self.fold_steps(at, field, decl.fields, 0, decl.fields.fields_of_value(at, left),
+      if paired { decl.fields.fields_of_value(at, right) } else { [] }, state, body)).state_block(at, state),
     sd_union(decl) => block_at(at, stmts, node_at(at, e_match(scrutinee: left,
       arms: self.fold_arms(at, field, decl.cases, decl.cases, state, body, if paired { other } else { missing() }))))
   }
@@ -858,12 +886,23 @@ fn view_body(self: context, f: trait_func@compiler/ast, decl: shape_decl, at: po
         missing() => false,
         found(sig) => sig.takes_self
       };
-      let seen = node_at(at, e_call(name: v.function, type_args: [], args: [var_node(at, self_param@compiler/ast)],
-        dotted: view_self, lookup: by_name()));
-      let rest = f.params.param_vars(at).rest_of();
-      node_at(at, e_call(name: f.name, type_args: [], args: cons(head: seen, tail: rest),
-        dotted: f.params.takes_self@compiler/ast(), lookup: by_name())).only_block()
+      let call = node_at(at, e_call(name: f.name, type_args: [], args: f.params.viewed_args(at, v.function, view_self),
+        dotted: f.params.takes_self@compiler/ast(), lookup: by_name()));
+      if f.ret == t_int() or f.ret == t_bool() { node_at(at, e_region(body: call.only_block())).only_block() }
+      else { call.only_block() }
     }
+  }
+}
+
+fn viewed_args(self: list[param@compiler/ast], at: pos@compiler/ast, view: bytes, view_self: bool)
+  -> list[expr@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head.type == self_type() {
+        node_at(at, e_call(name: view, type_args: [], args: [var_node(at, head.name)], dotted: view_self, lookup: by_name()))
+      } else { var_node(at, head.name) },
+      tail: tail.viewed_args(at, view, view_self))
   }
 }
 

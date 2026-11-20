@@ -335,7 +335,9 @@ fn main() -> int {
 | an [opaque type](#opaque-types) | Through its view, if it gives one | Through its view, if it gives `ordered as` |
 | a world | Same contents: see [comparing worlds]({{< relref "engine#comparing-worlds" >}}) | None |
 
-A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share, and the same stack whatever their depth.
+A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share.
+
+`int`, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `int` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in the same stack, as the `tail` of a list, and any other such field in a deeper stack, which [a known problem]({{< relref "status#known-problems" >}}) limits.
 
 ```qdx
 record point { x: int, y: int }
@@ -501,10 +503,10 @@ fn main() -> int {
 
 A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter can carry constraints, each of which names a [trait](#traits), and several are joined with `+`, as in `T: shown + equatable`. The prelude declares two traits that come from a type's structure rather than from an `impl`.
+A function's type parameter can carry constraints, each of which names a [trait](#traits), and several are joined with `+`, as in `T: shown + equatable`. The prelude declares the two traits behind comparison, which every record and union derives from its fields.
 
 - `T: equatable` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
-- `T: ordered` takes any type that has an order, and lets the function use all six comparisons. An ordered type is always equatable.
+- `T: ordered` takes any type that has an order, and lets the function use all six comparisons, with `==` worked out by `order`.
 
 Each copy of the function compares the way its type does, as [comparing values](#comparing-values) describes. The compiler checks the constraint at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot put a constraint on their type parameters.
 
@@ -560,7 +562,7 @@ fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`equatable` and `ordered` take no `impl`, because they come from a type's fields, or from `compared as` and `ordered as` on an opaque type.
+`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it. A world declaration gives its world `equatable` itself, comparing versions by contents.
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
@@ -782,6 +784,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `x.rotate_left_32(count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. The result is never negative and fits in 32 bits. |
 | `x.rotate_right_64(count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. |
 | `x.rotate_left_64(count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. |
+| `x.compare_with(y: int)`, `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for `int` and `bytes`. |
 
 A rotation takes any count, negative or large, modulo its width, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `((x >>> n) | (x << (32 - n))) & 0xffffffff`, needs `n` from 1 to 31 and costs several operations.
 
