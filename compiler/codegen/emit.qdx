@@ -585,13 +585,37 @@ fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/ast, le
   }
 }
 
+const low_half_mask = (1 << 32) - 1
+
+const mov_32_from_rm = "\x8B"
+
+fn low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
+  match a.kind {
+    a_var(name) => match self.place_of(name) {
+      in_register(number) => ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ mov_32_from_rm
+        ++ (register_direct_rax | (number & register_low_bits)).byte()).raw(),
+      in_frame(disp) => (mov_32_from_rm ++ rm_frame_with_rax.byte() ++ disp.imm32()).raw(),
+      in_rax() => (mov_32_from_rm ++ register_direct_rax.byte()).raw()
+    },
+    a_int(value) => mov_rax_imm64(value & low_half_mask),
+    a_bool(value) => mov_rax_imm64(value.bool_value()),
+    a_bytes(_) => panic("a mask of bytes reached the emitter")
+  }
+}
+
+fn masked(self: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+  if right.written_int() == found(value: low_half_mask) { self.low_half_into_eax(left) }
+  else if left.written_int() == found(value: low_half_mask) { self.low_half_into_eax(right) }
+  else { self.combined(masking(), left, right) }
+}
+
 fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@compiler/ast,
   op: arith_op@compiler/checked, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
   match op {
     arith_add() => env.combined(adding(), left, right),
     arith_sub() => env.combined(subtracting(), left, right),
     arith_mul() => env.combined(multiplying(), left, right),
-    arith_bit_and() => env.combined(masking(), left, right),
+    arith_bit_and() => env.masked(left, right),
     arith_bit_or() => env.combined(merging(), left, right),
     arith_bit_xor() => env.combined(flipping(), left, right),
     arith_append() => env.emitted_append(p.pieces_of(left, p.pieces_of(right, []))),
@@ -655,13 +679,169 @@ fn stack_slots(self: list[int], index: int) -> list[int] {
   }
 }
 
-fn emitted_call(self: fn_info, env: map[bytes, place], tail: bool, label: bytes, args: list[atom@compiler/ir]) -> code {
+union spot { at_register(number: int), at_slot(disp: int) }
+
+record spot_move { target: spot, source: spot }
+
+record fixed_move { target: spot, source: atom@compiler/ir }
+
+record tail_moves { moves: list[spot_move], fixed: list[fixed_move], direct: bool }
+
+const push_rm = "\xFF"
+
+const push_rm_frame = 0xB5
+
+const pop_rm = "\x8F"
+
+const pop_rm_frame = 0x85
+
+const mov_imm32_to_rm = "\xC7"
+
+fn mov_frame_from_register(disp: int, number: int) -> code {
+  (wide_rex(number, rm_frame_register).byte() ++ mov_to_rm
+    ++ (rm_frame_base | ((number & register_low_bits) << 3) | rm_frame_register).byte() ++ disp.imm32()).raw()
+}
+
+fn push_frame(disp: int) -> code { (push_rm ++ push_rm_frame.byte() ++ disp.imm32()).raw() }
+
+fn pop_frame(disp: int) -> code { (pop_rm ++ pop_rm_frame.byte() ++ disp.imm32()).raw() }
+
+fn mov_frame_imm32(disp: int, value: int) -> code {
+  (rex_wide.byte() ++ mov_imm32_to_rm ++ rm_frame_with_rax.byte() ++ disp.imm32() ++ value.imm32()).raw()
+}
+
+fn spot_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[spot] {
+  match a.atom_name() {
+    missing() => missing(),
+    found(name) => match self.place_of(name) {
+      in_register(number) => found(value: at_register(number: number)),
+      in_rax() => found(value: at_register(number: register_rax)),
+      in_frame(disp) => found(value: at_slot(disp: disp))
+    }
+  }
+}
+
+fn fits_slot(self: atom@compiler/ir) -> bool {
+  match self.kind {
+    a_int(value) => value >= imm32_lowest and value <= imm32_highest,
+    a_bool(_) => true,
+    a_bytes(_) => false,
+    a_var(_) => true
+  }
+}
+
+fn target_of(self: list[int], index: int) -> spot {
+  if index < register_count() { at_register(number: argument_registers().int_at(index)) }
+  else { at_slot(disp: self.int_at(index)) }
+}
+
+fn planned_tail(self: map[bytes, place], disps: list[int], args: list[atom@compiler/ir], index: int) -> tail_moves {
+  match args {
+    nil() => tail_moves(moves: [], fixed: [], direct: true),
+    cons(head, later) => {
+      let rest = self.planned_tail(disps, later, index + 1);
+      let target = disps.target_of(index);
+      match self.spot_of(head) {
+        found(source) => if source == target { rest }
+          else { tail_moves(moves: cons(head: spot_move(target: target, source: source), tail: rest.moves), fixed: rest.fixed,
+            direct: rest.direct) },
+        missing() => tail_moves(moves: rest.moves, fixed: cons(head: fixed_move(target: target, source: head), tail: rest.fixed),
+          direct: rest.direct and (index < register_count() or head.fits_slot()))
+      }
+    }
+  }
+}
+
+fn spot_moved(target: spot, source: spot) -> code {
+  match target {
+    at_register(t) => match source {
+      at_register(s) => mov_registers(t, s),
+      at_slot(d) => mov_register_from_frame(t, d)
+    },
+    at_slot(td) => match source {
+      at_register(s) => mov_frame_from_register(td, s),
+      at_slot(sd) => push_frame(sd).seq(pop_frame(td))
+    }
+  }
+}
+
+fn pushed_spot(self: spot) -> code {
+  match self {
+    at_register(number) => push_register(number),
+    at_slot(disp) => push_frame(disp)
+  }
+}
+
+fn reads_spot(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.source == wanted or tail.reads_spot(wanted)
+  }
+}
+
+fn unread_target(self: list[spot_move], all: list[spot_move]) -> maybe[spot_move] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if all.reads_spot(head.target) { tail.unread_target(all) } else { found(value: head) }
+  }
+}
+
+fn without_spot_move(self: list[spot_move], gone: spot_move) -> list[spot_move] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.target == gone.target { tail } else { cons(head: head, tail: tail.without_spot_move(gone)) }
+  }
+}
+
+fn read_from(self: list[spot_move], old: spot, new: spot) -> list[spot_move] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: spot_move(target: head.target, source: if head.source == old { new } else { head.source }),
+      tail: tail.read_from(old, new))
+  }
+}
+
+fn spot_moves_done(self: list[spot_move], depth: int) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(first, _) => match self.unread_target(self) {
+      found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth)),
+      missing() => {
+        let saved = at_slot(disp: local_disp(depth));
+        first.target.pushed_spot().seq(self.read_from(first.target, saved).spot_moves_done(depth + 1))
+      }
+    }
+  }
+}
+
+fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => match head.target {
+      at_register(number) => env.loaded_into(number, head.source),
+      at_slot(disp) => mov_frame_imm32(disp, match head.source.kind {
+        a_int(value) => value,
+        a_bool(value) => value.bool_value(),
+        a_bytes(_) => panic("a text reached a parameter slot of a tail call"),
+        a_var(_) => panic("a name reached a parameter slot as a fixed value")
+      })
+    }.seq(tail.fixed_done(env))
+  }
+}
+
+fn emitted_call(self: fn_info, env: map[bytes, place], depth: int, tail: bool, label: bytes, args: list[atom@compiler/ir])
+  -> code {
   let count = args.len();
   if tail and label == self.self_name {
     if count > register_count() {
-      env.pushed_atoms(args)
-        .seq3(self.self_param_disps.stack_slots(0).reversed().popped_into_slots(), popped_registers(register_count()))
-        .seq(mov_rsp_rbp().seq(c_jump_to_body_start()))
+      let plan = env.planned_tail(self.self_param_disps, args, 0);
+      if plan.direct {
+        plan.moves.spot_moves_done(depth).seq4(plan.fixed.fixed_done(env), mov_rsp_rbp(), c_jump_to_body_start())
+      } else {
+        env.pushed_atoms(args)
+          .seq3(self.self_param_disps.stack_slots(0).reversed().popped_into_slots(), popped_registers(register_count()))
+          .seq(mov_rsp_rbp().seq(c_jump_to_body_start()))
+      }
     } else { env.args_in_registers(args).seq3(mov_rsp_rbp(), c_jump_to_body_start()) }
   } else {
     env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), c_call(to: to_function(name: label)))
@@ -760,7 +940,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     },
     v_compare(op, compared, left, right) => self.emitted_compare(env, op, compared, left, right),
     v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term),
-    v_call(name, type_args, args) => self.emitted_call(env, tail, name.instance_label@compiler/ast(type_args), args),
+    v_call(name, type_args, args) => self.emitted_call(env, depth, tail, name.instance_label@compiler/ast(type_args), args),
     v_builtin(which, args) => env.emitted_builtin(v.at, which, args),
     v_world(op, name, component_index, layout, args) =>
       env.pushed_atoms(args).seq(gen_world_op(v.at, name, op, component_index, layout)),
@@ -894,29 +1074,51 @@ fn entered(self: list[bytes], registers: map[bytes, int], disps: list[int], inde
 
 record defined { name: bytes, at: int, made: bool }
 
-record live { next: int, defs: list[defined], ends: map[bytes, int], clobbers: list[int], in_rax: bytes,
-  shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
+record arm_mark { switch: int, arm: int }
+
+record point { at: int, arms: list[arm_mark] }
+
+record live { next: int, defs: list[defined], ends: map[bytes, int], reads: map[bytes, list[point]], clobbers: list[point],
+  in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
 
 fn defining(self: live, name: bytes, made: bool, at: int) -> live {
   let again = self.seen.contains(name);
   live(next: at + 1, defs: cons(head: defined(name: name, at: at, made: made), tail: self.defs), ends: self.ends,
-    clobbers: self.clobbers, in_rax: "", shapes: self.shapes, seen: if again { self.seen } else { self.seen.with_entry(name, true) },
+    reads: self.reads, clobbers: self.clobbers, in_rax: "", arms: self.arms, shapes: self.shapes,
+    seen: if again { self.seen } else { self.seen.with_entry(name, true) },
     twice: if again { self.twice.with_entry(name, true) } else { self.twice })
+}
+
+fn reads_of(self: map[bytes, list[point]], name: bytes) -> list[point] {
+  match self.value_of(name) {
+    found(points) => points,
+    missing() => []
+  }
 }
 
 fn used_at(self: live, a: atom@compiler/ir, at: int) -> live {
   match a.atom_name() {
     found(name) => if name == self.in_rax { self } else {
-      live(next: self.next, defs: self.defs, ends: self.ends.with_entry(name, at), clobbers: self.clobbers,
-        in_rax: self.in_rax, shapes: self.shapes, seen: self.seen, twice: self.twice)
+      live(next: self.next, defs: self.defs, ends: self.ends.with_entry(name, at),
+        reads: self.reads.with_entry(name, cons(head: point(at: at, arms: self.arms), tail: self.reads.reads_of(name))),
+        clobbers: self.clobbers, in_rax: self.in_rax, arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
     },
     missing() => self
   }
 }
 
 fn holding(self: live, name: bytes) -> live {
-  live(next: self.next, defs: self.defs, ends: self.ends, clobbers: self.clobbers, in_rax: name, shapes: self.shapes,
-    seen: self.seen, twice: self.twice)
+  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers, in_rax: name,
+    arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+}
+
+fn within(self: live, arms: list[arm_mark]) -> live {
+  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers, in_rax: self.in_rax,
+    arms: arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+}
+
+fn in_arm(self: live, outer: list[arm_mark], switch: int, arm: int) -> live {
+  self.within(cons(head: arm_mark(switch: switch, arm: arm), tail: outer))
 }
 
 fn all_used_at(self: live, atoms: list[atom@compiler/ir], at: int) -> live {
@@ -927,13 +1129,14 @@ fn all_used_at(self: live, atoms: list[atom@compiler/ir], at: int) -> live {
 }
 
 fn clobbered_at(self: live, at: int) -> live {
-  live(next: self.next, defs: self.defs, ends: self.ends, clobbers: cons(head: at, tail: self.clobbers),
-    in_rax: self.in_rax, shapes: self.shapes, seen: self.seen, twice: self.twice)
+  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads,
+    clobbers: cons(head: point(at: at, arms: self.arms), tail: self.clobbers), in_rax: self.in_rax, arms: self.arms,
+    shapes: self.shapes, seen: self.seen, twice: self.twice)
 }
 
 fn advanced(self: live) -> live {
-  live(next: self.next + 1, defs: self.defs, ends: self.ends, clobbers: self.clobbers, in_rax: self.in_rax,
-    shapes: self.shapes, seen: self.seen, twice: self.twice)
+  live(next: self.next + 1, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers,
+    in_rax: self.in_rax, arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
 }
 
 fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
@@ -943,10 +1146,10 @@ fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
   }
 }
 
-fn live_arms(self: live, arms: list[ir_arm@compiler/ir]) -> live {
+fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], switch: int, index: int) -> live {
   match arms {
-    nil() => self,
-    cons(head, tail) => self.live_term(head.body).live_arms(tail)
+    nil() => self.within(outer),
+    cons(head, tail) => self.in_arm(outer, switch, index).live_term(head.body).live_arms(tail, outer, switch, index + 1)
   }
 }
 
@@ -992,7 +1195,8 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
           }
         }
       };
-      fused.used_at(cond, at).live_term(then_term).live_term(else_term)
+      fused.used_at(cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
+        .within(s.arms)
     },
     v_call(_, _, args) => s.all_used_at(args, at).clobbered_at(at),
     v_builtin(which, args) => if which.keeps_registers() { s.all_used_at(args, at) }
@@ -1005,7 +1209,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
       let inside = s.live_term(body);
       inside.clobbered_at(inside.next).advanced()
     },
-    v_switch(scrutinee, arms) => s.used_at(scrutinee, at).live_arms(arms)
+    v_switch(scrutinee, arms) => s.used_at(scrutinee, at).live_arms(arms, s.arms, at, 0)
   }
 }
 
@@ -1032,17 +1236,46 @@ fn live_term(self: live, t: term@compiler/ir) -> live {
 
 record active { end: int, number: int }
 
-fn after(self: list[int], start: int) -> list[int] {
+fn after(self: list[point], start: int) -> list[point] {
   match self {
     nil() => [],
-    cons(head, tail) => if head > start { self } else { tail.after(start) }
+    cons(head, tail) => if head.at > start { self } else { tail.after(start) }
   }
 }
 
-fn first_before(self: list[int], end: int) -> bool {
+fn first_before(self: list[point], end: int) -> bool {
   match self {
     nil() => false,
-    cons(head, _) => head < end
+    cons(head, _) => head.at < end
+  }
+}
+
+fn other_arm_of(self: list[arm_mark], mark: arm_mark) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.switch == mark.switch and head.arm != mark.arm) or tail.other_arm_of(mark)
+  }
+}
+
+fn apart(self: list[arm_mark], other: list[arm_mark]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => other.other_arm_of(head) or tail.apart(other)
+  }
+}
+
+fn reaches(self: list[point], read: point) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.at >= read.at { false }
+      else { not head.arms.apart(read.arms) or tail.reaches(read) }
+  }
+}
+
+fn crossed_before(self: list[point], reads: list[point]) -> bool {
+  match reads {
+    nil() => false,
+    cons(head, tail) => self.reaches(head) or self.crossed_before(tail)
   }
 }
 
@@ -1059,8 +1292,8 @@ fn still_active(self: list[active], start: int, free: list[int]) -> got_actives 
 
 record got_actives { actives: list[active], free: list[int] }
 
-fn assigned(self: list[defined], ends: map[bytes, int], clobbers: list[int], actives: list[active], free: list[int],
-  done: map[bytes, int], twice: map[bytes, bool]) -> map[bytes, int] {
+fn assigned(self: list[defined], ends: map[bytes, int], reads: map[bytes, list[point]], clobbers: list[point],
+  actives: list[active], free: list[int], done: map[bytes, int], twice: map[bytes, bool]) -> map[bytes, int] {
   match self {
     nil() => done,
     cons(head, tail) => {
@@ -1070,11 +1303,12 @@ fn assigned(self: list[defined], ends: map[bytes, int], clobbers: list[int], act
       };
       let now = actives.still_active(head.at, free);
       let ahead = clobbers.after(head.at);
-      if ahead.first_before(end) or twice.contains(head.name) { tail.assigned(ends, ahead, now.actives, now.free, done, twice) }
+      let crossed = ahead.first_before(end) and ahead.crossed_before(reads.reads_of(head.name));
+      if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice) }
       else {
         match now.free {
-          nil() => tail.assigned(ends, ahead, now.actives, now.free, done, twice),
-          cons(number, rest) => tail.assigned(ends, ahead, cons(head: active(end: end, number: number), tail: now.actives),
+          nil() => tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice),
+          cons(number, rest) => tail.assigned(ends, reads, ahead, cons(head: active(end: end, number: number), tail: now.actives),
             rest, done.with_entry(head.name, number), twice)
         }
       }
@@ -1110,10 +1344,10 @@ fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
 }
 
 fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/checked, params: list[bytes]) -> allocation {
-  let found_live = live(next: 0, defs: params.param_defs(0, []), ends: empty_map(), clobbers: [], in_rax: "",
-    shapes: shapes, seen: params.names_seen(empty_map()), twice: empty_map()).live_term(self);
-  allocation(registers: found_live.defs.reversed().assigned(found_live.ends, found_live.clobbers.reversed(), [],
-    value_registers(), empty_map(), found_live.twice), unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+  let found_live = live(next: 0, defs: params.param_defs(0, []), ends: empty_map(), reads: empty_map(), clobbers: [],
+    in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()), twice: empty_map()).live_term(self);
+  allocation(registers: found_live.defs.reversed().assigned(found_live.ends, found_live.reads, found_live.clobbers.reversed(),
+    [], value_registers(), empty_map(), found_live.twice), unread: found_live.defs.unread_of(found_live.ends, empty_map()))
 }
 
 fn emitted_funcs(self: shapes@compiler/checked, profile: bool, funcs: list[ir_func@compiler/ir]) -> list[code_part] {

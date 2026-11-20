@@ -26,17 +26,19 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After the direct backend with registers and register arguments (step 9), `tasks -- bench` counts these.
+After step 1 of `backend.md` (live ranges by branch, self tail calls with stack arguments, 32-bit masks), `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 133,109,377 |
-| `sha256_records` | 35,712,891 |
-| `sha256_parameters` | 16,708,864 |
-| `allocation` | 12,001,540 |
-| `compiler_builds_tasks` | 137,051,840 |
+| `sha256_lists` | 127,842,924 |
+| `sha256_records` | 33,211,888 |
+| `sha256_parameters` | 13,411,436 |
+| `allocation` | 12,001,531 |
+| `compiler_builds_tasks` | 142,448,276 |
 
-`sha256_records` runs 2.14 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes, and register arguments helped the 24-parameter version more. Constructed product results (step 7) are what remove it. The backend also made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+`sha256_records` runs 2.48 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+
+**Live ranges by branch, self tail calls and 32-bit masks (step 1 of `backend.md`)** brought instructions to 0.802 for `sha256_parameters`, 0.929 for `sha256_records`, 0.960 for `sha256_lists`, and 0.999 for `allocation` and the compiler building `tasks`. Hashing 1 MiB alone, timed as the bench report does with 40 interleaved runs on one core, `sha256_records` fell from 14.10 ms to 12.78 ms (0.906, about 78 MiB/s), while `sha256_parameters` stayed at 10.8 ms (about 95 MiB/s) despite running 202 instructions a byte instead of 252. The instructions it lost were pushes and pops that the processor's stack engine already ran almost for free, and its round is bound by the chain through `a` and `e` and the reads of the window from memory, which steps 2 and 3 address. `tasks -- compare` showed 0.924 (0.896 to 0.946) for `sha256_records` and no change outside noise for the others, and page faults did not move.
 
 ## Target
 
@@ -44,7 +46,7 @@ SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256-s
 
 Measured on hashing alone, with the input made before the clock starts, `sha256_records` runs 542 instructions a byte at about 70 MiB/s and `sha256_parameters` 252 at about 95 MiB/s. The milestones on the way are these.
 
-1. **The three gaps in the first allocator** (step 1 of `backend.md`) bring `sha256_parameters` to about 200 instructions a byte and 110 MiB/s, as a prototype measured.
+1. **The three gaps in the first allocator** (step 1 of `backend.md`) are built. `sha256_parameters` runs 202 instructions a byte at an unchanged 95 MiB/s, and `sha256_records` 504 at about 78 MiB/s, as the result above sets out.
 2. **x1 and all eleven registers** (steps 2 and 3 of `backend.md`) shrink every round further, with `rorx`, `andn` and no spills of the round's temporaries.
 3. **Records cost what parameters cost,** requirement 1, once constructed product results (step 4 of `backend.md`) stop `sha256_rounds` making a state record each round.
 4. **Scalar C.** What remains is in how the hash is written and in primitives it lacks. The 64 round constants are walked as a list, each input word is read a byte at a time with a bounds check each, where one big-endian 32-bit load (`movbe`) would do as a machine primitive in the form of the rotations, and the 16-word window travels through parameters, copying 14 stack words each round. Each is measured as its own step when the backend milestones are done.

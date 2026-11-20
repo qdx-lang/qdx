@@ -181,7 +181,23 @@ Even after cutting 20% of the loop's instructions, `sha256_parameters` still run
 
 ---
 
-## 5. How we measured
+## 5. After step 1 of `backend.md` (20 Nov)
+
+Step 1 of `backend.md` built the three fixes of the scratchpad test above into the compiler. A value read only in one arm of a `match` or `if` now keeps its register across a call in another arm, and a self tail call with more than eleven arguments moves them straight into place as one parallel move. `x & 0xffffffff` became one 32-bit move. The table measures hashing alone, against the commit before it.
+
+| Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
+| --- | --- | --- | --- | --- |
+| `sha256_parameters` | 16,708,864 → **13,411,436** (0.802) | 252 → **202** | 10.83 → 10.88 ms | ~95 MiB/s (unchanged) |
+| `sha256_records` | 35,712,891 → **33,211,888** (0.929) | 543 → **504** | 14.10 → **12.78 ms** (0.906) | 71 → **78 MiB/s** |
+| `sha256_lists` | 133,109,377 → **127,842,924** (0.960) | 2,029 → 1,949 | not timed | not timed |
+
+Times are medians of 40 interleaved runs at `1 MiB` on one pinned core, minus a setup-only binary (1.96 ms). Page faults and region totals did not change.
+
+`sha256_parameters` lost a fifth of its instructions but no time. Its tail call now moves the window slot to slot with `push`/`pop` on memory instead of pushing all 25 arguments, but the instructions removed were pushes and pops that the processor's stack engine already ran almost for free. Each round is bound by the dependency chain through `a` and `e` and by the reads of the window from memory, which x1 (`rorx`, `andn`) and all eleven registers (steps 2 and 3 of `backend.md`) address. `sha256_records` gained 9%, because its rounds kept values in registers across the record its `nil` arm makes.
+
+The target in `docs/design/performance.md` is scalar C on this machine: about 38 instructions a byte and 409 MiB/s.
+
+## 6. How we measured
 
 - **Machine:** Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`), Intel Core i7-14650HX (24 logical CPUs), `15.5 GiB` RAM (`15,852 MiB`), `4.0 GiB` swap (unused during runs). Every run was pinned to logical CPU 0 via `sched_setaffinity`.
 - **Clean timing & memory:** Each commit compiled a thin wrapper around its own `sha256()` implementation that builds the `2^n`-byte input (`"a"` doubled `n` times) first, then reads `clock_gettime(CLOCK_MONOTONIC)`, `getrusage(RUSAGE_SELF)`, and `heap_size()` immediately before and immediately after `sha256(data)`. Every run verified the exact SHA-256 digest.
