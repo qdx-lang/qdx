@@ -62,7 +62,7 @@ The block below `r13` gains two words, and the instruction counter moves below t
 | `r13 - 4 words` | `size`, the length of the stack mapping |
 | `r13 - 5 words` | the instruction counter, with `--count-instructions` |
 
-The handler's own stack is set with `sigaltstack` before `main` starts. It is a buffer taken from the kernel's stack below the block, as large as the kernel says a signal frame needs (`AT_MINSIGSTKSZ` from the auxiliary vector, which every x1 kernel gives, as `backend.md` defines x1) plus the handler's own words, which the compiler knows. The handler is installed with `rt_sigaction` for `SIGSEGV` with `SA_SIGINFO | SA_ONSTACK | SA_RESTORER`, and its restorer is two instructions that call `rt_sigreturn`. Every handler qdx ever installs uses `SA_ONSTACK`, so no signal is delivered on a full stack.
+The handler's own stack is set with `sigaltstack` before `main` starts. It is a buffer taken from the kernel's stack below the block, as large as the kernel says a signal frame needs (`AT_MINSIGSTKSZ` from the auxiliary vector, which every x1 kernel gives, as `docs/content/internals.md` defines x1) plus the handler's own words, which the compiler knows. The handler is installed with `rt_sigaction` for `SIGSEGV` with `SA_SIGINFO | SA_ONSTACK | SA_RESTORER`, and its restorer is two instructions that call `rt_sigreturn`. Every handler qdx ever installs uses `SA_ONSTACK`, so no signal is delivered on a full stack.
 
 ### The handler
 

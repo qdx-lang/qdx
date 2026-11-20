@@ -195,7 +195,19 @@ Times are medians of 40 interleaved runs at `1 MiB` on one pinned core, minus a 
 
 `sha256_parameters` lost a fifth of its instructions but no time. Its tail call now moves the window slot to slot with `push`/`pop` on memory instead of pushing all 25 arguments, but the instructions removed were pushes and pops that the processor's stack engine already ran almost for free. Each round is bound by the dependency chain through `a` and `e` and by the reads of the window from memory, which x1 (`rorx`, `andn`) and all eleven registers (steps 2 and 3 of `backend.md`) address. `sha256_records` gained 9%, because its rounds kept values in registers across the record its `nil` arm makes.
 
-The target in `docs/design/performance.md` is scalar C on this machine: about 38 instructions a byte and 409 MiB/s.
+### Step 2, x1
+
+Step 2 made every program check for an x1 machine before `main` and use `rorx` for rotations by a written count, `andn` for `~a & b`, and `shlx`, `shrx` and `sarx` for shifts by a count in a register.
+
+| Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
+| --- | --- | --- | --- | --- |
+| `sha256_parameters` | 13,411,436 → **12,624,236** (0.941) | 202 → **190** | 10.88 → 10.91 ms | ~95 MiB/s (unchanged) |
+| `sha256_records` | 33,211,888 → **32,424,688** (0.976) | 504 → **493** | 12.75 → **12.16 ms** (0.954) | 78 → **82 MiB/s** |
+| `sha256_lists` | 127,842,924 → **126,530,924** (0.989) | 1,949 → 1,929 | not timed | not timed |
+
+Measured as above. The check adds one page fault per process, for the page `uname` fills. `sha256_parameters` again lost instructions but no time, which points at the same limit, the chain through `a` and `e` and the window kept in memory.
+
+The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How we measured
 

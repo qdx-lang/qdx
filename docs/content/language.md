@@ -818,7 +818,7 @@ fn main() -> int {
 
 **Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
-**The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library.
+**The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library. It runs on an x1 machine, an x86-64-v3 processor with Linux 5.14 or later, and before `main` it checks the processor's features and the kernel's version, so on an older machine it stops with `error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later` and exit status 1 instead of failing somewhere later.
 
 ## Grammar
 

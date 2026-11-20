@@ -26,17 +26,19 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After step 1 of `backend.md` (live ranges by branch, self tail calls with stack arguments, 32-bit masks), `tasks -- bench` counts these.
+After steps 1 and 2 of `backend.md`, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 127,842,924 |
-| `sha256_records` | 33,211,888 |
-| `sha256_parameters` | 13,411,436 |
+| `sha256_lists` | 126,530,924 |
+| `sha256_records` | 32,424,688 |
+| `sha256_parameters` | 12,624,236 |
 | `allocation` | 12,001,531 |
-| `compiler_builds_tasks` | 142,448,276 |
+| `compiler_builds_tasks` | 142,840,445 |
 
-`sha256_records` runs 2.48 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+`sha256_records` runs 2.57 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+
+**x1 (step 2 of `backend.md`),** with the start routine's check and `rorx`, `andn`, `shlx`, `shrx` and `sarx`, brought instructions to 0.941 for `sha256_parameters`, 0.976 for `sha256_records` and 0.989 for `sha256_lists`, and left `allocation` and the compiler unchanged. Hashing 1 MiB alone, `sha256_records` fell from 12.75 ms to 12.16 ms (0.954, about 82 MiB/s) and `tasks -- compare` showed 0.919 (0.885 to 0.929), while `sha256_parameters` again stayed at 10.9 ms. The check costs each process one page fault and no time `tasks -- compare` can see.
 
 **Live ranges by branch, self tail calls and 32-bit masks (step 1 of `backend.md`)** brought instructions to 0.802 for `sha256_parameters`, 0.929 for `sha256_records`, 0.960 for `sha256_lists`, and 0.999 for `allocation` and the compiler building `tasks`. Hashing 1 MiB alone, timed as the bench report does with 40 interleaved runs on one core, `sha256_records` fell from 14.10 ms to 12.78 ms (0.906, about 78 MiB/s), while `sha256_parameters` stayed at 10.8 ms (about 95 MiB/s) despite running 202 instructions a byte instead of 252. The instructions it lost were pushes and pops that the processor's stack engine already ran almost for free, and its round is bound by the chain through `a` and `e` and the reads of the window from memory, which steps 2 and 3 address. `tasks -- compare` showed 0.924 (0.896 to 0.946) for `sha256_records` and no change outside noise for the others, and page faults did not move.
 
@@ -47,7 +49,7 @@ SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256-s
 Measured on hashing alone, with the input made before the clock starts, `sha256_records` runs 542 instructions a byte at about 70 MiB/s and `sha256_parameters` 252 at about 95 MiB/s. The milestones on the way are these.
 
 1. **The three gaps in the first allocator** (step 1 of `backend.md`) are built. `sha256_parameters` runs 202 instructions a byte at an unchanged 95 MiB/s, and `sha256_records` 504 at about 78 MiB/s, as the result above sets out.
-2. **x1 and all eleven registers** (steps 2 and 3 of `backend.md`) shrink every round further, with `rorx`, `andn` and no spills of the round's temporaries.
+2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. **All eleven registers** (step 3) come next, so a round's temporaries stop going to the stack.
 3. **Records cost what parameters cost,** requirement 1, once constructed product results (step 4 of `backend.md`) stop `sha256_rounds` making a state record each round.
 4. **Scalar C.** What remains is in how the hash is written and in primitives it lacks. The 64 round constants are walked as a list, each input word is read a byte at a time with a bounds check each, where one big-endian 32-bit load (`movbe`) would do as a machine primitive in the form of the rotations, and the 16-word window travels through parameters, copying 14 stack words each round. Each is measured as its own step when the backend milestones are done.
 
@@ -60,7 +62,7 @@ Measured on hashing alone, with the input made before the clock starts, `sha256_
 Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. Steps 4, 5 and 6 are built.
 
 1. **The rest of the measuring.** Counts per class of instruction, and the layout mode once a time claim is smaller than the spread `tasks -- compare` shows with no change at all, which is 2 to 5% today.
-2. **Bit built-ins.** A built-in is only ever an operation the machine has, which is what makes it one of the compiler's primitives, and anything that can be written from them is library code. The four rotations are built and `std/crypto/sha256` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` will come when a program needs them, and in the same form, which means a count taken modulo the width where there is one, a result defined for every input including 0, a single instruction where the target has one, and a case whose expected values were worked out independently of qdx. qdx targets x1, which `backend.md` defines as x86-64-v3 with Linux 5.14, so `count_ones`, `leading_zeros` and `trailing_zeros` are each one instruction (`popcnt`, `lzcnt`, `tzcnt`), and each gives a defined result for 0, the width of the word. Recognising the hand-written shift-and-or form instead was rejected, because LLVM's rotate matching needed repeated miscompile fixes and qdx would also need to prove that the count lies between 1 and 31.
+2. **Bit built-ins.** A built-in is only ever an operation the machine has, which is what makes it one of the compiler's primitives, and anything that can be written from them is library code. The four rotations are built and `std/crypto/sha256` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` will come when a program needs them, and in the same form, which means a count taken modulo the width where there is one, a result defined for every input including 0, a single instruction where the target has one, and a case whose expected values were worked out independently of qdx. qdx targets x1, which `docs/content/internals.md` defines as x86-64-v3 with Linux 5.14, so `count_ones`, `leading_zeros` and `trailing_zeros` are each one instruction (`popcnt`, `lzcnt`, `tzcnt`), and each gives a defined result for 0, the width of the word. Recognising the hand-written shift-and-or form instead was rejected, because LLVM's rotate matching needed repeated miscompile fixes and qdx would also need to prove that the count lies between 1 and 31.
 3. **The heap.** Doubling with `brk` is built. Zeroing on region exit is measured again once steps 7 and 8 have removed most of the records those regions hold, comparing `rep stosq` and zeroing at allocation with today's `rep stosb`, bearing in mind that dropping it means `raw_alloc` and new bytes must clear whatever they rely on being zero. The 3x scratch the evacuation routine reserves is measured at the same time.
 4. **The first emitter.** Built, and replaced by step 9.
 5. **An IR.** Built.

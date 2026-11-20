@@ -1,8 +1,24 @@
 record pending { appends: map[bytes, value@compiler/ir], compares: map[bytes, value@compiler/ir],
-  append_pieces: map[bytes, bool], conditions: map[bytes, bool] }
+  complements: map[bytes, atom@compiler/ir], append_pieces: map[bytes, bool], conditions: map[bytes, bool],
+  masked: map[bytes, bool] }
 
 fn no_pending() -> pending {
-  pending(appends: empty_map(), compares: empty_map(), append_pieces: empty_map(), conditions: empty_map())
+  pending(appends: empty_map(), compares: empty_map(), complements: empty_map(), append_pieces: empty_map(),
+    conditions: empty_map(), masked: empty_map())
+}
+
+fn complemented(self: pending, a: atom@compiler/ir) -> maybe[atom@compiler/ir] {
+  match a.atom_name() {
+    missing() => missing(),
+    found(name) => self.complements.value_of(name)
+  }
+}
+
+fn and_operand(self: pending, a: atom@compiler/ir) -> atom@compiler/ir {
+  match self.complemented(a) {
+    found(inner) => inner,
+    missing() => a
+  }
 }
 
 union place { in_frame(disp: int), in_register(number: int), in_rax() }
@@ -438,11 +454,16 @@ fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, boo
 fn noted_value(self: pending, v: value@compiler/ir) -> pending {
   match v.kind {
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
-      pending(appends: self.appends, compares: self.compares,
-        append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right), conditions: self.conditions)
+      pending(appends: self.appends, compares: self.compares, complements: self.complements,
+        append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right), conditions: self.conditions,
+        masked: self.masked)
+    } else if op == arith_bit_and@compiler/checked() {
+      pending(appends: self.appends, compares: self.compares, complements: self.complements,
+        append_pieces: self.append_pieces, conditions: self.conditions,
+        masked: self.masked.with_atom_name(left).with_atom_name(right))
     } else { self },
-    v_if(cond, _, _) => pending(appends: self.appends, compares: self.compares, append_pieces: self.append_pieces,
-      conditions: self.conditions.with_atom_name(cond)),
+    v_if(cond, _, _) => pending(appends: self.appends, compares: self.compares, complements: self.complements,
+      append_pieces: self.append_pieces, conditions: self.conditions.with_atom_name(cond), masked: self.masked),
     v_atom(_) => self,
     v_neg(_) => self,
     v_not(_) => self,
@@ -472,13 +493,20 @@ fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/
 fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> maybe[pending] {
   if not made { missing() } else {
     match v.kind {
-      v_binary(op, _, _) => if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
+      v_binary(op, left, right) => if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
         found(value: pending(appends: self.appends.with_entry(name, v), compares: self.compares,
-          append_pieces: self.append_pieces, conditions: self.conditions))
+          complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
+          masked: self.masked))
+      } else if op == arith_bit_xor@compiler/checked() and right.written_int() == found(value: all_ones)
+        and self.masked.contains(name) and left.written_int() == missing() {
+        found(value: pending(appends: self.appends, compares: self.compares,
+          complements: self.complements.with_entry(name, left), append_pieces: self.append_pieces,
+          conditions: self.conditions, masked: self.masked))
       } else { missing() },
       v_compare(_, _, _, _) => if self.conditions.contains(name) {
         found(value: pending(appends: self.appends, compares: self.compares.with_entry(name, v),
-          append_pieces: self.append_pieces, conditions: self.conditions))
+          complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
+          masked: self.masked))
       } else { missing() },
       v_atom(_) => missing(),
       v_neg(_) => missing(),
@@ -569,12 +597,39 @@ fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/ast,
   }
 }
 
+const shlx_prefix = 0x01
+
+const sarx_prefix = 0x02
+
+const shrx_prefix = 0x03
+
+const shift_by_register_opcode = "\xF7"
+
+fn shift_prefix_of(kind: bytes) -> int {
+  if kind == shift_left_kind { shlx_prefix } else if kind == shift_right_kind { sarx_prefix } else { shrx_prefix }
+}
+
+fn shifted_by_rcx(self: rm_operand, kind: bytes) -> code {
+  (vex_three_bytes ++ (self.vex_rm_bits(register_rax) | vex_map_0f38).byte()
+    ++ (vex_wide | ((~register_rcx & vex_register_bits) << vex_register_shift) | shift_prefix_of(kind)).byte()
+    ++ shift_by_register_opcode ++ self.modrm_low.byte() ++ self.disp).raw()
+}
+
+fn shift_by_rcx(self: map[bytes, place], left: atom@compiler/ir, kind: bytes) -> code {
+  match self.rm_of(left) {
+    found(operand) => operand.shifted_by_rcx(kind),
+    missing() => self.load_rax(left).seq(rm_operand(modrm_low: register_direct_rax, extended: false, disp: "")
+      .shifted_by_rcx(kind))
+  }
+}
+
 fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/ast, left: atom@compiler/ir,
   right: atom@compiler/ir, kind: bytes, past_width: code) -> code {
-  let shift = shift_rax_by_cl(kind);
+  let shift = env.shift_by_rcx(left, kind);
   let outside = test_rcx_rcx()
-    .seq4(stop_when(if_negative, stop_message(at, "shift count is negative")), past_width, jmp_over(shift.size()));
-  let checked = env.loaded_operands(left, right)
+    .seq5(stop_when(if_negative, stop_message(at, "shift count is negative")), env.load_rax(left), past_width,
+    jmp_over(shift.size()));
+  let checked = env.load_rcx(right)
     .seq3(cmp_rcx_imm8(sign_bit_index).seq3(jump_over(if_below_or_equal, outside.size()), outside), shift);
   match right.written_int() {
     found(count) =>
@@ -603,10 +658,48 @@ fn low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
   }
 }
 
-fn masked(self: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir) -> code {
-  if right.written_int() == found(value: low_half_mask) { self.low_half_into_eax(left) }
-  else if left.written_int() == found(value: low_half_mask) { self.low_half_into_eax(right) }
-  else { self.combined(masking(), left, right) }
+const all_ones = -1
+
+fn andn_into_rax(first: int, second: rm_operand) -> code {
+  (vex_three_bytes ++ (second.vex_rm_bits(register_rax) | vex_map_0f38).byte()
+    ++ (vex_wide | ((~first & vex_register_bits) << vex_register_shift) | vex_no_prefix).byte()
+    ++ andn_opcode ++ second.modrm_low.byte() ++ second.disp).raw()
+}
+
+const vex_register_bits = 15
+
+const vex_register_shift = 3
+
+fn rcx_operand() -> rm_operand {
+  rm_operand(modrm_low: register_direct | register_rcx, extended: false, disp: "")
+}
+
+fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir) -> code {
+  let general = self.load_rcx(kept).seq3(self.load_rax(inverted), andn_into_rax(register_rax, rcx_operand()));
+  match inverted.atom_name() {
+    missing() => general,
+    found(name) => match self.place_of(name) {
+      in_register(number) => match self.rm_of(kept) {
+        found(operand) => andn_into_rax(number, operand),
+        missing() => general
+      },
+      in_frame(_) => general,
+      in_rax() => general
+    }
+  }
+}
+
+fn masked(self: map[bytes, place], p: pending, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+  match p.complemented(left) {
+    found(inverted) => self.not_and(inverted, right),
+    missing() => match p.complemented(right) {
+      found(inverted) => self.not_and(inverted, left),
+      missing() =>
+        if right.written_int() == found(value: low_half_mask) { self.low_half_into_eax(left) }
+        else if left.written_int() == found(value: low_half_mask) { self.low_half_into_eax(right) }
+        else { self.combined(masking(), left, right) }
+    }
+  }
 }
 
 fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@compiler/ast,
@@ -615,7 +708,7 @@ fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@com
     arith_add() => env.combined(adding(), left, right),
     arith_sub() => env.combined(subtracting(), left, right),
     arith_mul() => env.combined(multiplying(), left, right),
-    arith_bit_and() => env.masked(left, right),
+    arith_bit_and() => env.masked(p, left, right),
     arith_bit_or() => env.combined(merging(), left, right),
     arith_bit_xor() => env.combined(flipping(), left, right),
     arith_append() => env.emitted_append(p.pieces_of(left, p.pieces_of(right, []))),
@@ -636,11 +729,73 @@ fn atom_at(self: list[atom@compiler/ir], index: int) -> atom@compiler/ir {
   }
 }
 
+const vex_three_bytes = "\xC4"
+
+const vex_reg_not_extended = 0x80
+
+const vex_index_not_extended = 0x40
+
+const vex_rm_not_extended = 0x20
+
+const vex_map_0f3a = 0x03
+
+const vex_map_0f38 = 0x02
+
+const vex_wide = 0x80
+
+const vex_no_second_source = 0x78
+
+const vex_prefix_f2 = 0x03
+
+const vex_no_prefix = 0x00
+
+const rorx_opcode = "\xF0"
+
+const andn_opcode = "\xF2"
+
+const narrow_width = 32
+
+const wide_width = 64
+
+record rm_operand { modrm_low: int, extended: bool, disp: bytes }
+
+fn rm_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[rm_operand] {
+  match a.atom_name() {
+    missing() => missing(),
+    found(name) => match self.place_of(name) {
+      in_register(number) => found(value: rm_operand(modrm_low: register_direct | (number & register_low_bits),
+        extended: number.is_extended(), disp: "")),
+      in_rax() => found(value: rm_operand(modrm_low: register_direct_rax, extended: false, disp: "")),
+      in_frame(disp) => found(value: rm_operand(modrm_low: rm_frame_with_rax, extended: false, disp: disp.imm32()))
+    }
+  }
+}
+
+fn vex_rm_bits(self: rm_operand, reg: int) -> int {
+  vex_index_not_extended | (if reg.is_extended() { 0 } else { vex_reg_not_extended })
+    | (if self.extended { 0 } else { vex_rm_not_extended })
+}
+
+fn rorx_into_rax(self: rm_operand, wide: bool, count: int) -> code {
+  (vex_three_bytes ++ (self.vex_rm_bits(register_rax) | vex_map_0f3a).byte()
+    ++ ((if wide { vex_wide } else { 0 }) | vex_no_second_source | vex_prefix_f2).byte()
+    ++ rorx_opcode ++ self.modrm_low.byte() ++ self.disp ++ count.imm8()).raw()
+}
+
+fn right_count(r: rotation, count: int) -> int {
+  let width = if r.wide { wide_width } else { narrow_width };
+  let within = count & (width - 1);
+  if r.kind == rotate_right_kind { within } else { (width - within) & (width - 1) }
+}
+
 fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine_op@compiler/builtins,
   args: list[atom@compiler/ir]) -> code {
   match which.rotation_of() {
     found(r) => match args.atom_at(1).written_int() {
-      found(count) => self.load_rax(args.atom_at(0)).seq(rotate_rax_by(r.wide, r.kind, count)),
+      found(count) => match self.rm_of(args.atom_at(0)) {
+        found(source) => source.rorx_into_rax(r.wide, right_count(r, count)),
+        missing() => self.load_rax(args.atom_at(0)).seq(rotate_rax_by(r.wide, r.kind, count))
+      },
       missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(rotate_rax_by_cl(r.wide, r.kind))
     },
     missing() => if which == m_byte_at@compiler/builtins() {
@@ -1162,7 +1317,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
     v_not(operand) => s.used_at(operand, at),
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
       s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).clobbered_at(at)
-    } else { s.used_at(left, at).used_at(right, at) },
+    } else { s.used_at(p.and_operand(left), at).used_at(p.and_operand(right), at) },
     v_short(_, left, right) => s.used_at(left, at).live_term(right),
     v_compare(_, compared, left, right) => {
       let read = s.used_at(left, at).used_at(right, at);
