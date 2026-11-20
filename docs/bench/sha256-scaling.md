@@ -235,6 +235,18 @@ Each function now reserves its slots with one `sub rsp` at entry and stores its 
 
 `sha256_records` ran 1.7 to 2.1% more cycles in three recordings, although its loop does the same work, with stores in place of pushes. Giving every frame offset its one-byte form, which changed nothing but the encoding, made `sha256_parameters` 25% slower, so on this machine where the loop's code lands can matter more than the change measured, and that experiment was not kept. The allocation benchmark gained the most, 10% of its instructions and 12 to 23% of its cycles.
 
+### Loops on a cache line
+
+The code now starts on a cache line, and each function that calls itself last is placed so that the point its tail call jumps to starts one, with padding that never runs. No instruction count changed. Cycles are medians of 9 interleaved runs at the sizes of the section before.
+
+| Variant | Cycles before | Cycles after |
+| --- | --- | --- |
+| `sha256_parameters` | 852.5M (845.5 to 860.7M) | 855.6M (849.5 to 869.9M) |
+| `sha256_records` | 231.1M (228.6 to 237.9M) | **226.1M** (223.7 to 227.4M) |
+| `sha256_lists` | 255.9M (244.4 to 258.9M) | 252.5M (245.5 to 253.3M) |
+
+`sha256_records` got back the 2% that the frame had cost it, and the others moved within their spread. The compiler grew by 2%, from 1,000,750 to 1,021,422 bytes.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How it was measured
