@@ -460,6 +460,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`.
+- **Errors:** `error_no_such_call`, the error a kernel gives for a system call it does not have, which `kernel_call` returns negated, and `x1_needed`, the message a program stops with when the machine is older than x1.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4`:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
