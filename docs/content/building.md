@@ -26,7 +26,7 @@ bootstrap/qdx run tasks -- check
 bootstrap/qdx run tasks -- seed
 ```
 
-Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
+Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
 `bench` builds the compiler the same way, then builds each benchmark with `--count-instructions` twice, with the committed `bootstrap/qdx` and with the new compiler, runs both with fixed arguments, and prints how many instructions each ran:
 
@@ -78,7 +78,7 @@ Run it before reseeding: once the new compiler is committed, both sides are the 
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions across the workspace (`std`, `engine`, `compiler`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
+- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions across the workspace (`core`, `std`, `engine`, `compiler`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.
@@ -128,7 +128,7 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 
 Any other kind, such as `sh` or `text`, is not checked. When you change an example, run the build: a page that disagrees with the compiler fails it.
 
-The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `std/` and every built-in.
+The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/sys/` and `std/` and every built-in.
 
 ## The documentation site
 

@@ -40,7 +40,7 @@ The growth below is free because qdx keeps these rules. Each one holds in today'
 
 ### Layout
 
-The start routine keeps the stack the kernel gave it for `argv`, the environment and the block of slots below `r13`, as now. It maps the stack `main` runs on separately, one page of guard and one page of stack to begin with. The page size is the machine's, as the comparison scratch area already uses.
+The start routine keeps the stack the kernel gave it for `argv`, the environment and the block of slots below `r13`, as now. It maps the stack `main` runs on separately, one page of guard and one page of stack to begin with. The page size is the machine's.
 
 ```text
 high  +---------------------------+  top
@@ -58,10 +58,9 @@ The block below `r13` gains two words, and the instruction counter moves below t
 | --- | --- |
 | `r13 - 1 word` | the start of the heap |
 | `r13 - 2 words` | the profile counters' address, or 0 |
-| `r13 - 3 to 5 words` | the comparison scratch area, while it exists |
-| `r13 - 6 words` | `bottom`, the lowest address of the stack mapping, guard page included |
-| `r13 - 7 words` | `size`, the length of the stack mapping |
-| `r13 - 8 words` | the instruction counter, with `--count-instructions` |
+| `r13 - 3 words` | `bottom`, the lowest address of the stack mapping, guard page included |
+| `r13 - 4 words` | `size`, the length of the stack mapping |
+| `r13 - 5 words` | the instruction counter, with `--count-instructions` |
 
 The handler's own stack is set with `sigaltstack` before `main` starts. It is a buffer taken from the kernel's stack below the block, as large as the kernel says a signal frame needs (`AT_MINSIGSTKSZ` from the auxiliary vector, which every x1 kernel gives, as `backend.md` defines x1) plus the handler's own words, which the compiler knows. The handler is installed with `rt_sigaction` for `SIGSEGV` with `SA_SIGINFO | SA_ONSTACK | SA_RESTORER`, and its restorer is two instructions that call `rt_sigreturn`. Every handler qdx ever installs uses `SA_ONSTACK`, so no signal is delivered on a full stack.
 
@@ -95,7 +94,7 @@ The new guard page is made before the old one is opened, so the stack never has 
 
 When the kernel refuses the new mapping too, the handler writes `error: out of memory` and exits with the failure status, as the heap's allocation routine does. The limit is the memory the system gives, and no number of qdx's.
 
-The kernel places mappings from the top of the address space down, so anything mapped after the stack lands right below it and stops growth in place. Once the comparison scratch area is gone with the rest of step 6 of `core.md`, the stack is the only mapping a program makes besides worker stacks, and growth in place is the usual case.
+The kernel places mappings from the top of the address space down, so anything mapped after the stack lands right below it and stops growth in place. With the comparison scratch area gone, the stack is the only mapping a program makes besides worker stacks, and growth in place is the usual case.
 
 ### Measured
 

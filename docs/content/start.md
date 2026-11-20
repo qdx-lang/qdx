@@ -5,7 +5,7 @@ weight: 1
 
 ## What you need
 
-A checkout of the repository, on Linux with an x86-64 processor. There is nothing to install. The compiler is the file `bootstrap/qdx`, and the standard library is the source in `std/`. Run every command below from the root of the checkout.
+A checkout of the repository, on Linux with an x86-64 processor. There is nothing to install. The compiler is the file `bootstrap/qdx`, the core language source is in `core/`, and the standard libraries are in `std/`. Run every command below from the root of the checkout.
 
 ## Compile and run
 
@@ -34,7 +34,7 @@ Or compile and run in one step, leaving no file behind:
 bootstrap/qdx run hello.qdx
 ```
 
-A program is one file, or a directory with all the files in it. `print` comes from the standard library in `std/`, which the compiler adds by itself. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
+A program is one file, or a directory with all the files in it. `print` comes from `core/`, which the compiler adds by itself. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
 
 ## The exit status
 
@@ -97,4 +97,4 @@ The last line counts the tests that passed and failed.
 
 [The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is shorter and lists what differs.
 
-To see how real programs are written, read the source in the repository. `std/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parse/` is a larger one: it turns tokens into a syntax tree.
+To see how real programs are written, read the source in the repository. `core/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parse/` is a larger one: it turns tokens into a syntax tree.

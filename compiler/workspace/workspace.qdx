@@ -4,25 +4,27 @@ const outputs_directory = "build"
 
 fn compiler_path() -> bytes {
   region {
-    let buffer = raw_alloc(longest_path@std/sys);
-    let length = kernel_call@std/sys(sys_readlink@std/sys, raw_addr("/proc/self/exe"),
-      raw_addr(buffer), longest_path@std/sys);
+    let buffer = raw_alloc(longest_path@core/sys);
+    let length = kernel_call@core/sys(sys_readlink@core/sys, raw_addr("/proc/self/exe"),
+      raw_addr(buffer), longest_path@core/sys);
     if length < 0 { panic("cannot find the path of the compiler itself") }
     else { buffer.slice(0, length) }
   }
 }
 
-fn library_directory(self: bytes) -> bytes {
+fn bundled_directory(self: bytes) -> bytes {
   let path = compiler_path();
-  let compiler_directory = path.slice(0, path.after_last_slash(path.len()) - 1);
-  compiler_directory.directory_part() ++ self
+  let compiler_directory = path.slice(0, path.after_last_slash@std/io(path.len()) - 1);
+  compiler_directory.directory_part@std/io() ++ self
 }
 
 fn root_of(self: bytes) -> bytes { self.slice(0, self.index_of_byte('/', 0)) }
 
 pub fn directory_of(self: bytes) -> bytes {
   let root = self.root_of();
-  if root.is_library@compiler/names() { root.library_directory() ++ self.slice(root.len(), self.len()) }
+  if root == core_module@compiler/names { self.bundled_directory() }
+  else if is_directory@std/io(root) { self }
+  else if is_directory@std/io(root.bundled_directory()) { self.bundled_directory() }
   else { self }
 }
 
@@ -40,13 +42,13 @@ fn module_files(module: bytes, read_from: bytes, names: list[bytes])
   match names {
     nil() => [],
     cons(head, tail) => cons(
-      head: tokenize@compiler/lex(module ++ "/" ++ head, read_file(read_from ++ "/" ++ head)),
+      head: tokenize@compiler/lex(module ++ "/" ++ head, read_file@std/io(read_from ++ "/" ++ head)),
       tail: module_files(module, read_from, tail))
   }
 }
 
 fn module_tokens(module: bytes, read_from: bytes) -> list[list[token@compiler/lex]] {
-  module_files(module, read_from, file_names(read_from).source_names())
+  module_files(module, read_from, file_names@std/io(read_from).source_names())
 }
 
 record address_use { path: bytes, at: pos@compiler/ast }
@@ -71,9 +73,9 @@ fn addresses_in_files(self: list[list[token@compiler/lex]], uses: list[address_u
 
 fn checked_directory(self: address_use) -> bytes {
   let root = self.path.root_of();
-  if root == outputs_directory or not is_directory(root.directory_of()) {
+  if root == outputs_directory or not is_directory@std/io(root.directory_of()) {
     fail@compiler/report(self.at, "no root '" ++ root ++ "' in this workspace")
-  } else if not is_directory(self.path.directory_of()) {
+  } else if not is_directory@std/io(self.path.directory_of()) {
     fail@compiler/report(self.at, "no directory '"
       ++ self.path.slice(root.len() + 1, self.path.len()) ++ "' in " ++ root)
   } else { self.path.directory_of() }
@@ -103,8 +105,8 @@ record program_source { module: bytes, files: list[list[token@compiler/lex]] }
 fn program_source_of(path: bytes) -> program_source {
   if path.ends_with(source_ending) {
     program_source(module: path.module_of@compiler/names(),
-      files: [tokenize@compiler/lex(path, read_file(path))])
-  } else if is_directory(path) {
+      files: [tokenize@compiler/lex(path, read_file@std/io(path))])
+  } else if is_directory@std/io(path) {
     program_source(module: path, files: module_tokens(path, path))
   } else {
     fail_program@compiler/report("'" ++ path ++ "' is neither a directory nor a "
@@ -112,23 +114,22 @@ fn program_source_of(path: bytes) -> program_source {
   }
 }
 
-fn library_tokens(self: bytes) -> list[list[token@compiler/lex]] { module_tokens(self, self.library_directory()) }
+fn core_tokens() -> list[list[token@compiler/lex]] {
+  module_tokens(core_module@compiler/names, core_module@compiler/names.bundled_directory())
+}
 
 fn libraries_under(program_module: bytes) -> list[list[token@compiler/lex]] {
-  if program_module == core_module@compiler/names { [] }
-  else if program_module == std_module@compiler/names { core_module@compiler/names.library_tokens() }
-  else { core_module@compiler/names.library_tokens() ++ std_module@compiler/names.library_tokens() }
+  if program_module == core_module@compiler/names { [] } else { core_tokens() }
 }
 
 pub record loaded_program { module: bytes, files: list[list[token@compiler/lex]] }
 
-pub fn loaded_program_at(path: bytes, prelude: list[token@compiler/lex]) -> loaded_program {
+pub fn loaded_program_at(path: bytes, extra: list[list[token@compiler/lex]]) -> loaded_program {
   let source = program_source_of(path);
   let none_loaded: map[bytes, bool] = empty_map();
   let loaded = none_loaded.with_entry(source.module, true)
-    .with_entry(core_module@compiler/names, true)
-    .with_entry(std_module@compiler/names, true);
-  let own = [prelude] ++ libraries_under(source.module) ++ source.files;
+    .with_entry(core_module@compiler/names, true);
+  let own = extra ++ libraries_under(source.module) ++ source.files;
   loaded_program(module: source.module,
     files: own ++ own.addresses_in_files([]).reached(loaded))
 }

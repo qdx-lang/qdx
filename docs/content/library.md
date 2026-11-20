@@ -3,13 +3,14 @@ title: Library
 weight: 5
 ---
 
-This page lists every function a program can call without an address, which means the ones the compiler provides, the `pub` names of `core/` and the `pub` names of the standard library in `std/`. Both are ordinary qdx source that the compiler adds to every program. `core` is part of the language, so its names never take an address, and it is searched before `std`.
+This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the system layer in `core/sys/`, and the standard libraries under `std/`.
 
-The directory `std/sys` is a separate part of the library that holds the Linux numbers and the functions that work on raw addresses. Its names always take an address, as in `page_size@std/sys`. See [the system layer](#the-system-layer).
+- **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
+- **`std/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/sys`. They are loaded only when a program addresses them.
+
+What a library's files declare without `pub` is private to its directory.
 
 A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: bytes, at: int)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
-
-A built-in's name cannot be declared again, but a library name can, in which case a program's own `sorted` wins in its directory and the library's is written `sorted@std`. What the library's files declare without `pub` is private to it.
 
 ## Built in
 
@@ -45,7 +46,7 @@ fn main() -> int { "abc".byte_at(3) }
 
 ## Bytes
 
-In `std/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -93,19 +94,52 @@ text_to_int: 123
 with_byte_replaced: a+b+c
 ```
 
+## Comparison
+
+In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. `int`, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+
+```text
+pub trait equatable {
+  fn equals(self, other: self) -> bool derived { ... }
+}
+
+pub trait ordered {
+  fn order(self, other: self) -> int derived { ... }
+}
+```
+
 ## Hashing
 
-In `std/sha256.qdx`.
+In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without choosing an algorithm, and the trait `hashed` feeds any value into any `H: hasher`.
+
+```text
+pub trait hasher {
+  fn mixed(self, value: int) -> self
+  fn mixed_bytes(self, data: bytes) -> self
+}
+
+pub trait hashed {
+  fn hash[H: hasher](self, state: H) -> H derived { ... }
+}
+```
+
+`int`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+
+In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `data.sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
+| `data.sha256@std/crypto/sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
+| `sha256_start@std/crypto/sha256()` | `digest@std/crypto/sha256` | A SHA-256 hash state that has taken nothing yet. | |
+| `d.mixed(value: int)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `int`, then `data`. | Proportional to the length of `data`. |
+| `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
 
 A digest is compared with a published one as hexadecimal text:
 
 ```qdx
 fn main() -> int {
-  print("abc".sha256().hex_of() ++ "\n")
+  print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
 }
 ```
 
@@ -113,36 +147,24 @@ fn main() -> int {
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
-In `std/hashed.qdx`, a `digest` takes values one by one and gives the SHA-256 of all of them at the end. The trait `hashed` feeds any value into one, so `value.fingerprint()` is a stable hash of any value whose types have it, the same on every machine and in every build.
+Any `hashed` value feeds into a chosen algorithm the same way:
 
-```text
-pub trait hashed {
-  fn hash(self, state: digest) -> digest derived { ... }
+```qdx
+fn main() -> int {
+  let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finished();
+  let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finished();
+  if a != b and found(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
+      == found(value: "a").hash(sha256_start@std/crypto/sha256()).finished() { 0 } else { 1 }
 }
 ```
 
-| Function | Result | Meaning | Cost |
-| --- | --- | --- | --- |
-| `empty_digest()` | `digest` | A digest that has taken nothing yet. | |
-| `d.mixed(value: int)` | `digest` | `d` after taking the 8 bytes of `value`, lowest first. | |
-| `d.mixed_bytes(data: bytes)` | `digest` | `d` after taking the length of `data` as an `int`, then `data`. | Proportional to the length of `data`. |
-| `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
-| `value.fingerprint()` | `bytes` | `value.hash(empty_digest()).finished()`, for any `T: hashed`. | Proportional to the size of `value`. |
-
-`int`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
-
-In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without saying which algorithm it runs. A state type gives an `impl` of it, and code that hashes asks for `H: hasher`.
-
-```text
-pub trait hasher {
-  fn mixed(self, value: int) -> self
-  fn mixed_bytes(self, data: bytes) -> self
-}
+```status
+0
 ```
 
 ## Showing
 
-In `std/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `int`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `int`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -164,7 +186,7 @@ fn main() -> int {
 
 ## Encoding
 
-In `std/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `int` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `int` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
 
 ```text
 pub trait encoded {
@@ -196,7 +218,7 @@ fn main() -> int {
 
 ## Lists
 
-The type `list[T]`, with its cases `nil` and `cons`, and the record `part[V, S]` that `fold` and `build` carry their state in, are in `core/list.qdx` with the two functions the syntax stands for. List literals and `++` are written as [lists]({{< relref "language#lists" >}}) describes. The rest is in `std/list.qdx`.
+In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`, the record `part[V, S]` that `fold` and `build` carry their state in, and the functions on lists. List literals and `++` are written as [lists]({{< relref "language#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -205,7 +227,7 @@ The type `list[T]`, with its cases `nil` and `cons`, and the record `part[V, S]`
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
 | `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
-| `items.has_item(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
+| `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
@@ -214,7 +236,7 @@ fn main() -> int {
   print("joined: " ++ fruit.joined(", ") ++ "\n");
   print("sorted: " ++ fruit.sorted().joined(", ") ++ "\n");
   print("reversed: " ++ fruit.reversed().joined(", ") ++ "\n");
-  print("has_item: " ++ bool_text(fruit.has_item("fig")) ++ "\n");
+  print("contains: " ++ bool_text(fruit.contains("fig")) ++ "\n");
   print("lines: " ++ "one\ntwo\n".lines().joined(" | ") ++ "\n")
 }
 
@@ -225,7 +247,7 @@ fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 joined: pear, apple, fig
 sorted: apple, fig, pear
 reversed: fig, apple, pear
-has_item: true
+contains: true
 lines: one | two
 ```
 
@@ -247,9 +269,9 @@ In `core/cases.qdx`, written over the [shape functions]({{< relref "language#der
 
 ## Maps
 
-In `std/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
+In `core/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
 
-`map[K, V]` is an [opaque type]({{< relref "language#opaque-types" >}}): no program outside the library can see or build its tree, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
+`map[K, V]` is an [opaque type]({{< relref "language#opaque-types" >}}): no program outside `core` can see or build its tree, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
 
 ```text
 pub record map_entry[K, V] { key: K, value: V }
@@ -262,7 +284,7 @@ pub record map_entry[K, V] { key: K, value: V }
 | `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
-| `m.has_key(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
+| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
 | `m.map_height()` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
 
 ```qdx
@@ -298,38 +320,41 @@ same entries: yes
 
 ## Input and output
 
-In `std/io.qdx`.
+Standard output and stopping a program are in `core/io.qdx` and written bare. `status_failure` is the exit status 1 that `panic` ends with.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `print(b: bytes)` | `int` | Writes `b` to standard output. Returns 0. Adds no line end. |
 | `put(value: int)` | `int` | Writes one byte to standard output. Returns `value`. |
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
-| `read_file(path: bytes)` | `bytes` | The whole content of a file. Stops the program if it cannot be opened. |
-| `write_file(path: bytes, content: bytes, mode: int)` | `int` | Replaces the file at `path` with `content`, with the given permissions. Stops the program if it cannot be created. |
-| `make_directory(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
-| `file_names(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
-| `is_file(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
-| `is_directory(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
-| `path.directory_part()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
-| `path.after_last_slash(index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
 | `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
-For `mode`, use `mode_plain` for an ordinary file and `mode_executable` for a program. `status_failure` is the exit status 1 that `panic` ends with.
+Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `read_file@std/io(path: bytes)` | `bytes` | The whole content of a file. Stops the program if it cannot be opened. |
+| `write_file@std/io(path: bytes, content: bytes, mode: int)` | `int` | Replaces the file at `path` with `content`, with the given permissions. Stops the program if it cannot be created. |
+| `make_directory@std/io(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
+| `file_names@std/io(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
+| `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
+| `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
+| `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
+| `path.after_last_slash@std/io(index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
 
 ```qdx
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
   let path = "build/tests/library_page_note.txt";
-  write_file(path, "kept\n", mode_plain);
-  print(read_file(path));
+  write_file@std/io(path, "kept\n", mode_plain@std/io);
+  print(read_file@std/io(path));
   put("!".byte_at(0));
   print("\n");
-  print("is_file: " ++ shown(is_file(path)) ++ "\n");
-  print("is_directory: " ++ shown(is_directory(path.directory_part())) ++ "\n");
-  print("directory_part: " ++ path.directory_part() ++ "\n");
-  print("after_last_slash: " ++ path.slice(path.after_last_slash(path.len()), path.len()) ++ "\n")
+  print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
+  print("is_directory: " ++ shown(is_directory@std/io(path.directory_part@std/io())) ++ "\n");
+  print("directory_part: " ++ path.directory_part@std/io() ++ "\n");
+  print("after_last_slash: " ++ path.slice(path.after_last_slash@std/io(path.len()), path.len()) ++ "\n")
 }
 ```
 
@@ -352,13 +377,14 @@ the sheet is empty
 
 ## Arguments and processes
 
-In `std/process.qdx`.
+In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
-| `run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `run_outcome` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
-| `run_program_measured(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `program_usage` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
+| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
+| `run_image@std/process(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `run_outcome@std/process` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
+| `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `program_usage@std/process` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
+| `items.pointer_array@std/process()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 
 `run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
 
@@ -371,7 +397,7 @@ This program runs itself once more with an argument, and the second run stops wi
 
 ```qdx
 fn main() -> int {
-  if arg_count() > 1 { halt(7) } else { run_program(arg(0), ["again"], "", "") }
+  if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "") }
 }
 ```
 
@@ -416,12 +442,12 @@ A
 
 ## The system layer
 
-In `std/sys/`, a directory of its own. A program writes each of these names with the address `@std/sys`. It uses nothing from the rest of the library.
+In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `core` or `std`.
 
 ```qdx
 fn main() -> int {
   let message = "written by the kernel\n";
-  kernel_call@std/sys(sys_write@std/sys, fd_stdout@std/sys, raw_addr(message), message.len());
+  kernel_call@core/sys(sys_write@core/sys, fd_stdout@core/sys, raw_addr(message), message.len());
   0
 }
 ```
@@ -445,9 +471,8 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values`, and `longest_path`, the most bytes the kernel accepts in a path.
 
-Two functions prepare what the kernel takes when a program starts another. The compiler's `run` command starts a program from memory with them.
+One helper passes this program's environment to a program it starts.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `items.pointer_array()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
-| `environment_addr()` | `int` | The address of this program's environment, to hand on to a program it starts. |
+| `environment_addr@core/sys()` | `int` | The address of this program's environment, to hand on to a program it starts. |
