@@ -194,10 +194,12 @@ fn main() -> int {
 
 ## Lists
 
-In `std/list.qdx`. The type `list[T]`, list literals, `++` and `len` are part of the language. See [lists]({{< relref "language#lists" >}}).
+The type `list[T]`, with its cases `nil` and `cons`, and the record `part[V, S]` that `fold` and `build` carry their state in, are in `core/list.qdx` with the two functions the syntax stands for. List literals and `++` are written as [lists]({{< relref "language#lists" >}}) describes. The rest is in `std/list.qdx`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
+| `items.len()` | `int` | The number of items. | Grows with the length. |
+| `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
 | `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
