@@ -238,7 +238,7 @@ fn main() -> int { 0 }
 3:1: error: 'point' is already a record
 ```
 
-Every top-level name is declared once in its directory, and no directory can take a built-in name or `list`, `nil` and `cons`. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
+Every top-level name is declared once in its directory, and no directory can take a built-in name. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
 
 ### field ... is declared more than once
 
@@ -341,7 +341,7 @@ fn main() -> int { 1 + true }
 right operand must be int but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two lists of one type; with anything else on its left it says `left operand of '++' must be bytes or a list but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -544,13 +544,7 @@ the value before '.moved' takes its type from this call, and 'shapes' declares i
 
 `point(x: 1, y: 2)` has no type of its own, so the call is found by name and the program's `moved` gives the value its type. That type's directory also declares `moved`, and a dot call looks there first, so the call could mean either. Write the value with its address, and `shapes`'s `moved` is called.
 
-The same holds when the directory the call is found in declares the name for more than one `self` type, because nothing says which one the value is:
-
-```text
-the value before '.grown' takes its type from this call, and 'grown' is declared for more than one type, so give the value its type, as in box@directory(...).grown(...)
-```
-
-Write the case with the address of its type's directory, such as `box@shapes(width: 1, height: 2).grown(3)`.
+When the directory the call is found in declares the name for more than one `self` type, nothing says which one the value is, so the value must have a type of its own, and a bare case from another directory is reported as unknown with its address suggested, as in `box@shapes`.
 
 ### ... is not declared for ...
 

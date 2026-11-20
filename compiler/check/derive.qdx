@@ -7,7 +7,7 @@ record others_site { trait_func: bytes, derived_name: bytes, cases: list[case_de
 
 record swap {
   ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/ast], fields: map[bytes, field_view],
-  reflect: bool, others: maybe[others_site]
+  reflect: bool, others: maybe[others_site], part: bytes
 }
 
 const derived_suffix = "#derived"
@@ -318,7 +318,7 @@ fn only_block(self: expr@compiler/ast) -> block@compiler/ast { block@compiler/as
 fn with_field(self: swap, name: bytes, view: field_view) -> swap {
   swap(ctx: self.ctx, decl: self.decl,
     types: self.types.with_entry(name ++ field_type_mark@compiler/ast, view.type),
-    fields: self.fields.with_entry(name, view), reflect: self.reflect, others: self.others)
+    fields: self.fields.with_entry(name, view), reflect: self.reflect, others: self.others, part: self.part)
 }
 
 fn type_now(self: swap, t: ty@compiler/ast) -> ty@compiler/ast { t.substituted(self.types) }
@@ -408,7 +408,7 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
       node_at(e.at, e_match(scrutinee: self.expanded(scrutinee), arms: self.others_filled(self.expanded_arms(arms)))),
     e_block(body) => node_at(e.at, e_block(body: self.expanded_block(body))),
     e_region(body) => node_at(e.at, e_region(body: self.expanded_block(body))),
-    e_list(items) => node_at(e.at, e_list(items: self.expanded_all(items))),
+    e_list(items, empty, item) => node_at(e.at, e_list(items: self.expanded_all(items), empty: empty, item: item)),
     e_fold(field, values, state, start, body, other) =>
       if not self.reflect { e }
       else { self.fold_expanded(e.at, field, self.expanded_all(values), state, self.expanded(start), body, other) },
@@ -458,7 +458,7 @@ fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast
     e_match(_, _) => self.not_the_derived_call(at),
     e_block(_) => self.not_the_derived_call(at),
     e_region(_) => self.not_the_derived_call(at),
-    e_list(_) => self.not_the_derived_call(at),
+    e_list(_, _, _) => self.not_the_derived_call(at),
     e_fold(_, _, _, _, _, _) => self.not_the_derived_call(at),
     e_build(_, _, _, _, _) => self.not_the_derived_call(at)
   }
@@ -514,7 +514,7 @@ fn has_others(self: expr@compiler/ast) -> bool {
     e_field(target, _) => target.has_others(),
     e_block(body) => body.block_has_others(),
     e_region(body) => body.block_has_others(),
-    e_list(items) => items.any_has_others(),
+    e_list(items, _, _) => items.any_has_others(),
     e_fold(_, _, _, _, _, _) => false,
     e_build(_, _, _, _, _) => false
   }
@@ -745,8 +745,8 @@ fn built_inits(self: list[param@compiler/ast], at: pos@compiler/ast, index: int)
   }
 }
 
-fn part_made(at: pos@compiler/ast, value: expr@compiler/ast, state: expr@compiler/ast) -> expr@compiler/ast {
-  node_at(at, e_make(name: part_type_name, type_args: [],
+fn part_made(self: swap, at: pos@compiler/ast, value: expr@compiler/ast, state: expr@compiler/ast) -> expr@compiler/ast {
+  node_at(at, e_make(name: self.part, type_args: [],
     inits: [init@compiler/ast(name: "value", value: value), init@compiler/ast(name: "state", value: state)]))
 }
 
@@ -754,7 +754,7 @@ fn built_case(self: swap, at: pos@compiler/ast, made: bytes, fields: list[param@
   olds: list[expr@compiler/ast], state: bytes, body: block@compiler/ast) -> expr@compiler/ast {
   let value = node_at(at, e_make(name: made, type_args: self.decl.decl_params().params_as_types(),
     inits: fields.built_inits(at, 0)));
-  block_at(at, self.build_steps(at, fields, 0, olds, state, body), part_made(at, value, var_node(at, state)))
+  block_at(at, self.build_steps(at, fields, 0, olds, state, body), self.part_made(at, value, var_node(at, state)))
 }
 
 fn as_cases(self: shape_decl) -> list[case_decl@compiler/ast] {
@@ -836,7 +836,7 @@ fn builds_a_record(self: expr@compiler/ast) -> bool {
     e_match(scrutinee, arms) => scrutinee.builds_a_record() or arms.arms_build_a_record(),
     e_block(body) => body.block_builds_a_record(),
     e_region(body) => body.block_builds_a_record(),
-    e_list(items) => items.any_builds_a_record()
+    e_list(items, _, _) => items.any_builds_a_record()
   }
 }
 
@@ -950,7 +950,8 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let fresh = head.type_params.apart_from(decl.decl_params());
       let b = cons(head: self_param@compiler/ast, tail: head.type_params)
         .bindings_of@compiler/ast(cons(head: own, tail: fresh.as_params()));
-      let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing());
+      let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
+        part: head.derived_part());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
       let name = head.name.impl_label@compiler/ast(own) ++ suffix;
@@ -1019,7 +1020,7 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
                   let site = others_site(trait_func: trait_func_name,
                     derived_name: trait_func_name.impl_label@compiler/ast(i.for_type) ++ derived_suffix, cases: u.cases);
                   let sw = swap(ctx: self, decl: decl, types: empty_map(), fields: empty_map(), reflect: false,
-                    others: found(value: site));
+                    others: found(value: site), part: "");
                   let key = t.name.impl_key(i.for_type);
                   let extra = if done.seen.has_item(key) { done.extra }
                     else { self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t), derived_suffix).funcs ++ done.extra };

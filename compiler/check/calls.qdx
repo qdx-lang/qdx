@@ -10,9 +10,7 @@ fn typed_call(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
       },
     missing() => {
       self.check_call_form(e.at, name, dotted);
-      if name == length_function and type_args.len() == 0 and args.len() == 1 {
-        self.typed_length(env, e, args, expected, first)
-      } else if name == embed_function {
+      if name == embed_function {
         embed_outside_a_constant(e.at)
       } else {
         self.typed_function_call(env, e, name, type_args, args, expected, first)
@@ -202,7 +200,7 @@ fn typed_by_use(self: context, e: expr@compiler/ast) -> bool {
     e_match(_, _) => false,
     e_block(_) => false,
     e_region(_) => false,
-    e_list(_) => false,
+    e_list(_, _, _) => false,
     e_fold(_, _, _, _, _, _) => false,
     e_build(_, _, _, _, _) => false
   }
@@ -214,7 +212,7 @@ fn callee_of(self: context, env: map[bytes, ty@compiler/ast], name: bytes, args:
     by_type() => match args {
       nil() => name,
       cons(head, _) =>
-        if self.typed_by_use(head) { self.family_variants(name).only_item(name) }
+        if self.settled_by_name(head, name) { self.family_variants(name).only_item(name) }
         else {
           match self.first_visible(self.dot_candidates(self.receiver_of(env, head).shape, name)) {
             found(value) => value,
@@ -233,7 +231,10 @@ fn shape_of_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compil
     e_bool(_) => found(value: t_bool()),
     e_bytes(_) => found(value: t_bytes()),
     e_var(name) => env.value_of(name),
-    e_list(_) => found(value: t_union(name: list_type_name@compiler/builtins, args: [])),
+    e_list(_, _, item) => match self.constructor(item) {
+      found(made) => found(value: made.type),
+      missing() => missing()
+    },
     e_make(name, _, _) => match self.constructor(name) {
       found(made) => found(value: made.type),
       missing() => missing()
@@ -285,8 +286,8 @@ fn typed_call_by_type(self: context, env: map[bytes, ty@compiler/ast], e: expr@c
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
       let named = self.named_as_expected(name, expected);
-      let by_use = self.typed_by_use(head);
-      let chosen = if by_use { self.only_variant(e.at, named, head) } else { named };
+      let by_use = self.settled_by_name(head, named);
+      let chosen = if by_use { self.family_variants(named).only_item(named) } else { named };
       let settled: maybe[signature@compiler/builtins] = if by_use { self.find_signature(chosen) } else { missing() };
       match settled {
         found(sig) => {
@@ -306,15 +307,8 @@ fn only_item(self: list[bytes], otherwise: bytes) -> bytes {
   }
 }
 
-fn only_variant(self: context, at: pos@compiler/ast, name: bytes, head: expr@compiler/ast) -> bytes {
-  let variants = self.family_variants(name);
-  if variants.len() < 2 { variants.only_item(name) }
-  else {
-    let bare = name.bare_name@compiler/names();
-    fail@compiler/report(at, "the value before '." ++ bare ++ "' takes its type from this call, and '" ++ bare
-      ++ "' is declared for more than one type, so give the value its type, as in "
-      ++ head.receiver_name().bare_name@compiler/names() ++ "@directory(...)." ++ bare ++ "(...)")
-  }
+fn settled_by_name(self: context, head: expr@compiler/ast, name: bytes) -> bool {
+  self.typed_by_use(head) and self.family_variants(name).len() < 2
 }
 
 fn typed_call_by_receiver(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
@@ -330,7 +324,7 @@ fn typed_call_by_receiver(self: context, env: map[bytes, ty@compiler/ast], e: ex
     },
     missing() =>
       if self.is_shape_call(name) { self.typed_shape_call(env, e, bare, type_args, args, true) }
-      else if self.is_family_name(name) and bare != length_function { not_declared_for(e.at, bare, seen.shape) }
+      else if self.is_family_name(name) { not_declared_for(e.at, bare, seen.shape) }
       else { self.typed_call(env, e, self.named_as_expected(name, expected), type_args, args, true, expected, seen.typed) }
   }
 }
@@ -352,7 +346,7 @@ fn receiver_name(self: expr@compiler/ast) -> bytes {
     e_match(_, _) => "",
     e_block(_) => "",
     e_region(_) => "",
-    e_list(_) => "",
+    e_list(_, _, _) => "",
     e_fold(_, _, _, _, _, _) => "",
     e_build(_, _, _, _, _) => ""
   }
@@ -385,8 +379,8 @@ fn typed_addressed_dot_call(self: context, env: map[bytes, ty@compiler/ast], e: 
   match args {
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
-      if self.typed_by_use(head) {
-        self.typed_call(env, e, self.only_variant(e.at, name, head), type_args, args, true, expected, missing())
+      if self.settled_by_name(head, name) {
+        self.typed_call(env, e, self.family_variants(name).only_item(name), type_args, args, true, expected, missing())
       }
       else {
         let seen = self.receiver_of(env, head);
@@ -438,30 +432,6 @@ fn check_call_form(self: context, at: pos@compiler/ast, name: bytes, dotted: boo
 
 fn embed_outside_a_constant(at: pos@compiler/ast) -> never {
   fail@compiler/report(at, "embed can only be used in a constant")
-}
-
-const length_function = "len"
-
-const list_length_function = "list_length" ++ address_mark@compiler/names ++ prelude_name@compiler/names
-  ++ "[" ++ list_type_name@compiler/builtins ++ "]"
-
-fn typed_length(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
-  args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast], first: maybe[typed]) -> typed {
-  match args {
-    nil() => panic("len reached its check without an argument"),
-    cons(head, _) => {
-      let items = match first {
-        found(value) => value,
-        missing() => self.typed_expr(env, head, missing())
-      };
-      if items.type.base_name() == list_type_name@compiler/builtins {
-        let start = e.rebuilt(k_int(value: 0));
-        typed(type: t_int(), value: e.rebuilt(k_call(name: list_length_function,
-          type_args: items.type.type_args_of(),
-          args: [items.value, start])))
-      } else { not_declared_for(e.at, length_function, items.type) }
-    }
-  }
 }
 
 record checked_args { value: list[expr@compiler/checked], bindings: map[bytes, ty@compiler/ast] }
