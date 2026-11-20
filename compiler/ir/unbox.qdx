@@ -1,0 +1,1026 @@
+const field_mark = "%f"
+
+const flat_mark = "%flat"
+
+const got_field_mark = "%field"
+
+record known { name: bytes, fields: list[placed_atom] }
+
+union param_plan { p_kept(), p_split(indexes: list[int]) }
+
+record param_use { whole: bool, fields: list[int] }
+
+record got_flat { next: int, term: term }
+
+record got_flat_value { next: int, value: value }
+
+record got_flat_arms { next: int, arms: list[ir_arm] }
+
+record got_splice { done: list[step], renames: map[bytes, bytes] }
+
+record rewriting { plans: map[bytes, list[param_plan]], split: list[bytes] }
+
+record got_rewritten { next: int, pinned: list[bytes], term: term }
+
+record got_rewritten_value { next: int, pinned: list[bytes], before: list[step], value: value }
+
+record got_rewritten_arms { next: int, pinned: list[bytes], arms: list[ir_arm] }
+
+record got_args { next: int, pinned: list[bytes], before: list[step], args: list[atom] }
+
+fn field_name(self: bytes, index: int) -> bytes { self ++ field_mark ++ index.int_to_text() }
+
+fn block_body(self: value) -> maybe[term] {
+  match self.kind {
+    v_block(body) => found(value: body),
+    v_atom(_) => missing(),
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+fn record_fields(self: value) -> maybe[list[placed_atom]] {
+  match self.kind {
+    v_make(tagged, _, fields) => if tagged { missing() } else { found(value: fields) },
+    v_atom(_) => missing(),
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+fn is_pure(self: value) -> bool {
+  match self.kind {
+    v_atom(_) => true,
+    v_make(_, _, _) => true,
+    v_get(_, _) => true,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_short(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_if(_, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_block(_) => false,
+    v_region(_, _) => false,
+    v_switch(_, _) => false
+  }
+}
+
+fn is_quiet_op(self: arith_op@compiler/checked) -> bool {
+  match self {
+    arith_add() => true,
+    arith_sub() => true,
+    arith_mul() => true,
+    arith_append() => true,
+    arith_bit_and() => true,
+    arith_bit_or() => true,
+    arith_bit_xor() => true,
+    arith_div() => false,
+    arith_mod() => false,
+    arith_and() => false,
+    arith_or() => false,
+    arith_shift_left() => false,
+    arith_shift_right() => false,
+    arith_shift_right_zero() => false
+  }
+}
+
+fn is_quiet(self: value) -> bool {
+  match self.kind {
+    v_atom(_) => true,
+    v_neg(_) => true,
+    v_not(_) => true,
+    v_binary(op, _, _) => op.is_quiet_op(),
+    v_compare(_, _, _, _) => true,
+    v_make(_, _, _) => true,
+    v_get(_, _) => true,
+    v_short(_, _, _) => false,
+    v_if(_, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_block(_) => false,
+    v_region(_, _) => false,
+    v_switch(_, _) => false
+  }
+}
+
+fn makes_record(self: term) -> bool {
+  match self.result.record_fields() {
+    found(_) => true,
+    missing() => false
+  }
+}
+
+fn spliced_steps(self: list[step], renames: map[bytes, bytes], suffix: bytes, done: list[step]) -> got_splice {
+  match self {
+    nil() => got_splice(done: done, renames: renames),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let new_name = name ++ suffix;
+        tail.spliced_steps(renames.with_entry(name, new_name), suffix,
+          cons(head: st_let(name: new_name, made: made, value: bound.renamed_value(renames, suffix)), tail: done))
+      },
+      st_run(ran) => tail.spliced_steps(renames, suffix,
+        cons(head: st_run(value: ran.renamed_value(renames, suffix)), tail: done))
+    }
+  }
+}
+
+fn spliced_let(self: term, name: bytes, made: bool, suffix: bytes, done: list[step]) -> list[step] {
+  let splice = self.steps.spliced_steps(empty_map(), suffix, done);
+  cons(head: st_let(name: name, made: made, value: self.result.renamed_value(splice.renames, suffix)),
+    tail: splice.done)
+}
+
+fn flattened_arms(self: list[ir_arm], next: int, done: list[ir_arm]) -> got_flat_arms {
+  match self {
+    nil() => got_flat_arms(next: next, arms: done.reversed()),
+    cons(head, tail) => {
+      let b = head.body.flattened_term(next);
+      tail.flattened_arms(b.next,
+        cons(head: ir_arm(case_index: head.case_index, binders: head.binders, body: b.term), tail: done))
+    }
+  }
+}
+
+fn flat_value(self: value, next: int, kind: value_kind) -> got_flat_value {
+  got_flat_value(next: next, value: value(at: self.at, kind: kind))
+}
+
+fn flattened_value(self: value, next: int) -> got_flat_value {
+  match self.kind {
+    v_short(op, left, right) => {
+      let r = right.flattened_term(next);
+      self.flat_value(r.next, v_short(op: op, left: left, right: r.term))
+    },
+    v_if(cond, then_term, else_term) => {
+      let t = then_term.flattened_term(next);
+      let f = else_term.flattened_term(t.next);
+      self.flat_value(f.next, v_if(cond: cond, then_term: t.term, else_term: f.term))
+    },
+    v_block(body) => {
+      let b = body.flattened_term(next);
+      self.flat_value(b.next, v_block(body: b.term))
+    },
+    v_region(body, kept) => {
+      let b = body.flattened_term(next);
+      self.flat_value(b.next, v_region(body: b.term, kept: kept))
+    },
+    v_switch(scrutinee, arms) => {
+      let a = arms.flattened_arms(next, []);
+      self.flat_value(a.next, v_switch(scrutinee: scrutinee, arms: a.arms))
+    },
+    v_atom(_) => got_flat_value(next: next, value: self),
+    v_neg(_) => got_flat_value(next: next, value: self),
+    v_not(_) => got_flat_value(next: next, value: self),
+    v_binary(_, _, _) => got_flat_value(next: next, value: self),
+    v_compare(_, _, _, _) => got_flat_value(next: next, value: self),
+    v_call(_, _, _) => got_flat_value(next: next, value: self),
+    v_builtin(_, _) => got_flat_value(next: next, value: self),
+    v_world(_, _, _, _, _) => got_flat_value(next: next, value: self),
+    v_make(_, _, _) => got_flat_value(next: next, value: self),
+    v_get(_, _) => got_flat_value(next: next, value: self)
+  }
+}
+
+fn flattened_steps(self: list[step], next: int, done: list[step], result: value) -> got_flat {
+  match self {
+    nil() => {
+      let r = result.flattened_value(next);
+      got_flat(next: r.next, term: term(steps: done.reversed(), result: r.value))
+    },
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let v = bound.flattened_value(next);
+        match v.value.block_body() {
+          found(body) => if body.makes_record() {
+            tail.flattened_steps(v.next + 1, body.spliced_let(name, made, flat_mark ++ v.next.int_to_text(), done),
+              result)
+          } else {
+            tail.flattened_steps(v.next, cons(head: st_let(name: name, made: made, value: v.value), tail: done), result)
+          },
+          missing() =>
+            tail.flattened_steps(v.next, cons(head: st_let(name: name, made: made, value: v.value), tail: done), result)
+        }
+      },
+      st_run(ran) => {
+        let v = ran.flattened_value(next);
+        tail.flattened_steps(v.next, cons(head: st_run(value: v.value), tail: done), result)
+      }
+    }
+  }
+}
+
+fn flattened_term(self: term, next: int) -> got_flat { self.steps.flattened_steps(next, [], self.result) }
+
+fn atom_use(self: atom, param: bytes, u: param_use) -> param_use {
+  match self.kind {
+    a_var(name) => if name == param { param_use(whole: true, fields: u.fields) } else { u },
+    a_int(_) => u,
+    a_bool(_) => u,
+    a_bytes(_) => u
+  }
+}
+
+fn atoms_use(self: list[atom], param: bytes, u: param_use) -> param_use {
+  match self {
+    nil() => u,
+    cons(head, tail) => tail.atoms_use(param, head.atom_use(param, u))
+  }
+}
+
+fn placed_use(self: list[placed_atom], param: bytes, u: param_use) -> param_use {
+  match self {
+    nil() => u,
+    cons(head, tail) => tail.placed_use(param, head.value.atom_use(param, u))
+  }
+}
+
+fn arms_use(self: list[ir_arm], param: bytes, u: param_use) -> param_use {
+  match self {
+    nil() => u,
+    cons(head, tail) => tail.arms_use(param, head.body.term_use(param, u))
+  }
+}
+
+fn steps_use(self: list[step], param: bytes, u: param_use) -> param_use {
+  match self {
+    nil() => u,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => tail.steps_use(param, bound.value_use(param, u)),
+      st_run(ran) => tail.steps_use(param, ran.value_use(param, u))
+    }
+  }
+}
+
+fn term_use(self: term, param: bytes, u: param_use) -> param_use {
+  self.result.value_use(param, self.steps.steps_use(param, u))
+}
+
+fn value_use(self: value, param: bytes, u: param_use) -> param_use {
+  match self.kind {
+    v_get(target, index) => match target.kind {
+      a_var(name) => if name == param { param_use(whole: u.whole, fields: cons(head: index, tail: u.fields)) } else { u },
+      a_int(_) => u,
+      a_bool(_) => u,
+      a_bytes(_) => u
+    },
+    v_atom(a) => a.atom_use(param, u),
+    v_neg(operand) => operand.atom_use(param, u),
+    v_not(operand) => operand.atom_use(param, u),
+    v_binary(_, left, right) => right.atom_use(param, left.atom_use(param, u)),
+    v_short(_, left, right) => right.term_use(param, left.atom_use(param, u)),
+    v_compare(_, _, left, right) => right.atom_use(param, left.atom_use(param, u)),
+    v_if(cond, then_term, else_term) =>
+      else_term.term_use(param, then_term.term_use(param, cond.atom_use(param, u))),
+    v_call(_, _, args) => args.atoms_use(param, u),
+    v_builtin(_, args) => args.atoms_use(param, u),
+    v_world(_, _, _, _, args) => args.atoms_use(param, u),
+    v_make(_, _, fields) => fields.placed_use(param, u),
+    v_block(body) => body.term_use(param, u),
+    v_region(body, _) => body.term_use(param, u),
+    v_switch(scrutinee, arms) => arms.arms_use(param, scrutinee.atom_use(param, u))
+  }
+}
+
+fn without_repeats(self: list[int]) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match tail {
+      nil() => [head],
+      cons(next, _) => if head == next { tail.without_repeats() } else { cons(head: head, tail: tail.without_repeats()) }
+    }
+  }
+}
+
+fn param_plan_of(self: bytes, body: term) -> param_plan {
+  let u = body.term_use(self, param_use(whole: false, fields: []));
+  if u.whole or body.names_bound_in_term([]).has_item(self) { p_kept() }
+  else { p_split(indexes: u.fields.sorted().without_repeats()) }
+}
+
+fn param_plans(self: list[bytes], body: term, made_at_every_call: list[bool]) -> list[param_plan] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match made_at_every_call {
+      nil() => cons(head: p_kept(), tail: tail.param_plans(body, [])),
+      cons(made, later) => cons(head: if made { head.param_plan_of(body) } else { p_kept() },
+        tail: tail.param_plans(body, later))
+    }
+  }
+}
+
+fn known_atoms(self: list[atom], env: list[known]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head.kind {
+      a_var(name) => match env.fields_of(name) {
+        found(_) => true,
+        missing() => false
+      },
+      a_int(_) => false,
+      a_bool(_) => false,
+      a_bytes(_) => false
+    }, tail: tail.known_atoms(env))
+  }
+}
+
+fn both_known(self: list[bool], other: list[bool]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match other {
+      nil() => [],
+      cons(first, rest) => cons(head: head and first, tail: tail.both_known(rest))
+    }
+  }
+}
+
+record scan { sites: map[bytes, list[bool]], forwards: bool }
+
+fn any_known(self: list[bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head or tail.any_known()
+  }
+}
+
+fn with_call(self: scan, label: bytes, args: list[atom], env: list[known]) -> scan {
+  match self.sites.value_of(label) {
+    found(before) => if before.any_known() {
+      scan(sites: self.sites.with_entry(label, before.both_known(args.known_atoms(env))), forwards: self.forwards)
+    } else { self },
+    missing() => scan(sites: self.sites.with_entry(label, args.known_atoms(env)), forwards: self.forwards)
+  }
+}
+
+fn arms_sites(self: list[ir_arm], env: list[known], s: scan) -> scan {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.arms_sites(env, head.body.term_sites(env.without_names_known(head.binders), s))
+  }
+}
+
+fn value_sites(self: value, env: list[known], s: scan) -> scan {
+  match self.kind {
+    v_call(name, type_args, args) => s.with_call(name.call_label(type_args), args, env),
+    v_get(target, index) => match env.known_field(target, index) {
+      found(_) => scan(sites: s.sites, forwards: true),
+      missing() => s
+    },
+    v_short(_, _, right) => right.term_sites(env, s),
+    v_if(_, then_term, else_term) => else_term.term_sites(env, then_term.term_sites(env, s)),
+    v_block(body) => body.term_sites(env, s),
+    v_region(body, _) => body.term_sites(env, s),
+    v_switch(_, arms) => arms.arms_sites(env, s),
+    v_atom(_) => s,
+    v_neg(_) => s,
+    v_not(_) => s,
+    v_binary(_, _, _) => s,
+    v_compare(_, _, _, _) => s,
+    v_builtin(_, _) => s,
+    v_world(_, _, _, _, _) => s,
+    v_make(_, _, _) => s
+  }
+}
+
+fn steps_sites(self: list[step], env: list[known], s: scan, result: value) -> scan {
+  match self {
+    nil() => result.value_sites(env, s),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => tail.steps_sites(env.with_known(name, bound), bound.value_sites(env, s), result),
+      st_run(ran) => tail.steps_sites(env, ran.value_sites(env, s), result)
+    }
+  }
+}
+
+fn term_sites(self: term, env: list[known], s: scan) -> scan { self.steps.steps_sites(env, s, self.result) }
+
+record scanned { sites: map[bytes, list[bool]], forwarding: map[bytes, bool] }
+
+fn funcs_sites(self: list[ir_func], done: scanned) -> scanned {
+  match self {
+    nil() => done,
+    cons(head, tail) => {
+      let s = head.body.term_sites([], scan(sites: done.sites, forwards: false));
+      tail.funcs_sites(scanned(sites: s.sites,
+        forwarding: if s.forwards { done.forwarding.with_entry(head.name, true) } else { done.forwarding }))
+    }
+  }
+}
+
+fn calls_planned_in_arms(self: list[ir_arm], plans: map[bytes, list[param_plan]]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.body.calls_planned(plans) { true } else { tail.calls_planned_in_arms(plans) }
+  }
+}
+
+fn calls_planned_in_value(self: value, plans: map[bytes, list[param_plan]]) -> bool {
+  match self.kind {
+    v_call(name, type_args, _) => plans.has_key(name.call_label(type_args)),
+    v_short(_, _, right) => right.calls_planned(plans),
+    v_if(_, then_term, else_term) => if then_term.calls_planned(plans) { true } else { else_term.calls_planned(plans) },
+    v_block(body) => body.calls_planned(plans),
+    v_region(body, _) => body.calls_planned(plans),
+    v_switch(_, arms) => arms.calls_planned_in_arms(plans),
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_get(_, _) => false
+  }
+}
+
+fn calls_planned_in_steps(self: list[step], plans: map[bytes, list[param_plan]], result: value) -> bool {
+  match self {
+    nil() => result.calls_planned_in_value(plans),
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => if bound.calls_planned_in_value(plans) { true } else { tail.calls_planned_in_steps(plans, result) },
+      st_run(ran) => if ran.calls_planned_in_value(plans) { true } else { tail.calls_planned_in_steps(plans, result) }
+    }
+  }
+}
+
+fn calls_planned(self: term, plans: map[bytes, list[param_plan]]) -> bool {
+  self.steps.calls_planned_in_steps(plans, self.result)
+}
+
+fn splits_any(self: list[param_plan]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      p_kept() => tail.splits_any(),
+      p_split(_) => true
+    }
+  }
+}
+
+fn plans_of(self: list[ir_func], fixed: map[bytes, bool], sites: map[bytes, list[bool]],
+  plans: map[bytes, list[param_plan]]) -> map[bytes, list[param_plan]] {
+  match self {
+    nil() => plans,
+    cons(head, tail) =>
+      if fixed.has_key(head.name) { tail.plans_of(fixed, sites, plans) } else {
+        let made_at_every_call: list[bool] = match sites.value_of(head.name) {
+          found(known) => known,
+          missing() => []
+        };
+        let planned = head.params.param_plans(head.body, made_at_every_call);
+        tail.plans_of(fixed, sites, if planned.splits_any() { plans.with_entry(head.name, planned) } else { plans })
+      }
+  }
+}
+
+fn field_params(self: bytes, indexes: list[int]) -> list[bytes] {
+  match indexes {
+    nil() => [],
+    cons(head, tail) => cons(head: self.field_name(head), tail: self.field_params(tail))
+  }
+}
+
+fn planned_params(self: list[bytes], plans: list[param_plan]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match plans {
+      nil() => panic("a function lost a parameter plan"),
+      cons(plan, later) => match plan {
+        p_kept() => cons(head: head, tail: tail.planned_params(later)),
+        p_split(indexes) => head.field_params(indexes) ++ tail.planned_params(later)
+      }
+    }
+  }
+}
+
+fn split_names(self: list[bytes], plans: list[param_plan]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match plans {
+      nil() => [],
+      cons(plan, later) => match plan {
+        p_kept() => tail.split_names(later),
+        p_split(_) => cons(head: head, tail: tail.split_names(later))
+      }
+    }
+  }
+}
+
+fn mentions(self: list[placed_atom], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head.value.kind {
+      a_var(held) => held == name or tail.mentions(name),
+      a_int(_) => tail.mentions(name),
+      a_bool(_) => tail.mentions(name),
+      a_bytes(_) => tail.mentions(name)
+    }
+  }
+}
+
+fn without_name(self: list[known], name: bytes) -> list[known] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.name == name or head.fields.mentions(name) { tail.without_name(name) }
+      else { cons(head: head, tail: tail.without_name(name)) }
+  }
+}
+
+fn without_names_known(self: list[known], names: list[bytes]) -> list[known] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.without_name(head).without_names_known(tail)
+  }
+}
+
+fn fields_of(self: list[known], name: bytes) -> maybe[list[placed_atom]] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.name == name { found(value: head.fields) } else { tail.fields_of(name) }
+  }
+}
+
+fn at_slot(self: list[placed_atom], slot: int) -> maybe[atom] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.slot == slot { found(value: head.value) } else { tail.at_slot(slot) }
+  }
+}
+
+fn known_field(self: list[known], target: atom, index: int) -> maybe[atom] {
+  match target.kind {
+    a_var(name) => match self.fields_of(name) {
+      found(fields) => fields.at_slot(index),
+      missing() => missing()
+    },
+    a_int(_) => missing(),
+    a_bool(_) => missing(),
+    a_bytes(_) => missing()
+  }
+}
+
+fn pinned_by(self: atom, pinned: list[bytes]) -> list[bytes] {
+  match self.kind {
+    a_var(name) => cons(head: name, tail: pinned),
+    a_int(_) => pinned,
+    a_bool(_) => pinned,
+    a_bytes(_) => pinned
+  }
+}
+
+fn all_pinned(self: list[placed_atom], pinned: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => pinned,
+    cons(head, tail) => tail.all_pinned(head.value.pinned_by(pinned))
+  }
+}
+
+fn pinned_from(self: list[known], target: atom, pinned: list[bytes]) -> list[bytes] {
+  match target.kind {
+    a_var(name) => match self.fields_of(name) {
+      found(fields) => fields.all_pinned(pinned),
+      missing() => pinned
+    },
+    a_int(_) => pinned,
+    a_bool(_) => pinned,
+    a_bytes(_) => pinned
+  }
+}
+
+fn split_field(self: rewriting, target: atom, index: int) -> maybe[atom] {
+  match target.kind {
+    a_var(name) => if self.split.has_item(name) {
+      found(value: atom(at: target.at, kind: a_var(name: name.field_name(index))))
+    } else { missing() },
+    a_int(_) => missing(),
+    a_bool(_) => missing(),
+    a_bytes(_) => missing()
+  }
+}
+
+fn field_args(self: list[int], arg: atom, env: list[known], next: int, pinned: list[bytes], before: list[step],
+  args: list[atom]) -> got_args {
+  match self {
+    nil() => got_args(next: next, pinned: pinned, before: before, args: args),
+    cons(head, tail) => match env.known_field(arg, head) {
+      found(field) => tail.field_args(arg, env, next, env.pinned_from(arg, pinned), before, cons(head: field, tail: args)),
+      missing() => {
+        let name = got_field_mark ++ next.int_to_text();
+        tail.field_args(arg, env, next + 1, pinned,
+          cons(head: st_let(name: name, made: true, value: value(at: arg.at, kind: v_get(target: arg, index: head))),
+            tail: before),
+          cons(head: atom(at: arg.at, kind: a_var(name: name)), tail: args))
+      }
+    }
+  }
+}
+
+fn expanded_args(self: list[atom], plans: list[param_plan], env: list[known], next: int, pinned: list[bytes],
+  before: list[step], args: list[atom]) -> got_args {
+  match self {
+    nil() => got_args(next: next, pinned: pinned, before: before, args: args),
+    cons(head, tail) => match plans {
+      nil() => panic("a call has more arguments than its function"),
+      cons(plan, later) => match plan {
+        p_kept() => tail.expanded_args(later, env, next, pinned, before, cons(head: head, tail: args)),
+        p_split(indexes) => {
+          let fields = indexes.field_args(head, env, next, pinned, before, args);
+          tail.expanded_args(later, env, fields.next, fields.pinned, fields.before, fields.args)
+        }
+      }
+    }
+  }
+}
+
+fn rewritten_kind(self: value, next: int, pinned: list[bytes], kind: value_kind) -> got_rewritten_value {
+  got_rewritten_value(next: next, pinned: pinned, before: [], value: value(at: self.at, kind: kind))
+}
+
+fn unchanged(self: value, next: int, pinned: list[bytes]) -> got_rewritten_value {
+  got_rewritten_value(next: next, pinned: pinned, before: [], value: self)
+}
+
+fn rewritten_arms(self: rewriting, arms: list[ir_arm], env: list[known], next: int, pinned: list[bytes],
+  done: list[ir_arm]) -> got_rewritten_arms {
+  match arms {
+    nil() => got_rewritten_arms(next: next, pinned: pinned, arms: done.reversed()),
+    cons(head, tail) => {
+      let b = self.rewritten_term(head.body, env.without_names_known(head.binders), next, pinned);
+      self.rewritten_arms(tail, env, b.next, b.pinned,
+        cons(head: ir_arm(case_index: head.case_index, binders: head.binders, body: b.term), tail: done))
+    }
+  }
+}
+
+fn rewritten_value(self: rewriting, v: value, env: list[known], next: int, pinned: list[bytes])
+  -> got_rewritten_value {
+  match v.kind {
+    v_get(target, index) => match self.split_field(target, index) {
+      found(field) => v.rewritten_kind(next, pinned, v_atom(a: field)),
+      missing() => match env.known_field(target, index) {
+        found(field) => v.rewritten_kind(next, env.pinned_from(target, pinned), v_atom(a: field)),
+        missing() => v.unchanged(next, pinned)
+      }
+    },
+    v_call(name, type_args, args) => match self.plans.value_of(name.call_label(type_args)) {
+      found(plans) => {
+        let a = args.expanded_args(plans, env, next, pinned, [], []);
+        got_rewritten_value(next: a.next, pinned: a.pinned, before: a.before.reversed(),
+          value: value(at: v.at, kind: v_call(name: name, type_args: type_args, args: a.args.reversed())))
+      },
+      missing() => v.unchanged(next, pinned)
+    },
+    v_short(op, left, right) => {
+      let r = self.rewritten_term(right, env, next, pinned);
+      v.rewritten_kind(r.next, r.pinned, v_short(op: op, left: left, right: r.term))
+    },
+    v_if(cond, then_term, else_term) => {
+      let t = self.rewritten_term(then_term, env, next, pinned);
+      let f = self.rewritten_term(else_term, env, t.next, t.pinned);
+      v.rewritten_kind(f.next, f.pinned, v_if(cond: cond, then_term: t.term, else_term: f.term))
+    },
+    v_block(body) => {
+      let b = self.rewritten_term(body, env, next, pinned);
+      v.rewritten_kind(b.next, b.pinned, v_block(body: b.term))
+    },
+    v_region(body, kept) => {
+      let b = self.rewritten_term(body, env, next, pinned);
+      v.rewritten_kind(b.next, b.pinned, v_region(body: b.term, kept: kept))
+    },
+    v_switch(scrutinee, arms) => {
+      let a = self.rewritten_arms(arms, env, next, pinned, []);
+      v.rewritten_kind(a.next, a.pinned, v_switch(scrutinee: scrutinee, arms: a.arms))
+    },
+    v_atom(_) => v.unchanged(next, pinned),
+    v_neg(_) => v.unchanged(next, pinned),
+    v_not(_) => v.unchanged(next, pinned),
+    v_binary(_, _, _) => v.unchanged(next, pinned),
+    v_compare(_, _, _, _) => v.unchanged(next, pinned),
+    v_builtin(_, _) => v.unchanged(next, pinned),
+    v_world(_, _, _, _, _) => v.unchanged(next, pinned),
+    v_make(_, _, _) => v.unchanged(next, pinned)
+  }
+}
+
+fn with_known(self: list[known], name: bytes, bound: value) -> list[known] {
+  let rest = self.without_name(name);
+  match bound.record_fields() {
+    found(fields) => if fields.mentions(name) { rest } else { cons(head: known(name: name, fields: fields), tail: rest) },
+    missing() => rest
+  }
+}
+
+fn rewritten_steps(self: rewriting, steps: list[step], env: list[known], next: int, pinned: list[bytes],
+  done: list[step], result: value) -> got_rewritten {
+  match steps {
+    nil() => {
+      let r = self.rewritten_value(result, env, next, pinned);
+      got_rewritten(next: r.next, pinned: r.pinned, term: term(steps: (r.before.reversed() ++ done).reversed(), result: r.value))
+    },
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let r = self.rewritten_value(bound, env, next, pinned);
+        self.rewritten_steps(tail, env.with_known(name, r.value), r.next, r.pinned,
+          cons(head: st_let(name: name, made: made, value: r.value), tail: r.before.reversed() ++ done), result)
+      },
+      st_run(ran) => {
+        let r = self.rewritten_value(ran, env, next, pinned);
+        self.rewritten_steps(tail, env, r.next, r.pinned,
+          cons(head: st_run(value: r.value), tail: r.before.reversed() ++ done), result)
+      }
+    }
+  }
+}
+
+fn rewritten_term(self: rewriting, t: term, env: list[known], next: int, pinned: list[bytes]) -> got_rewritten {
+  self.rewritten_steps(t.steps, env, next, pinned, [], t.result)
+}
+
+fn atom_named(self: atom, used: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    a_var(name) => used.with_entry(name, true),
+    a_int(_) => used,
+    a_bool(_) => used,
+    a_bytes(_) => used
+  }
+}
+
+fn atoms_named(self: list[atom], used: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => used,
+    cons(head, tail) => tail.atoms_named(head.atom_named(used))
+  }
+}
+
+fn placed_named(self: list[placed_atom], used: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => used,
+    cons(head, tail) => tail.placed_named(head.value.atom_named(used))
+  }
+}
+
+fn arms_named(self: list[ir_arm], used: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => used,
+    cons(head, tail) => tail.arms_named(head.body.term_named(used))
+  }
+}
+
+fn steps_named(self: list[step], used: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => used,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => tail.steps_named(bound.value_named(used)),
+      st_run(ran) => tail.steps_named(ran.value_named(used))
+    }
+  }
+}
+
+fn term_named(self: term, used: map[bytes, bool]) -> map[bytes, bool] {
+  self.result.value_named(self.steps.steps_named(used))
+}
+
+fn value_named(self: value, used: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_atom(a) => a.atom_named(used),
+    v_neg(operand) => operand.atom_named(used),
+    v_not(operand) => operand.atom_named(used),
+    v_binary(_, left, right) => right.atom_named(left.atom_named(used)),
+    v_short(_, left, right) => right.term_named(left.atom_named(used)),
+    v_compare(_, _, left, right) => right.atom_named(left.atom_named(used)),
+    v_if(cond, then_term, else_term) => else_term.term_named(then_term.term_named(cond.atom_named(used))),
+    v_call(_, _, args) => args.atoms_named(used),
+    v_builtin(_, args) => args.atoms_named(used),
+    v_world(_, _, _, _, args) => args.atoms_named(used),
+    v_make(_, _, fields) => fields.placed_named(used),
+    v_block(body) => body.term_named(used),
+    v_get(target, _) => target.atom_named(used),
+    v_region(body, _) => body.term_named(used),
+    v_switch(scrutinee, arms) => arms.arms_named(scrutinee.atom_named(used))
+  }
+}
+
+fn record_block_in_arms(self: list[ir_arm]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.body.has_record_block() { true } else { tail.record_block_in_arms() }
+  }
+}
+
+fn record_block_in_value(self: value) -> bool {
+  match self.kind {
+    v_short(_, _, right) => right.has_record_block(),
+    v_if(_, then_term, else_term) => if then_term.has_record_block() { true } else { else_term.has_record_block() },
+    v_block(body) => body.has_record_block(),
+    v_region(body, _) => body.has_record_block(),
+    v_switch(_, arms) => arms.record_block_in_arms(),
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_get(_, _) => false
+  }
+}
+
+fn record_block_in_steps(self: list[step], result: value) -> bool {
+  match self {
+    nil() => result.record_block_in_value(),
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => match bound.block_body() {
+        found(body) => if body.makes_record() or body.has_record_block() { true } else { tail.record_block_in_steps(result) },
+        missing() => if bound.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
+      },
+      st_run(ran) => if ran.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
+    }
+  }
+}
+
+fn has_record_block(self: term) -> bool { self.steps.record_block_in_steps(self.result) }
+
+record pruning { used: map[bytes, bool], pinned: map[bytes, bool], removing: bool }
+
+fn pruned_arms(self: list[ir_arm], p: pruning) -> list[ir_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+      body: head.body.pruned_term(p)), tail: tail.pruned_arms(p))
+  }
+}
+
+fn pruned_value(self: value, p: pruning) -> value {
+  match self.kind {
+    v_short(op, left, right) => value(at: self.at, kind: v_short(op: op, left: left, right: right.pruned_term(p))),
+    v_if(cond, then_term, else_term) => value(at: self.at, kind: v_if(cond: cond,
+      then_term: then_term.pruned_term(p), else_term: else_term.pruned_term(p))),
+    v_block(body) => value(at: self.at, kind: v_block(body: body.pruned_term(p))),
+    v_region(body, kept) => value(at: self.at, kind: v_region(body: body.pruned_term(p), kept: kept)),
+    v_switch(scrutinee, arms) => value(at: self.at, kind: v_switch(scrutinee: scrutinee, arms: arms.pruned_arms(p))),
+    v_atom(_) => self,
+    v_neg(_) => self,
+    v_not(_) => self,
+    v_binary(_, _, _) => self,
+    v_compare(_, _, _, _) => self,
+    v_call(_, _, _) => self,
+    v_builtin(_, _) => self,
+    v_world(_, _, _, _, _) => self,
+    v_make(_, _, _) => self,
+    v_get(_, _) => self
+  }
+}
+
+fn pruned_steps(self: list[step], p: pruning) -> list[step] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head {
+      st_let(name, made, bound) =>
+        if p.removing and bound.is_pure() and not p.used.has_key(name) { tail.pruned_steps(p) }
+        else {
+          cons(head: st_let(name: name,
+            made: made and not (p.pinned.has_key(name) and (p.used.has_key(name) or not bound.is_quiet())),
+            value: bound.pruned_value(p)),
+            tail: tail.pruned_steps(p))
+        },
+      st_run(ran) => cons(head: st_run(value: ran.pruned_value(p)), tail: tail.pruned_steps(p))
+    }
+  }
+}
+
+fn pruned_term(self: term, p: pruning) -> term {
+  term(steps: self.steps.pruned_steps(p), result: self.result.pruned_value(p))
+}
+
+fn dead_pins_in_arms(self: list[ir_arm], used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => pinned,
+    cons(head, tail) => tail.dead_pins_in_arms(used, head.body.dead_pins(used, pinned))
+  }
+}
+
+fn dead_pins_in_value(self: value, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_short(_, _, right) => right.dead_pins(used, pinned),
+    v_if(_, then_term, else_term) => else_term.dead_pins(used, then_term.dead_pins(used, pinned)),
+    v_block(body) => body.dead_pins(used, pinned),
+    v_region(body, _) => body.dead_pins(used, pinned),
+    v_switch(_, arms) => arms.dead_pins_in_arms(used, pinned),
+    v_atom(_) => pinned,
+    v_neg(_) => pinned,
+    v_not(_) => pinned,
+    v_binary(_, _, _) => pinned,
+    v_compare(_, _, _, _) => pinned,
+    v_call(_, _, _) => pinned,
+    v_builtin(_, _) => pinned,
+    v_world(_, _, _, _, _) => pinned,
+    v_make(_, _, _) => pinned,
+    v_get(_, _) => pinned
+  }
+}
+
+fn dead_pins_in_steps(self: list[step], used: map[bytes, bool], pinned: map[bytes, bool], result: value)
+  -> map[bytes, bool] {
+  match self {
+    nil() => result.dead_pins_in_value(used, pinned),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) =>
+        if bound.is_pure() and not used.has_key(name) { tail.dead_pins_in_steps(used, bound.value_named(pinned), result) }
+        else { tail.dead_pins_in_steps(used, bound.dead_pins_in_value(used, pinned), result) },
+      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins_in_value(used, pinned), result)
+    }
+  }
+}
+
+fn dead_pins(self: term, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
+  self.steps.dead_pins_in_steps(used, pinned, self.result)
+}
+
+fn as_set(self: list[bytes], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.as_set(set.with_entry(head, true))
+  }
+}
+
+fn needs_rewrite(self: ir_func, plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool]) -> bool {
+  plans.has_key(self.name) or forwarding.has_key(self.name) or self.body.calls_planned(plans)
+}
+
+fn unboxed_func(self: ir_func, plans: map[bytes, list[param_plan]]) -> ir_func {
+  let own: list[param_plan] = match plans.value_of(self.name) {
+    found(planned) => planned,
+    missing() => []
+  };
+  let params = match plans.value_of(self.name) {
+    found(planned) => self.params.planned_params(planned),
+    missing() => self.params
+  };
+  let context = rewriting(plans: plans, split: self.params.split_names(own));
+  let body = context.rewritten_term(self.body, [], 0, []);
+  let used = body.term.term_named(empty_map());
+  let pinned = body.term.dead_pins(used, body.pinned.as_set(empty_map()));
+  let pruned = body.term.pruned_term(pruning(used: used, pinned: empty_map(), removing: true));
+  ir_func(name: self.name, params: params,
+    body: pruned.pruned_term(pruning(used: pruned.term_named(empty_map()), pinned: pinned, removing: false)))
+}
+
+fn unboxed_funcs(self: list[ir_func], plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool])
+  -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if head.needs_rewrite(plans, forwarding) { head.unboxed_func(plans) } else { head },
+      tail: tail.unboxed_funcs(plans, forwarding))
+  }
+}
+
+fn flattened_funcs(self: list[ir_func]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head.body.has_record_block() {
+        ir_func(name: head.name, params: head.params, body: head.body.flattened_term(0).term)
+      } else { head },
+      tail: tail.flattened_funcs())
+  }
+}
+
+pub fn with_records_unboxed(self: ir_program) -> ir_program {
+  let views = self.shapes.views.map_entries().view_functions();
+  let fixed = cons(head: self.root, tail: self.funcs.root_labels(views, [])).as_set(empty_map());
+  let flat = self.funcs.flattened_funcs();
+  let found_sites = flat.funcs_sites(scanned(sites: empty_map(), forwarding: empty_map()));
+  let plans = flat.plans_of(fixed, found_sites.sites, empty_map());
+  ir_program(shapes: self.shapes, funcs: flat.unboxed_funcs(plans, found_sites.forwarding), root: self.root)
+}
+

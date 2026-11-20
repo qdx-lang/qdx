@@ -12,7 +12,7 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 | --- | --- | --- | --- | --- |
 | `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P6b` to `P10`) without layout noise |
 | `P6b` | Small-callee inlining rule | `performance.md` | ANF IR (Step 5), emitter size (Step 4) | Removes call overhead on small shared functions before unboxing, measured with `P1a` |
-| `P7` | Record unboxing (worker/wrapper, CPR, read-only) | `performance.md` | ANF IR (Step 5) | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
+| `P7` | Record unboxing: read-only records and worker/wrapper are built, CPR is left | `performance.md` | ANF IR (Step 5) | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
 | `P8` | Dead record reuse, TRMC and loop regions | `performance.md` | `P7` | Constant-stack list building in `std/list.qdx`; fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
 | `P9` | Direct IR backend with SSA linear-scan registers | `performance.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
@@ -48,7 +48,7 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 1. `P1a` adds an instruction-class breakdown to `--count-instructions` and a seeded code layout mode, so that timing changes under 5% can be judged.
 2. `P6b` adds the small-callee size rule in `compiler/ir/inline.qdx`.
-3. `P7` builds record unboxing (worker/wrapper, CPR and read-only record scalarization) and measures `sha256_records` against `sha256_parameters`.
+3. `P7` builds record unboxing and measures `sha256_records` against `sha256_parameters`. Read-only records and worker/wrapper are built, which took `sha256_records` from 3.4 to 1.97 times the instructions of `sha256_parameters`, and CPR is left.
 4. `P8` builds dead record reuse, TRMC for list constructors, and loop-carried regions.
 5. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
 6. `P9` generates x86-64 directly from ANF IR with SSA linear-scan register allocation, which retires `compiler/ir/raise.qdx`.

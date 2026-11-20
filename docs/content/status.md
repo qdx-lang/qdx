@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- A record read only through its fields is no longer made, and a record parameter whose every call makes the record it passes is passed as its fields. Allocating a million records that are only read takes 0.043 of the time it did, and the SHA-256 written with records runs 0.583 of the instructions. `heap_size()` no longer counts a record that never needed making.
 - The compiler no longer keeps a frame for every token of the program it reads, so a file of 8000 functions needs 599 KB of stack instead of about 9.8 MB, and building `tasks` needs 47 KB instead of 127 KB.
 - Comparison is library code. `equatable` and `ordered` are traits with derived bodies, `equals` and `order`, and `==` and `<` on a record or union call them, while `int`, `bool`, `bytes`, `entity` and worlds stay machine comparisons, in generic code too. A directory may now write an `impl` of either trait for its own type. Added `compare_with` on `int` and `bytes`. Comparing records, unions and lists runs about 10% fewer instructions. **Breaking:** comparing two values deep through a field other than their last now uses stack, as the known problems say, and several comparison messages are worded as other trait messages are.
 
