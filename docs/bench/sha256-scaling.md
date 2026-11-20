@@ -212,6 +212,17 @@ Every branch of an `if` or `match` whose value has a register now ends with its 
 
 The times are new over old from two runs of `tasks -- compare` against the commit before it, which times the suite's own input sizes, not the 1 MiB wrapper of the earlier sections. Building `tasks` took 1.5% fewer instructions and the same time.
 
+### Step 3, the circle without memory
+
+Hardware counters showed what `tasks -- compare` could not resolve. The round still saved `r11` with a push and read it back into `rcx`, which carries the next round's `h`, and `h` is the first value that round adds. The move code now leaves for last a move into a register that no other move reads from a slot that no other move writes, here `rdx`, and breaks the circle through that register, with two register moves and no memory. The instruction count is the same as before, since a push and a load became two moves.
+
+| Variant, 16 MiB | Cycles before the third part | Cycles after the third part | Cycles now |
+| --- | --- | --- | --- |
+| `sha256_parameters` | 869.5M (867.5 to 873.0M) | 895.1M (891.3 to 897.4M) | **868.6M** (845.9 to 881.6M) |
+| `sha256_records` | 951.3M (941.8 to 952.5M) | 905.8M (892.4 to 936.0M) | **901.7M** (893.2 to 959.1M) |
+
+These are medians of 7 interleaved runs of each build at 16 MiB, with the least and greatest in brackets, read from the processor's own counters. The third part had made `sha256_parameters` 2.9% slower in cycles, with fewer instructions retired, and the change gives that back while `sha256_records` keeps its 5% gain.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How it was measured
@@ -219,6 +230,8 @@ The target in `docs/design/performance.md` is scalar C on this machine, about 38
 The machine runs Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`) on an Intel Core i7-14650HX with 24 logical processors, 15.5 GiB of RAM and 4.0 GiB of swap that no run used. Every run was pinned to logical processor 0 with `sched_setaffinity`.
 
 Each commit compiled a small wrapper around its own `sha256()`. The wrapper builds the input of `2^n` bytes, `"a"` doubled `n` times, and then reads `clock_gettime(CLOCK_MONOTONIC)`, `getrusage(RUSAGE_SELF)` and `heap_size()` just before and just after `sha256(data)`. Every run checked the digest. Instruction counts come from each commit's own `./bootstrap/qdx build --count-instructions`, minus a matching binary that only builds the input. The `brk` and `mmap` calls during `sha256()` were traced with `ptrace` between the two `getrusage` calls, and the totals per block came from `--profile-regions`.
+
+WSL2 gives its virtual machine no performance counters on this processor, so the cycle counts in the last section come from running the benchmark programs themselves under WSL1, which runs them as ordinary Windows processes, while Windows' own tracer counted cycles and instructions retired at every context switch. They cover the whole program, input building included, run on logical processor 2, a performance core. Their instruction counts include kernel work done during the program's time slices, which put them about 2% above `--count-instructions`.
 
 These commands give the suite's counts and region profiles at the current commit.
 
