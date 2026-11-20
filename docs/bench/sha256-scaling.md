@@ -223,6 +223,18 @@ Hardware counters showed what `tasks -- compare` could not resolve. The round st
 
 These are medians of 7 interleaved runs of each build at 16 MiB, with the least and greatest in brackets, read from the processor's own counters. The third part had made `sha256_parameters` 2.9% slower in cycles, with fewer instructions retired, and the change gives that back while `sha256_records` keeps its 5% gain.
 
+### One frame per function
+
+Each function now reserves its slots with one `sub rsp` at entry and stores its locals there, so a self tail call jumps past the reservation and no block removes anything when it ends. The instructions are `tasks -- bench` at 64 KiB, against the commit before it, and the cycles are medians of interleaved runs read from the processor's counters as in the last section, at 16 MiB for `sha256_parameters`, 4 MiB for `sha256_records` and 128 KiB for `sha256_lists`.
+
+| Variant | Instructions (`64 KiB`) | Cycles before | Cycles after |
+| --- | --- | --- | --- |
+| `sha256_parameters` | 10,854,059 → **10,719,410** (0.987) | 879.7M (858.7 to 887.6M) | 864.5M (860.0 to 873.7M) |
+| `sha256_records` | 27,569,261 → **27,434,613** (0.995) | 227.2M (224.2 to 228.5M) | 231.0M (229.2 to 232.4M) |
+| `sha256_lists` | 117,720,013 → **114,440,665** (0.972) | 251.0M (242.3 to 253.2M) | 254.9M (245.6 to 257.5M) |
+
+`sha256_records` ran 1.7 to 2.1% more cycles in three recordings, although its loop does the same work, with stores in place of pushes. Giving every frame offset its one-byte form, which changed nothing but the encoding, made `sha256_parameters` 25% slower, so on this machine where the loop's code lands can matter more than the change measured, and that experiment was not kept. The allocation benchmark gained the most, 10% of its instructions and 12 to 23% of its cycles.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How it was measured
