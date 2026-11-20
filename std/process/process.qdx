@@ -1,0 +1,221 @@
+const mode_output = 420
+
+pub fn pointer_array(self: list[bytes]) -> bytes {
+  let end_marker = 1;
+  let out = raw_alloc(word_size@core/sys * (self.len() + end_marker));
+  fill_pointers(raw_addr(out), self);
+  out
+}
+test pointer_array_writes_item_addresses_and_terminating_zero {
+  let first = "alpha";
+  let second = "beta";
+  let ptrs = [first, second].pointer_array();
+  raw_word(raw_addr(ptrs)) == raw_addr(first)
+    and raw_word(raw_addr(ptrs) + word_size@core/sys) == raw_addr(second)
+    and raw_word(raw_addr(ptrs) + 2 * word_size@core/sys) == 0
+}
+
+fn fill_pointers(to: int, items: list[bytes]) -> int {
+  match items {
+    nil() => 0,
+    cons(head, tail) => {
+      raw_store(to, raw_addr(head));
+      fill_pointers(to + word_size@core/sys, tail)
+    }
+  }
+}
+
+fn spawned_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
+  -> int {
+  region {
+    let argv = cons(head: path, tail: arguments).pointer_array();
+    let pid = kernel_call@core/sys(sys_fork@core/sys, 0, 0, 0);
+    if pid < 0 { panic("cannot start a new process") }
+    else if pid == 0 { run_as_child(path, argv, output_path, error_path) }
+    else { pid }
+  }
+}
+
+pub fn run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
+  -> int {
+  exit_status_of(spawned_program(path, arguments, output_path, error_path))
+}
+
+fn run_as_child(path: bytes, argv: bytes, output_path: bytes, error_path: bytes) -> never {
+  redirect(fd_stdout@core/sys, output_path);
+  redirect(fd_stderr@core/sys, error_path);
+  kernel_call@core/sys(sys_execve@core/sys, raw_addr(path), raw_addr(argv),
+    environment_addr@core/sys());
+  panic("cannot run " ++ path)
+}
+
+fn create_output_file(path: bytes) -> int {
+  kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
+  let flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys;
+  let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, mode_output);
+  if fd < 0 { panic("cannot create " ++ path) } else { fd }
+}
+
+fn redirect(fd: int, path: bytes) -> int {
+  if path.len() == 0 { 0 } else {
+    let file = create_output_file(path);
+    kernel_call@core/sys(sys_dup2@core/sys, file, fd, 0);
+    kernel_call@core/sys(sys_close@core/sys, file, 0, 0)
+  }
+}
+
+pub union run_outcome { exited(status: int), interrupted() }
+
+const signal_set_size = 8
+
+const first_signal = 1
+
+fn signal_bit(self: int) -> int { 1 << (self - first_signal) }
+
+fn watched_signals() -> bytes {
+  little_endian(signal_set_size,
+    signal_interrupt@core/sys.signal_bit() | signal_terminate@core/sys.signal_bit())
+}
+
+fn signal_mask_changed(how: int, mask: bytes) -> int {
+  raw_kernel_call(sys_rt_sigprocmask@core/sys, how, raw_addr(mask), 0, signal_set_size, 0, 0)
+}
+
+const poll_entry_size = 8
+
+const poll_events_offset = 4
+
+const poll_returned_offset = 6
+
+const wait_forever = -1
+
+fn poll_entries(first: int, second: int) -> bytes {
+  let entries = raw_alloc(2 * poll_entry_size);
+  watch_entry(raw_addr(entries), first);
+  watch_entry(raw_addr(entries) + poll_entry_size, second);
+  entries
+}
+
+fn watch_entry(at: int, fd: int) -> int {
+  raw_store(at, fd);
+  raw_poke(at + poll_events_offset, poll_readable@core/sys)
+}
+
+fn became_readable(self: bytes, index: int) -> bool {
+  raw_peek(raw_addr(self) + index * poll_entry_size + poll_returned_offset) != 0
+}
+
+pub fn run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes,
+  error_path: bytes) -> run_outcome {
+  region {
+    let mask = watched_signals();
+    signal_mask_changed(signal_block@core/sys, mask);
+    let signals = raw_kernel_call(sys_signalfd4@core/sys, -1, raw_addr(mask), signal_set_size, 0, 0, 0);
+    if signals < 0 {
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      panic("cannot watch signals")
+    } else { 0 };
+    let argv = cons(head: directory, tail: arguments).pointer_array();
+    let pid = kernel_call@core/sys(sys_fork@core/sys, 0, 0, 0);
+    if pid < 0 {
+      kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      panic("cannot start a new process")
+    }
+    else if pid == 0 {
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      image_as_child(image, argv, directory, output_path, error_path)
+    }
+    else {
+      let process = kernel_call@core/sys(sys_pidfd_open@core/sys, pid, 0, 0);
+      if process < 0 {
+        kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
+        exit_status_of(pid);
+        kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
+        signal_mask_changed(signal_unblock@core/sys, mask);
+        panic("cannot wait on the running process")
+      } else { 0 };
+      let entries = poll_entries(process, signals);
+      if raw_kernel_call(sys_poll@core/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0) < 0 {
+        kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
+        exit_status_of(pid);
+        kernel_call@core/sys(sys_close@core/sys, process, 0, 0);
+        kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
+        signal_mask_changed(signal_unblock@core/sys, mask);
+        panic("cannot wait for a signal or process")
+      } else { 0 };
+      let stopped_early = entries.became_readable(1);
+      if stopped_early { kernel_call@core/sys(sys_kill@core/sys, pid, signal_terminate@core/sys, 0) } else { 0 };
+      let status = exit_status_of(pid);
+      kernel_call@core/sys(sys_close@core/sys, process, 0, 0);
+      kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      if stopped_early { interrupted() } else { exited(status: status) }
+    }
+  }
+}
+
+fn image_as_child(image: int, argv: bytes, directory: bytes, output_path: bytes, error_path: bytes)
+  -> never {
+  redirect(fd_stdout@core/sys, output_path);
+  redirect(fd_stderr@core/sys, error_path);
+  if kernel_call@core/sys(sys_chdir@core/sys, raw_addr(directory), 0, 0) < 0 {
+    panic("cannot enter " ++ directory)
+  } else { 0 };
+  let no_environment = [].pointer_array();
+  raw_kernel_call(sys_execveat@core/sys, image, raw_addr(""), raw_addr(argv),
+    raw_addr(no_environment), at_empty_path@core/sys, 0);
+  panic("cannot run the program held in memory")
+}
+
+fn exit_status_of(pid: int) -> int {
+  region {
+    let status = raw_alloc(word_size@core/sys);
+    if kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0) < 0 {
+      panic("cannot wait for child process")
+    } else { status.status_in() }
+  }
+}
+
+fn status_in(self: bytes) -> int {
+  let signal = raw_peek(raw_addr(self)) % status_of_signal_base@core/sys;
+  if signal == 0 { raw_peek(raw_addr(self) + 1) }
+  else { status_of_signal_base@core/sys + signal }
+}
+
+pub record program_usage { status: int, cpu_microseconds: int, minor_faults: int }
+
+pub fn run_program_measured(path: bytes, arguments: list[bytes], output_path: bytes,
+  error_path: bytes) -> program_usage {
+  usage_of(spawned_program(path, arguments, output_path, error_path))
+}
+
+fn status_word(self: int, signal: int) -> bytes {
+  let raw = raw_alloc(word_size@core/sys);
+  raw_poke(raw_addr(raw), signal);
+  raw_poke(raw_addr(raw) + 1, self);
+  raw
+}
+test status_in_decodes_exit_codes_and_signals {
+  42.status_word(0).status_in() == 42 and 0.status_word(15).status_in() == 143
+}
+
+fn usage_of(pid: int) -> program_usage {
+  region {
+    let status = raw_alloc(word_size@core/sys);
+    let usage = raw_alloc(usage_size@core/sys);
+    if raw_kernel_call(sys_wait4@core/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0) < 0 {
+      panic("cannot wait for measured process")
+    } else {
+      program_usage(status: status.status_in(),
+        cpu_microseconds: usage.microseconds_at(usage_user_time_offset@core/sys)
+          + usage.microseconds_at(usage_system_time_offset@core/sys),
+        minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@core/sys))
+    }
+  }
+}
+
+fn microseconds_at(self: bytes, offset: int) -> int {
+  raw_word(raw_addr(self) + offset) * microseconds_per_second@core/sys
+    + raw_word(raw_addr(self) + offset + time_value_microseconds_offset@core/sys)
+}

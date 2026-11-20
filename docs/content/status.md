@@ -42,7 +42,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Bytes, with slicing, joining, comparing and searching, numbers to and from text, hexadecimal text, and bytes literals.
 - SHA-256.
 - Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded`.
-- Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `has_item`), and joining or splitting lists of bytes (`joined`, `lines`).
+- Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
 - Files, directories, command-line arguments, and running other programs.
 
@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- Split the standard library into `core/` and addressed `std/` modules (`std/io`, `std/process`, `std/crypto/sha256`), moved the Linux system layer to `core/sys`, deleted `compiler/runtime/prelude.qdx` and the dead comparison routines of `compiler/codegen/order.qdx`, and removed the compiler's special rules for `std`. `equatable`, `ordered`, `bytes`, `list`, `map`, `shown`, `encoded`, `decoded`, `hashed` (now generic over `hasher`), `print`, `put` and `panic` live in `core/`. **Breaking:** file and path functions take `@std/io`, process functions and `pointer_array` take `@std/process`, SHA-256 takes `@std/crypto/sha256` (`sha256_start@std/crypto/sha256()` replaces `empty_digest` and `fingerprint`), Linux constants and helpers take `@core/sys`, and `has_item` and `has_key` are unified as `contains`.
 - The code generator compiles the IR straight to machine code, keeps values in registers within a function, and passes the first eleven arguments in registers with the callee removing any stack arguments. Benchmarks run in 0.711 (`allocation`) to 0.932 (`sha256_parameters`) of their previous CPU time (`sha256_records` at 0.888, `sha256_lists` at 0.912).
 - A function that makes a record or union case around the value of its call to itself, as `cons(head: x, tail: rest.mapped())` does, runs in constant stack, so building or mapping a list of a million items needs 23 KB of stack instead of about 55 MB.
 - A record read only through its fields is no longer made, and a record parameter whose every call makes the record it passes is passed as its fields. Allocating a million records that are only read takes 0.043 of the time it did, and the SHA-256 written with records runs 0.583 of the instructions. `heap_size()` no longer counts a record that never needed making.

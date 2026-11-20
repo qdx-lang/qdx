@@ -13,7 +13,7 @@ file.qdx:2:7: error: right operand must be int but is bool
 
 On this page the file name is left out of each message.
 
-A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory or the standard library has none.
+A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory or `core` has none.
 
 ## Reading the source
 
@@ -238,7 +238,7 @@ fn main() -> int { 0 }
 3:1: error: 'point' is already a record
 ```
 
-Every top-level name is declared once in its directory, and no directory can take a built-in name. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the standard library's names, as [modules]({{< relref "language#modules" >}}) explains.
+Every top-level name is declared once in its directory, and no directory can take a built-in name. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse `core`'s names, as [modules]({{< relref "language#modules" >}}) explains.
 
 ### field ... is declared more than once
 
@@ -288,7 +288,7 @@ fn main() -> int { nowhere(1) }
 unknown function 'nowhere'
 ```
 
-Nothing with that name is declared in the file's own directory or `pub` in the standard library. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `did you mean step@engine/physics?`.
+Nothing with that name is declared in the file's own directory or `pub` in `core`. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `did you mean step@engine/physics?`.
 
 ### unknown record or union case
 
@@ -521,14 +521,14 @@ Otherwise `s.area` and `s.area()` would both be written for one `square` and mea
 ### ... is found by the type of the value before the dot, so it takes no address
 
 ```qdx
-fn main() -> int { if empty_map[int, int]().has_key@std(1) { 1 } else { 0 } }
+fn main() -> int { sha256_start@std/crypto/sha256().finished@std/crypto/sha256().len() }
 ```
 
 ```error
-'has_key' is found by the type of the value before the dot, so it takes no address, as in value.has_key(...)
+'finished' is found by the type of the value before the dot, so it takes no address, as in value.finished()
 ```
 
-A dot call looks first in the directory that declares the type of its value, and `map` is declared in `std`, so `has_key` is already found there. Write `m.has_key(1)`. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+A dot call looks first in the directory that declares the type of its value, and `digest` is declared in `std/crypto/sha256`, so `finished` is already found there. Write `sha256_start@std/crypto/sha256().finished()`. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
 
 ### the value before ... takes its type from this call
 
@@ -1394,11 +1394,11 @@ A world stores each component's fields as words of known kinds, so a component's
 ### ... is not pub
 
 ```qdx
-fn main() -> int { low_bytes_first@std(2, 513).len() }
+fn main() -> int { create_file@std/io("out.txt", mode_plain@std/io) }
 ```
 
 ```error
-'low_bytes_first' in std is not pub
+'create_file' in std/io is not pub
 ```
 
 The name exists in that directory, but only for that directory's own files. Mark the declaration `pub` if other directories should use it.
@@ -1422,14 +1422,14 @@ A name in `core` is always written bare. A directory that declares the same name
 ### ... is not declared in ...
 
 ```qdx
-fn main() -> int { [2, 1].sorted_fast@std().len() }
+fn main() -> int { read_lines@std/io("a.txt").len() }
 ```
 
 ```error
-'sorted_fast' is not declared in std
+'read_lines' is not declared in std/io
 ```
 
-The directory in the address has no such name. Search it for the declaration: `pub fn sorted`.
+The directory in the address has no such name. Search it for the declaration: `pub fn read_file`.
 
 ### no root ... in this workspace
 
@@ -1675,7 +1675,7 @@ fn main() -> int {
 ```
 
 ```error
-the cases of 'map' are not visible outside std, because it is opaque
+the cases of 'map' are not visible outside core, because it is opaque
 ```
 
 An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making an opaque record or reading one of its fields. Use the functions its directory makes `pub`.

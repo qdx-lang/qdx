@@ -1,7 +1,7 @@
 const source_ending = ".qdx"
 
 fn sources_in(directory: bytes) -> list[bytes] {
-  directory.source_paths(file_names(directory))
+  directory.source_paths(file_names@std/io(directory))
 }
 
 fn source_paths(self: bytes, names: list[bytes]) -> list[bytes] {
@@ -16,7 +16,10 @@ fn source_paths(self: bytes, names: list[bytes]) -> list[bytes] {
   }
 }
 
-fn library_sources() -> list[bytes] { sources_in("core") ++ sources_in("std") ++ sources_in("std/sys") }
+fn library_sources() -> list[bytes] {
+  sources_in("core") ++ sources_in("core/sys") ++ sources_in("std/io")
+    ++ sources_in("std/process") ++ sources_in("std/crypto/sha256")
+}
 
 record doc_block { kind: bytes, body: bytes }
 
@@ -81,9 +84,9 @@ fn doc_run_passes(label: bytes, program: bytes, expected_block: maybe[doc_block]
   match expected_block {
     missing() => true,
     found(expected) => {
-      let status = run_program(program, [], program ++ ".out", program ++ ".stderr");
-      let output = read_file(program ++ ".out");
-      let errors = read_file(program ++ ".stderr");
+      let status = run_program@std/process(program, [], program ++ ".out", program ++ ".stderr");
+      let output = read_file@std/io(program ++ ".out");
+      let errors = read_file@std/io(program ++ ".stderr");
       let seen = "status " ++ status.int_to_text() ++ ", printed: " ++ output ++ errors;
       if expected.kind == "output" {
         if status == 0 and output == expected.body { true }
@@ -108,25 +111,25 @@ fn doc_program_passes(page: bytes, number: int, written: doc_block,
     let program = ("doc_" ++ stem ++ "_" ++ number.int_to_text()).test_output();
     let source = program ++ source_ending;
     let label = page ++ " program " ++ number.int_to_text();
-    write_file(source, written.body, mode_plain);
+    write_file@std/io(source, written.body, mode_plain@std/io);
     match expected_block {
       found(expected) =>
         if expected.kind == "error" {
           if compile_test(source, program) == 0 {
             report_failure(label, "compiled, but the page says the compiler rejects it")
           }
-          else if not read_file(program ++ ".err").has_every_line(expected.body.lines()) {
-            report_failure(label, "wrong message: " ++ read_file(program ++ ".err"))
+          else if not read_file@std/io(program ++ ".err").has_every_line(expected.body.lines()) {
+            report_failure(label, "wrong message: " ++ read_file@std/io(program ++ ".err"))
           }
           else { true }
         }
         else if compile_test(source, program) != 0 {
-          report_failure(label, "did not compile: " ++ read_file(program ++ ".err"))
+          report_failure(label, "did not compile: " ++ read_file@std/io(program ++ ".err"))
         }
         else { doc_run_passes(label, program, expected_block) },
       missing() =>
         if compile_test(source, program) != 0 {
-          report_failure(label, "did not compile: " ++ read_file(program ++ ".err"))
+          report_failure(label, "did not compile: " ++ read_file@std/io(program ++ ".err"))
         }
         else { true }
     }
@@ -151,7 +154,7 @@ fn check_doc_pages(self: list[bytes], t: tally) -> tally {
     nil() => t,
     cons(head, tail) =>
       if not head.ends_with(page_ending) { tail.check_doc_pages(t) } else {
-        let blocks = region { read_file(pages_directory ++ "/" ++ head).lines().doc_blocks_in([]) };
+        let blocks = region { read_file@std/io(pages_directory ++ "/" ++ head).lines().doc_blocks_in([]) };
         tail.check_doc_pages(head.check_doc_blocks(blocks, 1, t))
       }
   }
@@ -167,7 +170,7 @@ fn functions_missing_from(self: bytes, source: list[bytes], missing: list[bytes]
       }
       else if head.starts_at("pub const ", 0) {
         let name = head.slice("pub const ".len(), head.index_of_byte(' ', "pub const ".len()));
-        self.functions_missing_from(tail, self.missing_unless("`" ++ name ++ "`", name, missing))
+        self.functions_missing_from(tail, self.const_missing_unless(name, missing))
       }
       else { self.functions_missing_from(tail, missing) }
   }
@@ -180,13 +183,15 @@ fn function_name_end(self: bytes) -> int {
 }
 
 fn call_missing_unless(self: bytes, name: bytes, missing: list[bytes]) -> list[bytes] {
-  if self.contains("`" ++ name ++ "(") or self.contains("." ++ name ++ "(") or self.contains("`" ++ name ++ "[")
-    or self.contains("." ++ name ++ "[") { missing }
+  if self.contains("`" ++ name ++ "(") or self.contains("." ++ name ++ "(")
+    or self.contains("`" ++ name ++ "[") or self.contains("." ++ name ++ "[")
+    or self.contains("`" ++ name ++ "@") or self.contains("." ++ name ++ "@") { missing }
   else { cons(head: name, tail: missing) }
 }
 
-fn missing_unless(self: bytes, written: bytes, name: bytes, missing: list[bytes]) -> list[bytes] {
-  if self.contains(written) { missing } else { cons(head: name, tail: missing) }
+fn const_missing_unless(self: bytes, name: bytes, missing: list[bytes]) -> list[bytes] {
+  if self.contains("`" ++ name ++ "`") or self.contains("`" ++ name ++ "@") { missing }
+  else { cons(head: name, tail: missing) }
 }
 
 fn builtins_missing_from(self: bytes, source: list[bytes], missing: list[bytes]) -> list[bytes] {
@@ -207,14 +212,14 @@ fn library_functions_missing(self: bytes, files: list[bytes], missing: list[byte
   match files {
     nil() => missing,
     cons(head, tail) => self.library_functions_missing(tail,
-      self.functions_missing_from(read_file(head).lines(), missing))
+      self.functions_missing_from(read_file@std/io(head).lines(), missing))
   }
 }
 
 fn check_names_are_documented(self: tally) -> tally {
   let ok = region {
-    let page = read_file(pages_directory ++ "/library.md");
-    let missing = page.builtins_missing_from(read_file("compiler/builtins/builtins.qdx").lines(),
+    let page = read_file@std/io(pages_directory ++ "/library.md");
+    let missing = page.builtins_missing_from(read_file@std/io("compiler/builtins/builtins.qdx").lines(),
       page.library_functions_missing(library_sources(), []));
     if missing.len() == 0 { true }
     else { report_failure("library.md", "does not name: " ++ missing.sorted().joined(", ")) }

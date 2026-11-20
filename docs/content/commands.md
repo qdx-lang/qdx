@@ -140,9 +140,9 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 | 0 | The command did what it was asked, such as writing the executable or cleaning `build/`. |
 | 1 | An error, with one line on standard error. This covers a mistake in the source, a file that cannot be read or written, and a command line in none of the forms above, after which it prints them all. |
 
-## The standard library
+## Core and the standard libraries
 
-The compiler adds the standard library to every program. It reads it from the directory `std` next to the directory that holds the compiler, which for `bootstrap/qdx` is `std/` in the checkout. Its files are never named on the command line.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/crypto/sha256`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
 
 ## What it writes
 

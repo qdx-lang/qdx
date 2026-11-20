@@ -41,15 +41,32 @@ fn visible_function(self: context, candidate: bytes) -> bool {
 
 fn home_candidates(self: context, t: ty@compiler/ast, bare: bytes) -> list[bytes] {
   match t {
-    t_record(name, _) => self.home_of(name, bare).maybe_items().all_for(self, t),
-    t_union(name, _) => self.home_of(name, bare).maybe_items().all_for(self, t),
-    t_world(name) => self.home_of(name, bare).maybe_items().all_for(self, t),
+    t_record(name, _) => self.home_of(name, bare).maybe_items().all_for_home(self, t),
+    t_union(name, _) => self.home_of(name, bare).maybe_items().all_for_home(self, t),
+    t_world(name) => self.home_of(name, bare).maybe_items().all_for_home(self, t),
     t_param(p) => self.constraint_homes(self.constraints, p, bare),
-    t_int() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
-    t_bool() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
-    t_bytes() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
+    t_int() => self.home_in(core_module@compiler/names, bare, t).maybe_items(),
+    t_bool() => self.home_in(core_module@compiler/names, bare, t).maybe_items(),
+    t_bytes() => self.home_in(core_module@compiler/names, bare, t).maybe_items(),
     t_never() => [],
     t_entity() => []
+  }
+}
+
+fn is_trait_function(self: signature@compiler/builtins) -> bool {
+  match self.constraints.trait_on_self() {
+    missing() => false,
+    found(_) => true
+  }
+}
+
+fn for_type_home(self: context, candidate: bytes, t: ty@compiler/ast) -> maybe[bytes] {
+  match self.for_receiver(candidate, t) {
+    missing() => missing(),
+    found(chosen) => match self.find_signature(chosen) {
+      found(sig) => if sig.is_trait_function() { missing() } else { found(value: chosen) },
+      missing() => found(value: chosen)
+    }
   }
 }
 
@@ -65,15 +82,25 @@ fn for_receiver(self: context, candidate: bytes, t: ty@compiler/ast) -> maybe[by
       }
       else {
         let label = candidate.impl_label@compiler/ast(t);
-        if self.symbols.has_key(label) { found(value: label) } else { missing() }
+        if self.symbols.contains(label) { found(value: label) } else { missing() }
       }
   }
 }
 
-fn all_for(self: list[bytes], ctx: context, t: ty@compiler/ast) -> list[bytes] {
+fn all_for_home(self: list[bytes], ctx: context, t: ty@compiler/ast) -> list[bytes] {
   match self {
     nil() => [],
-    cons(head, tail) => ctx.for_receiver(head, t).maybe_items() ++ tail.all_for(ctx, t)
+    cons(head, tail) => ctx.for_type_home(head, t).maybe_items() ++ tail.all_for_home(ctx, t)
+  }
+}
+
+fn home_in(self: context, module: bytes, bare: bytes, t: ty@compiler/ast) -> maybe[bytes] {
+  match self.found_in(module, bare, t) {
+    missing() => missing(),
+    found(chosen) => match self.find_signature(chosen) {
+      found(sig) => if sig.is_trait_function() { missing() } else { found(value: chosen) },
+      missing() => found(value: chosen)
+    }
   }
 }
 
@@ -114,7 +141,6 @@ fn dot_candidates(self: context, t: ty@compiler/ast, resolved: bytes) -> list[by
   self.home_candidates(t, bare)
     ++ self.for_receiver(resolved, t).maybe_items()
     ++ self.found_in(core_module@compiler/names, bare, t).maybe_items()
-    ++ self.found_in(std_module@compiler/names, bare, t).maybe_items()
     ++ self.builtin_for(bare, t)
 }
 
@@ -149,14 +175,14 @@ fn not_declared_for(at: pos@compiler/ast, bare: bytes, t: ty@compiler/ast) -> ne
 }
 
 fn check_operator_layers(self: context, at: pos@compiler/ast, chosen: bytes, homes: list[bytes]) -> int {
-  if homes.has_item(chosen) { 0 }
+  if homes.contains(chosen) { 0 }
   else {
     self.layers.check_found_use(self.module, self.declared_home(chosen), chosen.bare_name@compiler/names(), at)
   }
 }
 
 fn check_dot_layers(self: context, at: pos@compiler/ast, resolved: bytes, chosen: bytes, homes: list[bytes]) -> int {
-  if homes.has_item(chosen) or chosen.address_part@compiler/names() == resolved.address_part@compiler/names() { 0 }
+  if homes.contains(chosen) or chosen.address_part@compiler/names() == resolved.address_part@compiler/names() { 0 }
   else {
     self.layers.check_found_use(self.module, self.declared_home(chosen),
       chosen.bare_name@compiler/names(), at)
@@ -674,7 +700,7 @@ fn all_unified(self: list[ty@compiler/ast], actuals: list[ty@compiler/ast],
 fn mentions_unbound(self: ty@compiler/ast, params: list[bytes], bindings: map[bytes, ty@compiler/ast])
   -> bool {
   match self {
-    t_param(name) => params.has_item(name) and not bindings.has_key(name),
+    t_param(name) => params.contains(name) and not bindings.contains(name),
     t_record(_, args) => args.any_unbound(params, bindings),
     t_union(_, args) => args.any_unbound(params, bindings),
     t_int() => false,
@@ -701,7 +727,7 @@ fn typed_inits(self: context, env: map[bytes, ty@compiler/ast], name: bytes,
   match inits {
     nil() => checked_inits(value: [], bindings: bindings),
     cons(head, tail) =>
-      if seen.has_item(head.name) {
+      if seen.contains(head.name) {
         fail@compiler/report(head.value.at, "field '" ++ head.name ++ "' of '" ++ name ++ "' is given more than once")
       } else {
         match target.fields.field_position(head.name, 0) {
@@ -728,7 +754,7 @@ fn check_all_given(at: pos@compiler/ast, name: bytes, fields: list[param@compile
   match fields {
     nil() => 0,
     cons(head, tail) =>
-      if given.has_item(head.name) { check_all_given(at, name, tail, given) }
+      if given.contains(head.name) { check_all_given(at, name, tail, given) }
       else { fail@compiler/report(at, "'" ++ name ++ "' is missing field '" ++ head.name ++ "'") }
   }
 }
@@ -788,7 +814,7 @@ fn missing_cases(self: list[case_decl@compiler/ast], seen: list[bytes]) -> list[
   match self {
     nil() => [],
     cons(head, tail) =>
-      if seen.has_item(head.name.bare_name@compiler/names()) { tail.missing_cases(seen) }
+      if seen.contains(head.name.bare_name@compiler/names()) { tail.missing_cases(seen) }
       else { cons(head: head.name.bare_name@compiler/names(), tail: tail.missing_cases(seen)) }
   }
 }
@@ -819,7 +845,7 @@ fn typed_later_arms(self: context, env: map[bytes, ty@compiler/ast], m: matched,
   match arms {
     nil() => typed_arms(seen: seen, result: result, value: []),
     cons(head, tail) =>
-      if seen.has_item(head.case_name) {
+      if seen.contains(head.case_name) {
         fail@compiler/report(head.at, "case '" ++ head.case_name ++ "' is matched more than once")
       } else {
         let checked = self.arm_typed(env, m, head, expected);
@@ -861,7 +887,7 @@ fn bind_pattern(self: arm@compiler/ast, env: map[bytes, ty@compiler/ast], binder
       nil() => env,
       cons(field, later) =>
         if head == ignored_field@compiler/ast { self.bind_pattern(env, tail, later, seen) }
-        else if seen.has_item(head) {
+        else if seen.contains(head) {
           fail@compiler/report(self.at, "pattern names '" ++ head ++ "' more than once")
         } else {
           self.bind_pattern(env.with_entry(head, field.type), tail, later,

@@ -472,11 +472,11 @@ fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/
 fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> maybe[pending] {
   if not made { missing() } else {
     match v.kind {
-      v_binary(op, _, _) => if op == arith_append@compiler/checked() and self.append_pieces.has_key(name) {
+      v_binary(op, _, _) => if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
         found(value: pending(appends: self.appends.with_entry(name, v), compares: self.compares,
           append_pieces: self.append_pieces, conditions: self.conditions))
       } else { missing() },
-      v_compare(_, _, _, _) => if self.conditions.has_key(name) {
+      v_compare(_, _, _, _) => if self.conditions.contains(name) {
         found(value: pending(appends: self.appends, compares: self.compares.with_entry(name, v),
           append_pieces: self.append_pieces, conditions: self.conditions))
       } else { missing() },
@@ -532,27 +532,22 @@ fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> co
 }
 
 fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/ast, left: atom@compiler/ir,
-  right: atom@compiler/ir) -> maybe[code] {
+  right: atom@compiler/ir) -> code {
   if compared == t_bytes@compiler/ast() {
-    found(value: env.loaded_operands(left, right)
-      .seq4(c_call(to: to_order_step(type: t_bytes@compiler/ast())), mov_ecx_imm32(0), cmp_rax_rcx()))
-  } else if compared.compares_by_routine() {
-    if self.shapes.reaches_view(compared, []) { missing() }
-    else { found(value: env.loaded_operands(left, right).seq3(compared.gen_ordered(), cmp_rax_rcx())) }
+    env.loaded_operands(left, right)
+      .seq4(c_call(to: to_bytes_order()), mov_ecx_imm32(0), cmp_rax_rcx())
+  } else if compared.is_world() {
+    let eq = "qdx_world_equal" ++ address_mark@compiler/names ++ world_runtime_name@compiler/names;
+    env.args_in_registers([left, right])
+      .seq4(c_call(to: to_function(name: eq)), xor_rax_1(), mov_ecx_imm32(0).seq(cmp_rax_rcx()))
   } else {
-    found(value: env.combined(comparing(), left, right))
+    env.combined(comparing(), left, right)
   }
 }
 
 fn emitted_compare(self: fn_info, env: map[bytes, place], op: compare_op@compiler/checked, compared: ty@compiler/ast,
   left: atom@compiler/ir, right: atom@compiler/ir) -> code {
-  match self.atom_flags(env, compared, left, right) {
-    found(flags) => flags.seq(flag_value(op.condition_of())),
-    missing() => mov_rax_r15()
-      .seq(push_rax())
-      .seq3(env.loaded_operands(left, right).seq3(compared.gen_ordered(), compare(op.condition_of())),
-      pop_rdx().seq(heap_reset_to_rdx()))
-  }
+  self.atom_flags(env, compared, left, right).seq(flag_value(op.condition_of()))
 }
 
 fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/ast, left: atom@compiler/ir,
@@ -682,11 +677,9 @@ fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: 
     found(name) => match p.compares.value_of(name) {
       missing() => missing(),
       found(v) => match v.kind {
-        v_compare(op, compared, left, right) => match self.atom_flags(env, compared, left, right) {
-          found(flags) => found(value: flags.seq(jump_over(jump_unless(op.condition_of()), then_code.size()))),
-          missing() => found(value: self.emitted_compare(env, op, compared, left, right)
-            .seq3(test_rax_rax(), jump_over(if_zero, then_code.size())))
-        },
+        v_compare(op, compared, left, right) =>
+          found(value: self.atom_flags(env, compared, left, right)
+            .seq(jump_over(jump_unless(op.condition_of()), then_code.size()))),
         v_atom(_) => missing(),
         v_neg(_) => missing(),
         v_not(_) => missing(),
@@ -804,8 +797,7 @@ fn reads_first(self: shapes@compiler/checked, v: value@compiler/ir, name: bytes)
     v_if(cond, _, _) => cond.is_named(name),
     v_switch(scrutinee, _) => scrutinee.is_named(name),
     v_binary(op, left, right) => op != arith_append@compiler/checked() and (left.is_named(name) or right.is_named(name)),
-    v_compare(_, compared, left, right) => (left.is_named(name) or right.is_named(name))
-      and not (compared.compares_by_routine() and self.reaches_view(compared, [])),
+    v_compare(_, _, left, right) => left.is_named(name) or right.is_named(name),
     v_builtin(which, args) =>
       if which.keeps_registers() { args.first_is_named(name) or args.atom_at(1).is_named(name) }
       else { args.first_is_named(name) },
@@ -840,7 +832,7 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], block_depth: int, depth:
         missing() => if made and self.shapes.read_next(p, name, later, result) {
           self.emitted_value(env, depth, false, p, bound)
             .seq(self.emitted_steps(env.with_entry(name, in_rax()), block_depth, depth, tail, p, later, result))
-        } else if made and self.unread.has_key(name) {
+        } else if made and self.unread.contains(name) {
           self.emitted_steps(env, block_depth, depth, tail, p, later, result)
         } else { match self.registers.value_of(name) {
           found(number) => self.emitted_value(env, depth, false, p, bound)
@@ -906,7 +898,7 @@ record live { next: int, defs: list[defined], ends: map[bytes, int], clobbers: l
   shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
 
 fn defining(self: live, name: bytes, made: bool, at: int) -> live {
-  let again = self.seen.has_key(name);
+  let again = self.seen.contains(name);
   live(next: at + 1, defs: cons(head: defined(name: name, at: at, made: made), tail: self.defs), ends: self.ends,
     clobbers: self.clobbers, in_rax: "", shapes: self.shapes, seen: if again { self.seen } else { self.seen.with_entry(name, true) },
     twice: if again { self.twice.with_entry(name, true) } else { self.twice })
@@ -971,7 +963,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
     v_short(_, left, right) => s.used_at(left, at).live_term(right),
     v_compare(_, compared, left, right) => {
       let read = s.used_at(left, at).used_at(right, at);
-      if compared == t_bytes@compiler/ast() or compared.compares_by_routine() { read.clobbered_at(at) } else { read }
+      if compared == t_bytes@compiler/ast() or compared.is_world() { read.clobbered_at(at) } else { read }
     },
     v_if(cond, then_term, else_term) => {
       let fused: live = match cond.atom_name() {
@@ -981,7 +973,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
           found(compared) => match compared.kind {
             v_compare(_, kind, left, right) => {
               let read = s.used_at(left, at).used_at(right, at);
-              if kind == t_bytes@compiler/ast() or kind.compares_by_routine() { read.clobbered_at(at) } else { read }
+              if kind == t_bytes@compiler/ast() or kind.is_world() { read.clobbered_at(at) } else { read }
             },
             v_atom(_) => s,
             v_neg(_) => s,
@@ -1078,7 +1070,7 @@ fn assigned(self: list[defined], ends: map[bytes, int], clobbers: list[int], act
       };
       let now = actives.still_active(head.at, free);
       let ahead = clobbers.after(head.at);
-      if ahead.first_before(end) or twice.has_key(head.name) { tail.assigned(ends, ahead, now.actives, now.free, done, twice) }
+      if ahead.first_before(end) or twice.contains(head.name) { tail.assigned(ends, ahead, now.actives, now.free, done, twice) }
       else {
         match now.free {
           nil() => tail.assigned(ends, ahead, now.actives, now.free, done, twice),
@@ -1096,7 +1088,7 @@ fn unread_of(self: list[defined], ends: map[bytes, int], unread: map[bytes, bool
   match self {
     nil() => unread,
     cons(head, tail) => tail.unread_of(ends,
-      if head.made and not ends.has_key(head.name) { unread.with_entry(head.name, true) } else { unread })
+      if head.made and not ends.contains(head.name) { unread.with_entry(head.name, true) } else { unread })
   }
 }
 

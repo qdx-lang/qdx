@@ -28,8 +28,8 @@ bootstrap/qdx build examples/scores -o scores
 | --- | --- |
 | `bootstrap/qdx` | Prebuilt compiler binary used to build the compiler from source. |
 | `compiler/` | Self-hosted qdx compiler, one directory per stage (lexer, parser, module resolver, type checker, ANF IR, x86-64 codegen). |
-| `core/` | Core language vocabulary (`list`, `maybe`, `part`, `case_named`, `hasher`). |
-| `std/` | Standard library (`bytes`, `list`, `map`, `io`, `process`, `sha256`, `shown`, `hashed`, `encoded`), with the Linux layer in `std/sys/`. |
+| `core/` | Core language vocabulary (`compare`, `bytes`, `list`, `maybe`, `map`, `cases`, `io`, `shown`, `hashed`, `encoded`), with the Linux layer in `core/sys/`. |
+| `std/` | Addressed standard libraries (`std/io`, `std/process`, `std/crypto/sha256`). |
 | `engine/` | Engine code (fixed-point arithmetic; worlds and entities are built into the language). |
 | `examples/` | Sample qdx programs. |
 | `tasks/` | The repository's build program: bootstrap check, tests and documentation checks. |
