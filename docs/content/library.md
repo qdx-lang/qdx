@@ -229,11 +229,19 @@ lines: one | two
 
 ## Maybe
 
-In `std/maybe.qdx`. A value that may be missing:
+In `core/maybe.qdx`. A value that may be missing:
 
 ```text
 union maybe[T] { missing(), found(value: T) }
 ```
+
+## Cases
+
+In `core/cases.qdx`, written over the [shape functions]({{< relref "language#derived-functions" >}}).
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `case_named[T](name: bytes)` | `maybe[int]` | The number of the case of `T` called `name`, counted from 0, or `missing()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
 
 ## Maps
 

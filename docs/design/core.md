@@ -92,10 +92,9 @@ Dot calls are found by the type of the value, as [calls with `self`](../content/
 | `equatable` and `ordered`, the last of `compiler/runtime/prelude.qdx` | `core` | With step 6, which makes them library traits. The prelude goes. |
 | Structural `==` and `<` in `check/compare.qdx` and `codegen/order.qdx` | `equatable` and `ordered` in `core` | Derived trait functions, with `impl`s on the primitive comparisons. |
 | The printers the compiler writes for test reports | `shown` in `core` | A report shows a value as `show` does. |
-| `case_named`, which returns a `maybe` | `core` | A function over `case_count` and a shape function `case_name_at[self](index)`, so the compiler no longer makes a `maybe`. |
 | `std/bytes.qdx` | `core` | Functions on `bytes` and `int`. |
 | `std/list.qdx` | `core` | Functions on `list`. |
-| `std/maybe.qdx`, `std/map.qdx` | `core` | Types every program uses. |
+| `std/map.qdx` | `core` | A type every program uses. |
 | `print`, `panic`, `put` from `std/io.qdx` | `core` | Output every program uses. |
 | `std/shown.qdx`, `std/encoded.qdx` | `core` | The everyday traits. |
 | `hashed` from `std/hashed.qdx` | `core`, with the new `hasher` | How a value is hashed, with no algorithm. |
@@ -108,9 +107,8 @@ The world runtime and the test runtime stay inside the compiler for now, as code
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, and a reseed. A seed reads `core` and `std` from beside itself, so a step that moves code into `core` comes after the seed that knows `core`. Checking only what is reached, dot calls found by type, trait functions with type parameters of their own, `core` as a root, holding `hasher`, and `self` functions that belong to their `self` type came first and are built. So is the first half of making the syntax stand for names. List literals, `++` and the state of `fold` and `build` carry the name they stand for, looked up from their file, and `list`, `part`, `len` and `appended` are in `core/list.qdx`. The last lets `core` declare `len` for lists beside the built-in `len` for `bytes`, and `contains` or `reversed` once for each type, instead of a name per type such as `has_item`, `int_to_text` or `map_entries`. Choosing those names is part of step 8. Dot calls on `int`, `bool` and `bytes` find `core` already, and get their case when step 8 gives `core` functions on those types.
+Each step ends with the full suite, `tasks -- bench`, and a reseed. A seed reads `core` and `std` from beside itself, so a step that moves code into `core` comes after the seed that knows `core`. Checking only what is reached, dot calls found by type, trait functions with type parameters of their own, `core` as a root, holding `hasher`, and `self` functions that belong to their `self` type came first and are built. The last lets `core` declare `len` for lists beside the built-in `len` for `bytes`, and `contains` or `reversed` once for each type, instead of a name per type such as `has_item`, `int_to_text` or `map_entries`. Choosing those names is part of step 8. Making the syntax stand for names is built as well. List literals, `++` and the state of `fold` and `build` carry the name they stand for, looked up from their file, and `list`, `part`, `len` and `appended` are in `core/list.qdx`. The shape functions work in any function, so `case_named` is ordinary `core` source over `case_name_at`, beside `maybe`. Dot calls on `int`, `bool` and `bytes` find `core` already, and get their case when step 8 gives `core` functions on those types.
 
-5. Write `case_named` in `core`, over a new shape function `case_name_at`, with `maybe` moved into `core` for it, and delete `std_identity` from the checker.
 6. Move comparison into `core`. Write `equatable` and `ordered` as derived traits with `impl`s for the primitives, reading opaque types through their views, delete the compiler's comparison code and its constants for the two names, and delete the prelude. `tasks -- bench` must show no cost. If it does, the inlining and unboxing steps of `performance.md` come first, and the compiler's comparison code stays only until they land.
 7. Show test reports with `shown`, and delete the printers in `check/runner.qdx`.
 8. Move the vocabulary in the table into `core`, with `hashed` over `hasher` and one name per operation across types, such as `contains` in place of `has_item` and `has_key`, while the old bare rule for `std` still stands, so the compiler can move its own source across.
