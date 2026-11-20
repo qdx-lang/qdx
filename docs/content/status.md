@@ -68,7 +68,7 @@ These are intended, and nothing below works today.
 - A compiler that reports more than one error at a time.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
-- Any target other than Linux on x86-64.
+- Any target other than Linux on x86-64. Of those, qdx supports only what it calls x1, an x86-64-v3 processor with Linux 5.14 or later, and a check that stops a program on an older machine with a message is planned with the new backend.
 
 **The standard library**
 
