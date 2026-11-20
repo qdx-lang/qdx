@@ -2,7 +2,7 @@
 
 Status: requirements agreed and design written, 18 November 2026, revised 20 November. Traits, `impl`, constraints, coherence, derived functions with `fold`, `build` and `part`, the `others` arm and the shape functions are built and documented in [traits](../content/language.md#traits) and [derived functions](../content/language.md#derived-functions), with `equatable`, `ordered`, `shown`, `encoded`, `decoded`, `hasher` and `hashed` in `core/`. Why derived bodies are checked where they are written, and the options rejected for them, is under Reasons for the rules in `docs/content/internals.md`. Notes, refusals from a derived body and the command line are not built.
 
-The command line of `commands.md` needs two things reflection cannot do yet. Both are general primitives, so every library that derives code from a type gets them too, and neither teaches the compiler anything about command lines.
+The command line of `commands.md` needs two things reflection cannot do yet, notes and refusals. A third, seeing declarations and not only the fields of values, comes last, because no planned work needs it now. All three are general primitives, so every library gets them, and none teaches the compiler anything about command lines or tests.
 
 ## Requirements
 
@@ -26,6 +26,7 @@ The usual project constraints still hold outside this ranking, so everything is 
 
 - **Notes.** A type, a case or a field can carry notes, which are constant values that only reflection reads, as `field.notes` in a derived body. The command line keeps its descriptions, short spellings and defaults in them. The written form is the one agents most expect, decided with the benchmark harness in `docs/bench/`, and the obvious candidate is the attribute form of Rust's `clap` derive, which is how most agents have seen command lines declared.
 - **Refusals.** A derived body can refuse a type with a message, at compile time, while it is unrolled for that type. The message points at the declaration it refuses, so a library reports a mistake in a type the way the compiler reports its own errors, which keeps requirement 2.
+- **Declarations.** A `fold` can walk the program's tests as it walks a type's fields. The test harness of `testing.md` gets its tests from a list of function values (`functions.md`) and does not wait for this, but this could later give `std/testing` the same list, and it is the general form for finding declarations, such as functions by their notes. Each step has the test's name, subject, place and claim text as `bytes`, its `stops` message as a `maybe[bytes]`, and `run`, the test as a function value that gives its outcome. The program's tests are those of its own directory, in source order, which keeps requirement 7. The body is checked once against those types, as a derived body is checked against its trait, which keeps requirement 2, and it is unrolled when the program is compiled, one step per test, which keeps requirement 6. Tests are the first kind it covers because they are the declarations a library already finds, through `program_tests()`. Functions with notes, such as the handlers of a command line, are the next kind it can cover, in the same form. The written form follows `fold field in self`, and like notes it is fixed with the benchmark harness.
 
 ## Command lines with them
 
@@ -44,6 +45,7 @@ A tool declares its command line as an ordinary union with a case per subcommand
 
 1. Notes and refusals, with cases for each and the written form of notes chosen by the benchmark.
 2. The command line of `commands.md`, as `command_line` in `std`.
+3. Reflection over declarations, starting with the program's tests, with cases.
 
 ## Sources
 
