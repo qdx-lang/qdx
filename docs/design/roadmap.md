@@ -14,7 +14,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | `P7` | Record unboxing: read-only records and worker/wrapper are built, CPR is left | `performance.md` | ANF IR (Step 5), `P9` | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
 | `P8` | Dead record reuse and loop regions | `performance.md` | `P7`, `P9` | Fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
-| `P9` | The rest of the register backend: the x1 check and instructions, all eleven value registers with one frame, CPR and in-place reuse | `backend.md` | none | Closes the `sha256_records` gap with CPR |
+| `P9` | The rest of the register backend: live ranges by branch, self tail calls with stack arguments and 32-bit masks, the x1 check and instructions, all eleven value registers with one frame, CPR and in-place reuse | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
 | `D1` | A stack that grows on a fault with no check per call, and general tail calls (callee-removes-arguments is built with `P9`) | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
@@ -43,15 +43,15 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 
 ## Development order
 
-Track F comes first, because `S1` waits on `F1a` and `T1` on `S1`. Track E follows, because reflection is what `K1`, `E2` and `show` build on, and `P1a` waits for `K1`. `R2` comes last of all, since nothing waits on it. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
+The backend steps of `P9` and then `P7` come first, toward the SHA-256 target in `performance.md`. Track F follows them, because `F1a` changes `compiler/codegen/emit.qdx` as they do, and `S1` waits on `F1a` and `T1` on `S1`. Track E follows, because reflection is what `K1`, `E2` and `show` build on, and `P1a` waits for `K1`. `R2` comes last of all, since nothing waits on it. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
 1. `P1a` adds an instruction-class breakdown to `--count-instructions` and a seeded code layout mode, so that timing changes under 5% can be judged.
-2. `P7` finishes record unboxing with CPR, which is step 3 of `backend.md`, and measures `sha256_records` against `sha256_parameters`.
-3. `P8` adds dead record reuse, which is step 4 of `backend.md`, and loop-carried regions.
-4. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
-5. `P9` finishes `backend.md` with the x1 start-up check and instructions and allocation across all eleven value registers with one frame.
+2. `P9` closes the three gaps in the first allocator (step 1 of `backend.md`), then adds x1 and all eleven registers (steps 2 and 3), measuring each against the SHA-256 target in `performance.md`.
+3. `P7` finishes record unboxing with CPR, which is step 4 of `backend.md`, and measures `sha256_records` against `sha256_parameters`.
+4. `P8` adds dead record reuse, which is step 5 of `backend.md`, and loop-carried regions.
+5. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
 6. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
 ### Track B: modules, cryptography and packages (`modules.md`)

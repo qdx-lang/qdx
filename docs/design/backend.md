@@ -1,6 +1,6 @@
 # The backend
 
-Status: partly built, 20 November 2026. This is step 9 of `performance.md`, written out. The code generator reads the IR directly, keeps values in eight registers by linear scan, and passes the first eleven arguments in registers with the callee removing stack arguments, as Generated code in `docs/content/internals.md` describes, and the reasons are under Reasons for the rules there. Left are the x1 start-up check and x1 instructions, allocating across all eleven value registers with one frame reservation, join-point coalescing and a narrow clobber set for allocation, constructed product results, and reuse in place.
+Status: partly built, 20 November 2026. This is step 9 of `performance.md`, written out. The code generator reads the IR directly, keeps values in eight registers by linear scan, and passes the first eleven arguments in registers with the callee removing stack arguments, as Generated code in `docs/content/internals.md` describes, and the reasons are under Reasons for the rules there. Left are three gaps in the first allocator, the x1 start-up check and x1 instructions, allocating across all eleven value registers with one frame reservation, join-point coalescing and a narrow clobber set for allocation, constructed product results, and reuse in place.
 
 ## Requirements
 
@@ -45,14 +45,23 @@ Today `rax`, `rcx` and `rdx` are scratch for the operations, and only `rbx`, `rs
 
 A function whose result is always a record made in tail position, as `sha256_round` makes its state, and whose callers only read the result's fields or pass it on to another call that does, returns the fields in registers instead of a record. Results come back in `rax`, then `rdx`, `rcx`, `rsi`, `rdi`, `r8`, `r9`, `r10`, `r11`, `rbx` and `r12`, so a record of at most eleven fields qualifies, which is the machine's limit. The caller then binds each field to a value, as step 7 of `performance.md` already does for a record made in scope. A function that calls itself last returns what its own call returns, so a loop like `sha256_rounds` that gives back its state passes the fields through. This is the part of step 7 that waited for this backend.
 
+## Three gaps in the first allocator
+
+A prototype measured in `docs/bench/sha256-scaling.md` found three places where the first allocator loses values it could keep, each general to every program and not only to SHA-256. Together they took `sha256_parameters` from 245 to 183 instructions a round, 0.80 of the instructions and 1.10 to 1.15 of the speed.
+
+- **Live ranges by branch.** A range is a span in the order code is emitted, so a value read only in one arm of a `match` looks live across a call made in an arm before it. `sha256_rounds` ends with `nil() => sha256_state(...)`, which makes a record, and every parameter read in the `cons` arm was given a frame slot for it. A value is live across a point only when some path from its definition to a read passes that point, which in structured code means the arm that holds the point also reads the value, or the point comes before the arms.
+- **Self tail calls with more than eleven arguments.** Today every argument is pushed, then popped back into the caller's slots and the registers. A self tail call writes the new stack arguments straight into the parameter slots, after the values that read the old ones are worked out, and moves the register arguments as a parallel move, as a call does.
+- **32-bit masks.** `x & 0xffffffff` is a 10-byte `movabs` and an `and`. Writing a 32-bit register clears the upper half, so it is `mov eax, eax`, or nothing when the value was just made by a 32-bit operation.
+
 ## Order of work
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed.
 
-1. **x1.** The start routine's check (`cpuid` and `uname`) and x1 instructions (`shlx`, `shrx`, `sarx`, `rorx`, `andn`).
-2. **All eleven value registers**, with fixed-register constraints, join-point coalescing, one `sub rsp, N` frame and the narrow clobber set for allocation.
-3. **Constructed product results.**
-4. **Reuse in place,** from step 8 of `performance.md`, measured again now that its values live in registers.
+1. **Live ranges by branch, self tail calls and 32-bit masks,** as below.
+2. **x1.** The start routine's check (`cpuid` and `uname`) and x1 instructions (`shlx`, `shrx`, `sarx`, `rorx`, `andn`).
+3. **All eleven value registers**, with fixed-register constraints, join-point coalescing, one `sub rsp, N` frame and the narrow clobber set for allocation.
+4. **Constructed product results.**
+5. **Reuse in place,** from step 8 of `performance.md`, measured again now that its values live in registers.
 
 ## Sources
 
