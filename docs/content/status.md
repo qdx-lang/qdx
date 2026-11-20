@@ -68,7 +68,7 @@ These are intended, and nothing below works today.
 - A compiler that reports more than one error at a time.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
-- Any target other than Linux on x86-64. Of those, qdx supports only what it calls x1, an x86-64-v3 processor with Linux 5.14 or later, and every program checks for it before `main`.
+- Any target other than Linux on x86-64. Of those, qdx supports only what it calls x1, an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
 
 **The standard library**
 
@@ -113,7 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
-- Programs need an x1 machine, an x86-64-v3 processor with Linux 5.14 or later, and check for it before `main`. A rotation by a written count is one `rorx`, `~a & b` is one `andn`, and a shift by a count in a register is `shlx`, `shrx` or `sarx`. SHA-256 written with parameters runs 0.941 of the instructions, and written with records 0.976 of the instructions and about 0.95 of the time. **Breaking:** a program, the compiler included, stops with a message on an older processor or kernel.
+- Programs need an x1 machine, an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with a message, and nothing is checked in advance. A rotation by a written count is one `rorx`, `~a & b` is one `andn`, and a shift by a count in a register is `shlx`, `shrx` or `sarx`. SHA-256 written with parameters runs 0.941 of the instructions, and written with records 0.976 of the instructions and about 0.95 of the time. **Breaking:** a program, the compiler included, stops with a message on an older processor or kernel.
 - A value read only in one arm of a `match` or `if` keeps its register across a call in another arm, a function calling itself last with more than eleven arguments moves them straight into place, and `x & 0xffffffff` is one 32-bit move. SHA-256 written with parameters runs 0.802 of the instructions, and written with records 0.929 of the instructions and about 0.91 of the time.
 - Split the standard library into `core/` and addressed `std/` modules (`std/io`, `std/process`, `std/crypto/sha256`), moved the Linux system layer to `core/sys`, deleted `compiler/runtime/prelude.qdx` and the dead comparison routines of `compiler/codegen/order.qdx`, and removed the compiler's special rules for `std`. `equatable`, `ordered`, `bytes`, `list`, `map`, `shown`, `encoded`, `decoded`, `hashed` (now generic over `hasher`), `print`, `put` and `panic` live in `core/`. **Breaking:** file and path functions take `@std/io`, process functions and `pointer_array` take `@std/process`, SHA-256 takes `@std/crypto/sha256` (`sha256_start@std/crypto/sha256()` replaces `empty_digest` and `fingerprint`), Linux constants and helpers take `@core/sys`, and `has_item` and `has_key` are unified as `contains`.
 - The code generator compiles the IR straight to machine code, keeps values in registers within a function, and passes the first eleven arguments in registers with the callee removing any stack arguments. Benchmarks run in 0.711 (`allocation`) to 0.932 (`sha256_parameters`) of their previous CPU time (`sha256_records` at 0.888, `sha256_lists` at 0.912).

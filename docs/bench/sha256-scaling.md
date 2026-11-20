@@ -197,7 +197,7 @@ Times are medians of 40 interleaved runs at `1 MiB` on one pinned core, minus a 
 
 ### Step 2, x1
 
-Step 2 made every program check for an x1 machine before `main` and use `rorx` for rotations by a written count, `andn` for `~a & b`, and `shlx`, `shrx` and `sarx` for shifts by a count in a register.
+Step 2 made programs need an x1 machine, stopping with a message from a `SIGILL` handler on an older one, and use `rorx` for rotations by a written count, `andn` for `~a & b`, and `shlx`, `shrx` and `sarx` for shifts by a count in a register.
 
 | Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
 | --- | --- | --- | --- | --- |
@@ -205,7 +205,7 @@ Step 2 made every program check for an x1 machine before `main` and use `rorx` f
 | `sha256_records` | 33,211,888 → **32,424,688** (0.976) | 504 → **493** | 12.75 → **12.16 ms** (0.954) | 78 → **82 MiB/s** |
 | `sha256_lists` | 127,842,924 → **126,530,924** (0.989) | 1,949 → 1,929 | not timed | not timed |
 
-Measured as above. The check adds one page fault per process, for the page `uname` fills. `sha256_parameters` again lost instructions but no time, which points at the same limit, the chain through `a` and `e` and the window kept in memory.
+Measured as above. Installing the handler costs each process one `rt_sigaction`, 64 ns. `sha256_parameters` again lost instructions but no time, which points at the same limit, the chain through `a` and `e` and the window kept in memory.
 
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
