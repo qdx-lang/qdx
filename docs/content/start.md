@@ -5,7 +5,7 @@ weight: 1
 
 ## What you need
 
-A checkout of the repository, on Linux with an x86-64 processor. There is nothing to install. The compiler is the file `bootstrap/qdx`, the core language source is in `core/`, and the standard libraries are in `std/`. Run every command below from the root of the checkout.
+A checkout of the repository, on what qdx calls an x1 machine, an x86-64-v3 processor, which has AVX2 and BMI2, with Linux 5.14 or later. There is nothing to install. The compiler is the file `bootstrap/qdx`, the core language source is in `core/`, and the standard libraries are in `std/`. Run every command below from the root of the checkout.
 
 ## Compile and run
 

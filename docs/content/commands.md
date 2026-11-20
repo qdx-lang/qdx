@@ -146,4 +146,4 @@ The compiler adds `core/` to every program, reading it from beside the directory
 
 ## What it writes
 
-One static, position-independent 64-bit executable for Linux on x86-64, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach, so functions nothing calls and every [test]({{< relref "language#tests" >}}) are checked but left out.
+One static, position-independent 64-bit executable for an x1 machine, an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach, so functions nothing calls and every [test]({{< relref "language#tests" >}}) are checked but left out.

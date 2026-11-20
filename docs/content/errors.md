@@ -217,10 +217,10 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float' (known types: int, bool, bytes, never, entity and declared records, unions and worlds)
+unknown type 'float'; the known types are int, bool, bytes, never, entity and the records, unions and worlds a program declares
 ```
 
-Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types: `unknown type 'point'; did you mean point@shapes?`.
+Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
 
 ## Names
 

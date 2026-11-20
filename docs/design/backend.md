@@ -1,6 +1,6 @@
 # The backend
 
-Status: partly built, 20 November 2026. This is step 9 of `performance.md`, written out. The code generator reads the IR directly, keeps values in eight registers by linear scan, and passes the first eleven arguments in registers with the callee removing stack arguments, as Generated code in `docs/content/internals.md` describes, and the reasons are under Reasons for the rules there. Live ranges by branch, direct self tail calls and 32-bit masks are built too. Left are the x1 start-up check and x1 instructions, allocating across all eleven value registers with one frame reservation, join-point coalescing and a narrow clobber set for allocation, constructed product results, and reuse in place.
+Status: partly built, 20 November 2026. This is step 9 of `performance.md`, written out. The code generator reads the IR directly, keeps values in eight registers by linear scan, and passes the first eleven arguments in registers with the callee removing stack arguments, as Generated code in `docs/content/internals.md` describes, and the reasons are under Reasons for the rules there. Live ranges by branch, direct self tail calls, 32-bit masks and the x1 check and instructions are built too. Left are allocating across all eleven value registers with one frame reservation, join-point coalescing and a narrow clobber set for allocation, constructed product results, and reuse in place.
 
 ## Requirements
 
@@ -10,20 +10,9 @@ Status: partly built, 20 November 2026. This is step 9 of `performance.md`, writ
 4. **Every number comes from the machine or the program.** How many registers there are, which ones an instruction needs and how large a frame is are facts, never choices.
 5. **Each part is measured as it lands.** `tasks -- bench` and `tasks -- compare` after each step below, and a step that does not pay is reworked or dropped.
 
-## The target, x1
+## Instructions that need a particular register
 
-qdx targets one level of machine, named by qdx itself so that it covers both the processor and the kernel. **x1** is an x86-64 processor of level x86-64-v3 (AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE and what v2 holds, such as POPCNT) and Linux 5.14 or later. Older processors and kernels are not supported.
-
-- **Why these floors.** Each is the newest thing qdx needs. The processor level gives three-operand shifts and rotations that leave the flags alone, `andn`, and single instructions for counting bits, below. The kernel version is the newest call qdx makes or plans: `pidfd_open` (5.3), which `std` already uses, `clone3` (5.3) for the workers of step 11, `MAP_FIXED_NOREPLACE` (4.17) and `AT_MINSIGSTKSZ` (5.14) for the growing stack of `stack.md`, whose fallbacks for older kernels then go.
-- **The check.** The start routine checks both once, before `main`: `cpuid` for the processor's features, and `uname` for the kernel's version. A machine that falls short gets `error: this program needs an x1 machine: x86-64-v3 and Linux 5.14` and exit status 1, instead of an illegal instruction or a failed system call somewhere later. The compiler and the seed are qdx programs, so they need x1 too.
-- **Later levels.** x2, x3 and so on are added only when a measured gain needs a newer floor, such as Intel's APX with its 32 general registers once machines have it. A level holds everything below it, so a program built for x1 runs on every later level. A program is built for one level, never for a choice of them.
-- **What stays exact.** Every instruction x1 adds that qdx uses works on integers and gives one result on every machine, so the engine's rule that the same inputs give the same result everywhere still holds. If qdx ever uses the AVX registers, the check also asks the kernel, with `xgetbv`, whether it saves them.
-
-## Instructions
-
-x1 adds `andn` for `~a & b`, which SHA-256's `choose` is, and three-operand shifts and rotations, which need no copy of an operand that is still live. A shift by a count in a register is `shlx`, `shrx` or `sarx`, which take the count in any register, write a third and leave the flags alone, and a rotation by a written count is `rorx`, which writes a register of its own choosing.
-
-That removes most of the places an instruction needs a particular register. What remains is a rotation by a count in a register, which needs the count in `cl`, division, which takes `rax` and `rdx`, `rep movsb`, which takes `rsi`, `rdi` and `rcx`, and `syscall`, which takes `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9` and writes `rax`, `rcx` and `r11`. These are constraints the allocator sees at that instruction, as below.
+x1 (Reasons for the rules in `docs/content/internals.md`) removed most of the places an instruction needs a particular register. What remains is a rotation by a count in a register, which needs the count in `cl`, division, which takes `rax` and `rdx`, `rep movsb`, which takes `rsi`, `rdi` and `rcx`, and `syscall`, which takes `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9` and writes `rax`, `rcx` and `r11`. These are constraints the allocator sees at that instruction, as below.
 
 ## Registers
 
@@ -50,7 +39,7 @@ A function whose result is always a record made in tail position, as `sha256_rou
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed.
 
 1. *(Built)* **Live ranges by branch, self tail calls and 32-bit masks,** documented under Generated code in `docs/content/internals.md`, with its numbers in `performance.md`.
-2. **x1.** The start routine's check (`cpuid` and `uname`) and x1 instructions (`shlx`, `shrx`, `sarx`, `rorx`, `andn`).
+2. *(Built)* **x1,** the start routine's check and the instructions `rorx`, `andn`, `shlx`, `shrx` and `sarx`, documented in `docs/content/internals.md`.
 3. **All eleven value registers**, with fixed-register constraints, join-point coalescing, one `sub rsp, N` frame and the narrow clobber set for allocation.
 4. **Constructed product results.**
 5. **Reuse in place,** from step 8 of `performance.md`, measured again now that its values live in registers.
