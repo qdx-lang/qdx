@@ -1,14 +1,15 @@
 record fn_info {
-  shapes: shapes@compiler/checked, self_name: bytes, self_param_disps: list[int], profile: bool
+  shapes: shapes@compiler/checked, self_name: bytes, self_param_disps: list[int], profile: bool,
+  registers: map[bytes, int], unread: map[bytes, bool]
 }
 
 const word = word_size@std/sys
 
 const saved_words_above_frame_base = 2
 
-const union_tag_words = 1
+const union_tag_words = union_tag_words@compiler/checked
 
-const record_tag_words = 0
+const record_tag_words = record_tag_words@compiler/checked
 
 const bytes_length_size = word
 
@@ -24,31 +25,15 @@ fn pop_words(count: int) -> code {
   if count == 0 { c_empty() } else { add_rsp_imm32(word * count) }
 }
 
-fn disp_of(self: map[bytes, int], wanted: bytes) -> int {
-  match self.value_of(wanted) {
-    missing() => panic("a name reached code generation without a place"),
-    found(value) => value
-  }
-}
-
 fn gen_bytes_literal(self: bytes) -> code {
   let data = (self.len().imm64() ++ self ++ "\x00").inline_data();
   let load_size = lea_rax_rip_plus(0).size();
   jmp_over(data.size()).seq3(data, lea_rax_rip_plus(-(data.size() + load_size)))
 }
 
-pub fn tag_words(tagged: bool) -> int { if tagged { union_tag_words } else { record_tag_words } }
-
 fn store_tag(tagged: bool, case_index: int) -> code {
   if tagged { mov_ecx_imm32(case_index).seq(mov_rax_plus_from_rcx(0)) }
   else { c_empty() }
-}
-
-fn pop_into(self: list[int]) -> code {
-  match self {
-    nil() => c_empty(),
-    cons(head, tail) => pop_rax().seq3(mov_frame_from_rax(head), tail.pop_into())
-  }
 }
 
 fn load_fields(subject: int, index: int, count: int) -> code {
@@ -57,13 +42,6 @@ fn load_fields(subject: int, index: int, count: int) -> code {
       .seq4(mov_rax_from_rax_plus(word * (union_tag_words + index)),
       push_rax(),
       load_fields(subject, index + 1, count))
-  }
-}
-
-fn bind_fields(self: map[bytes, int], depth: int, binders: list[bytes]) -> map[bytes, int] {
-  match binders {
-    nil() => self,
-    cons(head, tail) => self.with_entry(head, local_disp(depth)).bind_fields(depth + 1, tail)
   }
 }
 
@@ -104,13 +82,6 @@ fn gen_builtin_body(at: pos@compiler/ast, which: machine_op@compiler/builtins) -
 
 fn bool_value(self: bool) -> int { if self { 1 } else { 0 } }
 
-fn arg_at(self: list[expr@compiler/checked], index: int) -> expr@compiler/checked {
-  match self {
-    nil() => panic("a built-in reached code generation without its arguments"),
-    cons(head, tail) => if index == 0 { head } else { tail.arg_at(index - 1) }
-  }
-}
-
 record rotation { wide: bool, kind: bytes }
 
 fn rotation_of(self: machine_op@compiler/builtins) -> maybe[rotation] {
@@ -143,180 +114,6 @@ fn rotation_of(self: machine_op@compiler/builtins) -> maybe[rotation] {
   }
 }
 
-fn gen_rotation(self: fn_info, env: map[bytes, int], depth: int, r: rotation,
-  args: list[expr@compiler/checked]) -> code {
-  match args.arg_at(1).constant_of() {
-    found(count) => self.gen_expr(env, depth, false, args.arg_at(0)).seq(rotate_rax_by(r.wide, r.kind, count)),
-    missing() => self.gen_operands(env, depth, args.arg_at(0), args.arg_at(1))
-      .seq(rotate_rax_by_cl(r.wide, r.kind))
-  }
-}
-
-fn gen_builtin(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  which: machine_op@compiler/builtins, args: list[expr@compiler/checked]) -> code {
-  match which.rotation_of() {
-    found(r) => self.gen_rotation(env, depth, r, args),
-    missing() => if which == m_byte_at() {
-      self.gen_operands(env, depth, args.arg_at(0), args.arg_at(1)).seq(byte_at_body(at))
-    } else { self.gen_pushed(env, depth, args).seq(gen_builtin_body(at, which)) }
-  }
-}
-
-fn gen_expr(self: fn_info, env: map[bytes, int], depth: int, tail: bool, e: expr@compiler/checked)
-  -> code {
-  match e.kind {
-    k_int(value) => mov_rax_imm64(value),
-    k_bool(value) => mov_rax_imm64(value.bool_value()),
-    k_bytes(text) => text.gen_bytes_literal(),
-    k_var(name) => mov_rax_from_frame(env.disp_of(name)),
-    k_neg(operand) => self.gen_expr(env, depth, false, operand).seq(neg_rax()),
-    k_not(operand) => self.gen_expr(env, depth, false, operand).seq(xor_rax_1()),
-    k_binary(op, left, right) => self.gen_binary(env, depth, e.at, op, left, right),
-    k_compare(op, compared, left, right) => self.gen_compare(env, depth, op, compared, left, right),
-    k_if(cond, then_block, else_block) => self.gen_if(env, depth, tail, cond, then_block, else_block),
-    k_call(name, type_args, args) =>
-      self.gen_function_call(env, depth, tail, name.instance_label@compiler/ast(type_args), args),
-    k_builtin(which, args) => self.gen_builtin(env, depth, e.at, which, args),
-    k_world(op, name, component_index, layout, args) => self.gen_pushed(env, depth, args)
-      .seq(gen_world_op(e.at, name, op, component_index, layout)),
-    k_make(tagged, case_index, fields) => self.gen_make(env, depth, tagged, case_index, fields),
-    k_block(body) => self.gen_block(env, depth, tail, body),
-    k_get(target, index) =>
-      self.gen_expr(env, depth, false, target).seq(mov_rax_from_rax_plus(word * index)),
-    k_region(body, kept) => self.gen_region(env, depth, e.at, body, kept),
-    k_switch(scrutinee, arms) => self.gen_match(env, depth, tail, scrutinee, arms),
-    k_shape(_, _, _) => panic("a shape call reached code generation"),
-    k_by_type(_, _, _) => panic("a comparison by type reached code generation")
-  }
-}
-
-fn gen_division(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked, wants_remainder: bool) -> code {
-  let divide = if wants_remainder { cqo().seq3(idiv_rcx(), mov_rax_rdx()) }
-    else { cqo().seq(idiv_rcx()) };
-  let minus_one = -1;
-  match right.constant_of() {
-    found(divisor) => if divisor != 0 and divisor != minus_one {
-      self.gen_expr(env, depth, false, left).seq3(mov_rcx_imm64(divisor), divide)
-    } else { self.gen_checked_division(env, depth, at, left, right, wants_remainder, divide) },
-    missing() => self.gen_checked_division(env, depth, at, left, right, wants_remainder, divide)
-  }
-}
-
-fn gen_checked_division(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked, wants_remainder: bool, divide: code)
-  -> code {
-  let wrapped_result = if wants_remainder { xor_eax_eax() } else { neg_rax() };
-  let by_minus_one = wrapped_result.seq(jmp_over(divide.size()));
-  let minus_one = -1;
-  self.gen_operands(env, depth, left, right)
-    .seq3(test_rcx_rcx().seq(stop_when(if_zero, stop_message(at, "division by zero"))),
-    cmp_rcx_imm8(minus_one)
-      .seq4(jump_over(if_not_zero, by_minus_one.size()), by_minus_one,
-      divide))
-}
-
-fn gen_binary(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  op: arith_op@compiler/checked, left: expr@compiler/checked, right: expr@compiler/checked)
-  -> code {
-  match op {
-    arith_and() => self.gen_short_circuit(env, depth, if_zero, left, right),
-    arith_or() => self.gen_short_circuit(env, depth, if_not_zero, left, right),
-    arith_add() => self.gen_commutative(env, depth, left, right, add_rax_rcx(), add_rax_rdx()),
-    arith_sub() => self.gen_operands(env, depth, left, right).seq(sub_rax_rcx()),
-    arith_mul() => self.gen_commutative(env, depth, left, right, imul_rax_rcx(), imul_rax_rdx()),
-    arith_append() =>
-      self.gen_append(env, depth, left.appended_pieces(right.appended_pieces([]))),
-    arith_div() => self.gen_division(env, depth, at, left, right, false),
-    arith_mod() => self.gen_division(env, depth, at, left, right, true),
-    arith_bit_and() => self.gen_commutative(env, depth, left, right, and_rax_rcx(), and_rax_rdx()),
-    arith_bit_or() => self.gen_commutative(env, depth, left, right, or_rax_rcx(), or_rax_rdx()),
-    arith_bit_xor() => self.gen_commutative(env, depth, left, right, xor_rax_rcx(), xor_rax_rdx()),
-    arith_shift_left() => self.gen_shift(env, depth, at, left, right, shift_left_kind, xor_eax_eax()),
-    arith_shift_right() => self.gen_shift(env, depth, at, left, right, shift_right_kind, sar_rax_to_sign()),
-    arith_shift_right_zero() => self.gen_shift(env, depth, at, left, right, shift_right_zero_kind, xor_eax_eax())
-  }
-}
-
-fn gen_shift(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked, kind: bytes, past_width: code) -> code {
-  match right.constant_of() {
-    found(count) =>
-      if count >= 0 and count <= sign_bit_index { self.gen_expr(env, depth, false, left).seq(shift_rax_by(kind, count)) }
-      else if count > sign_bit_index { self.gen_expr(env, depth, false, left).seq(past_width) }
-      else { self.gen_checked_shift(env, depth, at, left, right, kind, past_width) },
-    missing() => self.gen_checked_shift(env, depth, at, left, right, kind, past_width)
-  }
-}
-
-fn gen_checked_shift(self: fn_info, env: map[bytes, int], depth: int, at: pos@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked, kind: bytes, past_width: code) -> code {
-  let shift = shift_rax_by_cl(kind);
-  let outside = test_rcx_rcx()
-    .seq4(stop_when(if_negative, stop_message(at, "shift count is negative")),
-    past_width, jmp_over(shift.size()));
-  self.gen_operands(env, depth, left, right)
-    .seq3(cmp_rcx_imm8(sign_bit_index).seq3(jump_over(if_below_or_equal, outside.size()), outside), shift)
-}
-
-fn gen_compare(self: fn_info, env: map[bytes, int], depth: int, op: compare_op@compiler/checked,
-  compared: ty@compiler/ast, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
-  match self.compare_flags(env, depth, compared, left, right) {
-    found(flags) => flags.seq(flag_value(op.condition_of())),
-    missing() => mov_rax_r15()
-      .seq(push_rax())
-      .seq3(self.gen_operands(env, depth + 1, left, right)
-        .seq3(compared.gen_ordered(),
-        compare(op.condition_of())),
-      pop_rdx().seq(heap_reset_to_rdx()))
-  }
-}
-
-fn compare_flags(self: fn_info, env: map[bytes, int], depth: int, compared: ty@compiler/ast,
-  left: expr@compiler/checked, right: expr@compiler/checked) -> maybe[code] {
-  if compared == t_bytes() {
-    found(value: self.gen_operands(env, depth, left, right)
-      .seq4(c_call(to: to_order_step(type: t_bytes())), mov_ecx_imm32(0), cmp_rax_rcx()))
-  } else if compared.compares_by_routine() {
-    if self.shapes.reaches_view(compared, []) { missing() }
-    else {
-      found(value: self.gen_operands(env, depth, left, right).seq3(compared.gen_ordered(), cmp_rax_rcx()))
-    }
-  } else {
-    found(value: self.gen_operands(env, depth, left, right).seq(cmp_rax_rcx()))
-  }
-}
-
-record fused { flags: code, condition: bytes }
-
-fn fused_condition(self: fn_info, env: map[bytes, int], depth: int, cond: expr@compiler/checked)
-  -> maybe[fused] {
-  match cond.kind {
-    k_compare(op, compared, left, right) => match self.compare_flags(env, depth, compared, left, right) {
-      found(flags) => found(value: fused(flags: flags, condition: op.condition_of())),
-      missing() => missing()
-    },
-    k_int(_) => missing(),
-    k_bool(_) => missing(),
-    k_var(_) => missing(),
-    k_bytes(_) => missing(),
-    k_neg(_) => missing(),
-    k_not(_) => missing(),
-    k_binary(_, _, _) => missing(),
-    k_if(_, _, _) => missing(),
-    k_call(_, _, _) => missing(),
-    k_builtin(_, _) => missing(),
-    k_world(_, _, _, _, _) => missing(),
-    k_make(_, _, _) => missing(),
-    k_block(_) => missing(),
-    k_get(_, _) => missing(),
-    k_region(_, _) => missing(),
-    k_switch(_, _) => missing(),
-    k_shape(_, _, _) => missing(),
-    k_by_type(_, _, _) => missing()
-  }
-}
-
 fn condition_of(self: compare_op@compiler/checked) -> bytes {
   match self {
     cmp_eq() => if_equal,
@@ -328,322 +125,12 @@ fn condition_of(self: compare_op@compiler/checked) -> bytes {
   }
 }
 
-fn gen_operands(self: fn_info, env: map[bytes, int], depth: int, left: expr@compiler/checked, right: expr@compiler/checked) -> code {
-  match env.rcx_loaded(right) {
-    found(load_right) => self.gen_expr(env, depth, false, left).seq(load_right),
-    missing() => match env.rcx_loaded(left) {
-      found(load_left) => self.gen_expr(env, depth, false, right).seq3(load_left, xchg_rax_rcx()),
-      missing() => if right.only_rax_and_rcx() {
-        self.gen_expr(env, depth, false, left)
-          .seq5(mov_rdx_rax(), self.gen_expr(env, depth, false, right),
-          mov_rcx_rax(), mov_rax_rdx())
-      } else {
-        self.gen_expr(env, depth, false, left)
-          .seq5(push_rax(),
-          self.gen_expr(env, depth + 1, false, right), mov_rcx_rax(), pop_rax())
-      }
-    }
-  }
-}
-
-fn gen_commutative(self: fn_info, env: map[bytes, int], depth: int, left: expr@compiler/checked,
-  right: expr@compiler/checked, with_rcx: code, with_rdx: code) -> code {
-  if right.is_plain() or left.is_plain() or not right.only_rax_and_rcx() {
-    self.gen_operands(env, depth, left, right).seq(with_rcx)
-  } else {
-    self.gen_expr(env, depth, false, left)
-      .seq4(mov_rdx_rax(), self.gen_expr(env, depth, false, right),
-      with_rdx)
-  }
-}
-
-fn is_plain(self: expr@compiler/checked) -> bool {
-  match self.kind {
-    k_int(_) => true,
-    k_bool(_) => true,
-    k_var(_) => true,
-    k_bytes(_) => false,
-    k_neg(_) => false,
-    k_not(_) => false,
-    k_binary(_, _, _) => false,
-    k_compare(_, _, _, _) => false,
-    k_if(_, _, _) => false,
-    k_call(_, _, _) => false,
-    k_builtin(_, _) => false,
-    k_world(_, _, _, _, _) => false,
-    k_make(_, _, _) => false,
-    k_block(_) => false,
-    k_get(_, _) => false,
-    k_region(_, _) => false,
-    k_switch(_, _) => false,
-    k_shape(_, _, _) => false,
-    k_by_type(_, _, _) => false
-  }
-}
-
-fn one_side_plain(self: expr@compiler/checked, right: expr@compiler/checked) -> bool {
-  (right.is_plain() and self.only_rax_and_rcx()) or (self.is_plain() and right.only_rax_and_rcx())
-}
-
-fn only_rax_and_rcx(self: expr@compiler/checked) -> bool {
-  match self.kind {
-    k_int(_) => true,
-    k_bool(_) => true,
-    k_var(_) => true,
-    k_get(target, _) => target.only_rax_and_rcx(),
-    k_neg(operand) => operand.only_rax_and_rcx(),
-    k_not(operand) => operand.only_rax_and_rcx(),
-    k_binary(op, left, right) => match op {
-      arith_div() => false,
-      arith_mod() => false,
-      arith_append() => false,
-      arith_and() => left.only_rax_and_rcx() and right.only_rax_and_rcx(),
-      arith_or() => left.only_rax_and_rcx() and right.only_rax_and_rcx(),
-      arith_add() => left.one_side_plain(right),
-      arith_sub() => left.one_side_plain(right),
-      arith_mul() => left.one_side_plain(right),
-      arith_bit_and() => left.one_side_plain(right),
-      arith_bit_or() => left.one_side_plain(right),
-      arith_bit_xor() => left.one_side_plain(right),
-      arith_shift_left() => left.one_side_plain(right),
-      arith_shift_right() => left.one_side_plain(right),
-      arith_shift_right_zero() => left.one_side_plain(right)
-    },
-    k_compare(_, compared, left, right) =>
-      not compared.compares_by_routine() and compared != t_bytes() and left.one_side_plain(right),
-    k_builtin(which, args) => match which.rotation_of() {
-      found(_) => args.arg_at(0).only_rax_and_rcx() and args.arg_at(1).is_plain(),
-      missing() => which == m_byte_at() and args.arg_at(0).only_rax_and_rcx() and args.arg_at(1).is_plain()
-    },
-    k_bytes(_) => false,
-    k_if(_, _, _) => false,
-    k_call(_, _, _) => false,
-    k_world(_, _, _, _, _) => false,
-    k_make(_, _, _) => false,
-    k_block(_) => false,
-    k_region(_, _) => false,
-    k_switch(_, _) => false,
-    k_shape(_, _, _) => false,
-    k_by_type(_, _, _) => false
-  }
-}
-
-fn rcx_loaded(self: map[bytes, int], e: expr@compiler/checked) -> maybe[code] {
-  match e.kind {
-    k_int(value) => found(value: mov_rcx_imm64(value)),
-    k_bool(value) => found(value: mov_rcx_imm64(value.bool_value())),
-    k_var(name) => found(value: mov_rcx_from_frame(self.disp_of(name))),
-    k_bytes(_) => missing(),
-    k_neg(_) => missing(),
-    k_not(_) => missing(),
-    k_binary(_, _, _) => missing(),
-    k_compare(_, _, _, _) => missing(),
-    k_if(_, _, _) => missing(),
-    k_call(_, _, _) => missing(),
-    k_builtin(_, _) => missing(),
-    k_world(_, _, _, _, _) => missing(),
-    k_make(_, _, _) => missing(),
-    k_block(_) => missing(),
-    k_get(_, _) => missing(),
-    k_region(_, _) => missing(),
-    k_switch(_, _) => missing(),
-    k_shape(_, _, _) => missing(),
-    k_by_type(_, _, _) => missing()
-  }
-}
-
-fn constant_of(self: expr@compiler/checked) -> maybe[int] {
-  match self.kind {
-    k_int(value) => found(value: value),
-    k_bool(_) => missing(),
-    k_var(_) => missing(),
-    k_bytes(_) => missing(),
-    k_neg(_) => missing(),
-    k_not(_) => missing(),
-    k_binary(_, _, _) => missing(),
-    k_compare(_, _, _, _) => missing(),
-    k_if(_, _, _) => missing(),
-    k_call(_, _, _) => missing(),
-    k_builtin(_, _) => missing(),
-    k_world(_, _, _, _, _) => missing(),
-    k_make(_, _, _) => missing(),
-    k_block(_) => missing(),
-    k_get(_, _) => missing(),
-    k_region(_, _) => missing(),
-    k_switch(_, _) => missing(),
-    k_shape(_, _, _) => missing(),
-    k_by_type(_, _, _) => missing()
-  }
-}
-
-fn gen_short_circuit(self: fn_info, env: map[bytes, int], depth: int, when_decided: bytes, left: expr@compiler/checked,
-  right: expr@compiler/checked) -> code {
-  let right_code = self.gen_expr(env, depth, false, right);
-  self.gen_expr(env, depth, false, left)
-    .seq4(test_rax_rax(),
-    jump_over(when_decided, right_code.size()), right_code)
-}
-
-fn gen_if(self: fn_info, env: map[bytes, int], depth: int, tail: bool, cond: expr@compiler/checked, then_block: block@compiler/checked,
-  else_block: block@compiler/checked) -> code {
-  let else_code = self.gen_block(env, depth, tail, else_block);
-  let then_code = self.gen_block(env, depth, tail, then_block).seq(jmp_over(else_code.size()));
-  match self.fused_condition(env, depth, cond) {
-    found(test) => test.flags.seq4(jump_over(jump_unless(test.condition), then_code.size()),
-      then_code, else_code),
-    missing() => self.gen_expr(env, depth, false, cond)
-      .seq5(test_rax_rax(),
-      jump_over(if_zero, then_code.size()), then_code, else_code)
-  }
-}
-
-fn gen_function_call(self: fn_info, env: map[bytes, int], depth: int, tail: bool, label: bytes,
-  args: list[expr@compiler/checked]) -> code {
-  if tail and label == self.self_name { self.gen_self_tail_call(env, depth, args) }
-  else { self.gen_call(env, depth, label, args) }
-}
-
-fn gen_pushed(self: fn_info, env: map[bytes, int], depth: int, values: list[expr@compiler/checked]) -> code {
-  match values {
-    nil() => c_empty(),
-    cons(head, tail) => self.gen_expr(env, depth, false, head)
-      .seq3(push_rax(),
-      self.gen_pushed(env, depth + 1, tail))
-  }
-}
-
-fn gen_call(self: fn_info, env: map[bytes, int], depth: int, name: bytes, args: list[expr@compiler/checked]) -> code {
-  self.gen_pushed(env, depth, args)
-    .seq3(c_call(to: to_function(name: name)),
-    pop_words(args.len()))
-}
-
-fn gen_self_tail_call(self: fn_info, env: map[bytes, int], depth: int, args: list[expr@compiler/checked]) -> code {
-  self.gen_pushed(env, depth, args)
-    .seq4(self.self_param_disps.reversed().pop_into(),
-    mov_rsp_rbp(), c_jump_to_body_start())
-}
-
-fn placed_values(self: list[placed@compiler/checked]) -> list[expr@compiler/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: head.value, tail: tail.placed_values())
-  }
-}
-
-fn gen_make(self: fn_info, env: map[bytes, int], depth: int, tagged: bool, case_index: int,
-  fields: list[placed@compiler/checked]) -> code {
-  self.gen_pushed(env, depth, fields.placed_values())
-    .seq5(mov_eax_imm32(word * (tag_words(tagged) + fields.len())),
-    c_call(to: to_alloc()),
-    stored_fields(tag_words(tagged), fields.reversed()),
-    store_tag(tagged, case_index))
-}
-
-fn stored_fields(first_slot: int, last_first: list[placed@compiler/checked]) -> code {
-  match last_first {
-    nil() => c_empty(),
-    cons(head, tail) => pop_rcx()
-      .seq3(mov_rax_plus_from_rcx(word * (first_slot + head.slot)),
-      stored_fields(first_slot, tail))
-  }
-}
-
-fn gen_match(self: fn_info, env: map[bytes, int], depth: int, tail: bool, scrutinee: expr@compiler/checked,
-  arms: list[arm@compiler/checked]) -> code {
-  self.gen_expr(env, depth, false, scrutinee)
-    .seq4(push_rax(),
-    self.gen_arms(env, depth + 1, tail, local_disp(depth), arms),
-    pop_words(1))
-}
-
-fn gen_arms(self: fn_info, env: map[bytes, int], depth: int, tail: bool, subject: int,
-  arms: list[arm@compiler/checked]) -> code {
-  match arms {
-    nil() => c_empty(),
-    cons(head, later) => match later {
-      nil() => self.gen_arm(env, depth, tail, subject, head),
-      cons(_, _) => {
-        let later_code = self.gen_arms(env, depth, tail, subject, later);
-        let arm_code = self.gen_arm(env, depth, tail, subject, head)
-          .seq(jmp_over(later_code.size()));
-        mov_rax_from_frame(subject)
-          .seq6(mov_rax_from_rax_plus(0),
-          cmp_rax_imm32(head.case_index),
-          jump_over(if_not_zero, arm_code.size()),
-          arm_code, later_code)
-      }
-    }
-  }
-}
-
-fn gen_arm(self: fn_info, env: map[bytes, int], depth: int, tail: bool, subject: int, a: arm@compiler/checked)
-  -> code {
-  let count = a.binders.len();
-  load_fields(subject, 0, count)
-    .seq3(self.gen_expr(env.bind_fields(depth, a.binders), depth + count, tail, a.body),
-    pop_words(count))
-}
-
-fn gen_block(self: fn_info, env: map[bytes, int], depth: int, tail: bool, b: block@compiler/checked) -> code {
-  self.gen_stmts(env, depth, depth, tail, b.stmts, b.result)
-}
-
-fn gen_stmts(self: fn_info, env: map[bytes, int], block_depth: int, depth: int, tail: bool,
-  stmts: list[stmt@compiler/checked], result: expr@compiler/checked) -> code {
-  match stmts {
-    nil() => self.gen_expr(env, depth, tail, result).seq(pop_words(depth - block_depth)),
-    cons(head, later) => match head {
-      s_bind(name, value) => {
-        let env_with_local = env.with_entry(name, local_disp(depth));
-        self.gen_expr(env, depth, false, value)
-          .seq3(push_rax(),
-          self.gen_stmts(env_with_local, block_depth, depth + 1, tail, later, result))
-      },
-      s_run(value) => self.gen_expr(env, depth, false, value)
-        .seq(self.gen_stmts(env, block_depth, depth, tail, later, result))
-    }
-  }
-}
-
 fn prologue() -> code { push_rbp().seq(mov_rbp_rsp()) }
-
-fn epilogue() -> code { mov_rsp_rbp().seq3(pop_rbp(), ret()) }
 
 fn param_disps(count: int, index: int) -> list[int] {
   if index == count { [] } else {
     cons(head: word * (saved_words_above_frame_base + (count - 1 - index)),
       tail: param_disps(count, index + 1))
-  }
-}
-
-fn param_locals(self: map[bytes, int], params: list[bytes], disps: list[int])
-  -> map[bytes, int] {
-  match params {
-    nil() => self,
-    cons(head, tail) => match disps {
-      nil() => self,
-      cons(disp, later) => self.with_entry(head, disp).param_locals(tail, later)
-    }
-  }
-}
-
-fn gen_func(self: shapes@compiler/checked, profile: bool, f: func@compiler/checked) -> code {
-  let disps = param_disps(f.params.len(), 0);
-  let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps,
-    profile: profile);
-  prologue()
-    .seq3(info.gen_block(empty_map().param_locals(f.params, disps), 0, true, f.body),
-    epilogue())
-}
-
-fn gen_funcs(self: shapes@compiler/checked, profile: bool, funcs: list[func@compiler/checked])
-  -> list[code_part] {
-  match funcs {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: code_part(to: to_function(name: head.name), body: self.gen_func(profile, head)),
-      tail: self.gen_funcs(profile, tail))
   }
 }
 
@@ -687,9 +174,8 @@ fn runtime_error_code() -> code {
     mov_edi_imm32(status_failure), mov_eax_imm32(sys_exit), syscall())
 }
 
-pub fn gen_program(self: program@compiler/checked, profile: bool, counting: bool) -> bytes {
-  let funcs = self.shapes.region_parts(self.shapes.order_parts(self.shapes.gen_funcs(profile, self.funcs)))
-    .reachable_parts(to_function(name: self.root));
+fn program_image(self: shapes@compiler/checked, func_parts: list[code_part], root: bytes, counting: bool) -> bytes {
+  let funcs = self.region_parts(self.order_parts(func_parts)).reachable_parts(to_function(name: root));
   let profiled = funcs.profiled_sites();
   let runtime = [
     code_part(to: to_alloc(), body: alloc_code()),
@@ -697,7 +183,7 @@ pub fn gen_program(self: program@compiler/checked, profile: bool, counting: bool
     code_part(to: to_runtime_error(), body: runtime_error_code())
   ];
   let stops = (runtime ++ funcs).stops_of();
-  let parts = cons(head: code_part(to: to_entry(), body: self.root.entry_code(profiled.sites, counting)),
+  let parts = cons(head: code_part(to: to_entry(), body: root.entry_code(profiled.sites, counting)),
     tail: counted_if(counting, runtime)
       ++ report_parts(profiled.count > 0 or counting, counted_if(counting, funcs ++ stops)));
   layout(table: parts.addresses(0, empty_map()), sites: profiled.indices).parts_pieces(parts, 0).joined("")

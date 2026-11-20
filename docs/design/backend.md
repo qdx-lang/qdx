@@ -1,8 +1,8 @@
 # The backend
 
-Status: decided 20 November 2026. Nothing is built yet. This is step 9 of `performance.md`, written out.
+Status: partly built, 20 November 2026. This is step 9 of `performance.md`, written out. Direct code generation from the IR (`compiler/codegen/emit.qdx`), intra-function linear-scan register allocation over eight value registers (`rbx`, `rsi`, `rdi` and `r8` to `r12`), passing the first eleven arguments in registers and callee-removes-arguments (`ret 8n`) are built, and `compiler/ir/raise.qdx` and the old expression compiler are deleted. Left are the x1 start-up check and x1 instruction selection, allocating across all eleven value registers (`rax`, `rcx` and `rdx` included) with one `sub rsp, N` frame, join-point register coalescing and a narrow allocation clobber set, constructed product results (step 4), and in-place reuse (step 5).
 
-Today the IR is raised back to the checked tree and the old code generator compiles that tree. It keeps every value on the stack: an expression leaves its value in `rax`, an operand waits in a push, a `let` is a push, and an argument is a push. Steps 7 and 8 showed what that costs. Reusing a dead record in place ran fewer instructions but more time, because the values it had to work out first each became a push and a load, and filling list cells in place does not pay because its loop moves two more arguments through memory. The round trip through the IR, lowering and raising together, cost 5.3% of the compiler's time when it was built, and raising is the half the new backend removes.
+Before this backend, the IR was raised back to the checked tree and the old code generator compiled that tree. It kept every value on the stack: an expression left its value in `rax`, an operand waited in a push, a `let` was a push, and an argument was a push. Steps 7 and 8 showed what that cost. Reusing a dead record in place ran fewer instructions but more time, because the values it had to work out first each became a push and a load, and filling list cells in place did not pay because its loop moved two more arguments through memory. The round trip through the IR, lowering and raising together, cost 5.3% of the compiler's time when it was built, and raising was the half the new backend removes.
 
 The new backend compiles the IR straight to machine code, keeps values in registers, and passes arguments and results in registers. It replaces `compiler/ir/raise.qdx` and the expression compiler in `compiler/codegen`, and keeps every routine the program uses at run time.
 
@@ -70,15 +70,15 @@ What the current emitter learned carries over: a comparison deciding an `if` is 
 - **The routines.** Allocation, the runtime error routine, the copy and scan routines of regions, the evacuation routine, the comparison routines, the world runtime calls and the region profile keep their code, called with the conventions above.
 - **The start routine and the layout of the file.**
 
-What goes is `compiler/ir/raise.qdx`, the expression compiler in `compiler/codegen/codegen.qdx`, `gen_append` in `bytes.qdx` and `gen_region` in `regions.qdx`, each replaced by its counterpart over the IR. The checked tree then ends at lowering.
+Deleted: `compiler/ir/raise.qdx`, the old expression compiler in `compiler/codegen/codegen.qdx`, `gen_append` in `bytes.qdx` and `gen_region` in `regions.qdx`, each replaced by its counterpart over the IR in `compiler/codegen/emit.qdx`. The checked tree now ends at lowering.
 
 ## Order of work
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed.
 
-1. **The IR straight to machine code, with today's stack discipline, and the x1 check.** Every value still goes to the stack as now, so the code is close to today's and the suite checks the new path on its own. The start routine gains the check for x1. `raise.qdx` and the old expression compiler are deleted at the end of this step. Expected: the compile time raising takes comes back, and the benchmarks move little.
-2. **Values in registers within a function.** Live ranges, frame slots for ranges that cross a call, linear scan, and join points. Arguments still arrive on the stack and are loaded into registers at entry.
-3. **Arguments and results in registers,** with the callee removing stack arguments.
+1. **The IR straight to machine code** is built in `compiler/codegen/emit.qdx`, with comparison fusion for `if`, multi-piece `++` joining, and `compiler/ir/raise.qdx` and the old expression compiler deleted. Left from this step: the start routine's check for x1 (`cpuid` and `uname`) and x1 instruction selection (`shlx`, `shrx`, `sarx`, `rorx`, `andn`).
+2. **Values in registers within a function** is built for eight value registers (`rbx`, `rsi`, `rdi`, `r8` to `r12`) with `rax`, `rcx` and `rdx` as scratch, linear scan over live ranges, frame slots for ranges that cross a clobber, single-use temporaries kept in `rax`, and unread temporary elimination. Left from this step: opening `rax`, `rcx` and `rdx` to the allocator with constraint handling, join-point register coalescing, one `sub rsp, N` frame reservation in place of pushing locals, and a narrow clobber set for allocation.
+3. **Arguments in registers, with the callee removing stack arguments** (`ret 8n`), is built for the first eleven arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`, `rax`, `rcx`, `r11`, `rbx` and `r12`, using parallel register moves and `xchg` for cycles. Multi-register results come with step 4.
 4. **Constructed product results.**
 5. **Reuse in place,** from step 8 of `performance.md`, measured again now that its values live in registers.
 
