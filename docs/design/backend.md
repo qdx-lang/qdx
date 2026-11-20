@@ -14,6 +14,15 @@ The new backend compiles the IR straight to machine code, keeps values in regist
 4. **Every number comes from the machine or the program.** How many registers there are, which ones an instruction needs and how large a frame is are facts, never choices.
 5. **Each part is measured as it lands.** `tasks -- bench` and `tasks -- compare` after each step below, and a step that does not pay is reworked or dropped.
 
+## The target, x1
+
+qdx targets one level of machine, named by qdx itself so that it covers both the processor and the kernel. **x1** is an x86-64 processor of level x86-64-v3 (AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE and what v2 holds, such as POPCNT) and Linux 5.14 or later. Older processors and kernels are not supported.
+
+- **Why these floors.** Each is the newest thing qdx needs. The processor level gives three-operand shifts and rotations that leave the flags alone, `andn`, and single instructions for counting bits, below. The kernel version is the newest call qdx makes or plans: `pidfd_open` (5.3), which `std` already uses, `clone3` (5.3) for the workers of step 11, `MAP_FIXED_NOREPLACE` (4.17) and `AT_MINSIGSTKSZ` (5.14) for the growing stack of `stack.md`, whose fallbacks for older kernels then go.
+- **The check.** The start routine checks both once, before `main`: `cpuid` for the processor's features, and `uname` for the kernel's version. A machine that falls short gets `error: this program needs an x1 machine: x86-64-v3 and Linux 5.14` and exit status 1, instead of an illegal instruction or a failed system call somewhere later. The compiler and the seed are qdx programs, so they need x1 too.
+- **Later levels.** x2, x3 and so on are added only when a measured gain needs a newer floor, such as Intel's APX with its 32 general registers once machines have it. A level holds everything below it, so a program built for x1 runs on every later level. A program is built for one level, never for a choice of them.
+- **What stays exact.** Every instruction x1 adds that qdx uses works on integers and gives one result on every machine, so the engine's rule that the same inputs give the same result everywhere still holds. If qdx ever uses the AVX registers, the check also asks the kernel, with `xgetbv`, whether it saves them.
+
 ## Registers
 
 | Registers | Use |
@@ -25,7 +34,7 @@ The new backend compiles the IR straight to machine code, keeps values in regist
 
 The eleven value registers are all saved by the caller. A function keeps nothing in them for its caller, so a call ends every value's register, and a tail call has nothing to put back, which general tail calls need. The evacuation routine and the comparison routines already use `rbx`, `r12` and `r8` to `r11` as scratch, and keep that right, because to the code that calls them they are calls.
 
-Some instructions need particular registers: a shift or rotation by a count in a register needs it in `cl`, division takes `rax` and `rdx`, `rep movsb` takes `rsi`, `rdi` and `rcx`, and `syscall` takes `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9` and writes `rax`, `rcx` and `r11`. These are constraints the allocator sees at that instruction, as below.
+x1 removes most of the places an instruction needs a particular register. A shift by a count in a register is `shlx`, `shrx` or `sarx`, which take the count in any register, write a third and leave the flags alone, and a rotation by a written count is `rorx`, which writes a register of its own choosing. What remains is a rotation by a count in a register, which needs the count in `cl`, division, which takes `rax` and `rdx`, `rep movsb`, which takes `rsi`, `rdi` and `rcx`, and `syscall`, which takes `rax`, `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9` and writes `rax`, `rcx` and `r11`. These are constraints the allocator sees at that instruction, as below.
 
 ## The calling convention
 
@@ -53,7 +62,7 @@ Linear scan on SSA is chosen over graph colouring because it is one pass over th
 
 ## Instruction selection
 
-What the current emitter learned carries over: a comparison deciding an `if` is fused with its jump, a number or a name is an operand rather than a value loaded first, a shift or division by a written number other than 0 and -1 needs no test, a rotation by a written count is one instruction, failure code sits after the function, and `byte_at` and the rotations take their operands in registers. With values in registers, an operation reads its operands where they are and writes its result to the register the allocator gave it, so the push, pop and move that wrap every operation today go away.
+What the current emitter learned carries over: a comparison deciding an `if` is fused with its jump, a number or a name is an operand rather than a value loaded first, a shift or division by a written number other than 0 and -1 needs no test, a rotation by a written count is one instruction, failure code sits after the function, and `byte_at` and the rotations take their operands in registers. With values in registers, an operation reads its operands where they are and writes its result to the register the allocator gave it, so the push, pop and move that wrap every operation today go away. x1 adds `andn` for `~a & b`, which SHA-256's `choose` is, and three-operand shifts and rotations, which need no copy of an operand that is still live.
 
 ## What stays
 
@@ -67,7 +76,7 @@ What goes is `compiler/ir/raise.qdx`, the expression compiler in `compiler/codeg
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed.
 
-1. **The IR straight to machine code, with today's stack discipline.** Every value still goes to the stack as now, so the code is close to today's and the suite checks the new path on its own. `raise.qdx` and the old expression compiler are deleted at the end of this step. Expected: the compile time raising takes comes back, and the benchmarks move little.
+1. **The IR straight to machine code, with today's stack discipline, and the x1 check.** Every value still goes to the stack as now, so the code is close to today's and the suite checks the new path on its own. The start routine gains the check for x1. `raise.qdx` and the old expression compiler are deleted at the end of this step. Expected: the compile time raising takes comes back, and the benchmarks move little.
 2. **Values in registers within a function.** Live ranges, frame slots for ranges that cross a call, linear scan, and join points. Arguments still arrive on the stack and are loaded into registers at entry.
 3. **Arguments and results in registers,** with the callee removing stack arguments.
 4. **Constructed product results.**

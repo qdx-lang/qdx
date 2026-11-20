@@ -63,7 +63,7 @@ The block below `r13` gains two words, and the instruction counter moves below t
 | `r13 - 7 words` | `size`, the length of the stack mapping |
 | `r13 - 8 words` | the instruction counter, with `--count-instructions` |
 
-The handler's own stack is set with `sigaltstack` before `main` starts. It is a buffer taken from the kernel's stack below the block, as large as the kernel says a signal frame needs (`AT_MINSIGSTKSZ` from the auxiliary vector, or the kernel's `SIGSTKSZ` where it is missing) plus the handler's own words, which the compiler knows. The handler is installed with `rt_sigaction` for `SIGSEGV` with `SA_SIGINFO | SA_ONSTACK | SA_RESTORER`, and its restorer is two instructions that call `rt_sigreturn`. Every handler qdx ever installs uses `SA_ONSTACK`, so no signal is delivered on a full stack.
+The handler's own stack is set with `sigaltstack` before `main` starts. It is a buffer taken from the kernel's stack below the block, as large as the kernel says a signal frame needs (`AT_MINSIGSTKSZ` from the auxiliary vector, which every x1 kernel gives, as `backend.md` defines x1) plus the handler's own words, which the compiler knows. The handler is installed with `rt_sigaction` for `SIGSEGV` with `SA_SIGINFO | SA_ONSTACK | SA_RESTORER`, and its restorer is two instructions that call `rt_sigreturn`. Every handler qdx ever installs uses `SA_ONSTACK`, so no signal is delivered on a full stack.
 
 ### The handler
 
@@ -84,7 +84,7 @@ The handler first asks for the addresses just below the mapping with `mmap(botto
 2. `mprotect(bottom, page, PROT_READ | PROT_WRITE)` makes the old guard page ordinary stack. It is promoted with `mprotect` and never with `MAP_FIXED`, which would replace whatever was mapped there.
 3. `bottom` becomes `bottom - size` and `size` doubles.
 
-The new guard page is made before the old one is opened, so the stack never has a moment with no guard. If the kernel returns another address, because it predates `MAP_FIXED_NOREPLACE` (Linux 4.17) and took the flag as a hint, the handler unmaps that and copies instead. If it refuses, the handler copies.
+The new guard page is made before the old one is opened, so the stack never has a moment with no guard. If the kernel refuses, because something already holds those addresses, the handler copies.
 
 ### Growing by copying
 
