@@ -167,7 +167,7 @@ None of this is measured, since there is no Windows build. A prototype must conf
 - **Segmented stacks** split hot: a call at the edge of a segment in a loop maps and frees a segment on every iteration. With every argument on the stack, each split also copies the arguments.
 - **Frames on the heap, as continuation-passing style needs,** cost an allocation on every call that is not in tail position, lose the processor's return prediction, and tie every frame to regions and evacuation.
 - **One large reserved region** is a fixed limit with a number in it, and fails at once under `ulimit -v` or strict overcommit.
-- **Tail recursion modulo cons as the fix** covers neither failure that was measured. `parse_items` finishes its work with calls after the recursive call returns, and comparison through a first field is a walk down a tree. It remains step 8 of `performance.md`, as an optimisation.
+- **Tail recursion modulo cons as the fix** covers neither failure that was measured. `parse_items` finishes its work with calls after the recursive call returns, and comparison through a first field is a walk down a tree. It is built as step 8 of `performance.md` and keeps list building in constant stack, but it does not reach these two.
 
 ## Order of work
 
