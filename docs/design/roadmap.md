@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 20 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 20 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -18,9 +18,11 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | `D1` | A stack that grows on a fault with no check per call, and general tail calls (callee-removes-arguments is built with `P9`) | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
+| `F1a` | Function values: the type, taking a named function's value, calls through a value, equality, hashing, showing and saving by identity, copying a function for a known function argument | `functions.md` | none; not built at the same time as a `P9` step | The test list of `S1`; `sorted_by` and other caller choices |
+| `F1b` | Closures: captures, closure blocks with their own copy and scan routines, comparison by place and captures | `functions.md` | `F1a` | `mapped`, `sorted_by` and callbacks with captured values |
 | `R1` | Traits and reflection, reading and constructing values, and derived comparison are built; notes and refusals are still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
 | `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
-| `S1` | Test reports through `shown`, the last step of the `core` and `std` split | `core.md` | none | A compiler that writes no printers |
+| `S1` | Tests as library code: the program's tests as a list of function values, reports and outcomes in `core`, the harness in `std/testing`, only syntax and rules in the compiler | `testing.md`, `functions.md` | `F1a` | A compiler with no test runtime, no printers and no test entry point |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/crypto/sha256`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `core/sys` network calls, `std/crypto/sha256`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
 | `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
@@ -29,6 +31,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | `H2` | Proposal: fast internal hash (BLAKE2b or BLAKE3) | New proposal | none (`rotate_right_64` is built) | Fingerprints for the `T1` cache and `E2` world hashing; BLAKE3 scales with `P11` |
 | `E1` | Engine primitives (component iteration, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | none | PRNG for `T3`, `fixed` for `R1`, declarative game rules |
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
+| `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none | Removes $O(n^2)$ library paths; better compiler errors |
 
 ### Dependencies between tracks
@@ -40,7 +43,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 
 ## Development order
 
-Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` build on, and `P1a` waits for `K1`. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
+Track F comes first, because `S1` waits on `F1a` and `T1` on `S1`. Track E follows, because reflection is what `K1`, `E2` and `show` build on, and `P1a` waits for `K1`. `R2` comes last of all, since nothing waits on it. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
@@ -59,7 +62,7 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 ### Track C: testing (`testing.md`)
 
-- `S1` shows test reports with `shown` and deletes the compiler's printers. It can be done at any time.
+- `S1` moves what a test does when it runs into `core` and `std/testing` and deletes the compiler's test runtime and printers, once `F1a` has landed. It comes before `T1`, so the cache is built on the new split.
 
 1. `T1` caches test results by hash, so `qdx test` skips any test whose reachable declarations and embedded files have not changed. It can start on `sha256` and move to `H2` later.
 2. `T2` adds `qdx test --mutants <program> <function>` over `compiler/checked/`, relying on `T1` for speed.
@@ -74,6 +77,13 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 
 1. `R1` adds notes and refusals, in the order of work in `reflection.md`.
 2. `K1` then writes `command_line` in `std` over an ordinary union and its notes, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
+3. `R2` adds reflection over declarations, last in the whole order.
+
+### Track F: function values (`functions.md`)
+
+1. `F1a` adds function values, the type, calls through a value and their equality, hashing, showing and saving by identity, and copies a function for a known function argument. It changes `compiler/codegen/emit.qdx`, so it is not built at the same time as a step of `P9`.
+2. `S1` (Track C) builds the test harness on it.
+3. `F1b` adds closures whenever they are wanted, independent of tests, and the library gains `sorted_by`, `mapped` and the rest as callers need them.
 
 ## Open proposals
 
