@@ -112,6 +112,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- List literals, `++` and the state of `fold` and `build` stand for ordinary names, `nil`, `cons`, `appended` and `part`, found from the file they are written in. `list`, `part`, `len` on lists and `appended` moved into `core/list.qdx`, and `list`, `nil` and `cons` are no longer reserved, so a directory that declares its own changes what the syntax makes there. `++` works on any type with an `appended`. The message for a left side without one now reads `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 - A function that takes `self` belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`, and a program can declare `len` for its own type. A dot call takes the first directory that declares the name for the value's type, so a directory that declares it only for other types no longer hides the library's.
 
 **19 November 2026**

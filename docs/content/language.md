@@ -601,7 +601,7 @@ Inside a derived body, `self` is a value of some record or union whose shape is 
 - **`build self case index from state = start { body } else { other }`** makes the case at `index`, and gives `other` when there is no such case.
 - **`build like value from state = start { body }`** makes a value of the same case as `value`, with `field.value` giving each old field.
 
-In a `build`, `field.type` is the type of the field being made, written where a type goes, as in `decode[field.type](input)`. `value.case_index()` and `value.case_name()` give the case a value holds, or 0 and the record's name for a record. `case_count[self]()` counts the cases, `case_named[self](name)` finds one by name as a `maybe[int]`, and `type_name[self]()` gives the type's name. `part[V, S]` is a record of the prelude.
+In a `build`, `field.type` is the type of the field being made, written where a type goes, as in `decode[field.type](input)`. `value.case_index()` and `value.case_name()` give the case a value holds, or 0 and the record's name for a record. `case_count[self]()` counts the cases, `case_named[self](name)` finds one by name as a `maybe[int]`, and `type_name[self]()` gives the type's name. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
 
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
 
@@ -652,7 +652,7 @@ fn main() -> int {
 
 ## Lists
 
-Every program has this union, declared by the compiler:
+Every program has this union, declared in `core`:
 
 ```text
 union list[T] { nil(), cons(head: T, tail: list[T]) }
