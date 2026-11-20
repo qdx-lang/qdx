@@ -1,6 +1,6 @@
 # Command lines
 
-Status: requirements agreed and forms decided, 18 November 2026. Revised 19 November so that the command line is a library in `std` and not a declaration in the compiler, following the principle in `core.md`. Nothing is built.
+Status: requirements agreed and forms decided, 18 November 2026. Revised 19 November so that the command line is a library in `std` and not a declaration in the compiler, following the rule that the compiler knows only primitives (Reasons for the rules in `docs/content/internals.md`). Nothing is built.
 
 Every qdx program that takes arguments reads them by hand with `arg` and `arg_count`, and the compiler's own command line shows where that leads.
 
@@ -24,7 +24,7 @@ The requirements apply to both sides of a command line: the agent writing a tool
 7. **Readable by people.**
 8. **The cost of building it** in the compiler and the language, which never justifies weakening any requirement above it.
 
-The usual project constraints still hold outside this ranking, so everything is built here, no number is picked by feel, and the rules are enforced at compile time. Above them stands the principle of `core.md`, so the compiler gains only the general primitives that reflection lacks, and the command line itself is library code.
+The usual project constraints still hold outside this ranking, so everything is built here, no number is picked by feel, and the rules are enforced at compile time. Above them stands the rule that the compiler knows only primitives, so the compiler gains only the general primitives that reflection lacks, and the command line itself is library code.
 
 ## Evidence
 
