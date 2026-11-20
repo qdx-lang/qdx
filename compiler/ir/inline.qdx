@@ -26,6 +26,26 @@ fn funcs_by_label(self: list[ir_func], table: map[bytes, ir_func]) -> map[bytes,
 
 fn calls_itself(self: ir_func) -> bool { self.body.labels_in_term([]).has_item(self.name) }
 
+fn only_forwards(self: ir_func) -> bool {
+  self.body.steps.len() == 0 and match self.body.result.kind {
+    v_call(_, _, _) => true,
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_short(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_if(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_get(_, _) => false,
+    v_block(_) => false,
+    v_region(_, _) => false,
+    v_switch(_, _) => false
+  }
+}
+
 fn inlinable(self: inlining, label: bytes, active: list[bytes]) -> maybe[ir_func] {
   match self.candidates.value_of(label) {
     missing() => missing(),
@@ -38,10 +58,12 @@ fn candidates_of(self: list[map_entry[bytes, int]], table: map[bytes, ir_func], 
   match self {
     nil() => chosen,
     cons(head, tail) => tail.candidates_of(table, root,
-      if head.value != 1 or head.key == root { chosen } else {
+      if head.key == root { chosen } else {
         match table.value_of(head.key) {
           missing() => chosen,
-          found(f) => if f.calls_itself() { chosen } else { chosen.with_entry(head.key, f) }
+          found(f) =>
+            if f.calls_itself() or (head.value != 1 and not f.only_forwards()) { chosen }
+            else { chosen.with_entry(head.key, f) }
         }
       })
   }
@@ -146,16 +168,68 @@ fn renamed_term(self: term, renames: map[bytes, bytes], suffix: bytes) -> term {
   self.steps.renamed_steps(renames, suffix, [], self.result)
 }
 
+fn param_bound(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
+  renames: map[bytes, bytes], param: bytes, arg: atom, bound: list[bytes]) -> got_bindings {
+  self.param_bindings(args, suffix,
+    cons(head: st_let(name: param ++ suffix, made: false, value: value(at: arg.at, kind: v_atom(a: arg))), tail: done),
+    renames.with_entry(param, param ++ suffix), bound)
+}
+
+fn names_bound_in_term(self: term, later: list[bytes]) -> list[bytes] {
+  self.steps.names_bound_in_steps(self.result.names_bound_in_value(later))
+}
+
+fn names_bound_in_steps(self: list[step], later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => cons(head: name, tail: bound.names_bound_in_value(tail.names_bound_in_steps(later))),
+      st_run(ran) => ran.names_bound_in_value(tail.names_bound_in_steps(later))
+    }
+  }
+}
+
+fn names_bound_in_arms(self: list[ir_arm], later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) => head.binders ++ head.body.names_bound_in_term(tail.names_bound_in_arms(later))
+  }
+}
+
+fn names_bound_in_value(self: value, later: list[bytes]) -> list[bytes] {
+  match self.kind {
+    v_short(_, _, right) => right.names_bound_in_term(later),
+    v_if(_, then_term, else_term) => then_term.names_bound_in_term(else_term.names_bound_in_term(later)),
+    v_block(body) => body.names_bound_in_term(later),
+    v_region(body, _) => body.names_bound_in_term(later),
+    v_switch(_, arms) => arms.names_bound_in_arms(later),
+    v_call(_, _, _) => later,
+    v_atom(_) => later,
+    v_neg(_) => later,
+    v_not(_) => later,
+    v_binary(_, _, _) => later,
+    v_compare(_, _, _, _) => later,
+    v_builtin(_, _) => later,
+    v_world(_, _, _, _, _) => later,
+    v_make(_, _, _) => later,
+    v_get(_, _) => later
+  }
+}
+
 fn param_bindings(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
-  renames: map[bytes, bytes]) -> got_bindings {
+  renames: map[bytes, bytes], bound: list[bytes]) -> got_bindings {
   match self {
     nil() => got_bindings(steps: done.reversed(), renames: renames),
     cons(head, tail) => match args {
       nil() => panic("a call reached inlining with too few arguments"),
-      cons(arg, later) => tail.param_bindings(later, suffix,
-        cons(head: st_let(name: head ++ suffix, made: false, value: value(at: arg.at, kind: v_atom(a: arg))),
-          tail: done),
-        renames.with_entry(head, head ++ suffix))
+      cons(arg, later) => match arg.kind {
+        a_var(name) =>
+          if name.is_made_name() or bound.has_item(name) { tail.param_bound(later, suffix, done, renames, head, arg, bound) }
+          else { tail.param_bindings(later, suffix, done, renames.with_entry(head, name), bound) },
+        a_int(_) => tail.param_bound(later, suffix, done, renames, head, arg, bound),
+        a_bool(_) => tail.param_bound(later, suffix, done, renames, head, arg, bound),
+        a_bytes(_) => tail.param_bound(later, suffix, done, renames, head, arg, bound)
+      }
     }
   }
 }
@@ -165,7 +239,7 @@ record got_bindings { steps: list[step], renames: map[bytes, bytes] }
 fn inlined_call(self: inlining, active: list[bytes], next: int, v: value, f: ir_func,
   args: list[atom]) -> got_inlined_value {
   let suffix = inlined_mark ++ next.int_to_text();
-  let bindings = f.params.param_bindings(args, suffix, [], empty_map());
+  let bindings = f.params.param_bindings(args, suffix, [], empty_map(), f.body.names_bound_in_term([]));
   let body = f.body.renamed_term(bindings.renames, suffix);
   let inner = self.inlined_term(cons(head: f.name, tail: active), next + 1, body);
   got_inlined_value(next: inner.next, value: value(at: v.at, kind: v_block(body:
