@@ -110,6 +110,10 @@ These are intended, and nothing below works today.
 
 Newest first. A change that can break an existing program is marked.
 
+**20 November 2026**
+
+- A function that takes `self` belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`, and a program can declare `len` for its own type. A dot call takes the first directory that declares the name for the value's type, so a directory that declares it only for other types no longer hides the library's.
+
 **19 November 2026**
 
 - Added `core`, the part of the language kept as source beside `std`. A bare name is looked up in the file's own directory, then in `core`, then in `std`, and `core` is the directory of `int`, `bool` and `bytes` for dot calls. It starts with the trait `hasher`. **Breaking:** a name with the address `core` is refused, since `core`'s names are written bare.

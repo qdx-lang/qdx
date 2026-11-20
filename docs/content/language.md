@@ -63,7 +63,7 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 A name is made of letters, digits and underscores and cannot start with a digit. The reserved words are `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
 
-Every top-level name is unique within its directory, because functions, constants, records, unions and union cases all share one set of names there, and none of them can take the name of a built-in function, a built-in type, or `list`, `nil` and `cons`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory, because functions, constants, records, unions and union cases all share one set of names there, and none of them can take the name of a built-in function, a built-in type, or `list`, `nil` and `cons`. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types, counted by the type's name alone, so `list[int]` and `list[T]` are one type here. A `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Modules
 
@@ -95,7 +95,7 @@ arena/                 a program
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
 - The library's Linux numbers and raw-address helpers are in `std/sys`, a directory of its own, and are written with that address, as in `page_size@std/sys`. The [library]({{< relref "library#the-system-layer" >}}) lists them.
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`, then `std/`. A bare name after a dot is searched for in the directory of the value's type before either.
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`, then `std/`. A bare name after a dot is searched for in the directory of the value's type before either, and with its type, as `fn size(self: point`.
 
 ### Opaque types
 
@@ -154,8 +154,8 @@ fn main() -> int {
 
 - **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> int`.
 - **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
-- **Finding the function.** A dot call looks first in the directory that declares the type of the value before the dot, then in the file's own directory, then in `core`, then in the standard library, and the first that declares the name wins. The directory of `int`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
-- **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then the library, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`.
+- **Finding the function.** A dot call looks first in the directory that declares the type of the value before the dot, then in the file's own directory, then in `core`, then in the standard library, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to the library. The directory of `int`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then the library, and that function's `self` gives the value its type. If the type's own directory also declares the name, or the directory found declares it for more than one type, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
 - **Records and union cases** are not functions, so they are always made as `point(x: 1, y: 2)`.
@@ -681,7 +681,7 @@ fn main() -> int {
 42
 ```
 
-`len(xs)` is the number of items in a list, as it is the number of bytes in `bytes`.
+`xs.len()` is the number of items in a list, as it is the number of bytes in `bytes`.
 
 The names `list`, `nil` and `cons` belong to the language: no directory can declare them.
 
@@ -768,18 +768,18 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | --- | --- | --- |
 | `halt(status: int)` | `never` | Ends the program with that exit status. |
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
-| `len(b: bytes)` | `int` | The number of bytes in `b`. Given a list, the number of its items. |
+| `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
-| `byte(value: int)` | `bytes` | One byte with that value, from 0 to 255. |
-| `byte_at(b: bytes, index: int)` | `int` | The byte at `index`, counting from 0. |
-| `slice(b: bytes, start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
+| `value.byte()` | `bytes` | One byte with that value, from 0 to 255. |
+| `b.byte_at(index: int)` | `int` | The byte at `index`, counting from 0. |
+| `b.slice(start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |
-| `rotate_right_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. The result is never negative and fits in 32 bits. |
-| `rotate_left_32(x: int, count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. The result is never negative and fits in 32 bits. |
-| `rotate_right_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. |
-| `rotate_left_64(x: int, count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. |
+| `x.rotate_right_32(count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. The result is never negative and fits in 32 bits. |
+| `x.rotate_left_32(count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. The result is never negative and fits in 32 bits. |
+| `x.rotate_right_64(count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. |
+| `x.rotate_left_64(count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. |
 
 A rotation takes any count, negative or large, modulo its width, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `((x >>> n) | (x << (32 - n))) & 0xffffffff`, needs `n` from 1 to 31 and costs several operations.
 

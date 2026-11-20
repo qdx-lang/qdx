@@ -43,23 +43,114 @@ fn visible_function(self: context, candidate: bytes) -> bool {
 
 fn home_candidates(self: context, t: ty@compiler/ast, bare: bytes) -> list[bytes] {
   match t {
-    t_record(name, _) => self.home_of(name, bare).maybe_items(),
-    t_union(name, _) => self.home_of(name, bare).maybe_items(),
-    t_world(name) => self.home_of(name, bare).maybe_items(),
+    t_record(name, _) => self.home_of(name, bare).maybe_items().all_for(self, t),
+    t_union(name, _) => self.home_of(name, bare).maybe_items().all_for(self, t),
+    t_world(name) => self.home_of(name, bare).maybe_items().all_for(self, t),
     t_param(p) => self.constraint_homes(self.constraints, p, bare),
-    t_int() => self.language_homes(bare),
-    t_bool() => self.language_homes(bare),
-    t_bytes() => self.language_homes(bare),
+    t_int() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
+    t_bool() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
+    t_bytes() => self.found_in(core_module@compiler/names, bare, t).maybe_items(),
     t_never() => [],
     t_entity() => []
   }
 }
 
-fn language_homes(self: context, bare: bytes) -> list[bytes] {
-  let addressed = bare ++ address_mark@compiler/names ++ core_module@compiler/names;
-  if self.declared_home(addressed) == core_module@compiler/names { [addressed] }
-  else if self.declared_home(bare) == core_module@compiler/names { [bare] }
-  else { [] }
+fn for_receiver(self: context, candidate: bytes, t: ty@compiler/ast) -> maybe[bytes] {
+  match self.symbols.value_of(candidate) {
+    missing() => missing(),
+    found(s) =>
+      if not s.is_family() { found(value: candidate) }
+      else {
+        let label = candidate.impl_label@compiler/ast(t);
+        if self.symbols.has_key(label) { found(value: label) } else { missing() }
+      }
+  }
+}
+
+fn all_for(self: list[bytes], ctx: context, t: ty@compiler/ast) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => ctx.for_receiver(head, t).maybe_items() ++ tail.all_for(ctx, t)
+  }
+}
+
+fn found_in(self: context, module: bytes, bare: bytes, t: ty@compiler/ast) -> maybe[bytes] {
+  let addressed = bare ++ address_mark@compiler/names ++ module;
+  let chosen = match self.for_receiver(addressed, t) {
+    found(value) => found(value: value),
+    missing() => self.for_receiver(bare, t)
+  };
+  match chosen {
+    missing() => missing(),
+    found(value) => if self.declared_home(value) == module { chosen } else { missing() }
+  }
+}
+
+fn builtin_for(self: context, bare: bytes, t: ty@compiler/ast) -> list[bytes] {
+  let label = bare.impl_label@compiler/ast(t);
+  match self.declared_named(label) {
+    found(value) => match value {
+      d_builtin_function(_) => [label],
+      d_builtin_type() => [],
+      d_world(_) => [],
+      d_record(_) => [],
+      d_union(_) => [],
+      d_case(_, _, _) => [],
+      d_constant() => [],
+      d_function(_) => [],
+      d_test() => [],
+      d_trait(_) => [],
+      d_family(_, _) => []
+    },
+    missing() => []
+  }
+}
+
+fn dot_candidates(self: context, t: ty@compiler/ast, resolved: bytes) -> list[bytes] {
+  let bare = resolved.bare_name@compiler/names();
+  self.home_candidates(t, bare)
+    ++ self.for_receiver(resolved, t).maybe_items()
+    ++ self.found_in(core_module@compiler/names, bare, t).maybe_items()
+    ++ self.found_in(std_module@compiler/names, bare, t).maybe_items()
+    ++ self.builtin_for(bare, t)
+}
+
+fn is_family_name(self: context, name: bytes) -> bool {
+  match self.symbols.value_of(name) {
+    missing() => false,
+    found(s) => s.is_family()
+  }
+}
+
+fn family_variants(self: context, name: bytes) -> list[bytes] {
+  match self.declared_named(name) {
+    found(value) => match value {
+      d_family(variants, _) => variants,
+      d_builtin_type() => [],
+      d_builtin_function(_) => [],
+      d_world(_) => [],
+      d_record(_) => [],
+      d_union(_) => [],
+      d_case(_, _, _) => [],
+      d_constant() => [],
+      d_function(_) => [],
+      d_test() => [],
+      d_trait(_) => []
+    },
+    missing() => []
+  }
+}
+
+fn not_declared_for(at: pos@compiler/ast, bare: bytes, t: ty@compiler/ast) -> never {
+  fail@compiler/report(at, "'" ++ bare ++ "' is not declared for '" ++ t.type_name() ++ "'")
+}
+
+fn check_dot_layers(self: context, at: pos@compiler/ast, resolved: bytes, chosen: bytes, homes: list[bytes]) -> int {
+  if homes.has_item(chosen) or chosen.address_part@compiler/names() == resolved.address_part@compiler/names() { 0 }
+  else {
+    self.layers.check_found_use(self.module, self.declared_home(chosen),
+      chosen.bare_name@compiler/names(), at)
+  }
 }
 
 fn constraint_homes(self: context, constraints: list[type_constraint@compiler/ast], p: bytes, bare: bytes) -> list[bytes] {
@@ -123,9 +214,9 @@ fn callee_of(self: context, env: map[bytes, ty@compiler/ast], name: bytes, args:
     by_type() => match args {
       nil() => name,
       cons(head, _) =>
-        if self.typed_by_use(head) { name }
+        if self.typed_by_use(head) { self.family_variants(name).only_item(name) }
         else {
-          match self.first_visible(self.home_candidates(self.receiver_of(env, head).shape, name.bare_name@compiler/names())) {
+          match self.first_visible(self.dot_candidates(self.receiver_of(env, head).shape, name)) {
             found(value) => value,
             missing() => name
           }
@@ -193,8 +284,10 @@ fn typed_call_by_type(self: context, env: map[bytes, ty@compiler/ast], e: expr@c
   match args {
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
-      let chosen = self.named_as_expected(name, expected);
-      let settled: maybe[signature@compiler/builtins] = if self.typed_by_use(head) { self.find_signature(chosen) } else { missing() };
+      let named = self.named_as_expected(name, expected);
+      let by_use = self.typed_by_use(head);
+      let chosen = if by_use { self.only_variant(e.at, named, head) } else { named };
+      let settled: maybe[signature@compiler/builtins] = if by_use { self.find_signature(chosen) } else { missing() };
       match settled {
         found(sig) => {
           self.check_one_home(e.at, chosen, sig, head);
@@ -206,14 +299,38 @@ fn typed_call_by_type(self: context, env: map[bytes, ty@compiler/ast], e: expr@c
   }
 }
 
+fn only_item(self: list[bytes], otherwise: bytes) -> bytes {
+  match self {
+    nil() => otherwise,
+    cons(head, tail) => if tail.len() == 0 { head } else { otherwise }
+  }
+}
+
+fn only_variant(self: context, at: pos@compiler/ast, name: bytes, head: expr@compiler/ast) -> bytes {
+  let variants = self.family_variants(name);
+  if variants.len() < 2 { variants.only_item(name) }
+  else {
+    let bare = name.bare_name@compiler/names();
+    fail@compiler/report(at, "the value before '." ++ bare ++ "' takes its type from this call, and '" ++ bare
+      ++ "' is declared for more than one type, so give the value its type, as in "
+      ++ head.receiver_name().bare_name@compiler/names() ++ "@directory(...)." ++ bare ++ "(...)")
+  }
+}
+
 fn typed_call_by_receiver(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
   type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast],
   head: expr@compiler/ast) -> typed {
   let seen = self.receiver_of(env, head);
-  match self.first_visible(self.home_candidates(seen.shape, name.bare_name@compiler/names())) {
-    found(chosen) => self.typed_call(env, e, chosen, type_args, args, true, expected, seen.typed),
+  let bare = name.bare_name@compiler/names();
+  let homes = self.home_candidates(seen.shape, bare);
+  match self.first_visible(self.dot_candidates(seen.shape, name)) {
+    found(chosen) => {
+      self.check_dot_layers(e.at, name, chosen, homes);
+      self.typed_call(env, e, chosen, type_args, args, true, expected, seen.typed)
+    },
     missing() =>
-      if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, true) }
+      if self.is_shape_call(name) { self.typed_shape_call(env, e, bare, type_args, args, true) }
+      else if self.is_family_name(name) and bare != length_function { not_declared_for(e.at, bare, seen.shape) }
       else { self.typed_call(env, e, self.named_as_expected(name, expected), type_args, args, true, expected, seen.typed) }
   }
 }
@@ -268,15 +385,25 @@ fn typed_addressed_dot_call(self: context, env: map[bytes, ty@compiler/ast], e: 
   match args {
     nil() => panic("a dot call has no value before its dot"),
     cons(head, _) => {
-      if self.typed_by_use(head) { self.typed_call(env, e, name, type_args, args, true, expected, missing()) }
+      if self.typed_by_use(head) {
+        self.typed_call(env, e, self.only_variant(e.at, name, head), type_args, args, true, expected, missing())
+      }
       else {
         let seen = self.receiver_of(env, head);
         let bare = name.bare_name@compiler/names();
-        if self.first_visible(self.home_candidates(seen.shape, bare)) == found(value: name) {
+        let chosen = match self.for_receiver(name, seen.shape) {
+          found(value) => value,
+          missing() => if self.is_family_name(name) { not_declared_for(e.at, bare, seen.shape) } else { name }
+        };
+        if chosen != name and not self.visible_function(chosen) {
+          fail@compiler/report(e.at, "'" ++ bare ++ "' for '" ++ seen.shape.type_name() ++ "' in "
+            ++ name.address_part@compiler/names() ++ " is not pub")
+        } else { 0 };
+        if self.first_visible(self.home_candidates(seen.shape, bare)) == found(value: chosen) {
           fail@compiler/report(e.at, "'" ++ bare ++ "' is found by the type of the value before the dot, so it takes no address, as in value."
             ++ bare ++ arguments_shown(args.len() - 1))
         } else { 0 };
-        self.typed_call(env, e, name, type_args, args, true, expected, seen.typed)
+        self.typed_call(env, e, chosen, type_args, args, true, expected, seen.typed)
       }
     }
   }
@@ -295,7 +422,13 @@ fn plain_called_with_a_dot(at: pos@compiler/ast, name: bytes) -> never {
 
 fn check_call_form(self: context, at: pos@compiler/ast, name: bytes, dotted: bool) -> int {
   match self.find_signature(name) {
-    missing() => 0,
+    missing() => match self.family_variants(name) {
+      nil() => 0,
+      cons(variant, _) => match self.find_signature(variant) {
+        missing() => 0,
+        found(s) => if dotted { 0 } else { self_called_plainly(at, name, s) }
+      }
+    },
     found(s) =>
       if s.takes_self and not dotted { self_called_plainly(at, name, s) }
       else if dotted and not s.takes_self { plain_called_with_a_dot(at, name) }
@@ -310,6 +443,7 @@ fn embed_outside_a_constant(at: pos@compiler/ast) -> never {
 const length_function = "len"
 
 const list_length_function = "list_length" ++ address_mark@compiler/names ++ prelude_name@compiler/names
+  ++ "[" ++ list_type_name@compiler/builtins ++ "]"
 
 fn typed_length(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
   args: list[expr@compiler/ast], expected: maybe[ty@compiler/ast], first: maybe[typed]) -> typed {
@@ -325,9 +459,7 @@ fn typed_length(self: context, env: map[bytes, ty@compiler/ast], e: expr@compile
         typed(type: t_int(), value: e.rebuilt(k_call(name: list_length_function,
           type_args: items.type.type_args_of(),
           args: [items.value, start])))
-      } else {
-        self.typed_function_call(env, e, length_function, [], args, expected, found(value: items))
-      }
+      } else { not_declared_for(e.at, length_function, items.type) }
     }
   }
 }
@@ -364,13 +496,14 @@ fn typed_function_call(self: context, env: map[bytes, ty@compiler/ast], e: expr@
       },
     found(value) =>
       if args.len() != value.params.len() {
-        fail@compiler/report(e.at, "'" ++ name ++ "' takes " ++ value.params.len().int_to_text()
+        fail@compiler/report(e.at, "'" ++ name.unlabelled@compiler/names() ++ "' takes " ++ value.params.len().int_to_text()
           ++ " argument(s) but was given " ++ args.len().int_to_text())
       } else {
-        let start = self.call_bindings(e.at, name, value, explicit, expected);
-        let checked = self.typed_args_after(env, name, args, value.params, value.type_params, start, first);
-        let type_args = bound_args(e.at, name, value.type_params, checked.bindings);
-        self.check_constrained_args(e.at, name, value, value.type_params, type_args);
+        let shown = name.unlabelled@compiler/names();
+        let start = self.call_bindings(e.at, shown, value, explicit, expected);
+        let checked = self.typed_args_after(env, shown, args, value.params, value.type_params, start, first);
+        let type_args = bound_args(e.at, shown, value.type_params, checked.bindings);
+        self.check_constrained_args(e.at, shown, value, value.type_params, type_args);
         typed(type: value.ret.substituted(checked.bindings),
           value: e.rebuilt(self.call_kind(e.at, name, value, type_args, checked.value)))
       }

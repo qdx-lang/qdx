@@ -20,8 +20,27 @@ fn func_places(self: program@compiler/ast, funcs: list[func@compiler/ast], place
   -> map[bytes, place] {
   match funcs {
     nil() => places,
-    cons(head, tail) =>
-      self.func_places(tail, places.placed(head.at, head.name, self.is_public(head.name)))
+    cons(head, tail) => {
+      let public = self.is_public(head.name);
+      let in_family = match head.impl_of {
+        missing() => head.name,
+        found(_) => head.name.unlabelled@compiler/names()
+      };
+      self.func_places(tail, places.placed(head.at, head.name, public).family_placed(head.at, in_family, public))
+    }
+  }
+}
+
+fn family_placed(self: map[bytes, place], at: pos@compiler/ast, identity: bytes, public: bool)
+  -> map[bytes, place] {
+  if not identity.is_labelled@compiler/names() { self }
+  else {
+    let family = identity.unlabelled@compiler/names();
+    let earlier = match self.value_of(family) {
+      missing() => false,
+      found(value) => value.public
+    };
+    self.placed(at, family, public or earlier)
   }
 }
 
@@ -121,7 +140,8 @@ fn builtin_names(self: list[signature@compiler/builtins], names: map[bytes, bool
   -> map[bytes, bool] {
   match self {
     nil() => names,
-    cons(head, tail) => tail.builtin_names(names.with_entry(head.name, true))
+    cons(head, tail) =>
+      tail.builtin_names(names.with_entry(head.name, true).with_entry(head.name.unlabelled@compiler/names(), true))
   }
 }
 
@@ -554,8 +574,43 @@ fn check_public_traits(self: resolver, prog: program@compiler/ast, traits: list[
   }
 }
 
-pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes)
-  -> program@compiler/ast {
+fn view_resolved(self: resolver, hidden: hiding@compiler/ast, t: ty@compiler/ast) -> hiding@compiler/ast {
+  match hidden.view {
+    missing() => hidden,
+    found(v) => {
+      let label = v.function.impl_label@compiler/ast(t);
+      if not self.places.has_key(label) { hidden }
+      else {
+        hiding@compiler/ast(opaque: hidden.opaque,
+          view: found(value: view_clause@compiler/ast(at: v.at, function: label, ordered: v.ordered)))
+      }
+    }
+  }
+}
+
+fn records_viewed(self: resolver, records: list[record_decl@compiler/ast]) -> list[record_decl@compiler/ast] {
+  match records {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: record_decl@compiler/ast(at: head.at, name: head.name, params: head.params, fields: head.fields,
+        hidden: self.view_resolved(head.hidden, t_record(name: head.name, args: []))),
+      tail: self.records_viewed(tail))
+  }
+}
+
+fn unions_viewed(self: resolver, unions: list[union_decl@compiler/ast]) -> list[union_decl@compiler/ast] {
+  match unions {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: union_decl@compiler/ast(at: head.at, name: head.name, params: head.params, cases: head.cases,
+        hidden: self.view_resolved(head.hidden, t_union(name: head.name, args: []))),
+      tail: self.unions_viewed(tail))
+  }
+}
+
+pub record named { program: program@compiler/ast, layers: layers }
+
+pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes) -> named {
   let r = resolver(places: self.program_places(),
     builtins: builtin_signatures@compiler/builtins([]).builtin_names(empty_map()),
     module: program_module, program_module: program_module);
@@ -566,10 +621,9 @@ pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes)
     r.check_public_worlds(self, self.worlds)
   };
   region { r.check_public_traits(self, self.traits) };
-  let resolved = program@compiler/ast(records: self.records, unions: self.unions,
+  let resolved = program@compiler/ast(records: r.records_viewed(self.records), unions: r.unions_viewed(self.unions),
     funcs: r.funcs_resolved(self.funcs), components: self.components, worlds: self.worlds,
     consts: r.consts_resolved(self.consts), traits: r.traits_resolved(self.traits), impls: self.impls,
     public: self.public);
-  region { r.check_no_cycles(resolved) };
-  resolved
+  named(program: resolved, layers: region { r.check_no_cycles(resolved) })
 }
