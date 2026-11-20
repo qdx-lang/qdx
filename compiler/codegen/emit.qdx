@@ -1171,9 +1171,11 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], block_depth: int, depth:
         } else if made and self.unread.contains(name) {
           self.emitted_steps(env, block_depth, depth, tail, p, later, result)
         } else { match self.registers.value_of(name) {
-          found(number) => self.emitted_value(env, depth, false, p, bound)
-            .seq3(mov_register_from_rax(number),
-            self.emitted_steps(env.with_entry(name, in_register(number: number)), block_depth, depth, tail, p, later, result)),
+          found(number) => match env.emitted_into(p, bound, number) {
+            found(direct) => direct,
+            missing() => self.emitted_value(env, depth, false, p, bound).seq(mov_register_from_rax(number))
+          }.seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), block_depth, depth, tail, p, later,
+            result)),
           missing() => self.emitted_value(env, depth, false, p, bound)
             .seq3(push_rax(),
             self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), block_depth, depth + 1, tail, p,
@@ -1234,7 +1236,19 @@ record arm_mark { switch: int, arm: int }
 
 record point { at: int, arms: list[arm_mark] }
 
-record lost { all: list[point], rcx: list[point], rdx: list[point] }
+record partial_loss { at: point, registers: list[int], after_reads: bool }
+
+record lost { all: list[point], partial: list[partial_loss] }
+
+fn allocation_clobbers() -> list[int] { [register_rax, register_rcx, register_rsi, register_rdi, register_r11] }
+
+fn partly_lost_at(self: live, registers: list[int], after_reads: bool, at: int) -> live {
+  if registers == [] { self } else {
+    self.with_clobbers(lost(all: self.clobbers.all,
+      partial: cons(head: partial_loss(at: point(at: at, arms: self.arms), registers: registers, after_reads: after_reads),
+        tail: self.clobbers.partial)))
+  }
+}
 
 record live { next: int, defs: list[defined], ends: map[bytes, int], reads: map[bytes, list[point]], clobbers: lost,
   in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
@@ -1245,9 +1259,7 @@ fn with_clobbers(self: live, clobbers: lost) -> live {
 }
 
 fn scratch_at(self: live, rcx: bool, rdx: bool, at: int) -> live {
-  let here = point(at: at, arms: self.arms);
-  self.with_clobbers(lost(all: self.clobbers.all, rcx: if rcx { cons(head: here, tail: self.clobbers.rcx) } else { self.clobbers.rcx },
-    rdx: if rdx { cons(head: here, tail: self.clobbers.rdx) } else { self.clobbers.rdx }))
+  self.partly_lost_at((if rcx { [register_rcx] } else { [] }) ++ (if rdx { [register_rdx] } else { [] }), false, at)
 }
 
 fn holds_in_rax(self: live, a: atom@compiler/ir) -> bool {
@@ -1345,8 +1357,8 @@ fn all_used_at(self: live, atoms: list[atom@compiler/ir], at: int) -> live {
 }
 
 fn clobbered_at(self: live, at: int) -> live {
-  self.with_clobbers(lost(all: cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all), rcx: self.clobbers.rcx,
-    rdx: self.clobbers.rdx))
+  self.with_clobbers(lost(all: cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all),
+    partial: self.clobbers.partial))
 }
 
 fn advanced(self: live) -> live {
@@ -1376,7 +1388,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
     v_neg(operand) => s.used_at(operand, at),
     v_not(operand) => s.used_at(operand, at),
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
-      s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).clobbered_at(at)
+      s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).partly_lost_at(allocation_clobbers(), true, at)
     } else {
       s.used_at(p.and_operand(left), at).used_at(p.and_operand(right), at)
         .scratch_at(s.binary_uses_rcx(p, op, left, right), op.divides(), at)
@@ -1424,7 +1436,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
       s.all_used_at(args, at).scratch_at(not by_written_count, false, at)
     } else { s.all_used_at(args, at).clobbered_at(at) },
     v_world(_, _, _, _, args) => s.all_used_at(args, at).clobbered_at(at),
-    v_make(_, _, fields) => s.all_used_at(fields.placed_atoms(), at).clobbered_at(at),
+    v_make(_, _, fields) => s.all_used_at(fields.placed_atoms(), at).partly_lost_at(allocation_clobbers(), true, at),
     v_block(body) => s.live_term(body),
     v_get(target, _) => s.used_at(target, at),
     v_region(body, _) => {
@@ -1514,25 +1526,32 @@ fn still_active(self: list[active], start: int, free: list[int]) -> got_actives 
 
 record got_actives { actives: list[active], free: list[int] }
 
-fn reaches_or_meets(self: list[point], read: point) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => if head.at > read.at { false }
-      else { not head.arms.apart(read.arms) or tail.reaches_or_meets(read) }
-  }
+fn loses_before(self: partial_loss, read: point) -> bool {
+  let in_time = if self.after_reads { self.at.at < read.at } else { self.at.at <= read.at };
+  in_time and not self.at.arms.apart(read.arms)
 }
 
-fn met_by(self: list[point], reads: list[point]) -> bool {
+fn loses_before_any(self: partial_loss, reads: list[point]) -> bool {
   match reads {
     nil() => false,
-    cons(head, tail) => self.reaches_or_meets(head) or self.met_by(tail)
+    cons(head, tail) => self.loses_before(head) or self.loses_before_any(tail)
   }
 }
 
 fn keeps_through(self: int, ahead: lost, reads: list[point]) -> bool {
-  if self == register_rcx { not ahead.rcx.met_by(reads) }
-  else if self == register_rdx { not ahead.rdx.met_by(reads) }
-  else { true }
+  match ahead.partial {
+    nil() => true,
+    cons(head, tail) =>
+      not (head.registers.contains(self) and head.loses_before_any(reads))
+        and self.keeps_through(lost(all: ahead.all, partial: tail), reads)
+  }
+}
+
+fn partial_after(self: list[partial_loss], start: int) -> list[partial_loss] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.at.at > start { self } else { tail.partial_after(start) }
+  }
 }
 
 record chosen { number: int, rest: list[int] }
@@ -1591,7 +1610,7 @@ fn assigned(self: list[defined], ends: map[bytes, int], reads: map[bytes, list[p
         missing() => head.at
       };
       let now = actives.still_active(head.at, free);
-      let ahead = lost(all: clobbers.all.after(head.at), rcx: clobbers.rcx.after(head.at), rdx: clobbers.rdx.after(head.at));
+      let ahead = lost(all: clobbers.all.after(head.at), partial: clobbers.partial.partial_after(head.at));
       let value_reads = reads.reads_of(head.name);
       let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
       if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice) }
@@ -1642,10 +1661,9 @@ fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
 
 fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/checked, params: list[bytes]) -> allocation {
   let found_live = live(next: 0, defs: params.param_defs(0, []), ends: empty_map(), reads: empty_map(),
-    clobbers: lost(all: [], rcx: [], rdx: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
+    clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
     twice: empty_map()).live_term(self);
-  let lost_in_order = lost(all: found_live.clobbers.all.reversed(), rcx: found_live.clobbers.rcx.reversed(),
-    rdx: found_live.clobbers.rdx.reversed());
+  let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   allocation(registers: found_live.defs.reversed().assigned(found_live.ends, found_live.reads, lost_in_order,
     [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice), unread: found_live.defs.unread_of(found_live.ends, empty_map()))
 }

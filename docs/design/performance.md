@@ -26,17 +26,19 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After steps 1 and 2 of `backend.md` and the first part of step 3, `tasks -- bench` counts these.
+After steps 1 and 2 of `backend.md` and most of step 3, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 126,530,924 |
-| `sha256_records` | 32,490,288 |
-| `sha256_parameters` | 12,298,286 |
-| `allocation` | 12,001,531 |
-| `compiler_builds_tasks` | 145,608,142 |
+| `sha256_lists` | 121,394,473 |
+| `sha256_records` | 28,029,319 |
+| `sha256_parameters` | 10,920,517 |
+| `allocation` | 10,001,520 |
+| `compiler_builds_tasks` | 145,074,837 |
 
-`sha256_records` runs 2.64 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+`sha256_records` runs 2.57 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+
+**Values computed straight into their register, and making a record or joining bytes losing only five registers (second part of step 3 of `backend.md`),** brought instructions to 0.862 for `sha256_records`, 0.887 for `sha256_parameters`, 0.833 for `allocation`, 0.959 for `sha256_lists` and 0.991 for the compiler building `tasks`. Hashing 1 MiB alone, `sha256_records` fell from 12.12 ms to 10.25 ms (0.846, about 98 MiB/s) and `sha256_parameters` from 9.19 ms to 8.66 ms (0.942, about 116 MiB/s). `tasks -- compare` showed 0.850 (0.815 to 0.945) for `sha256_records`, 0.924 (0.898 to 0.970) for `sha256_parameters`, 0.755 (0.662 to 0.884) for `allocation` and 0.984 (0.968 to 0.996) for `sha256_lists`. The narrow clobber set alone made `sha256_records` run 1.010 of the instructions, because values it kept in registers moved between them, and computing values straight into their register removed those moves with the rest.
 
 **`rcx` and `rdx` for values, and giving up the register of the name that ends last (first part of step 3 of `backend.md`),** brought instructions to 0.974 for `sha256_parameters` and 1.002 for `sha256_records`, leaving the others unchanged. It is the first step that sped up `sha256_parameters`. Hashing 1 MiB alone, it fell from 10.26 ms to 8.88 ms (0.866, about 113 MiB/s), and `tasks -- compare` showed 0.857 (0.825 to 0.886). Before it, every register in a round held a parameter that lives across the whole round, so each short temporary was pushed and read straight back, a store and a load on the chain every round waits for. Now those parameters are read from their frame slots and the temporaries stay in registers. `sha256_records` did not move, because its round makes a state record each time, which constructed product results remove.
 
@@ -51,7 +53,7 @@ SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256-s
 Measured on hashing alone, with the input made before the clock starts, `sha256_records` runs 542 instructions a byte at about 70 MiB/s and `sha256_parameters` 252 at about 95 MiB/s. The milestones on the way are these.
 
 1. **The three gaps in the first allocator** (step 1 of `backend.md`) are built. `sha256_parameters` runs 202 instructions a byte at an unchanged 95 MiB/s, and `sha256_records` 504 at about 78 MiB/s, as the result above sets out.
-2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. The first part of **all eleven registers** (step 3) kept a round's temporaries out of the stack and brought `sha256_parameters` to 186 instructions a byte at about 113 MiB/s.
+2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. **All eleven registers** (step 3), most of it built, kept a round's temporaries out of the stack and computes values straight into their registers, bringing `sha256_parameters` to 165 instructions a byte at about 116 MiB/s and `sha256_records` to 426 at about 98 MiB/s.
 3. **Records cost what parameters cost,** requirement 1, once constructed product results (step 4 of `backend.md`) stop `sha256_rounds` making a state record each round.
 4. **Scalar C.** What remains is in how the hash is written and in primitives it lacks. The 64 round constants are walked as a list, each input word is read a byte at a time with a bounds check each, where one big-endian 32-bit load (`movbe`) would do as a machine primitive in the form of the rotations, and the 16-word window travels through parameters, copying 14 stack words each round. Each is measured as its own step when the backend milestones are done.
 

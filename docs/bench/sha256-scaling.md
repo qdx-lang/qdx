@@ -218,6 +218,18 @@ The allocator gave `rcx` and `rdx` to values wherever no operation needs them as
 
 Measured as above, against the commit before it on the same day. The machine ran these old builds faster than in the earlier sections, so the ratios matter more than the absolute times. This is the first step that sped up `sha256_parameters`. Every register in a round had held a parameter live across the whole round, so each short temporary was pushed and read straight back, a store and a load on the chain the round waits for. Now those parameters are read from their frame slots and the temporaries stay in registers.
 
+### Step 3, second part
+
+Most values are now computed straight into the register they were given instead of in `rax` and moved, and making a record or joining bytes loses only the five registers the allocation routine writes.
+
+| Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
+| --- | --- | --- | --- | --- |
+| `sha256_parameters` | 12,298,286 → **10,920,517** (0.888) | 186 → **165** | 9.19 → **8.66 ms** (0.942) | 109 → **116 MiB/s** |
+| `sha256_records` | 32,490,288 → **28,029,319** (0.863) | 494 → **426** | 12.12 → **10.25 ms** (0.846) | 83 → **98 MiB/s** |
+| `sha256_lists` | 126,530,924 → **121,394,473** (0.959) | 1,929 → 1,850 | not timed | not timed |
+
+Measured as above, against the commit before it. `sha256_records` gained the most, because each of its rounds read fields and made values that all passed through `rax` before.
+
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
 ## 6. How we measured

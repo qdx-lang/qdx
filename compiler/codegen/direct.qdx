@@ -1,0 +1,252 @@
+union source { from_register(number: int), from_frame(disp: int), from_immediate(value: int) }
+
+const rex_base = 0x40
+
+const rex_extends_index_of_reg = rex_extends_reg
+
+const modrm_reg_shift = 3
+
+const modrm_digit_bits = 0x38
+
+const modrm_without_rm = 0xF8
+
+const sib_base_only = 0x24
+
+const stack_pointer_low_bits = 4
+
+const imul_immediate = "\x69"
+
+const group_immediate = "\x81"
+
+const shift_by_immediate = "\xC1"
+
+const negate_group = "\xF7"
+
+const negate_digit = 0xD8
+
+const small_immediate_group = "\x83"
+
+const xor_digit = 0xF0
+
+const load_opcode = "\x8B"
+
+fn reg_bits(number: int) -> int { (number & register_low_bits) << modrm_reg_shift }
+
+fn rex_for(wide: bool, reg: int, rm: int) -> int {
+  (if wide { rex_wide } else { rex_base }) | (if reg.is_extended() { rex_extends_reg } else { 0 })
+    | (if rm.is_extended() { rex_extends_rm } else { 0 })
+}
+
+fn narrow_rex(reg: int, rm: int) -> bytes {
+  let rex = rex_for(false, reg, rm);
+  if rex == rex_base { "" } else { rex.byte() }
+}
+
+fn source_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[source] {
+  match a.kind {
+    a_int(value) => if value >= imm32_lowest and value <= imm32_highest { found(value: from_immediate(value: value)) }
+      else { missing() },
+    a_bool(value) => found(value: from_immediate(value: value.bool_value())),
+    a_bytes(_) => missing(),
+    a_var(name) => match self.place_of(name) {
+      in_register(number) => found(value: from_register(number: number)),
+      in_rax() => found(value: from_register(number: register_rax)),
+      in_frame(disp) => found(value: from_frame(disp: disp))
+    }
+  }
+}
+
+fn is_register(self: maybe[source], number: int) -> bool {
+  match self {
+    found(s) => match s {
+      from_register(held) => held == number,
+      from_frame(_) => false,
+      from_immediate(_) => false
+    },
+    missing() => false
+  }
+}
+
+fn applied_into(self: operation, target: int, s: source) -> code {
+  match s {
+    from_register(number) => (rex_for(true, target, number).byte() ++ self.from_rm
+      ++ (register_direct | reg_bits(target) | (number & register_low_bits)).byte()).raw(),
+    from_frame(disp) => (rex_for(true, target, 0).byte() ++ self.from_rm
+      ++ (rm_frame_base | reg_bits(target) | rm_frame_register).byte() ++ disp.imm32()).raw(),
+    from_immediate(value) => if self.from_rm == multiplying().from_rm {
+      (rex_for(true, target, target).byte() ++ imul_immediate
+        ++ (register_direct | reg_bits(target) | (target & register_low_bits)).byte() ++ value.imm32()).raw()
+    } else {
+      (rex_for(true, 0, target).byte() ++ group_immediate
+        ++ (register_direct | (self.immediate.byte_at(1) & modrm_digit_bits) | (target & register_low_bits)).byte()
+        ++ value.imm32()).raw()
+    }
+  }
+}
+
+fn moved_into(self: map[bytes, place], target: int, a: atom@compiler/ir) -> code { self.loaded_into(target, a) }
+
+fn operated_into(self: map[bytes, place], op: operation, target: int, left: atom@compiler/ir, right: atom@compiler/ir)
+  -> maybe[code] {
+  let from_left = self.source_of(left);
+  let from_right = self.source_of(right);
+  if from_right.is_register(target) {
+    if op.commutes {
+      match from_left {
+        found(s) => found(value: op.applied_into(target, s)),
+        missing() => missing()
+      }
+    } else { missing() }
+  } else if from_left.is_register(target) {
+    match from_right {
+      found(s) => found(value: op.applied_into(target, s)),
+      missing() => missing()
+    }
+  } else {
+    match from_right {
+      found(s) => if left.is_text() { missing() } else { found(value: self.moved_into(target, left).seq(op.applied_into(target, s))) },
+      missing() => missing()
+    }
+  }
+}
+
+fn low_half_into(self: map[bytes, place], target: int, a: atom@compiler/ir) -> maybe[code] {
+  match self.source_of(a) {
+    found(s) => match s {
+      from_register(number) => found(value: (narrow_rex(target, number) ++ load_opcode
+        ++ (register_direct | reg_bits(target) | (number & register_low_bits)).byte()).raw()),
+      from_frame(disp) => found(value: (narrow_rex(target, 0) ++ load_opcode
+        ++ (rm_frame_base | reg_bits(target) | rm_frame_register).byte() ++ disp.imm32()).raw()),
+      from_immediate(value) => found(value: mov_register_imm64(target, value & low_half_mask))
+    },
+    missing() => missing()
+  }
+}
+
+fn shifted_into(target: int, kind: bytes, count: int) -> code {
+  (rex_for(true, 0, target).byte() ++ shift_by_immediate
+    ++ ((kind.byte_at(0) & modrm_without_rm) | (target & register_low_bits)).byte() ++ count.imm8()).raw()
+}
+
+fn negated_into(target: int) -> code {
+  (rex_for(true, 0, target).byte() ++ negate_group ++ (negate_digit | (target & register_low_bits)).byte()).raw()
+}
+
+fn flipped_into(target: int) -> code {
+  (rex_for(true, 0, target).byte() ++ small_immediate_group ++ (xor_digit | (target & register_low_bits)).byte()
+    ++ truth_flip.imm8()).raw()
+}
+
+const truth_flip = 1
+
+fn field_into(target: int, base: int, disp: int) -> code {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  (rex_for(true, target, base).byte() ++ load_opcode ++ (rm_frame_base | reg_bits(target) | (base & register_low_bits)).byte()
+    ++ sib ++ disp.imm32()).raw()
+}
+
+fn rorx_into(self: rm_operand, target: int, wide: bool, count: int) -> code {
+  (vex_three_bytes ++ (self.vex_rm_bits(target) | vex_map_0f3a).byte()
+    ++ ((if wide { vex_wide } else { 0 }) | vex_no_second_source | vex_prefix_f2).byte()
+    ++ rorx_opcode ++ (self.modrm_low | reg_bits(target)).byte() ++ self.disp ++ count.imm8()).raw()
+}
+
+fn andn_into(target: int, first: int, second: rm_operand) -> code {
+  (vex_three_bytes ++ (second.vex_rm_bits(target) | vex_map_0f38).byte()
+    ++ (vex_wide | ((~first & vex_register_bits) << vex_register_shift) | vex_no_prefix).byte()
+    ++ andn_opcode ++ (second.modrm_low | reg_bits(target)).byte() ++ second.disp).raw()
+}
+
+fn not_and_into(self: map[bytes, place], target: int, inverted: atom@compiler/ir, kept: atom@compiler/ir) -> maybe[code] {
+  match self.source_of(inverted) {
+    found(s) => match s {
+      from_register(number) => match self.rm_of(kept) {
+        found(operand) => found(value: andn_into(target, number, operand)),
+        missing() => missing()
+      },
+      from_frame(_) => missing(),
+      from_immediate(_) => missing()
+    },
+    missing() => missing()
+  }
+}
+
+fn bitwise_and_into(self: map[bytes, place], p: pending, target: int, left: atom@compiler/ir, right: atom@compiler/ir)
+  -> maybe[code] {
+  match p.complemented(left) {
+    found(inverted) => self.not_and_into(target, inverted, right),
+    missing() => match p.complemented(right) {
+      found(inverted) => self.not_and_into(target, inverted, left),
+      missing() =>
+        if right.written_int() == found(value: low_half_mask) { self.low_half_into(target, left) }
+        else if left.written_int() == found(value: low_half_mask) { self.low_half_into(target, right) }
+        else { self.operated_into(masking(), target, left, right) }
+    }
+  }
+}
+
+fn shift_into(self: map[bytes, place], target: int, left: atom@compiler/ir, right: atom@compiler/ir, kind: bytes)
+  -> maybe[code] {
+  match right.written_int() {
+    found(count) => if count >= 0 and count <= sign_bit_index and not left.is_text() {
+      found(value: self.moved_into(target, left).seq(shifted_into(target, kind, count)))
+    } else { missing() },
+    missing() => missing()
+  }
+}
+
+fn binary_into(self: map[bytes, place], p: pending, target: int, op: arith_op@compiler/checked, left: atom@compiler/ir,
+  right: atom@compiler/ir) -> maybe[code] {
+  match op {
+    arith_add() => self.operated_into(adding(), target, left, right),
+    arith_sub() => self.operated_into(subtracting(), target, left, right),
+    arith_mul() => self.operated_into(multiplying(), target, left, right),
+    arith_bit_or() => self.operated_into(merging(), target, left, right),
+    arith_bit_xor() => self.operated_into(flipping(), target, left, right),
+    arith_bit_and() => self.bitwise_and_into(p, target, left, right),
+    arith_shift_left() => self.shift_into(target, left, right, shift_left_kind),
+    arith_shift_right() => self.shift_into(target, left, right, shift_right_kind),
+    arith_shift_right_zero() => self.shift_into(target, left, right, shift_right_zero_kind),
+    arith_append() => missing(),
+    arith_div() => missing(),
+    arith_mod() => missing(),
+    arith_and() => missing(),
+    arith_or() => missing()
+  }
+}
+
+fn emitted_into(self: map[bytes, place], p: pending, v: value@compiler/ir, target: int) -> maybe[code] {
+  match v.kind {
+    v_atom(a) => found(value: self.moved_into(target, a)),
+    v_neg(operand) => if operand.is_text() { missing() } else { found(value: self.moved_into(target, operand).seq(negated_into(target))) },
+    v_not(operand) => if operand.is_text() { missing() } else { found(value: self.moved_into(target, operand).seq(flipped_into(target))) },
+    v_get(subject, index) => match self.source_of(subject) {
+      found(s) => match s {
+        from_register(number) => found(value: field_into(target, number, word * index)),
+        from_frame(_) => missing(),
+        from_immediate(_) => missing()
+      },
+      missing() => missing()
+    },
+    v_binary(op, left, right) => self.binary_into(p, target, op, left, right),
+    v_builtin(which, args) => match which.rotation_of() {
+      found(r) => match args.atom_at(1).written_int() {
+        found(count) => match self.rm_of(args.atom_at(0)) {
+          found(operand) => found(value: operand.rorx_into(target, r.wide, right_count(r, count))),
+          missing() => missing()
+        },
+        missing() => missing()
+      },
+      missing() => missing()
+    },
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_block(_) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
