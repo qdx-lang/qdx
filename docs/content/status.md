@@ -98,7 +98,8 @@ These are intended, and nothing below works today.
 
 ## Known problems
 
-- A function that calls itself other than in last position, deeply enough, ends the program with no message. Since comparison became derived functions, this includes comparing two values deep through a field that is not their last, such as the `init` of `snoc(init: seq, last: int)` 300,000 levels down. Making such recursion run in constant stack is planned.
+- A function that calls itself other than in last position, deeply enough, ends the program with no message. Since comparison became derived functions, this includes comparing two values deep through a field that is not their last, such as the `init` of `snoc(init: seq, last: int)` 300,000 levels down. A stack that grows with the memory the program has is planned, after register allocation.
+- Only a call a function makes to itself runs in constant stack, and not when it is the right side of `and` or `or`. Two functions that call each other last, or a walk written as `found or tail.searched()`, use stack for every step. General tail calls are planned with the growing stack.
 - A `raw_` function given a wrong address does the same, or corrupts the program.
 - Joining many small pieces of text, or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
@@ -112,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- The compiler no longer keeps a frame for every token of the program it reads, so a file of 8000 functions needs 599 KB of stack instead of about 9.8 MB, and building `tasks` needs 47 KB instead of 127 KB.
 - Comparison is library code. `equatable` and `ordered` are traits with derived bodies, `equals` and `order`, and `==` and `<` on a record or union call them, while `int`, `bool`, `bytes`, `entity` and worlds stay machine comparisons, in generic code too. A directory may now write an `impl` of either trait for its own type. Added `compare_with` on `int` and `bytes`. Comparing records, unions and lists runs about 10% fewer instructions. **Breaking:** comparing two values deep through a field other than their last now uses stack, as the known problems say, and several comparison messages are worded as other trait messages are.
 
 - The shape functions work in any function, not only a derived body, and each call in a generic function is worked out for the type it is copied for. Added `case_name_at[T](index)`. `case_named` is now an ordinary function of `core`, and `maybe` moved from `std` to `core`. A dot call passes over a plain function of the same name, as it does over a `self` function for another type. **Breaking:** a shape function on an `opaque` type, other than `type_name`, is refused.

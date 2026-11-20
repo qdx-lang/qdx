@@ -595,20 +595,33 @@ fn starts_item(self: list[token@compiler/lex]) -> bool {
     or self.is_kw("union") or self.is_kw("world") or self.is_kw("const") or self.is_word(trait_word)
 }
 
-fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]]) -> program@compiler/ast {
+fn in_source_order(self: program@compiler/ast) -> program@compiler/ast {
+  program(records: self.records.reversed(), unions: self.unions.reversed(), funcs: self.funcs.reversed(),
+    components: self.components.reversed(), worlds: self.worlds.reversed(), consts: self.consts.reversed(),
+    traits: self.traits.reversed(), impls: self.impls.reversed(), public: self.public)
+}
+
+fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]],
+  done: program@compiler/ast) -> program@compiler/ast {
   if tokens.is_end() {
     match later {
-      nil() => empty_program(),
-      cons(head, tail) => self.in_module_of(head).parse_items(head, tail)
+      nil() => done.in_source_order(),
+      cons(head, tail) => self.in_module_of(head).parse_items(head, tail, done)
     }
   }
   else if tokens.is_kw("pub") {
     if tokens.after().is_word(opaque_word) {
       let kind = tokens.after().after();
-      if kind.is_kw("record") or kind.is_kw("union") { self.parse_item(kind, later, true, true) }
+      if kind.is_kw("record") or kind.is_kw("union") {
+        let one = self.parse_item(kind, done, true, true);
+        self.parse_items(one.rest, later, one.value)
+      }
       else { kind.expected("'record' or 'union' after 'opaque'") }
     }
-    else if tokens.after().starts_item() { self.parse_item(tokens.after(), later, true, false) }
+    else if tokens.after().starts_item() {
+      let one = self.parse_item(tokens.after(), done, true, false);
+      self.parse_items(one.rest, later, one.value)
+    }
     else if tokens.after().is_word(impl_word) {
       fail@compiler/report(tokens.first().at, "an impl takes no 'pub': it is visible wherever its trait and type are")
     }
@@ -619,7 +632,7 @@ fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[l
   }
   else if tokens.is_word(impl_word) {
     let one = self.parse_impl(tokens);
-    self.parse_items(one.rest, later).with_funcs_parsed(one.funcs).with_impl(one.decl)
+    self.parse_items(one.rest, later, done.with_funcs_parsed(one.funcs.reversed()).with_impl(one.decl))
   }
   else if tokens.is_word(test_word) {
     fail@compiler/report(tokens.first().at, "a test follows the function it checks")
@@ -628,7 +641,10 @@ fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[l
     fail@compiler/report(tokens.first().at,
       "'opaque' needs 'pub' before it: a private type is already hidden outside its directory")
   }
-  else if tokens.starts_item() { self.parse_item(tokens, later, false, false) }
+  else if tokens.starts_item() {
+    let one = self.parse_item(tokens, done, false, false);
+    self.parse_items(one.rest, later, one.value)
+  }
   else { tokens.expected("'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl'") }
 }
 
@@ -642,58 +658,39 @@ fn trait_funcs_marked(self: program@compiler/ast, funcs: list[trait_func@compile
 
 const opaque_word = "opaque"
 
-fn parse_item(self: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]], public: bool,
-  opaque: bool) -> program@compiler/ast {
+fn parse_item(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/ast, public: bool,
+  opaque: bool) -> parsed[program@compiler/ast] {
   if tokens.is_kw("fn") {
     let one = self.parse_func(tokens, public);
     let tests = self.parse_tests(one.rest, one.value.name);
-    self.parse_items(tests.rest, later)
-      .with_funcs_parsed(tests.value)
-      .with_func(one.value)
-      .marked_public(one.value.name, public)
+    parsed(value: done.with_func(one.value).with_funcs_parsed(tests.value.reversed())
+      .marked_public(one.value.name, public), rest: tests.rest)
   }
   else if tokens.is_kw("record") {
     let one = self.parse_record(tokens, "record", public, opaque);
-    self.parse_items(one.rest, later)
-      .with_record(one.value)
-      .marked_public(one.value.name,
-      public)
+    parsed(value: done.with_record(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_kw("component") {
     let one = self.parse_record(tokens, "component", public, false);
-    self.parse_items(one.rest, later)
-      .with_component(one.value)
-      .marked_public(one.value.name,
-      public)
+    parsed(value: done.with_component(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_kw("union") {
     let one = self.parse_union(tokens, public, opaque);
-    self.parse_items(one.rest, later)
-      .with_union(one.value)
-      .marked_public(one.value.name,
-      public)
+    parsed(value: done.with_union(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_word(trait_word) {
     let one = self.parse_trait(tokens, public);
-    self.parse_items(one.rest, later)
-      .with_trait(one.value)
-      .marked_public(one.value.name, public)
-      .trait_funcs_marked(one.value.funcs, public)
+    parsed(value: done.with_trait(one.value).marked_public(one.value.name, public)
+      .trait_funcs_marked(one.value.funcs, public), rest: one.rest)
   }
   else if tokens.is_kw("world") {
     let one = self.parse_world(tokens, public);
-    self.parse_items(one.rest, later)
-      .with_world(one.value)
-      .marked_public(one.value.name,
-      public)
-      .with_world_equality(self, one.value)
+    parsed(value: done.with_world(one.value).marked_public(one.value.name, public)
+      .with_world_equality(self, one.value), rest: one.rest)
   }
   else {
     let one = self.parse_const(tokens, public);
-    self.parse_items(one.rest, later)
-      .with_const(one.value)
-      .marked_public(one.value.name,
-      public)
+    parsed(value: done.with_const(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
 }
 
@@ -703,7 +700,7 @@ pub fn parse_program(self: list[list[token@compiler/lex]], program_module: bytes
     nil() => empty_program(),
     cons(head, tail) => {
       let ctx = type_names(kinds: kinds, params: [], module: "", program_module: program_module);
-      ctx.in_module_of(head).parse_items(head, tail)
+      ctx.in_module_of(head).parse_items(head, tail, empty_program())
     }
   }
 }
