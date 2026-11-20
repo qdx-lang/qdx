@@ -62,7 +62,7 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 
 ## Order of work
 
-1. Libraries from local paths, with `qdx.lock`. The hash is `sha256` in `std`, written with `hex_of`.
+1. Libraries from local paths, with `qdx.lock`. The hash is `sha256@std/crypto/sha256`, written with `hex_of`.
 2. GitHub sources, which need DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.

@@ -116,7 +116,7 @@ It is as fast as the kernel's own growth or slightly faster, because it doubles 
 
 ### The convention
 
-Before the new backend, the caller pushed the arguments left to right, called, and removed them afterwards. A tail call cannot work that way, because the caller is gone before the arguments are removed. The new backend now uses callee-removes-arguments, returning with `ret 8n` for `n` stack arguments, so a call site no longer adjusts `rsp` afterwards. `ret` takes 16 bits, so a function with more than 8,191 stack arguments will return with `pop rcx`, `add rsp, 8n`, `jmp rcx`. That is the machine's limit, not a number of qdx's, and no function has that many.
+A tail call cannot leave its caller to remove the stack arguments, because the caller is gone first, so the callee removes them, returning with `ret 8n` for `n` stack arguments. This is built. `ret` takes 16 bits, so a function with more than 8,191 stack arguments will return with `pop rcx`, `add rsp, 8n`, `jmp rcx`. That is the machine's limit, not a number of qdx's, and no function has that many.
 
 A call is in tail position when it is the value of the function body, of a branch of an `if` or `match` in tail position, of the last part of a block in tail position, or the right side of `and` or `or` in tail position, since `a or b` means `if a { true } else { b }`. A call inside a `region` is not, because the region still evacuates its value afterwards. Self tail calls keep their loop, and today they miss the right side of `and` and `or`, which this step fixes as well.
 
@@ -144,7 +144,7 @@ When `g` returns with `ret 8n`, `rsp` is `top`, which is exactly where `f`'s cal
 
 ### With register arguments
 
-When register allocation passes the first few arguments in registers, the sequence counts only the arguments on the stack: `m` and `n` are the numbers past the registers, and `ret` removes only those. The register arguments are loaded last, after the copy, or the copy uses scratch registers that carry no arguments, whichever register allocation finds cheaper. The qdx convention has no registers the callee must save, so a tail call has nothing to put back; if register allocation ever adds some, the sequence restores them before the jump as an epilogue would.
+The first eleven arguments are passed in registers, so the sequence counts only the arguments on the stack: `m` and `n` are the numbers past the registers, and `ret` removes only those. The register arguments are loaded last, after the copy, or the copy uses scratch registers that carry no arguments, whichever is cheaper. The qdx convention has no registers the callee must save, so a tail call has nothing to put back.
 
 ## Windows
 

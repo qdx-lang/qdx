@@ -23,7 +23,7 @@ Status: mostly built, 17 November 2026. `test` declarations, the test executable
 
 ## Later steps, designed for now
 
-- **Cached results (R9, R12).** A test's result is kept with a hash of every declaration and embedded file it reaches, and is re-run only when that hash changes. Tests cannot read arguments or their environment, and start in an empty directory, so the hash covers everything that decides the result. The hash is `sha256` in `std`.
+- **Cached results (R9, R12).** A test's result is kept with a hash of every declaration and embedded file it reaches, and is re-run only when that hash changes. Tests cannot read arguments or their environment, and start in an empty directory, so the hash covers everything that decides the result. The hash is SHA-256 from `std/crypto/sha256`.
 - **Mutation runs.** `qdx test --mutants <program> <function>` changes one operator, comparison or branch at a time in the checked tree of that function, runs its tests, and lists the changes no test caught. A test's subject says which tests to run. This is the built-in form of the rule "name the change that would make the test fail".
 - **Generated inputs.** Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. They need their own design.
 
