@@ -1,189 +1,159 @@
-# SHA-256 Benchmark (`8fc9b42` → `3eaa2a4` → `56c2c61`)
+# SHA-256 benchmark (`8fc9b42`, `3eaa2a4`, `56c2c61`)
 
-This report tracks how qdx's compiler optimisations changed pure SHA-256 performance and memory use across three commits, from the first performance baseline to the direct IR register backend.
+This report follows how the compiler's optimisations changed SHA-256 speed and memory use, from the first performance baseline at `8fc9b42` to the register backend at `56c2c61` and the steps of `docs/design/backend.md` after it.
 
-Unlike earlier end-to-end timings, **every time, instruction count, and memory figure below measures `sha256()` on its own**. The input buffer is created *before* the clock starts, and hex formatting and printing happen *after* it stops.
+Every time, instruction count and memory figure below covers the call to `sha256()` alone. The input buffer is made before the clock starts, and the digest is formatted and printed after it stops.
 
 ## Commits and variants
 
-- **`8fc9b42` (17 Nov — Initial baseline):** Before the performance work. Manual shift-and-or rotations, page-by-page heap growth, stack-based code generator, no IR or inlining.
-- **`3eaa2a4` (18 Nov — Midpoint):** After hardware rotation built-ins, doubling heap growth, stack-emitter optimisations, ANF IR, and single-call inlining.
-- **`56c2c61` (20 Nov — Current):** After record unboxing (read-only records and worker/wrapper), constant-stack list building (TRMC), direct IR-to-x86-64 code generation, intra-function register allocation, and register argument passing.
+- `8fc9b42`, 17 November, is the baseline before the performance work. Rotations were written as shifts and ors, the heap grew a page at a time, and the code generator worked on a stack, with no IR and no inlining.
+- `3eaa2a4`, 18 November, added rotation built-ins, a heap that doubles, faster stack code, the ANF IR and inlining of functions called once.
+- `56c2c61`, 20 November, added record unboxing for read-only records with a worker and wrapper, list building in constant stack (TRMC), code generation straight from the IR, register allocation inside a function, and arguments passed in registers.
 
-Three implementations of the same SHA-256 algorithm are tested at each commit:
+Each commit runs three versions of the same algorithm.
 
-- **`sha256_parameters`** (`std/sha256.qdx`): Hand-flattened code that passes all 24 state and message-schedule words as separate parameters.
-- **`sha256_records`**: Clean, idiomatic code written with `sha256_state` and `sha256_window` records. The compiler's goal (`docs/design/performance.md`) is for this clean version to run as fast as `sha256_parameters`.
-- **`sha256_lists`**: Naive version that builds fresh lists each round without regions.
+- `sha256_parameters` in `std/sha256.qdx` passes all 24 words of state and message schedule as separate parameters, flattened by hand.
+- `sha256_records` keeps them in `sha256_state` and `sha256_window` records, as the code would be written without tuning. `docs/design/performance.md` sets the goal that it runs as fast as `sha256_parameters`.
+- `sha256_lists` builds new lists on every round and uses no regions.
 
-## Summary (1 MiB input, pure `sha256()`)
+## Summary at 1 MiB
 
-| Variant | `8fc9b42` (baseline) | `3eaa2a4` (midpoint) | `56c2c61` (current) | Speedup vs baseline | Speedup vs `3eaa2a4` |
+| Variant | `8fc9b42` | `3eaa2a4` | `56c2c61` | Against `8fc9b42` | Against `3eaa2a4` |
 | --- | --- | --- | --- | --- | --- |
-| **`sha256_parameters`** | 33.30 ms (`30.0 MiB/s`)<br>842 inst/byte | 12.47 ms (`80.2 MiB/s`)<br>301 inst/byte | **10.48 ms (`95.4 MiB/s`)**<br>**252 inst/byte** | **3.18× faster**<br>(3.34× fewer inst) | **1.19× faster**<br>(1.19× fewer inst) |
-| **`sha256_records`** | 39.14 ms (`25.6 MiB/s`)<br>1,503 inst/byte | 16.64 ms (`60.1 MiB/s`)<br>952 inst/byte | **13.75 ms (`72.7 MiB/s`)**<br>**542 inst/byte** | **2.85× faster**<br>(2.77× fewer inst) | **1.21× faster**<br>(1.76× fewer inst) |
-| **`sha256_lists`** | 283.87 ms (`3.5 MiB/s`)<br>2,757 inst/byte | 247.73 ms (`4.0 MiB/s`)<br>2,193 inst/byte | **226.74 ms (`4.4 MiB/s`)**<br>**2,027 inst/byte** | **1.25× faster**<br>(1.36× fewer inst) | **1.09× faster**<br>(1.08× fewer inst) |
+| `sha256_parameters` | 33.30 ms (30.0 MiB/s)<br>842 inst/byte | 12.47 ms (80.2 MiB/s)<br>301 inst/byte | 10.48 ms (95.4 MiB/s)<br>252 inst/byte | 3.18× faster<br>3.34× fewer inst | 1.19× faster<br>1.19× fewer inst |
+| `sha256_records` | 39.14 ms (25.6 MiB/s)<br>1,503 inst/byte | 16.64 ms (60.1 MiB/s)<br>952 inst/byte | 13.75 ms (72.7 MiB/s)<br>542 inst/byte | 2.85× faster<br>2.77× fewer inst | 1.21× faster<br>1.76× fewer inst |
+| `sha256_lists` | 283.87 ms (3.5 MiB/s)<br>2,757 inst/byte | 247.73 ms (4.0 MiB/s)<br>2,193 inst/byte | 226.74 ms (4.4 MiB/s)<br>2,027 inst/byte | 1.25× faster<br>1.36× fewer inst | 1.09× faster<br>1.08× fewer inst |
 
-Key takeaways:
+`sha256_parameters` went from about 30 MiB/s to 87 to 95 MiB/s of wall time, or 97 to 100 MiB/s of user time, and `sha256_records` went from about 25 MiB/s to 68 to 74 MiB/s. Record unboxing cut the temporary bytes `sha256_records` allocates in each block by three, from 12,480 to 4,160, which brought its instruction count from 3.16 to 2.15 times that of `sha256_parameters`. The work per byte stays flat from 64 KiB to 4 GiB.
 
-- **3× overall speedup:** Pure SHA-256 throughput jumped from ~30 MiB/s to **87–95 MiB/s** wall time (**97–100 MiB/s** pure user CPU) for `sha256_parameters`, and from ~25 MiB/s to **68–74 MiB/s** for `sha256_records`.
-- **Clean records got much closer to hand-flattened code:** Record unboxing cut `sha256_records`'s temporary allocations per block by **3×** (`12,480 B → 4,160 B`) and cut its instruction gap vs `sha256_parameters` from **3.16× down to 2.15×**.
-- **Linear scaling up to 4 GiB:** Per-byte work and throughput stay flat across a 65,536× input size range (`64 KiB` to `4 GiB`).
-- **One real memory trade-off caught:** Wrapping `std/sha256.qdx` in an outer `region` at `56c2c61` leaves only **48 bytes** on the heap when `sha256()` finishes (instead of `1× input size`), *but* exiting that outer region currently triggers qdx's 3× scratch zeroing, peaking RAM higher than before. See [Memory scaling](#3-memory-and-region-scaling).
+One change cost memory. At `56c2c61`, `std/sha256.qdx` wraps the whole hash in a `region`, so only 48 bytes stay on the heap when `sha256()` returns, where the input's size stayed before. Leaving that region zeroes scratch space three times the size of what it holds, though, so the peak is higher than before, as [section 3](#3-memory-and-regions) shows.
 
----
+## 1. Speed from 64 KiB to 4 GiB
 
-## 1. Pure SHA-256 speed (`64 KiB` to `4 GiB`)
+Times are wall-clock time inside `sha256(data)` on one pinned core. They are medians of 30 interleaved runs at 64 KiB, 21 at 1 MiB and 3 at 128 and 256 MiB, and single runs from 1 to 4 GiB.
 
-All numbers are wall-clock time spent strictly inside `sha256(data)` on a single pinned CPU core (medians of 30 interleaved rounds at `64 KiB`, 21 at `1 MiB`, 3 at `128–256 MiB`, and single runs at `1–4 GiB`).
+### `sha256_parameters`
 
-### `sha256_parameters` (`std/sha256.qdx`)
-
-| Input size | `8fc9b42` | `3eaa2a4` | `56c2c61` (wall) | `56c2c61` (user CPU) | `56c2c61` vs `8fc9b42` | `56c2c61` vs `3eaa2a4` |
+| Input | `8fc9b42` | `3eaa2a4` | `56c2c61` wall | `56c2c61` user | `56c2c61` against `8fc9b42` | `56c2c61` against `3eaa2a4` |
 | --- | --- | --- | --- | --- | --- | --- |
-| **64 KiB** | 2.230 ms (`28.0 MiB/s`) | 0.791 ms (`79.0 MiB/s`) | **0.693 ms (`90.2 MiB/s`)** | 0.685 ms (`91.2 MiB/s`) | **3.22×** | **1.14×** |
-| **1 MiB** | 33.30 ms (`30.0 MiB/s`) | 12.47 ms (`80.2 MiB/s`) | **10.48 ms (`95.4 MiB/s`)** | 10.55 ms (`94.8 MiB/s`) | **3.18×** | **1.19×** |
-| **128 MiB** | 4.202 s (`30.5 MiB/s`) | 1.600 s (`80.0 MiB/s`) | **1.400 s (`91.4 MiB/s`)** | 1.288 s (`99.4 MiB/s`) | **3.00×** | **1.14×** |
-| **256 MiB** | 8.787 s (`29.1 MiB/s`) | 3.227 s (`79.3 MiB/s`) | **2.893 s (`88.5 MiB/s`)** | 2.659 s (`96.3 MiB/s`) | **3.04×** | **1.12×** |
-| **1 GiB** | 34.623 s (`29.6 MiB/s`) | 12.938 s (`79.1 MiB/s`) | **11.756 s (`87.1 MiB/s`)** | 10.527 s (`97.3 MiB/s`) | **2.95×** | **1.10×** |
-| **2 GiB** | — | 26.116 s (`78.4 MiB/s`) | **22.807 s (`89.8 MiB/s`)** | 20.391 s (`100.4 MiB/s`) | — | **1.15×** |
-| **4 GiB** | — | 51.252 s (`79.9 MiB/s`) | *skipped (20 GiB RAM)* | — | — | — |
+| 64 KiB | 2.230 ms (28.0 MiB/s) | 0.791 ms (79.0 MiB/s) | 0.693 ms (90.2 MiB/s) | 0.685 ms (91.2 MiB/s) | 3.22× | 1.14× |
+| 1 MiB | 33.30 ms (30.0 MiB/s) | 12.47 ms (80.2 MiB/s) | 10.48 ms (95.4 MiB/s) | 10.55 ms (94.8 MiB/s) | 3.18× | 1.19× |
+| 128 MiB | 4.202 s (30.5 MiB/s) | 1.600 s (80.0 MiB/s) | 1.400 s (91.4 MiB/s) | 1.288 s (99.4 MiB/s) | 3.00× | 1.14× |
+| 256 MiB | 8.787 s (29.1 MiB/s) | 3.227 s (79.3 MiB/s) | 2.893 s (88.5 MiB/s) | 2.659 s (96.3 MiB/s) | 3.04× | 1.12× |
+| 1 GiB | 34.623 s (29.6 MiB/s) | 12.938 s (79.1 MiB/s) | 11.756 s (87.1 MiB/s) | 10.527 s (97.3 MiB/s) | 2.95× | 1.10× |
+| 2 GiB | not run | 26.116 s (78.4 MiB/s) | 22.807 s (89.8 MiB/s) | 20.391 s (100.4 MiB/s) | not run | 1.15× |
+| 4 GiB | not run | 51.252 s (79.9 MiB/s) | not run, needs 20 GiB of RAM | not run | not run | not run |
 
-At `128 MiB`–`2 GiB`, `56c2c61`'s hashing compute itself runs at **96–100 MiB/s** (`user CPU`), while kernel page-fault time during the outer region exit (`1.25 s` at `1 GiB`, `2.61 s` at `2 GiB`) brings wall speed to `87–91 MiB/s`.
+From 128 MiB to 2 GiB, `56c2c61` hashes at 96 to 100 MiB/s of user time. Page faults in the kernel when the outer region ends, 1.25 s at 1 GiB and 2.61 s at 2 GiB, bring the wall rate down to 87 to 91 MiB/s.
 
-### `sha256_records` (clean idiomatic code)
+### `sha256_records`
 
-| Input size | `8fc9b42` | `3eaa2a4` | `56c2c61` | `56c2c61` vs `8fc9b42` | `56c2c61` vs `3eaa2a4` | Cost vs `sha256_parameters` at `56c2c61` |
+| Input | `8fc9b42` | `3eaa2a4` | `56c2c61` | `56c2c61` against `8fc9b42` | `56c2c61` against `3eaa2a4` | Extra time over `sha256_parameters` at `56c2c61` |
 | --- | --- | --- | --- | --- | --- | --- |
-| **64 KiB** | 2.563 ms (`24.4 MiB/s`) | 1.082 ms (`57.8 MiB/s`) | **0.912 ms (`68.5 MiB/s`)** | **2.81×** | **1.19×** | +31.6% |
-| **1 MiB** | 39.14 ms (`25.6 MiB/s`) | 16.64 ms (`60.1 MiB/s`) | **13.75 ms (`72.7 MiB/s`)** | **2.85×** | **1.21×** | +31.2% |
-| **128 MiB** | 5.197 s (`24.6 MiB/s`) | 2.192 s (`58.4 MiB/s`) | **1.837 s (`69.7 MiB/s`)** | **2.83×** | **1.19×** | +31.2% |
-| **256 MiB** | 10.007 s (`25.6 MiB/s`) | 4.479 s (`57.2 MiB/s`) | **3.782 s (`67.7 MiB/s`)** | **2.65×** | **1.18×** | +30.7% |
-| **1 GiB** | — | 17.116 s (`59.8 MiB/s`) | **13.842 s (`74.0 MiB/s`)** | — | **1.24×** | +17.7% |
-| **2 GiB** | — | 33.900 s (`60.4 MiB/s`) | **29.488 s (`69.5 MiB/s`)** | — | **1.15×** | +29.3% |
-| **4 GiB** | — | — | **58.849 s (`69.6 MiB/s`)** | — | — | — |
+| 64 KiB | 2.563 ms (24.4 MiB/s) | 1.082 ms (57.8 MiB/s) | 0.912 ms (68.5 MiB/s) | 2.81× | 1.19× | 31.6% |
+| 1 MiB | 39.14 ms (25.6 MiB/s) | 16.64 ms (60.1 MiB/s) | 13.75 ms (72.7 MiB/s) | 2.85× | 1.21× | 31.2% |
+| 128 MiB | 5.197 s (24.6 MiB/s) | 2.192 s (58.4 MiB/s) | 1.837 s (69.7 MiB/s) | 2.83× | 1.19× | 31.2% |
+| 256 MiB | 10.007 s (25.6 MiB/s) | 4.479 s (57.2 MiB/s) | 3.782 s (67.7 MiB/s) | 2.65× | 1.18× | 30.7% |
+| 1 GiB | not run | 17.116 s (59.8 MiB/s) | 13.842 s (74.0 MiB/s) | not run | 1.24× | 17.7% |
+| 2 GiB | not run | 33.900 s (60.4 MiB/s) | 29.488 s (69.5 MiB/s) | not run | 1.15× | 29.3% |
+| 4 GiB | not run | not run | 58.849 s (69.6 MiB/s) | not run | not run | not run |
 
-### `sha256_lists` (naive list version)
+### `sha256_lists`
 
-| Input size | `8fc9b42` | `3eaa2a4` | `56c2c61` | `56c2c61` vs `8fc9b42` |
+| Input | `8fc9b42` | `3eaa2a4` | `56c2c61` | `56c2c61` against `8fc9b42` |
 | --- | --- | --- | --- | --- |
-| **64 KiB** | 18.38 ms (`3.4 MiB/s`) | 15.78 ms (`4.0 MiB/s`) | **14.46 ms (`4.3 MiB/s`)** | **1.27×** |
-| **1 MiB** | 283.87 ms (`3.5 MiB/s`) | 247.73 ms (`4.0 MiB/s`) | **226.74 ms (`4.4 MiB/s`)** | **1.25×** |
+| 64 KiB | 18.38 ms (3.4 MiB/s) | 15.78 ms (4.0 MiB/s) | 14.46 ms (4.3 MiB/s) | 1.27× |
+| 1 MiB | 283.87 ms (3.5 MiB/s) | 247.73 ms (4.0 MiB/s) | 226.74 ms (4.4 MiB/s) | 1.25× |
 
-`sha256_lists` stays ~20× slower because it allocates ~501 MiB of list cells per 1 MiB of input with no regions, so nearly half its wall time is spent faulting fresh memory pages in the kernel.
+`sha256_lists` stays about 20 times slower because it allocates about 501 MiB of list cells for each MiB of input with no regions, and nearly half its time goes to the kernel faulting in new pages.
 
----
+## 2. Instructions
 
-## 2. Exact CPU instructions (pure `sha256()`)
+These counts come from `--count-instructions`, minus a binary that only builds the input. The counter gives the same number on every run, so they carry no noise. It charges a repeated string instruction such as `rep stosb` once per byte.
 
-Measured with `--count-instructions`, subtracting a setup-only binary that only creates the input buffer. Because qdx's instruction counter is exact, these figures have zero measurement noise. (Note: repeated string instructions such as `rep stosb` are charged once per byte.)
-
-| Input size | Variant | `8fc9b42` | `3eaa2a4` | `56c2c61` | Per byte at `56c2c61` | Reduction vs `8fc9b42` |
+| Input | Variant | `8fc9b42` | `3eaa2a4` | `56c2c61` | Per byte at `56c2c61` | Against `8fc9b42` |
 | --- | --- | --- | --- | --- | --- | --- |
-| **64 KiB** | `sha256_parameters` | 55,230,492 | 19,750,616 | **16,559,020** | 252.67 | **3.34×** |
-| **64 KiB** | `sha256_records` | 98,582,895 | 62,440,841 | **35,563,048** | 542.65 | **2.77×** |
-| **64 KiB** | `sha256_lists` | 180,882,646 | 143,829,904 | **132,959,534** | 2,028.80 | **1.36×** |
-| **1 MiB** | `sha256_parameters` | 882,721,452 | 315,584,216 | **264,484,780** | 252.23 | **3.34×** |
-| **1 MiB** | `sha256_records` | 1,575,725,055 | 998,003,081 | **568,355,368** | 542.03 | **2.77×** |
-| **1 MiB** | `sha256_lists` | 2,891,319,436 | 2,299,037,584 | **2,125,274,414** | 2,026.82 | **1.36×** |
-| **16 MiB** | `sha256_parameters` | 14,122,576,812 | 5,048,921,816 | **4,231,296,940** | 252.20 | **3.34×** |
-| **16 MiB** | `sha256_records` | 25,209,999,615 | 15,966,998,921 | **9,093,032,488** | 541.99 | **2.77×** |
+| 64 KiB | `sha256_parameters` | 55,230,492 | 19,750,616 | 16,559,020 | 252.67 | 3.34× |
+| 64 KiB | `sha256_records` | 98,582,895 | 62,440,841 | 35,563,048 | 542.65 | 2.77× |
+| 64 KiB | `sha256_lists` | 180,882,646 | 143,829,904 | 132,959,534 | 2,028.80 | 1.36× |
+| 1 MiB | `sha256_parameters` | 882,721,452 | 315,584,216 | 264,484,780 | 252.23 | 3.34× |
+| 1 MiB | `sha256_records` | 1,575,725,055 | 998,003,081 | 568,355,368 | 542.03 | 2.77× |
+| 1 MiB | `sha256_lists` | 2,891,319,436 | 2,299,037,584 | 2,125,274,414 | 2,026.82 | 1.36× |
+| 16 MiB | `sha256_parameters` | 14,122,576,812 | 5,048,921,816 | 4,231,296,940 | 252.20 | 3.34× |
+| 16 MiB | `sha256_records` | 25,209,999,615 | 15,966,998,921 | 9,093,032,488 | 541.99 | 2.77× |
 
-How the instruction gap between `sha256_records` and `sha256_parameters` evolved:
+`sha256_records` ran 1.79 times the instructions of `sha256_parameters` at `8fc9b42`, when rotations written in software slowed both. At `3eaa2a4` the ratio grew to 3.16, because rotation built-ins and inlining sped up `sha256_parameters` and left the record allocations of `sha256_records` exposed. At `56c2c61` it fell to 2.15, because unboxing removed every `sha256_window` allocation from the inner loop. What remains is the `sha256_state` that `sha256_rounds` allocates on each round, since a function returns only one word.
 
-- **`8fc9b42`:** `1.79×` (both were slowed heavily by software rotations).
-- **`3eaa2a4`:** `3.16×` (hardware rotations and inlining sped up `sha256_parameters`, exposing the record allocations in `sha256_records`).
-- **`56c2c61`:** **`2.15×`** (record unboxing eliminated all `sha256_window` allocations inside the inner loop; the remaining gap is `sha256_state`, which `sha256_rounds` still allocates on each round because functions currently return only one word).
+## 3. Memory and regions
 
----
+### Temporary bytes in each 64-byte block
 
-## 3. Memory and region scaling
+Measured with `--profile-regions`.
 
-### Temporary allocations inside each 64-byte block (`--profile-regions`)
-
-| Commit | Variant | Peak memory inside one block | Total temp bytes for `16 MiB` input | Kept per block |
+| Commit | Variant | Peak inside one block | Total temporary bytes for 16 MiB | Kept per block |
 | --- | --- | --- | --- | --- |
-| `8fc9b42` / `3eaa2a4` | `sha256_parameters` | 128 B | 32.0 MiB | 64 B |
-| `8fc9b42` / `3eaa2a4` | `sha256_records` | 12,480 B (97.5×) | 3.05 GiB | 64 B |
-| **`56c2c61`** | **`sha256_parameters`** | **128 B** | **32.0 MiB** (+ outer region: 16.0 MiB → **48 B kept**) | **64 B** (freed at end) |
-| **`56c2c61`** | **`sha256_records`** | **4,160 B (32.5×)** | **1.02 GiB** (**3× less**) | **64 B** |
+| `8fc9b42`, `3eaa2a4` | `sha256_parameters` | 128 B | 32.0 MiB | 64 B |
+| `8fc9b42`, `3eaa2a4` | `sha256_records` | 12,480 B (97.5×) | 3.05 GiB | 64 B |
+| `56c2c61` | `sha256_parameters` | 128 B | 32.0 MiB, and 16.0 MiB in the outer region, of which 48 B are kept | 64 B, freed at the end |
+| `56c2c61` | `sha256_records` | 4,160 B (32.5×) | 1.02 GiB | 64 B |
 
-In `sha256_records`, Step 7 unboxing completely eliminated the 16-field `sha256_window` record (128 B × 65 rounds = 8,320 B per block), leaving only the 8-field `sha256_state` record (64 B × 65 rounds = 4,160 B per block).
+Unboxing removed the 16-field `sha256_window` record from `sha256_records`, 128 B over 65 rounds or 8,320 B a block, which leaves the 8-field `sha256_state`, 64 B over 65 rounds or 4,160 B a block.
 
-### Heap growth and OS memory behaviour during `sha256()`
+### Heap growth during `sha256()`
 
-| Input size | Commit & variant | OS `brk` calls during `sha256()` | Heap kept after `sha256()` | RAM newly touched by `sha256()` | Process peak RSS |
+| Input | Commit and variant | `brk` calls | Heap kept after | RAM newly touched | Peak RSS of the process |
 | --- | --- | --- | --- | --- | --- |
-| **128 MiB** | `8fc9b42` `parameters` | **32,769** *(1 per 4 KiB page)* | 128.0 MiB | 128.0 MiB (`32,770` faults) | 384 MiB |
-| **128 MiB** | `3eaa2a4` `parameters` | **0** *(heap already doubled)* | 128.0 MiB | 128.0 MiB (`32,770` faults) | 384 MiB |
-| **128 MiB** | `56c2c61` `records` | **0** | 128.0 MiB | 128.0 MiB (`32,773` faults) | 384 MiB |
-| **128 MiB** | `56c2c61` `parameters` | **1** | **48 B** | **384.0 MiB** (`98,307` faults) | 640 MiB |
-| **1 GiB** | `3eaa2a4` `parameters` | 0 | 1.00 GiB | 1.00 GiB (`262,146` faults) | 3.00 GiB |
-| **1 GiB** | `56c2c61` `records` | 0 | 1.00 GiB | 1.00 GiB (`262,149` faults) | 3.00 GiB |
-| **1 GiB** | `56c2c61` `parameters` | 1 | **48 B** | **3.00 GiB** (`786,435` faults) | **5.00 GiB** |
-| **2 GiB** | `3eaa2a4` `parameters` | — | 2.00 GiB | 2.00 GiB (`524,289` faults) | 6.00 GiB |
-| **2 GiB** | `56c2c61` `records` | — | 2.00 GiB | 2.00 GiB (`524,293` faults) | 6.00 GiB |
-| **2 GiB** | `56c2c61` `parameters` | — | **48 B** | **6.00 GiB** (`1,572,867` faults) | **10.00 GiB** |
-| **4 GiB** | `3eaa2a4` `parameters` | — | 4.00 GiB | 4.00 GiB (`1,048,578` faults) | 12.00 GiB |
-| **4 GiB** | `56c2c61` `records` | — | 4.00 GiB | 4.00 GiB (`1,048,582` faults) | 12.00 GiB |
-| **4 GiB** | `56c2c61` `parameters` | — | *(skipped)* | *(would touch 12 GiB → 20 GiB total RSS)* | *(> 15.5 GiB RAM)* |
+| 128 MiB | `8fc9b42` `parameters` | 32,769, one per 4 KiB page | 128.0 MiB | 128.0 MiB (32,770 faults) | 384 MiB |
+| 128 MiB | `3eaa2a4` `parameters` | 0, the heap had already doubled | 128.0 MiB | 128.0 MiB (32,770 faults) | 384 MiB |
+| 128 MiB | `56c2c61` `records` | 0 | 128.0 MiB | 128.0 MiB (32,773 faults) | 384 MiB |
+| 128 MiB | `56c2c61` `parameters` | 1 | 48 B | 384.0 MiB (98,307 faults) | 640 MiB |
+| 1 GiB | `3eaa2a4` `parameters` | 0 | 1.00 GiB | 1.00 GiB (262,146 faults) | 3.00 GiB |
+| 1 GiB | `56c2c61` `records` | 0 | 1.00 GiB | 1.00 GiB (262,149 faults) | 3.00 GiB |
+| 1 GiB | `56c2c61` `parameters` | 1 | 48 B | 3.00 GiB (786,435 faults) | 5.00 GiB |
+| 2 GiB | `3eaa2a4` `parameters` | not traced | 2.00 GiB | 2.00 GiB (524,289 faults) | 6.00 GiB |
+| 2 GiB | `56c2c61` `records` | not traced | 2.00 GiB | 2.00 GiB (524,293 faults) | 6.00 GiB |
+| 2 GiB | `56c2c61` `parameters` | not traced | 48 B | 6.00 GiB (1,572,867 faults) | 10.00 GiB |
+| 4 GiB | `3eaa2a4` `parameters` | not traced | 4.00 GiB | 4.00 GiB (1,048,578 faults) | 12.00 GiB |
+| 4 GiB | `56c2c61` `records` | not traced | 4.00 GiB | 4.00 GiB (1,048,582 faults) | 12.00 GiB |
+| 4 GiB | `56c2c61` `parameters` | not run | not run | would touch 12 GiB, for 20 GiB of RSS | more than the 15.5 GiB of RAM |
 
-*(Zero `mmap` calls occurred in any run; all heap growth uses `sys_brk`. Zero swap was used during all runs up to 4 GiB.)*
+No run called `mmap`, since all heap growth goes through `brk`, and no run up to 4 GiB used swap.
 
-### Why `56c2c61 sha256_parameters` frees memory down to 48 B yet peaks higher
+### Why `sha256_parameters` at `56c2c61` keeps 48 B but peaks higher
 
-Three things explain the memory table in plain terms:
+The doubling heap removed the page-at-a-time growth, so the 32,769 `brk` calls at `8fc9b42` became 0 or 1 from `3eaa2a4` on. `sha256_blocks` still runs one `region` for each 64-byte block and keeps the 64-byte `sha256_state` it returns, so over an input of `S` bytes the kept states add up to `S` bytes.
 
-1. **Heap doubling worked:** At `128 MiB`, `8fc9b42` asked the OS for one 4 KiB page at a time (**32,769** `brk` calls during `sha256()`). From `3eaa2a4` onward, doubling the heap cut that to **0 or 1** call.
-2. **Each 64-byte block still keeps one 64-byte state record:** `sha256_blocks` runs one `region` per 64-byte block and keeps the returned 64-byte `sha256_state`. Over an input of size `S`, those states add up to `1 × S` bytes.
-3. **The outer `region` trade-off in `std/sha256.qdx`:** Between `3eaa2a4` and `56c2c61`, `std/sha256.qdx` wrapped the whole `sha256()` function in an outer `region { ... }`.
-   - **Benefit:** When `sha256()` returns, all `1 × S` intermediate state bytes are freed and only the **48-byte** digest stays on the heap.
-   - **Current cost (`P3b`):** When a region that returns heap data exits, qdx's current evacuation routine allocates **3× scratch space** for everything allocated inside that region and zeroes the whole area before returning (`compiler/codegen/regions.qdx`). So exiting the outer region briefly touches `3 × S` bytes of RAM (for `2 GiB`, `6 GiB` inside `sha256()` plus `4 GiB` for the input buffer = `10 GiB` peak RSS; for `4 GiB`, that would require `20 GiB`, exceeding this machine's `15.5 GiB` RAM).
-   - Meanwhile, `56c2c61 sha256_records` has no outer `region`, so it stays at `3 × S` total RSS (`12 GiB` at `4 GiB`) and finishes `4 GiB` cleanly in `58.85 s`.
+Between `3eaa2a4` and `56c2c61`, `std/sha256.qdx` wrapped the whole of `sha256()` in an outer `region`, which frees those `S` bytes when the hash returns and keeps only the 48-byte digest. When a region that returns heap data ends, though, the routine that copies the result out allocates scratch space three times the size of what the region allocated and zeroes all of it (`compiler/codegen/regions.qdx`, item `P3b`). Leaving the outer region therefore touches `3 × S` bytes. At 2 GiB that is 6 GiB inside `sha256()` and 4 GiB for the input, a 10 GiB peak, and at 4 GiB it would need 20 GiB, more than the machine's 15.5 GiB. `sha256_records` has no outer region, so it peaks at `3 × S` in all, 12 GiB at 4 GiB, and finishes 4 GiB in 58.85 s.
 
----
+## 4. Why `56c2c61` gained only 10 to 20% over `3eaa2a4`
 
-## 4. Reality check: why `56c2c61` only gained 10–20% over `3eaa2a4`
+On the same processor, scalar C built with `gcc -O2 -march=x86-64-v3 -mno-sha`, which uses neither the SHA instructions nor SIMD, hashes 128 MiB in 0.313 s, or 408.9 MiB/s. `56c2c61` runs at 91 to 95 MiB/s, about 99 MiB/s of user time, which is about 4.3 times slower than that C and only 10 to 19% faster than the 80 MiB/s of `3eaa2a4`, although it added code generation from the IR, linear-scan allocation and register arguments. Reading the machine code of `sha256_rounds` and trying fixes in a separate copy of the compiler showed three causes in the first version of `compiler/codegen/emit.qdx`.
 
-On this exact CPU, plain scalar C (`gcc -O2 -march=x86-64-v3 -mno-sha`, with no SHA-NI hardware instructions and no SIMD) hashes `128 MiB` in **0.313 s (`408.9 MiB/s`)**. That puts `56c2c61`'s **`91–95 MiB/s`** (user CPU `~99 MiB/s`) roughly **4.3× behind scalar C**, and only **+10–19% faster** than `3eaa2a4` (`~80 MiB/s`) despite landing direct IR codegen, linear-scan register allocation, and register arguments.
+1. Clobbers were found without regard to branches. `sha256_rounds` ends in `match constants { nil() => sha256_state(...), cons(...) => ... }`, and the `nil()` arm allocates a `sha256_state`, which clobbers registers. That arm is walked before `cons(...)`, so the live ranges of all 10 register parameters (`a` to `h`, `w0` and `w1`) seemed to cross the clobber, and each was spilled to the stack on every round, giving 245 instructions and 75 `[rbp]` accesses a round.
+2. A self tail call with more than eleven arguments went through the stack. `sha256_rounds` takes 25 parameters, and on every round `56c2c61` pushed all 25, popped 14 into `[rbp+...]` and 11 into registers, jumped to the top and pushed 10 of those registers again.
+3. `x & 0xffffffff` became a 10-byte `movabs rcx, 0xffffffff` and an `and rax, rcx`, five times a round, where a 2-byte `mov eax, eax` does the same.
 
-Inspecting the generated x86-64 code of `sha256_rounds` at `56c2c61` — and testing fixes in an isolated scratchpad build — shows exactly why:
+The copy with all three fixes passed the test suite, recorded at the time as 618/619, and built itself in three stages.
 
-### What a scratchpad test proved (quick backend wins)
-
-Three concrete limitations in `56c2c61`'s first pass of `compiler/codegen/emit.qdx` leave instructions on the table inside `sha256_rounds`:
-
-1. **Branch-blind clobber analysis:** `sha256_rounds` ends in `match constants { nil() => sha256_state(...), cons(...) => ... }`. Because the `nil()` exit branch allocates a `sha256_state` record (a clobber) and is walked before `cons(...)`, the linear live range of all 10 register parameters (`a..h`, `w0`, `w1`) appeared to cross that clobber — spilling **every single one** to the stack on every round (`245` instructions/round, `75` `[rbp]` memory accesses).
-2. **`>11`-argument self-tail-call traffic:** `sha256_rounds` takes 25 parameters. On every round, `56c2c61` pushed all 25 arguments to the stack, popped 14 back into `[rbp+...]`, popped 11 into registers, jumped to the top, and immediately pushed 10 of those registers back to the stack.
-3. **32-bit masking (`& 0xffffffff`):** Emitted as a 10-byte `movabs rcx, 0xffffffff` + `and rax, rcx` five times per round instead of a single 2-byte `mov eax, eax`.
-
-Testing all three fixes together in a scratchpad copy of the compiler (passing all 618/619 tests and 3-stage self-hosting):
-
-| Metric | `56c2c61` | Scratchpad prototype | Change |
+| Measure | `56c2c61` | Copy with the fixes | Change |
 | --- | --- | --- | --- |
-| `sha256_parameters` loop size | 245 inst/round | **183 inst/round** | **-25%** |
-| `sha256_parameters` (`64 KiB` counted) | 16,708,864 (`252` inst/B) | **13,389,338 (`202` inst/B)** | **-19.9%** |
-| `sha256_parameters` (`1 MiB` pure wall) | 10.10 ms (`99.0 MiB/s`) | **9.06 ms (`110.4 MiB/s`)** | **+11.5%** |
-| `sha256_parameters` (`128 MiB` pure wall / user) | 95.8 / 99.3 MiB/s | **104.9 / 109.4 MiB/s** | **+9.5–10.2%** |
-| `sha256_records` (`128 MiB` pure wall) | 71.3 MiB/s | **81.7 MiB/s** | **+14.6%** |
+| `sha256_parameters` loop | 245 inst/round | 183 inst/round | -25% |
+| `sha256_parameters` at 64 KiB, counted | 16,708,864 (252 inst/B) | 13,389,338 (202 inst/B) | -19.9% |
+| `sha256_parameters` at 1 MiB, wall | 10.10 ms (99.0 MiB/s) | 9.06 ms (110.4 MiB/s) | +11.5% |
+| `sha256_parameters` at 128 MiB, wall and user | 95.8 and 99.3 MiB/s | 104.9 and 109.4 MiB/s | +9.5 to 10.2% |
+| `sha256_records` at 128 MiB, wall | 71.3 MiB/s | 81.7 MiB/s | +14.6% |
 
-### Why ~110 MiB/s is still ~3.7× behind scalar C (`409 MiB/s`)
+### The gap to scalar C at that point
 
-Even after cutting 20% of the loop's instructions, `sha256_parameters` still runs **~202 instructions/byte** vs roughly **~38 instructions/byte** in `gcc -O2`. Modern Intel out-of-order execution also hides much of L1 stack push/pop latency, so cutting 20% of push/pop instructions translates to ~10–14% wall time rather than 20%. The remaining ~3.7× gap splits across both the backend and the algorithm representation:
+With the fixes, `sha256_parameters` still ran about 202 instructions a byte, where `gcc -O2` runs about 38. The processor hides much of the cost of pushes and pops to the stack, so removing 20% of them saved only 10 to 14% of the time. The remaining gap of about 3.7 times came from both the backend and the way the qdx source represents the algorithm.
 
-- **Remaining backend work (`backend.md` & `performance.md`):**
-  1. **Only 8 allocated registers & dynamic `push` locals:** Once `a..g` stay in registers, only 1 value register stays free for intermediates, so temporaries inside each round still spill with `push`/`add rsp`. Opening `rax`/`rcx`/`rdx`, using fixed `sub rsp, N` frames, jumping directly into allocated registers on self-tail-calls (skipping the entry shuffle), and using x1 instructions (`rorx`, `shrx`, `andn`) will shrink the loop further.
-  2. **Multi-register returns / CPR (`backend.md` Step 4):** Needed for `sha256_records` so `sha256_rounds` stops allocating a `sha256_state` record on every round, closing its remaining `~30%` gap against `sha256_parameters`.
-  3. **Loop regions (`performance.md` Step 8) and region exit zeroing (`P3b`):** Removes both the `O(N)` heap growth across blocks and the `5×` peak RAM / ~10% kernel page-fault cost in `std/sha256.qdx`.
-- **Algorithm & representation cost in qdx source (`std/sha256.qdx`):**
-  - Passing a 16-word sliding window through 25 recursive parameters still copies 14 stack words every single round (`28` memory ops/round, `1,792`/block) — C indexes a flat `uint32_t w[64]` array with zero copies.
-  - The 64 round constants are walked as a heap-allocated linked list (`cons`), input words are read byte-by-byte with bounds checks instead of 32-bit loads, and `next_word` runs on all 64 rounds instead of 48.
+In the backend, only 8 registers were allocated, and with `a` to `g` held in them a single register was left for temporaries, which were spilled with `push` and `add rsp`. The plan was to give values `rax`, `rcx` and `rdx`, use fixed frames made with `sub rsp, N`, jump into the allocated registers on a self tail call, and use the x1 instructions `rorx`, `shrx` and `andn`. `sha256_records` needs returns in several registers (`backend.md`, step 4) so that `sha256_rounds` stops allocating a `sha256_state` on every round. Loop regions (`performance.md`, step 8) and the zeroing on region exit (`P3b`) account for the heap growth across blocks, the fivefold peak RAM and about 10% of time in page faults.
 
----
+In the source, a 16-word window passed through 25 recursive parameters copies 14 stack words on every round, 28 memory operations a round and 1,792 a block, where C indexes a flat `uint32_t w[64]` and copies nothing. The 64 round constants are walked as a linked list on the heap, input words are read a byte at a time with bounds checks instead of with 32-bit loads, and `next_word` runs on all 64 rounds instead of 48.
 
 ## 5. After step 1 of `backend.md` (20 Nov)
 
-Step 1 of `backend.md` built the three fixes of the scratchpad test above into the compiler. A value read only in one arm of a `match` or `if` now keeps its register across a call in another arm, and a self tail call with more than eleven arguments moves them straight into place as one parallel move. `x & 0xffffffff` became one 32-bit move. The table measures hashing alone, against the commit before it.
+Step 1 of `backend.md` built the three fixes tried in section 4 into the compiler. A value read only in one arm of a `match` or `if` now keeps its register across a call in another arm, and a self tail call with more than eleven arguments moves them straight into place as one parallel move. `x & 0xffffffff` became one 32-bit move. The table measures hashing alone, against the commit before it.
 
 | Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
 | --- | --- | --- | --- | --- |
@@ -232,14 +202,13 @@ Measured as above, against the commit before it. `sha256_records` gained the mos
 
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
-## 6. How we measured
+## 6. How it was measured
 
-- **Machine:** Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`), Intel Core i7-14650HX (24 logical CPUs), `15.5 GiB` RAM (`15,852 MiB`), `4.0 GiB` swap (unused during runs). Every run was pinned to logical CPU 0 via `sched_setaffinity`.
-- **Clean timing & memory:** Each commit compiled a thin wrapper around its own `sha256()` implementation that builds the `2^n`-byte input (`"a"` doubled `n` times) first, then reads `clock_gettime(CLOCK_MONOTONIC)`, `getrusage(RUSAGE_SELF)`, and `heap_size()` immediately before and immediately after `sha256(data)`. Every run verified the exact SHA-256 digest.
-- **Clean instruction counts:** Built with each commit's own `./bootstrap/qdx build --count-instructions`, subtracting a matching setup-only binary that only creates the input buffer.
-- **Syscalls & regions:** OS `brk`/`mmap` counts during `sha256()` were captured with direct `ptrace` between the two `getrusage` markers; per-block region totals came from `--profile-regions`.
+The machine runs Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`) on an Intel Core i7-14650HX with 24 logical processors, 15.5 GiB of RAM and 4.0 GiB of swap that no run used. Every run was pinned to logical processor 0 with `sched_setaffinity`.
 
-To reproduce the built-in suite counts and region profiles at the current commit:
+Each commit compiled a small wrapper around its own `sha256()`. The wrapper builds the input of `2^n` bytes, `"a"` doubled `n` times, and then reads `clock_gettime(CLOCK_MONOTONIC)`, `getrusage(RUSAGE_SELF)` and `heap_size()` just before and just after `sha256(data)`. Every run checked the digest. Instruction counts come from each commit's own `./bootstrap/qdx build --count-instructions`, minus a matching binary that only builds the input. The `brk` and `mmap` calls during `sha256()` were traced with `ptrace` between the two `getrusage` calls, and the totals per block came from `--profile-regions`.
+
+These commands give the suite's counts and region profiles at the current commit.
 
 ```sh
 ./bootstrap/qdx run tasks -- check

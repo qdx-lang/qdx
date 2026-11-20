@@ -70,12 +70,12 @@ At `bbb810f` the repository held `191` tracked `.qdx` files with `6,769` lines, 
 
 | Pattern | Baseline `bbb810f` | `25ecc03` (`13,041` lines) | Change |
 | --- | --- | --- | --- |
-| `*_cons(head:` constructions | 198 *(regex: 226)* | **0** | Eliminated (-100%) |
-| `*_nil()` constructions | 285 | **0** | Eliminated (-100%) |
-| `concat` / `concat3` / `concat4` / `concat5` calls | 225 *(regex: 220)* | **0** | Eliminated (-100%) |
-| Constants written as `fn name() -> int { N }` | 126 | **0** *(now `283` `const` decls)* | Eliminated (-100%) |
-| Hand-written list unions | 23 | **0** *(only `list[T]` in prelude)* | Eliminated (-100%) |
-| `x: x` field inits (`field: field`) | 120 *(regex: 166; ~2.45 / 100 lines)* | **519** *(~3.98 / 100 lines)* | Kept explicit |
+| `*_cons(head:` constructions | 198 (226 by regex) | 0 | Gone |
+| `*_nil()` constructions | 285 | 0 | Gone |
+| `concat` / `concat3` / `concat4` / `concat5` calls | 225 (220 by regex) | 0 | Gone |
+| Constants written as `fn name() -> int { N }` | 126 | 0, with `283` `const` declarations now | Gone |
+| Hand-written list unions | 23 | 0, with only `list[T]` in the prelude | Gone |
+| `x: x` field inits (`field: field`) | 120 (166 by regex, about 2.45 per 100 lines) | 519 (about 3.98 per 100 lines) | Still written out |
 | Longest run of closing brackets (`) ] }`) | 38 *(reported)* / 14 *(`check_types.qdx:95`)* | **8** *(`compiler/check/check.qdx:196`)* | Shorter |
 
 None of the `857` `_cons`, `_nil`, `concat*`, function-constant and list-union sites counted at `bbb810f` remain.
@@ -113,8 +113,8 @@ These 8 larger tasks exercise generics, structural equality, `map[K, V]`, bitwis
 | `c6_symbolic_deriv` | Symbolic d/dx, simplify & node count | PASS (1) | PASS (1) | 977 → 1,031 (+5.5%) | 9,941 → 25,437 (+155.9%) | 3,213 → 3,168 (-1.4%) | 999 → 1,068 (+6.9%) |
 | `c7_rbtree_balance` | LLRB insert + invariant verification | PASS (1) | PASS (1) | 1,664 → 1,164 (**-30.0%**) | 21,221 → 29,086 (+37.1%) | 5,290 → 4,145 (-21.6%) | 1,454 → 1,201 (-17.4%) |
 | `c8_world_rollback_sim` | 3-comp `world`, destroy, `remove_vel`, `restore` | PASS (1) | PASS (1) | 1,311 → 990 (**-24.5%**) | 24,297 → 24,329 (+0.1%) | 3,805 → 2,714 (-28.7%) | 1,243 → 940 (-24.4%) |
-| **Total (all steps)** | **8 hard algorithms** | **8/8** (13) | **8/8** (**8**) | **9,240 → 6,261 (-32.2%)** | **138,799 → 146,850 (+5.8%)** | **26,372 B → 19,378 B (-26.5%)** | **7,800 → 6,293 (-19.3%)** |
-| **Total (final step)** | **8 hard algorithms** | **8/8** | **8/8** | **8,408 → 6,261 (-25.5%)** | **106,171 → 146,850 (+38.3%)** | **864 lines → 689 lines (-20.3%)** | **`$0.1259` → `$0.1484` total cost** |
+| **Total (all steps)** | **8 tasks** | **8/8** (13) | **8/8** (**8**) | **9,240 → 6,261 (-32.2%)** | **138,799 → 146,850 (+5.8%)** | **26,372 B → 19,378 B (-26.5%)** | **7,800 → 6,293 (-19.3%)** |
+| **Total (final step)** | **8 tasks** | **8/8** | **8/8** | **8,408 → 6,261 (-25.5%)** | **106,171 → 146,850 (+38.3%)** | **864 lines → 689 lines (-20.3%)** | **`$0.1259` → `$0.1484` total cost** |
 
 ## Findings
 
