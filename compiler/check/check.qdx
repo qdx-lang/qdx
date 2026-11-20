@@ -56,7 +56,7 @@ fn typed_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
       typed(type: t_bool(), value: e.rebuilt(k_not(operand: o.value)))
     },
     e_binary(op, left, right) => match op {
-      op_append() => self.typed_append(env, e, left, right, expected),
+      op_append(appended) => self.typed_append(env, e, appended, left, right, expected),
       op_add() => self.typed_binary(env, e, op, left, right),
       op_sub() => self.typed_binary(env, e, op, left, right),
       op_mul() => self.typed_binary(env, e, op, left, right),
@@ -110,7 +110,7 @@ fn typed_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
       let b = self.typed_block_of(env, body, expected);
       typed(type: b.type, value: e.rebuilt(k_region(body: b.value, kept: b.type)))
     },
-    e_list(items) => self.typed_list(env, e, items, expected)
+    e_list(items, empty, item) => self.typed_list(env, e, items, empty, item, expected)
   }
 }
 
@@ -144,11 +144,11 @@ fn case_named(self: list[case_decl@compiler/ast], bare: bytes, otherwise: bytes)
   }
 }
 
-fn expected_item(self: maybe[ty@compiler/ast]) -> maybe[ty@compiler/ast] {
+fn expected_item(self: maybe[ty@compiler/ast], list_type: bytes) -> maybe[ty@compiler/ast] {
   match self {
     missing() => missing(),
     found(value) =>
-      if value.base_name() == list_type_name@compiler/builtins {
+      if value.base_name() == list_type {
         match value.type_args_of() {
           nil() => missing(),
           cons(head, _) => head.expecting()
@@ -157,24 +157,31 @@ fn expected_item(self: maybe[ty@compiler/ast]) -> maybe[ty@compiler/ast] {
   }
 }
 
+record list_names { empty: made, item: made }
+
+fn list_of(self: list_names, item: ty@compiler/ast) -> ty@compiler/ast {
+  t_union(name: self.item.type.base_name(), args: [item])
+}
+
 fn typed_list(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
-  items: list[expr@compiler/ast], expected: maybe[ty@compiler/ast]) -> typed {
+  items: list[expr@compiler/ast], empty: bytes, item_case: bytes, expected: maybe[ty@compiler/ast]) -> typed {
+  let names = list_names(empty: self.make_target(e.at, empty), item: self.make_target(e.at, item_case));
+  let wanted = expected.expected_item(names.item.type.base_name());
   match items {
-    nil() => match expected.expected_item() {
+    nil() => match wanted {
       missing() => fail@compiler/report(e.at, "the type of [] is not known here; give the let a type, as in "
         ++ "let items: list[int] = []"),
-      found(item) => typed(type: item.list_of_type@compiler/builtins(), value: self.listed(e, []))
+      found(item) => typed(type: names.list_of(item), value: names.listed(e, []))
     },
     cons(head, tail) => {
-      let first = self.typed_expr(env, head, expected.expected_item());
-      let item = match expected.expected_item() {
+      let first = self.typed_expr(env, head, wanted);
+      let item = match wanted {
         missing() => first.type,
         found(value) => value
       };
       expect_type(head.at, "item 1 of the list", item, first.type);
       let rest = self.typed_items(env, tail, item, 2);
-      typed(type: item.list_of_type@compiler/builtins(),
-        value: self.listed(e, cons(head: first.value, tail: rest)))
+      typed(type: names.list_of(item), value: names.listed(e, cons(head: first.value, tail: rest)))
     }
   }
 }
@@ -191,26 +198,21 @@ fn typed_items(self: context, env: map[bytes, ty@compiler/ast], items: list[expr
   }
 }
 
-fn listed(self: context, e: expr@compiler/ast, items: list[expr@compiler/checked])
+fn listed(self: list_names, e: expr@compiler/ast, items: list[expr@compiler/checked])
   -> expr@compiler/checked {
   match items {
-    nil() => {
-      let empty = self.make_target(e.at, empty_list_case@compiler/builtins);
-      e.rebuilt(k_make(tagged: empty.tagged, case_index: empty.case_index, fields: []))
-    },
-    cons(head, tail) => {
-      let item = self.make_target(e.at, list_item_case@compiler/builtins);
-      e.rebuilt(k_make(tagged: item.tagged, case_index: item.case_index, fields: [
-        placed(slot: item.slot_of("head"), value: head),
-        placed(slot: item.slot_of("tail"), value: self.listed(e, tail))
-      ]))
-    }
+    nil() => e.rebuilt(k_make(tagged: self.empty.tagged, case_index: self.empty.case_index, fields: [])),
+    cons(head, tail) => e.rebuilt(k_make(tagged: self.item.tagged, case_index: self.item.case_index, fields: [
+      placed(slot: self.item.slot_of(e.at, "head"), value: head),
+      placed(slot: self.item.slot_of(e.at, "tail"), value: self.listed(e, tail))
+    ]))
   }
 }
 
-fn slot_of(self: made, name: bytes) -> int {
+fn slot_of(self: made, at: pos@compiler/ast, name: bytes) -> int {
   match self.fields.field_position(name, 0) {
-    missing() => panic("the list type of the language has no field '" ++ name ++ "'"),
+    missing() => fail@compiler/report(at, "a list is made with a case that has the field '" ++ name
+      ++ "', but '" ++ self.type.type_name() ++ "' has none"),
     found(found) => found.index
   }
 }
@@ -255,7 +257,7 @@ fn is_comparison(self: binop@compiler/ast) -> bool {
     op_mul() => false,
     op_div() => false,
     op_mod() => false,
-    op_append() => false,
+    op_append(_) => false,
     op_and() => false,
     op_or() => false,
     op_bit_and() => false,
@@ -279,7 +281,7 @@ fn binary_kind(self: binop@compiler/ast, compared: ty@compiler/ast, left: expr@c
     op_mul() => k_binary(op: arith_mul(), left: left, right: right),
     op_div() => k_binary(op: arith_div(), left: left, right: right),
     op_mod() => k_binary(op: arith_mod(), left: left, right: right),
-    op_append() => k_binary(op: arith_append(), left: left, right: right),
+    op_append(_) => k_binary(op: arith_append(), left: left, right: right),
     op_and() => k_binary(op: arith_and(), left: left, right: right),
     op_or() => k_binary(op: arith_or(), left: left, right: right),
     op_bit_and() => k_binary(op: arith_bit_and(), left: left, right: right),
@@ -297,21 +299,23 @@ fn binary_kind(self: binop@compiler/ast, compared: ty@compiler/ast, left: expr@c
   }
 }
 
-const list_append_function = "list_appended" ++ address_mark@compiler/names ++ prelude_name@compiler/names
-  ++ "[" ++ list_type_name@compiler/builtins ++ "]"
-
-fn typed_append(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
+fn typed_append(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, appended: bytes,
   left: expr@compiler/ast, right: expr@compiler/ast, expected: maybe[ty@compiler/ast]) -> typed {
   let l = self.typed_expr(env, left, expected);
-  if l.type.base_name() == list_type_name@compiler/builtins {
-    let r = self.typed_expr(env, right, l.type.expecting());
-    expect_type(right.at, "right operand", l.type, r.type);
-    typed(type: l.type, value: e.rebuilt(k_call(name: list_append_function,
-      type_args: l.type.type_args_of(), args: [l.value, r.value])))
-  } else {
+  if l.type == t_bytes() or l.type.is_never() {
     let r = self.typed_expr(env, right, t_bytes().expecting());
     typed(type: left.check_append(right, l.type, r.type),
       value: e.rebuilt(k_binary(op: arith_append(), left: l.value, right: r.value)))
+  } else {
+    match self.first_visible(self.dot_candidates(l.type, appended)) {
+      found(chosen) => {
+        self.check_dot_layers(e.at, appended, chosen,
+          self.home_candidates(l.type, appended.bare_name@compiler/names()));
+        self.typed_call(env, e, chosen, [], [left, right], true, expected, found(value: l))
+      },
+      missing() => fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
+        ++ appended.bare_name@compiler/names() ++ "', but is " ++ l.type.type_name())
+    }
   }
 }
 
@@ -324,7 +328,7 @@ fn binary_type(self: context, op: binop@compiler/ast, left: expr@compiler/ast,
     op_mul() => left.check_arithmetic(right, left_type, right_type),
     op_div() => left.check_arithmetic(right, left_type, right_type),
     op_mod() => left.check_arithmetic(right, left_type, right_type),
-    op_append() => left.check_append(right, left_type, right_type),
+    op_append(_) => left.check_append(right, left_type, right_type),
     op_lt() => self.check_ordering(left, right, left_type, right_type),
     op_le() => self.check_ordering(left, right, left_type, right_type),
     op_gt() => self.check_ordering(left, right, left_type, right_type),
