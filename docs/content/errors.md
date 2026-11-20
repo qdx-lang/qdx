@@ -1300,7 +1300,24 @@ fn main() -> int { 0 }
 'fold' takes a value apart by its type, so it is only for a derived body
 ```
 
-`fold`, `build` and the shape functions such as `case_index` appear only in a trait's derived body, so code that reads a type's fields one by one is written in one place.
+`fold` and `build` appear only in a trait's derived body, so code that reads a type's fields one by one is written in one place. The shape functions such as `case_index` only ask which case a value holds, so they work in any function.
+
+### ... looks at the cases of ..., which is opaque
+
+```qdx
+fn counted[T](value: T) -> int { case_count[T]() }
+
+fn main() -> int {
+  let m: map[int, int] = empty_map();
+  counted(m)
+}
+```
+
+```error
+'case_count' looks at the cases of 'map[int, int]', which is opaque, so its cases are hidden
+```
+
+A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` is still allowed. Ask the type's directory for what you need, or compare it through its view.
 
 ### 'fold' goes through the fields of a value of the type being derived
 

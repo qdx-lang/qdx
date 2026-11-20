@@ -46,7 +46,8 @@ fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: l
     k_block(body) => self.calls_in_block(body, acc),
     k_get(target, index) => self.calls_in_expr(target, acc),
     k_region(body, kept) => self.calls_in_block(body, acc),
-    k_switch(scrutinee, arms) => self.calls_in_arms(arms, self.calls_in_expr(scrutinee, acc))
+    k_switch(scrutinee, arms) => self.calls_in_arms(arms, self.calls_in_expr(scrutinee, acc)),
+    k_shape(_, _, args) => self.calls_in_exprs(args, acc)
   }
 }
 
@@ -86,7 +87,123 @@ fn calls_in_block(self: shapes@compiler/checked, b: block@compiler/checked, acc:
   self.calls_in_expr(b.result, self.calls_in_stmts(b.stmts, acc))
 }
 
-record substitution { types: map[bytes, ty@compiler/ast], traits: map[bytes, bool] }
+record substitution { types: map[bytes, ty@compiler/ast], traits: map[bytes, bool], shapes: shapes@compiler/checked }
+
+const shape_index_local = "<shape index>"
+
+fn shape_case_names(self: substitution, t: ty@compiler/ast) -> list[bytes] {
+  match t {
+    t_union(name, args) => self.shapes.cases_of(name, args).case_names_bare(),
+    t_record(_, _) => [t.bare_type_name()],
+    t_int() => [t.bare_type_name()],
+    t_bool() => [t.bare_type_name()],
+    t_bytes() => [t.bare_type_name()],
+    t_never() => [t.bare_type_name()],
+    t_entity() => [t.bare_type_name()],
+    t_world(_) => [t.bare_type_name()],
+    t_param(_) => panic("a shape call kept a type parameter")
+  }
+}
+
+fn bare_type_name(self: ty@compiler/ast) -> bytes {
+  self.without_type_args().type_name().bare_name@compiler/names()
+}
+
+fn case_names_bare(self: list[case_decl@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name.bare_name@compiler/names(), tail: tail.case_names_bare())
+  }
+}
+
+fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: ty@compiler/ast,
+  raw_args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
+  let t = of.substituted(self.types);
+  let args = raw_args.exprs_substituted(self);
+  if t.is_type_param() { k_shape(name: name, of: t, args: args) }
+  else if name == type_name_shape { k_bytes(text: t.bare_type_name()) }
+  else if self.shapes.is_opaque(t) {
+    fail@compiler/report(at, "'" ++ name ++ "' looks at the cases of '" ++ t.type_name()
+      ++ "', which is opaque, so its cases are hidden")
+  }
+  else {
+    let names = self.shape_case_names(t);
+    let first = match args {
+      nil() => expr@compiler/checked(at: at, kind: k_int(value: 0)),
+      cons(head, _) => head
+    };
+    if name == case_count_shape { k_int(value: names.len()) }
+    else if name == case_name_at_shape {
+      k_block(body: block(stmts: [s_bind(name: shape_index_local, value: first)],
+        result: names.name_chain(at, 0)))
+    }
+    else if t.is_union_type() {
+      k_switch(scrutinee: first, arms: self.shapes.cases_of(t.base_name(), t.args_of@compiler/checked())
+        .shape_arms(at, 0, name == case_name_shape))
+    }
+    else {
+      k_block(body: block(stmts: [s_run(value: first)],
+        result: expr(at: at, kind: if name == case_name_shape { k_bytes(text: t.bare_type_name()) } else { k_int(value: 0) })))
+    }
+  }
+}
+
+fn is_type_param(self: ty@compiler/ast) -> bool {
+  match self {
+    t_param(_) => true,
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_entity() => false,
+    t_record(_, _) => false,
+    t_union(_, _) => false,
+    t_world(_) => false
+  }
+}
+
+fn is_union_type(self: ty@compiler/ast) -> bool {
+  match self {
+    t_union(_, _) => true,
+    t_param(_) => false,
+    t_int() => false,
+    t_bool() => false,
+    t_bytes() => false,
+    t_never() => false,
+    t_entity() => false,
+    t_record(_, _) => false,
+    t_world(_) => false
+  }
+}
+
+fn name_chain(self: list[bytes], at: pos@compiler/ast, index: int) -> expr@compiler/checked {
+  match self {
+    nil() => expr(at: at, kind: k_bytes(text: "")),
+    cons(head, tail) => expr(at: at, kind: k_if(
+      cond: expr(at: at, kind: k_compare(op: cmp_eq(), compared: t_int(),
+        left: expr(at: at, kind: k_var(name: shape_index_local)), right: expr(at: at, kind: k_int(value: index)))),
+      then_block: block(stmts: [], result: expr(at: at, kind: k_bytes(text: head))),
+      else_block: block(stmts: [], result: tail.name_chain(at, index + 1))))
+  }
+}
+
+fn ignored_binders(self: list[param@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: ignored_field@compiler/ast, tail: tail.ignored_binders())
+  }
+}
+
+fn shape_arms(self: list[case_decl@compiler/ast], at: pos@compiler/ast, index: int, names: bool)
+  -> list[arm@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: arm(case_index: index, binders: head.fields.ignored_binders(),
+        body: expr(at: at, kind: if names { k_bytes(text: head.name.bare_name@compiler/names()) } else { k_int(value: index) })),
+      tail: tail.shape_arms(at, index + 1, names))
+  }
+}
 
 fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
   args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
@@ -128,7 +245,8 @@ fn expr_substituted(self: expr@compiler/checked, b: substitution)
     k_region(body, kept) =>
       k_region(body: body.block_substituted(b), kept: kept.substituted(b.types)),
     k_switch(scrutinee, arms) =>
-      k_switch(scrutinee: scrutinee.expr_substituted(b), arms: arms.arms_substituted(b))
+      k_switch(scrutinee: scrutinee.expr_substituted(b), arms: arms.arms_substituted(b)),
+    k_shape(name, of, args) => b.shape_substituted(self.at, name, of, args)
   })
 }
 
@@ -187,7 +305,7 @@ fn generic_table(self: list[generic], table: map[bytes, generic]) -> map[bytes, 
   }
 }
 
-record instancing { generics: map[bytes, generic], traits: map[bytes, bool] }
+record instancing { generics: map[bytes, generic], traits: map[bytes, bool], shapes: shapes@compiler/checked }
 
 fn func_named(self: instancing, name: bytes) -> generic {
   match self.generics.value_of(name) {
@@ -204,20 +322,22 @@ fn with_instance(self: instances_seen, site: instance) -> instances_seen {
     order: cons(head: site, tail: self.order))
 }
 
-fn instance_func(self: generic, args: list[ty@compiler/ast], traits: map[bytes, bool]) -> func@compiler/checked {
-  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), traits: traits);
+fn instance_func(self: generic, args: list[ty@compiler/ast], traits: map[bytes, bool], shapes: shapes@compiler/checked)
+  -> func@compiler/checked {
+  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), traits: traits, shapes: shapes);
   func(name: self.value.name.instance_label@compiler/ast(args), params: self.value.params,
     body: self.value.body.block_substituted(b))
 }
 
-fn with_trait_calls_resolved(self: list[generic], traits: map[bytes, bool]) -> list[generic] {
+fn with_trait_calls_resolved(self: list[generic], traits: map[bytes, bool], shapes: shapes@compiler/checked)
+  -> list[generic] {
   match self {
     nil() => [],
     cons(head, tail) => cons(
       head: if head.is_generic() { head } else {
-        generic(type_params: [], value: head.instance_func([], traits), result: head.result)
+        generic(type_params: [], value: head.instance_func([], traits, shapes), result: head.result)
       },
-      tail: tail.with_trait_calls_resolved(traits))
+      tail: tail.with_trait_calls_resolved(traits, shapes))
   }
 }
 
@@ -269,7 +389,7 @@ fn one_instance(self: shapes@compiler/checked, generics: instancing, site: insta
     fail@compiler/report(site.at, "'" ++ site.name
       ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
   } else {
-    let body = generics.func_named(site.name).instance_func(site.args, generics.traits).body;
+    let body = generics.func_named(site.name).instance_func(site.args, generics.traits, generics.shapes).body;
     self.instances_needed(generics, self.calls_in_block(body, []),
       cons(head: site, tail: path), done.with_instance(site))
   }
@@ -297,14 +417,14 @@ fn instance_funcs(self: instancing, instances: list[instance],
   match instances {
     nil() => later,
     cons(head, tail) => self.instance_funcs(tail,
-      cons(head: self.func_named(head.name).instance_func(head.args, self.traits), tail: later))
+      cons(head: self.func_named(head.name).instance_func(head.args, self.traits, self.shapes), tail: later))
   }
 }
 
 fn funcs_with_instances(self: shapes@compiler/checked, written: list[generic], traits: map[bytes, bool])
   -> list[func@compiler/checked] {
-  let funcs = written.with_trait_calls_resolved(traits);
-  let generics = instancing(generics: funcs.generic_table(empty_map()), traits: traits);
+  let funcs = written.with_trait_calls_resolved(traits, self);
+  let generics = instancing(generics: funcs.generic_table(empty_map()), traits: traits, shapes: self);
   let none_seen = instances_seen(labels: empty_map(), order: []);
   let needed = self.instances_needed(generics, self.calls_in_funcs(funcs, []), [], none_seen);
   generics.instance_funcs(needed.order, funcs.concrete_funcs())

@@ -112,6 +112,8 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- The shape functions work in any function, not only a derived body, and each call in a generic function is worked out for the type it is copied for. Added `case_name_at[T](index)`. `case_named` is now an ordinary function of `core`, and `maybe` moved from `std` to `core`. A dot call passes over a plain function of the same name, as it does over a `self` function for another type. **Breaking:** a shape function on an `opaque` type, other than `type_name`, is refused.
+- A function whose whole body is one call is inlined everywhere, and an argument that is already a variable is no longer copied when its function is inlined.
 - List literals, `++` and the state of `fold` and `build` stand for ordinary names, `nil`, `cons`, `appended` and `part`, found from the file they are written in. `list`, `part`, `len` on lists and `appended` moved into `core/list.qdx`, and `list`, `nil` and `cons` are no longer reserved, so a directory that declares its own changes what the syntax makes there. `++` works on any type with an `appended`. The message for a left side without one now reads `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 - A function that takes `self` belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`, and a program can declare `len` for its own type. A dot call takes the first directory that declares the name for the value's type, so a directory that declares it only for other types no longer hides the library's.
 
