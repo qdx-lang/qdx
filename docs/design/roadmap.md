@@ -1,27 +1,27 @@
 # Roadmap and open proposals
 
-Status: draft, 18 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 20 November 2026. This file ties together the open plans in `core.md`, `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the principle in `core.md`, which says that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
 ## How the design files connect
 
-As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,591,937` instructions for `sha256_records` against `20,104,078` for `sha256_parameters`, so the record version still costs about 3.1x as much. `compiler_builds_tasks` runs `102,276,610`. `std/` is made of flat top-level modules apart from `std/sys`. The open work falls into the tracks below.
+As of the direct IR backend with registers and register arguments, `tasks -- bench` counts `35,712,891` instructions for `sha256_records` against `16,708,864` for `sha256_parameters` (about 2.14x, waiting on constructed product results), `133,109,377` for `sha256_lists`, `12,001,540` for `allocation` and `147,728,889` for `compiler_builds_tasks`. `core/` holds `list`, `part`, `maybe`, `case_named` and `hasher`, while the rest of `std/` is still flat top-level modules apart from `std/sys`. The open work falls into the tracks below.
 
 | ID | Item | Source | Depends on | Enables |
 | --- | --- | --- | --- | --- |
-| `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P6b` to `P10`) without layout noise |
-| `P6b` | Small-callee inlining rule | `performance.md` | ANF IR (Step 5), emitter size (Step 4) | Removes call overhead on small shared functions before unboxing, measured with `P1a` |
-| `P7` | Record unboxing: read-only records and worker/wrapper are built, CPR is left | `performance.md` | ANF IR (Step 5) | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
-| `P8` | Dead record reuse and loop regions; TRMC is built | `performance.md` | `P7` | Constant-stack list building in `std/list.qdx`; fewer heap allocations in loops |
+| `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P7` to `P10`) without layout noise |
+| `P6b` | Forwarding-call inlining (built; no size-threshold rule is used) | `performance.md` | ANF IR (Step 5) | Done alongside `core.md` step 5; single-call and single-call-body inlining both run with no size constant |
+| `P7` | Record unboxing: read-only records and worker/wrapper are built, CPR is left | `performance.md` | ANF IR (Step 5), `P9` | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
+| `P8` | Dead record reuse and loop regions; TRMC is built | `performance.md` | `P7`, `P9` | Constant-stack list building in `std/list.qdx` (built); fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
-| `P9` | Direct IR backend with SSA linear-scan registers | `backend.md` | `P5` to `P8` | Removes the `compiler/ir/raise.qdx` round-trip (about 5.3% of compile time) and operand-stack push/pop traffic |
-| `D1` | A stack that grows on a fault with no check per call, and general tail calls through callee-removes-arguments | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
+| `P9` | Direct IR backend with linear-scan registers: IR emitter, 8-register linear scan and register arguments are built (`raise.qdx` deleted); x1 check/instructions, full 11-register allocator, CPR and in-place reuse are left | `backend.md` | `P5` to `P8` | Removes operand-stack traffic (built) and closes the `sha256_records` gap with CPR |
+| `D1` | A stack that grows on a fault with no check per call, and general tail calls (callee-removes-arguments is built with `P9`) | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
-| `R1` | Traits and reflection, reading and constructing values, with notes and refusals still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
+| `R1` | Traits and reflection, reading and constructing values, and derived comparison are built; notes and refusals are still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
 | `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
-| `S1` | `core` beside `std`, with the syntax standing for `core` names and comparison, list literals and test printers moved out of the compiler, after checking only what is reached and dot calls found by type, which are built | `core.md` | `P6b`, `P7` if derived comparison costs more | A compiler that knows only primitives; library code costs nothing where unused; private names per directory; one form for every library name; the layout `H2` and `K1`'s parser land in |
+| `S1` | `core` beside `std`: demand-driven checking, dot calls by type, syntax as names (`list`/`part`/`maybe`/`case_named` in `core`) and derived `equatable`/`ordered` are built; removing `prelude.qdx`/`codegen/order.qdx`, moving test printers to `shown`, moving the vocabulary into `core` and addressing `std` are left | `core.md` | none | A compiler that knows only primitives; library code costs nothing where unused; private names per directory; one form for every library name; the layout `H2` and `K1`'s parser land in |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/sha256.qdx`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `std/sys` network calls, `std/sha256.qdx`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
 | `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
@@ -35,9 +35,9 @@ As of the IR round-trip and single-site inlining, `tasks -- bench` counts `62,59
 ### Dependencies between tracks
 
 1. Package fetching (`M1`, `M2`), test caching (`T1`), mutation runs (`T2`), library work (`L1`, `H2`), reflection (`R1`) and command lines (`K1`) do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them.
-2. The IR passes `P6b`, `P7` and `P8` should settle on ANF (`compiler/ir/`) before `P9` removes `raise.qdx`. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected.
-3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). As a result a `region` currently slows down any phase whose kept output is close to its total allocation, or whose lifetime ends just before the process exits, which describes both `checked_func` and `gen_program`. The fix, `P3b`, has to wait until `P7` and `P8` have reduced allocations (`performance.md`, Step 3).
-4. Moving comparison into `core` (step 6 of `core.md`) must not slow `tasks -- bench`. If derived equality and order cost more than the compiler's routines, `P6b` and `P7` come first, because performance requirement 6 makes the optimiser, not the compiler's feature set, responsible for that gap.
+2. `P9`'s direct IR emitter has already retired `compiler/ir/raise.qdx`; CPR (`P7`) and in-place reuse (`P8`) now finish on top of it. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected.
+3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). As a result a `region` currently slows down any phase whose kept output is close to its total allocation, or whose lifetime ends just before the process exits, which described both `checked_func` and the old `gen_program` (now `emitted_program`). The fix, `P3b`, waits until `P7` and `P8` have reduced allocations (`performance.md`, Step 3).
+4. Derived equality and order are built and ran about 10% fewer instructions than the compiler's routines, so the remaining `core.md` steps (moving `equatable` and `ordered` out of `prelude.qdx`, moving test printers to `shown`, and splitting `core` and `std`) are not blocked by performance.
 5. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/sha256.qdx`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
 
 ## Development order
@@ -47,11 +47,11 @@ Track E comes first, because reflection is what `K1`, `T1`, `E2` and `show` buil
 ### Track A: compiler and performance (`performance.md`)
 
 1. `P1a` adds an instruction-class breakdown to `--count-instructions` and a seeded code layout mode, so that timing changes under 5% can be judged.
-2. `P6b` adds the small-callee size rule in `compiler/ir/inline.qdx`.
-3. `P7` builds record unboxing and measures `sha256_records` against `sha256_parameters`. Read-only records and worker/wrapper are built, which took `sha256_records` from 3.4 to 1.97 times the instructions of `sha256_parameters`, and CPR is left.
-4. `P8` builds dead record reuse, TRMC for list constructors, and loop-carried regions.
+2. `P6b` is done in its constant-free form: `compiler/ir/inline.qdx` inlines functions with one call site and functions whose body is one call.
+3. `P7` builds record unboxing and measures `sha256_records` against `sha256_parameters`. Read-only records and worker/wrapper are built; CPR is left and lands as step 4 of `backend.md`.
+4. `P8` builds TRMC (built), dead record reuse (deferred to step 5 of `backend.md` once values live in registers) and loop-carried regions.
 5. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
-6. `P9` generates x86-64 directly from ANF IR with SSA linear-scan register allocation, which retires `compiler/ir/raise.qdx`.
+6. `P9` compiles ANF IR straight to x86-64 with linear-scan register allocation and register arguments (first three steps built, `compiler/ir/raise.qdx` deleted); the x1 start-up check and instructions, full 11-register/fixed-frame allocation, CPR and in-place reuse finish `backend.md`.
 7. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
 ### Track B: modules, cryptography and packages (`modules.md`)

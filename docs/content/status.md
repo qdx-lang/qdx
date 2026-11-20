@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 18 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 20 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **20 November 2026**
 
+- The code generator compiles the IR straight to machine code, keeps values in registers within a function, and passes the first eleven arguments in registers with the callee removing any stack arguments. Benchmarks run in 0.711 (`allocation`) to 0.932 (`sha256_parameters`) of their previous CPU time (`sha256_records` at 0.888, `sha256_lists` at 0.912).
 - A function that makes a record or union case around the value of its call to itself, as `cons(head: x, tail: rest.mapped())` does, runs in constant stack, so building or mapping a list of a million items needs 23 KB of stack instead of about 55 MB.
 - A record read only through its fields is no longer made, and a record parameter whose every call makes the record it passes is passed as its fields. Allocating a million records that are only read takes 0.043 of the time it did, and the SHA-256 written with records runs 0.583 of the instructions. `heap_size()` no longer counts a record that never needed making.
 - The compiler no longer keeps a frame for every token of the program it reads, so a file of 8000 functions needs 599 KB of stack instead of about 9.8 MB, and building `tasks` needs 47 KB instead of 127 KB.

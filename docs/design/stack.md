@@ -1,6 +1,6 @@
 # Recursion and the stack
 
-Status: decided 20 November 2026, to build after steps 7 to 9 of `performance.md`. Nothing of the runtime or the calling convention is built.
+Status: decided 20 November 2026, to build after steps 7 to 9 of `performance.md`. The register calling convention with callee-removes-arguments (`ret 8n`) is built in the new backend (`backend.md`); the growing stack, general tail calls (including the right side of `and` and `or`) and the fallback return for more than 8,191 stack arguments are not built.
 
 qdx has no loops and no mutation, so recursion is the only way to repeat anything. That makes two guarantees part of the language, and today it gives neither in full.
 
@@ -117,7 +117,7 @@ It is as fast as the kernel's own growth or slightly faster, because it doubles 
 
 ### The convention
 
-Today the caller pushes the arguments left to right, calls, and removes them afterwards. A tail call cannot work that way, because the caller is gone before the arguments are removed. So the callee removes its own arguments, returning with `ret 8n` for `n` arguments, and a call site no longer adjusts `rsp` afterwards. `ret` takes 16 bits, so a function with more than 8,191 stack arguments returns with `pop rcx`, `add rsp, 8n`, `jmp rcx`. That is the machine's limit, not a number of qdx's, and no function has that many.
+Before the new backend, the caller pushed the arguments left to right, called, and removed them afterwards. A tail call cannot work that way, because the caller is gone before the arguments are removed. The new backend now uses callee-removes-arguments, returning with `ret 8n` for `n` stack arguments, so a call site no longer adjusts `rsp` afterwards. `ret` takes 16 bits, so a function with more than 8,191 stack arguments will return with `pop rcx`, `add rsp, 8n`, `jmp rcx`. That is the machine's limit, not a number of qdx's, and no function has that many.
 
 A call is in tail position when it is the value of the function body, of a branch of an `if` or `match` in tail position, of the last part of a block in tail position, or the right side of `and` or `or` in tail position, since `a or b` means `if a { true } else { b }`. A call inside a `region` is not, because the region still evacuates its value afterwards. Self tail calls keep their loop, and today they miss the right side of `and` and `or`, which this step fixes as well.
 
