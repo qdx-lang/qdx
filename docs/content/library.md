@@ -470,7 +470,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
 - **Permissions:** `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
-- **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values`, and `longest_path`, the most bytes the kernel accepts in a path.
+- **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values`, `cache_line_size`, the bytes the processor's caches move as one line, and `longest_path`, the most bytes the kernel accepts in a path.
 
 One helper passes this program's environment to a program it starts.
 
