@@ -979,18 +979,83 @@ fn cheapest_to_save(self: list[spot_move], all: list[spot_move], first: spot_mov
   }
 }
 
-fn spot_moves_done(self: list[spot_move], depth: int) -> code {
+fn writes_spot(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.target == wanted or tail.writes_spot(wanted)
+  }
+}
+
+fn waits(self: spot_move, all: list[spot_move]) -> bool {
+  self.target.is_register() and not self.source.is_register() and not all.reads_spot(self.target)
+    and not all.writes_spot(self.source)
+}
+
+record split_moves { now: list[spot_move], later: list[spot_move] }
+
+fn split_waiting(self: list[spot_move], all: list[spot_move]) -> split_moves {
+  match self {
+    nil() => split_moves(now: [], later: []),
+    cons(head, tail) => {
+      let rest = tail.split_waiting(all);
+      if head.waits(all) { split_moves(now: rest.now, later: cons(head: head, tail: rest.later)) }
+      else { split_moves(now: cons(head: head, tail: rest.now), later: rest.later) }
+    }
+  }
+}
+
+fn targets_of(self: list[spot_move]) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => cons(head: number, tail: tail.targets_of()),
+      at_slot(_) => tail.targets_of()
+    }
+  }
+}
+
+fn free_fixed_targets(self: list[fixed_move], moves: list[spot_move]) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => if moves.reads_spot(head.target) { tail.free_fixed_targets(moves) }
+        else { cons(head: number, tail: tail.free_fixed_targets(moves)) },
+      at_slot(_) => tail.free_fixed_targets(moves)
+    }
+  }
+}
+
+fn spot_moves_in_order(self: list[spot_move]) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => spot_moved(head.target, head.source).seq(tail.spot_moves_in_order())
+  }
+}
+
+fn spot_moves_done(self: list[spot_move], depth: int, scratch: list[int]) -> code {
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
-      found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth)),
+      found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
       missing() => {
         let blocked = self.cheapest_to_save(self, first).target;
-        let saved = at_slot(disp: local_disp(depth));
-        blocked.pushed_spot().seq(self.read_from(blocked, saved).spot_moves_done(depth + 1))
+        match scratch {
+          cons(spare, others) => spot_moved(at_register(number: spare), blocked)
+            .seq(self.read_from(blocked, at_register(number: spare)).spot_moves_done(depth, others)),
+          nil() => {
+            let saved = at_slot(disp: local_disp(depth));
+            blocked.pushed_spot().seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
+          }
+        }
       }
     }
   }
+}
+
+fn tail_moves_done(self: tail_moves, depth: int) -> code {
+  let split = self.moves.split_waiting(self.moves);
+  let scratch = split.later.targets_of() ++ self.fixed.free_fixed_targets(split.now);
+  split.now.spot_moves_done(depth, scratch).seq(split.later.spot_moves_in_order())
 }
 
 fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code {
@@ -1015,7 +1080,7 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: int, tail: bool, l
     if count > register_count() {
       let plan = env.planned_tail(self.self_param_disps, args, 0);
       if plan.direct {
-        plan.moves.spot_moves_done(depth).seq4(plan.fixed.fixed_done(env), mov_rsp_rbp(), c_jump_to_body_start())
+        plan.tail_moves_done(depth).seq4(plan.fixed.fixed_done(env), mov_rsp_rbp(), c_jump_to_body_start())
       } else {
         env.pushed_atoms(args)
           .seq3(self.self_param_disps.stack_slots(0).reversed().popped_into_slots(), popped_registers(register_count()))
