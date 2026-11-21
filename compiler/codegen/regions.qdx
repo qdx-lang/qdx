@@ -6,12 +6,19 @@ fn region_exit(self: shapes@compiler/checked, result: ty@compiler/ast) -> code {
   }
 }
 
-fn heap_reset_to_rdx() -> code {
-  push_rax()
-    .seq7(mov_rcx_r15(), mov_rdi_rdx(), sub_rcx_rdi(), xor_eax_eax(), rep_stosb(),
-    mov_r15_rdx())
-    .seq(pop_rax())
-}
+fn heap_reset_to_rdx() -> code { mov_r15_rdx() }
+
+const region_bytes_per_bitmap_word = word * word_bits@core/sys
+
+const bitmap_word_shift = 9
+
+fn bit_tested_at_r8_rdx() -> code { "\x49\x0F\xA3\x10".raw() }
+
+fn bit_set_at_r8_rsi() -> code { "\x49\x0F\xAB\x30".raw() }
+
+fn mov_rax_at_rax() -> code { "\x48\x8B\x00".raw() }
+
+fn mov_at_rax_from_rdx() -> code { "\x48\x89\x10".raw() }
 
 fn moves_blocks(self: shapes@compiler/checked, t: ty@compiler/ast) -> bool {
   match t {
@@ -37,14 +44,16 @@ fn copy_routine(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
     pop_rcx(), pop_rax());
   let record_block = mov_rdx_r11()
     .seq7(sub_rdx_r10(), lea_rsi_to(to_scan(type: t)),
-    mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), sub_rax_rbx(), mov_r8_plus_rax_from_rdx());
+    mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), mov_at_rax_from_rdx(), mov_rsi_rax())
+    .seq4(minus(register_rsi, register_rbx), shifted_into(register_rsi, shift_right_zero_kind, word_shift),
+    bit_set_at_r8_rsi());
   let fresh = self.block_size_in_rcx(t)
     .seq4(copy_block, record_block,
     add_r11_rcx().seq(mov_rax_rdx()));
-  let found = mov_rax_rdx().seq(ret());
-  let inside = mov_rcx_rax()
-    .seq5(sub_rcx_rbx(), mov_rdx_r8_plus_rcx(), test_rdx_rdx(),
-    jump_over(if_zero, found.size()))
+  let found = mov_rax_at_rax().seq(ret());
+  let inside = mov_rdx_rax()
+    .seq5(minus(register_rdx, register_rbx), shifted_into(register_rdx, shift_right_zero_kind, word_shift), bit_tested_at_r8_rdx(),
+    jump_over(if_above_or_equal, found.size()))
     .seq(found.seq(fresh));
   let below_end = cmp_rax_r12().seq(jump_over(if_above_or_equal, inside.size()));
   cmp_rax_rbx()
@@ -155,12 +164,17 @@ fn scanned_fields(self: shapes@compiler/checked, fields: list[param@compiler/ast
 }
 
 fn evacuate_routine() -> code {
+  let bitmap_bytes = moved(register_rdx, register_rax)
+    .seq4(plus_number(register_rdx, region_bytes_per_bitmap_word - 1),
+    shifted_into(register_rdx, shift_right_zero_kind, bitmap_word_shift), shifted_into(register_rdx, shift_left_kind, word_shift));
+  let bitmap_cleared = moved(register_rdi, register_r8).seq4(moved(register_rcx, register_rdx), xor_eax_eax(), rep_stosb());
   let setup = mov_rbx_rdx()
-    .seq7(mov_r12_r15(), push_rax(), push_rcx(), mov_rax_r12(), sub_rax_rbx(),
-      lea_rax_rax_times_3())
+    .seq7(mov_r12_r15(), push_rax(), push_rcx(), mov_rax_r12(), sub_rax_rbx(), bitmap_bytes)
+    .seq3(plus(register_rax, register_rax), plus(register_rax, register_rdx))
     .seq(c_call(to: to_alloc())
       .seq7(mov_r8_rax(), mov_rcx_r12(), sub_rcx_rbx(),
-      lea_r9_r8_plus_rcx(), lea_r10_r9_plus_rcx(), mov_r11_r10()));
+      moved(register_r9, register_r8), plus(register_r9, register_rdx), lea_r10_r9_plus_rcx()).seq(mov_r11_r10()))
+    .seq(bitmap_cleared);
   let root = pop_rcx().seq5(pop_rax(), call_rcx(), push_rax(), mov_rdx_r10());
   let step = mov_rax_rdx()
     .seq7(sub_rax_r10(), mov_rax_r9_plus_rax(), push_rdx(), call_rax(),
@@ -170,7 +184,7 @@ fn evacuate_routine() -> code {
   let move_down = mov_rcx_r11()
     .seq7(sub_rcx_r10(), mov_rsi_r10(), mov_rdi_rbx(),
     lea_rdx_rbx_plus_rcx(), rep_movsb(), mov_rcx_r11());
-  let clear_rest = sub_rcx_rdi().seq6(xor_eax_eax(), rep_stosb(), mov_r15_rdx(), pop_rax(), ret());
+  let clear_rest = mov_r15_rdx().seq3(pop_rax(), ret());
   setup.seq5(root, scan, move_down, clear_rest)
 }
 

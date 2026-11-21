@@ -13,7 +13,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 | `P1a` | Instruction-class counts in `--count-instructions` and seeded layout mode (`--layout-seed`) | `performance.md` | none for class counts; `K1` for `--layout-seed` | Judging changes under 5% without layout noise |
 | `P7` | Record unboxing, built, with read-only records, worker/wrapper, records returned as fields and union results in registers | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
 | `P8` | Reuse and loops, built, with filling cells in place, unrolling over fixed values and written shapes, and loop regions | `performance.md` | `P7`, `P9` | `sha256_records` at 82 instructions a byte and `sha256_lists` at 0.29x CPU time; constant-heap loop state |
-| `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7` (records built), `P8` (built) | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
+| `P3b` | Region exit with no clearing and 2x scratch, built, clearing moved to `new_bytes` and `raw_alloc` | `performance.md`, `status.md` | `P7` (records built), `P8` (built) | Large and frequent regions are usable |
 | `P9` | The register backend, built, with ten value registers and one frame, CPR, live ranges by branch, direct self tail calls, 32-bit masks, masked sums in 32-bit instructions, fewer register moves, matching in place and x1 | `performance.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
 | `D1` | A stack that grows on a fault with no check per call and general tail calls, built on Linux, with Windows and worker stacks left | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
@@ -43,14 +43,14 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 
 1. Package pinning (`M1`), test caching (`T1`), mutation runs (`T2`), fast hashing (`H2`), or-patterns (`U2`), reflection (`R1`) and the pure-library parts of `L1` do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them (`U2` touches only `v_switch` arm emission in `compiler/codegen/emit.qdx`, independent of `P7` step 8). By contrast, `K1` and `M2` depend on `G1` and `G2`, `stdin` in `L1` waits for `G1`, `U3` waits for `U2` and is re-evaluated after `G1` and `F1b` settle, and `E1` waits for the Proposal 4 decision once `R1` settles what reflection can express.
 2. CPR (`P7`) finishes on top of `P9`'s direct emitter, and `P8` is built. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected. `U1` desugars in the checker, so `P7` and `P9` optimise the records it builds without IR changes.
-3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). Now that `P8` and the record parts of `P7` have removed most temporary records (`performance.md`, Step 3), `P3b` is ready to run now that `D1` is built on Linux.
+3. `P3b` is built: region exit clears nothing, the evacuation takes 2x scratch with a bitmap for forwarding, and `new_bytes` and `raw_alloc` clear what they read before writing.
 4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/crypto/sha256`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
 
 ## Development order
 
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
-1. **Backend core.** With `P7` finished by union results in registers and `D1` (the growing stack and general tail calls) built on Linux, next is `P3b` (re-measuring region exit zeroing and the 3x scratch).
+1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
 2. **Language core.** With `U1` (record updates) and `U2` (or-patterns) built, next are `G1` (errors as values), `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures), with `U3` (nested union patterns) re-evaluated once `G1` and `F1b` settle.
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1`, `H2` (if taken), and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
@@ -63,7 +63,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 4. `P8` has added unrolling over written shapes and loop regions, dead record reuse having been dropped for matching in place (step 7 of the register backend).
 5. `P7` has ended with union results in registers, step 8 of the register backend, which closed the backend steps that come before Track G.
 6. `D1` has added the growing stack and general tail calls on Linux, including the right side of `and` and `or`, before `F1a` adds indirect calls. Windows and worker stacks are left in `stack.md`.
-7. `P3b` re-measures `region` exit zeroing and the 3x scratch now that `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
+7. `P3b` has moved clearing from region exit to the two allocations that read before they write, and cut the evacuation's scratch to 2x.
 8. `P1a` adds an instruction-class breakdown to `--count-instructions` (which needs no new flag and can land at any time) and a seeded code layout mode (`--layout-seed`, after `K1` in Track E), so that timing changes under 5% can be judged.
 9. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
@@ -121,7 +121,7 @@ Where new algorithms go is decided under Reasons for the rules in `docs/content/
 
 Profiling during the compiler refactor showed that regions which return an `int` or `bool`, use somewhere between 8 and 500 KB and keep nothing caused no regression. The regions around `checked_func` and `gen_program` did slow things down, by `+5.72M` instructions for the first and by `+18.45M` instructions and `+2,983` page faults for the second, which used `6.1 MB` and kept `60 KB`. Both costs come from `rep stosb` clearing on exit and from the 3x scratch reservation.
 
-Until `P3b`, regions belong only around multi-phase work that keeps a small output. When `P3b` runs, it should try `rep stosq` and zeroing at allocation (`raw_alloc`, `new_bytes`), as `performance.md` describes.
+`P3b` is built, with clearing moved to `raw_alloc` and `new_bytes` and the scratch cut to 2x, as `performance.md` records, so a region now pays only for copying what it keeps.
 
 ### Proposal 3: library and compiler fixes (`L1`)
 

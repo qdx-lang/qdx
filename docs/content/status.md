@@ -105,7 +105,7 @@ These are intended, and nothing below works today.
 - Joining many small pieces of text one at a time with `++` (as `encode` and `show` on lists do today), or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
-- Leaving a region reserves scratch memory of three times what the region used, and zeroes two of those three parts in full, even where it wrote little.
+- Leaving a region that keeps a value takes scratch memory of twice what the region used, which stays reserved on the heap afterwards.
 - An address held as an `int` is not moved when a region ends. If it points into the region, it is wrong afterwards.
 
 ## Changes
@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Leaving a region no longer clears the memory the region used, and keeping a value from it needs scratch of twice the region instead of three times. A region that keeps a small value out of 96 MB takes 36 ms instead of about 100.
 - Every call in last position runs in constant stack, including functions that call each other and the right side of `and` and `or`. The compiler takes about 0.975 of the time it did.
 - The stack grows as calls need it, limited only by the memory the system gives, instead of ending the program with no message past 8 MB. Comparing two values 1,000,000 levels deep through a first field now succeeds, and a recursion 50,000,000 calls deep takes 0.63 s.
 - An arm or branch that stops the program, as one calling `panic` does, is placed after the ones that go on, so a loop runs straight through on its usual path, and small numbers and compares with 0 take shorter instructions. SHA-256 written with lists or records takes about 0.96 of the time, and the compiler about 0.975.
