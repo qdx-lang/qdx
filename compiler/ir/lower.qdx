@@ -1,20 +1,117 @@
 const made_mark = "%"
 
-record got_atom { done: list[step], next: int, atom: atom }
+union raw_step {
+  rs_step(s: step),
+  rs_try(at: pos@compiler/ast, scrutinee: atom, ok_name: bytes, shape: try_shape@compiler/checked)
+}
 
-record got_atoms { done: list[step], next: int, atoms: list[atom] }
+record got_atom { done: list[raw_step], next: int, atom: atom }
 
-record got_value { done: list[step], next: int, value: value }
+record got_atoms { done: list[raw_step], next: int, atoms: list[atom] }
+
+record got_value { done: list[raw_step], next: int, value: value }
 
 record got_term { next: int, term: term }
 
-record got_placed { done: list[step], next: int, fields: list[placed_atom] }
+record got_placed { done: list[raw_step], next: int, fields: list[placed_atom] }
 
 record got_arms { next: int, arms: list[ir_arm] }
 
 fn made_name(next: int) -> bytes { made_mark ++ next.int_to_text() }
 
 fn is_made_name(self: bytes) -> bool { self.starts_at(made_mark, 0) }
+
+fn unwrapped(self: try_shape@compiler/checked) -> try_shape@compiler/checked {
+  self with { wrap_case: missing() }
+}
+
+fn wrapped_type(self: try_shape@compiler/checked, inner: ty@compiler/ast) -> ty@compiler/ast {
+  if self.has_error { t_union@compiler/ast(name: self.ret_union, args: [inner, self.error_type]) }
+  else { t_union@compiler/ast(name: self.ret_union, args: [inner]) }
+}
+
+fn find_try(self: expr@compiler/checked) -> maybe[try_shape@compiler/checked] {
+  match self.kind {
+    k_try(_, shape) => found(value: shape),
+    k_neg(operand) | k_not(operand) | k_get(operand, _) => operand.find_try(),
+    k_binary(_, left, right) | k_compare(_, _, left, right) => match left.find_try() {
+      found(sh) => found(value: sh),
+      missing() => right.find_try()
+    },
+    k_if(cond, then_block, else_block) => match cond.find_try() {
+      found(sh) => found(value: sh),
+      missing() => match then_block.find_try_block() {
+        found(sh) => found(value: sh),
+        missing() => else_block.find_try_block()
+      }
+    },
+    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) => args.find_try_exprs(),
+    k_make(_, _, fields) => fields.find_try_placed(),
+    k_block(body) | k_region(body, _) => body.find_try_block(),
+    k_switch(scrutinee, arms) => match scrutinee.find_try() {
+      found(sh) => found(value: sh),
+      missing() => arms.find_try_arms()
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_shape(_, _, _) | k_by_type(_, _, _) => missing()
+  }
+}
+
+fn find_try_exprs(self: list[expr@compiler/checked]) -> maybe[try_shape@compiler/checked] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.find_try() {
+      found(sh) => found(value: sh),
+      missing() => tail.find_try_exprs()
+    }
+  }
+}
+
+fn find_try_placed(self: list[placed@compiler/checked]) -> maybe[try_shape@compiler/checked] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.value.find_try() {
+      found(sh) => found(value: sh),
+      missing() => tail.find_try_placed()
+    }
+  }
+}
+
+fn find_try_arms(self: list[arm@compiler/checked]) -> maybe[try_shape@compiler/checked] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.body.find_try() {
+      found(sh) => found(value: sh),
+      missing() => tail.find_try_arms()
+    }
+  }
+}
+
+fn find_try_stmts(self: list[stmt@compiler/checked]) -> maybe[try_shape@compiler/checked] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match match head {
+      s_bind(_, value) | s_run(value) => value.find_try()
+    } {
+      found(sh) => found(value: sh),
+      missing() => tail.find_try_stmts()
+    }
+  }
+}
+
+fn find_try_block(self: block@compiler/checked) -> maybe[try_shape@compiler/checked] {
+  match self.stmts.find_try_stmts() {
+    found(sh) => found(value: sh),
+    missing() => self.result.find_try()
+  }
+}
+
+fn compound_try_if(then_block: block@compiler/checked, else_block: block@compiler/checked)
+  -> maybe[try_shape@compiler/checked] {
+  match then_block.find_try_block() {
+    found(sh) => found(value: sh),
+    missing() => else_block.find_try_block()
+  }
+}
 
 fn plain_atom(self: expr@compiler/checked) -> maybe[atom_kind] {
   match self.kind {
@@ -25,23 +122,24 @@ fn plain_atom(self: expr@compiler/checked) -> maybe[atom_kind] {
     k_neg(_) | k_not(_) | k_binary(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _)
       | k_call(_, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
       | k_block(_) | k_get(_, _) | k_region(_, _) | k_switch(_, _)
-      | k_shape(_, _, _) | k_by_type(_, _, _) => missing()
+      | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => missing()
   }
 }
 
-fn lower_atom(self: expr@compiler/checked, done: list[step], next: int) -> got_atom {
+fn lower_atom(self: expr@compiler/checked, done: list[raw_step], next: int) -> got_atom {
   match self.plain_atom() {
     found(kind) => got_atom(done: done, next: next, atom: atom(at: self.at, kind: kind)),
     missing() => {
-      let lowered = self.lower_value(done, next);
+      let lowered = self.lower_value(done, next, false, missing());
       let name = made_name(lowered.next);
-      got_atom(done: cons(head: st_let(name: name, made: true, value: lowered.value), tail: lowered.done),
+      got_atom(
+        done: cons(head: rs_step(s: st_let(name: name, made: true, value: lowered.value)), tail: lowered.done),
         next: lowered.next + 1, atom: atom(at: self.at, kind: a_var(name: name)))
     }
   }
 }
 
-fn lower_atoms(self: list[expr@compiler/checked], done: list[step], next: int) -> got_atoms {
+fn lower_atoms(self: list[expr@compiler/checked], done: list[raw_step], next: int) -> got_atoms {
   match self {
     nil() => got_atoms(done: done, next: next, atoms: []),
     cons(head, tail) => {
@@ -52,7 +150,7 @@ fn lower_atoms(self: list[expr@compiler/checked], done: list[step], next: int) -
   }
 }
 
-fn lower_placed(self: list[placed@compiler/checked], done: list[step], next: int) -> got_placed {
+fn lower_placed(self: list[placed@compiler/checked], done: list[raw_step], next: int) -> got_placed {
   match self {
     nil() => got_placed(done: done, next: next, fields: []),
     cons(head, tail) => {
@@ -67,16 +165,17 @@ fn lower_placed(self: list[placed@compiler/checked], done: list[step], next: int
 fn lower_cases(self: list[case_match@compiler/checked]) -> list[ir_case] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: ir_case(case_index: head.case_index, binders: head.binders), tail: tail.lower_cases())
+    cons(head, tail) =>
+      cons(head: ir_case(case_index: head.case_index, binders: head.binders), tail: tail.lower_cases())
   }
 }
 
-fn lower_arms(self: list[arm@compiler/checked], next: int) -> got_arms {
+fn lower_arms(self: list[arm@compiler/checked], wrap_ok: maybe[try_shape@compiler/checked], next: int) -> got_arms {
   match self {
     nil() => got_arms(next: next, arms: []),
     cons(head, tail) => {
-      let body = head.body.lower_expr_term(next);
-      let rest = tail.lower_arms(body.next);
+      let body = head.body.lower_expr_term(wrap_ok, next);
+      let rest = tail.lower_arms(wrap_ok, body.next);
       got_arms(next: rest.next, arms: cons(
         head: ir_arm(cases: head.cases.lower_cases(), body: body.term),
         tail: rest.arms))
@@ -84,11 +183,31 @@ fn lower_arms(self: list[arm@compiler/checked], next: int) -> got_arms {
   }
 }
 
-fn valued(self: expr@compiler/checked, done: list[step], next: int, kind: value_kind) -> got_value {
+fn valued(self: expr@compiler/checked, done: list[raw_step], next: int, kind: value_kind) -> got_value {
   got_value(done: done, next: next, value: value(at: self.at, kind: kind))
 }
 
-fn lower_value(self: expr@compiler/checked, done: list[step], next: int) -> got_value {
+fn ok_bool_term(at: pos@compiler/ast, flag: bool, sh: try_shape@compiler/checked, next: int) -> got_term {
+  let bool_name = made_name(next);
+  let val = value(at: at, kind: v_atom(a: atom(at: at, kind: a_bool(value: flag))));
+  got_term(next: next + 1, term: term(
+    steps: [st_let(name: bool_name, made: true, value: val)],
+    result: value(at: at, kind: v_make(tagged: true, case_index: sh.ok_index,
+      fields: [placed_atom(slot: 0, value: atom(at: at, kind: a_var(name: bool_name)))]))))
+}
+
+fn wrap_compound(self: expr@compiler/checked, done: list[raw_step], next: int, compound: value,
+  sh: try_shape@compiler/checked) -> got_value {
+  let res_name = made_name(next);
+  let ok_name = made_name(next + 1);
+  let with_bind = cons(head: rs_step(s: st_let(name: res_name, made: true, value: compound)), tail: done);
+  let with_try = cons(head: rs_try(at: self.at, scrutinee: atom(at: self.at, kind: a_var(name: res_name)),
+    ok_name: ok_name, shape: sh.unwrapped()), tail: with_bind);
+  self.valued(with_try, next + 2, v_atom(a: atom(at: self.at, kind: a_var(name: ok_name))))
+}
+
+fn lower_value(self: expr@compiler/checked, done: list[raw_step], next: int, in_tail: bool,
+  wrap_ok: maybe[try_shape@compiler/checked]) -> got_value {
   match self.kind {
     k_int(value) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_int(value: value)))),
     k_bool(value) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_bool(value: value)))),
@@ -105,8 +224,30 @@ fn lower_value(self: expr@compiler/checked, done: list[step], next: int) -> got_
     k_binary(op, left, right) => {
       let l = left.lower_atom(done, next);
       if op == arith_and@compiler/checked() or op == arith_or@compiler/checked() {
-        let r = right.lower_expr_term(l.next);
-        self.valued(l.done, r.next, v_short(op: op, left: l.atom, right: r.term))
+        let target_sh: maybe[try_shape@compiler/checked] = match wrap_ok {
+          found(sh) => found(value: sh),
+          missing() => if in_tail { missing() } else { right.find_try() }
+        };
+        match target_sh {
+          missing() => {
+            let r = right.lower_expr_term(missing(), l.next);
+            self.valued(l.done, r.next, v_short(op: op, left: l.atom, right: r.term))
+          },
+          found(sh) => {
+            let clean = sh.unwrapped();
+            let r = right.lower_expr_term(found(value: clean), l.next);
+            let branch = if op == arith_and@compiler/checked() {
+              let f = ok_bool_term(self.at, false, clean, r.next);
+              got_value(done: l.done, next: f.next,
+                value: value(at: self.at, kind: v_if(cond: l.atom, then_term: r.term, else_term: f.term)))
+            } else {
+              let t = ok_bool_term(self.at, true, clean, r.next);
+              got_value(done: l.done, next: t.next,
+                value: value(at: self.at, kind: v_if(cond: l.atom, then_term: t.term, else_term: r.term)))
+            };
+            if in_tail { branch } else { self.wrap_compound(branch.done, branch.next, branch.value, clean) }
+          }
+        }
       } else {
         let r = right.lower_atom(l.done, l.next);
         self.valued(r.done, r.next, v_binary(op: op, left: l.atom, right: r.atom))
@@ -119,9 +260,24 @@ fn lower_value(self: expr@compiler/checked, done: list[step], next: int) -> got_
     },
     k_if(cond, then_block, else_block) => {
       let c = cond.lower_atom(done, next);
-      let t = then_block.lower_block(c.next);
-      let f = else_block.lower_block(t.next);
-      self.valued(c.done, f.next, v_if(cond: c.atom, then_term: t.term, else_term: f.term))
+      let branch_sh: maybe[try_shape@compiler/checked] = match wrap_ok {
+        found(sh) => found(value: sh),
+        missing() => if in_tail { missing() } else { compound_try_if(then_block, else_block) }
+      };
+      let clean_sh: maybe[try_shape@compiler/checked] = match branch_sh {
+        missing() => missing(),
+        found(sh) => found(value: sh.unwrapped())
+      };
+      let t = then_block.lower_block(clean_sh, c.next);
+      let f = else_block.lower_block(clean_sh, t.next);
+      let made = value(at: self.at, kind: v_if(cond: c.atom, then_term: t.term, else_term: f.term));
+      if in_tail { got_value(done: c.done, next: f.next, value: made) }
+      else {
+        match clean_sh {
+          missing() => got_value(done: c.done, next: f.next, value: made),
+          found(sh) => self.wrap_compound(c.done, f.next, made, sh)
+        }
+      }
     },
     k_call(name, type_args, args) => {
       let a = args.lower_atoms(done, next);
@@ -141,59 +297,198 @@ fn lower_value(self: expr@compiler/checked, done: list[step], next: int) -> got_
       self.valued(p.done, p.next, v_make(tagged: tagged, case_index: case_index, fields: p.fields))
     },
     k_block(body) => {
-      let t = body.lower_block(next);
-      self.valued(done, t.next, v_block(body: t.term))
+      let body_sh: maybe[try_shape@compiler/checked] = match wrap_ok {
+        found(sh) => found(value: sh.unwrapped()),
+        missing() => if in_tail { missing() } else {
+          match body.find_try_block() {
+            missing() => missing(),
+            found(sh) => found(value: sh.unwrapped())
+          }
+        }
+      };
+      let t = body.lower_block(body_sh, next);
+      let made = value(at: self.at, kind: v_block(body: t.term));
+      if in_tail { got_value(done: done, next: t.next, value: made) }
+      else {
+        match body_sh {
+          missing() => got_value(done: done, next: t.next, value: made),
+          found(sh) => self.wrap_compound(done, t.next, made, sh)
+        }
+      }
     },
     k_get(target, index) => {
       let a = target.lower_atom(done, next);
       self.valued(a.done, a.next, v_get(target: a.atom, index: index))
     },
     k_region(body, kept) => {
-      let t = body.lower_block(next);
-      self.valued(done, t.next, v_region(body: t.term, kept: kept))
+      let body_sh: maybe[try_shape@compiler/checked] = match wrap_ok {
+        found(sh) => found(value: sh.unwrapped()),
+        missing() => if in_tail { missing() } else {
+          match body.find_try_block() {
+            missing() => missing(),
+            found(sh) => found(value: sh.unwrapped())
+          }
+        }
+      };
+      let final_kept = match body_sh {
+        missing() => kept,
+        found(sh) => sh.wrapped_type(kept)
+      };
+      let t = body.lower_block(body_sh, next);
+      let made = value(at: self.at, kind: v_region(body: t.term, kept: final_kept));
+      if in_tail { got_value(done: done, next: t.next, value: made) }
+      else {
+        match body_sh {
+          missing() => got_value(done: done, next: t.next, value: made),
+          found(sh) => self.wrap_compound(done, t.next, made, sh)
+        }
+      }
     },
     k_switch(scrutinee, arms) => {
       let s = scrutinee.lower_atom(done, next);
-      let a = arms.lower_arms(s.next);
-      self.valued(s.done, a.next, v_switch(scrutinee: s.atom, arms: a.arms))
+      let arm_sh: maybe[try_shape@compiler/checked] = match wrap_ok {
+        found(sh) => found(value: sh.unwrapped()),
+        missing() => if in_tail { missing() } else {
+          match arms.find_try_arms() {
+            missing() => missing(),
+            found(sh) => found(value: sh.unwrapped())
+          }
+        }
+      };
+      let a = arms.lower_arms(arm_sh, s.next);
+      let made = value(at: self.at, kind: v_switch(scrutinee: s.atom, arms: a.arms));
+      if in_tail { got_value(done: s.done, next: a.next, value: made) }
+      else {
+        match arm_sh {
+          missing() => got_value(done: s.done, next: a.next, value: made),
+          found(sh) => self.wrap_compound(s.done, a.next, made, sh)
+        }
+      }
+    },
+    k_try(operand, shape) => {
+      let a = operand.lower_atom(done, next);
+      let ok_name = made_name(a.next);
+      self.valued(
+        cons(head: rs_try(at: self.at, scrutinee: a.atom, ok_name: ok_name, shape: shape), tail: a.done),
+        a.next + 1, v_atom(a: atom(at: self.at, kind: a_var(name: ok_name))))
     },
     k_shape(_, _, _) => panic("a shape call reached lowering"),
     k_by_type(_, _, _) => panic("a comparison by type reached lowering")
   }
 }
 
-fn lower_expr_term(self: expr@compiler/checked, next: int) -> got_term {
-  let v = self.lower_value([], next);
-  got_term(next: v.next, term: term(steps: v.done.reversed(), result: v.value))
+fn is_already_wrapped(self: value) -> bool {
+  match self.kind {
+    v_if(_, _, _) | v_block(_) | v_region(_, _) | v_switch(_, _) => true,
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _) => false
+  }
 }
 
-fn lower_stmts(self: list[stmt@compiler/checked], done: list[step], next: int,
-  result: expr@compiler/checked) -> got_term {
-  match self {
-    nil() => {
-      let v = result.lower_value(done, next);
-      got_term(next: v.next, term: term(steps: v.done.reversed(), result: v.value))
-    },
-    cons(head, tail) => match head {
-      s_bind(name, bound) => {
-        let v = bound.lower_value(done, next);
-        tail.lower_stmts(cons(head: st_let(name: name, made: false, value: v.value), tail: v.done),
-          v.next, result)
-      },
-      s_run(ran) => {
-        let v = ran.lower_value(done, next);
-        tail.lower_stmts(cons(head: st_run(value: v.value), tail: v.done), v.next, result)
+fn finish_wrapped(result: value, wrap_ok: maybe[try_shape@compiler/checked], next: int) -> got_term {
+  match wrap_ok {
+    missing() => got_term(next: next, term: term(steps: [], result: result)),
+    found(sh) =>
+      if result.is_already_wrapped() { got_term(next: next, term: term(steps: [], result: result)) }
+      else {
+        match result.kind {
+          v_atom(a) => got_term(next: next, term: term(steps: [],
+            result: value(at: result.at, kind: v_make(tagged: true, case_index: sh.ok_index,
+              fields: [placed_atom(slot: 0, value: a)])))),
+          v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+            | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => {
+            let val_name = made_name(next);
+            got_term(next: next + 1, term: term(
+              steps: [st_let(name: val_name, made: true, value: result)],
+              result: value(at: result.at, kind: v_make(tagged: true, case_index: sh.ok_index,
+                fields: [placed_atom(slot: 0, value: atom(at: result.at, kind: a_var(name: val_name)))]))))
+          }
+        }
+      }
+  }
+}
+
+fn try_err_term(at: pos@compiler/ast, shape: try_shape@compiler/checked, next: int) -> got_term {
+  if not shape.has_error {
+    got_term(next: next, term: term(steps: [],
+      result: value(at: at, kind: v_make(tagged: true, case_index: shape.err_index, fields: []))))
+  } else {
+    let err_name = made_name(next);
+    match shape.wrap_case {
+      missing() => got_term(next: next + 1, term: term(steps: [],
+        result: value(at: at, kind: v_make(tagged: true, case_index: shape.err_index,
+          fields: [placed_atom(slot: 0, value: atom(at: at, kind: a_var(name: err_name)))])))),
+      found(wrap_idx) => {
+        let wrap_name = made_name(next + 1);
+        got_term(next: next + 2, term: term(
+          steps: [st_let(name: wrap_name, made: true,
+            value: value(at: at, kind: v_make(tagged: true, case_index: wrap_idx,
+              fields: [placed_atom(slot: 0, value: atom(at: at, kind: a_var(name: err_name)))])))],
+          result: value(at: at, kind: v_make(tagged: true, case_index: shape.err_index,
+            fields: [placed_atom(slot: 0, value: atom(at: at, kind: a_var(name: wrap_name)))]))))
       }
     }
   }
 }
 
-fn lower_block(self: block@compiler/checked, next: int) -> got_term {
-  self.stmts.lower_stmts([], next, self.result)
+fn finish_term(raw: list[raw_step], result: value, wrap_ok: maybe[try_shape@compiler/checked], next: int)
+  -> got_term {
+  match raw {
+    nil() => finish_wrapped(result, wrap_ok, next),
+    cons(head, tail) => match head {
+      rs_step(s) => {
+        let rest = finish_term(tail, result, wrap_ok, next);
+        got_term(next: rest.next, term: term(steps: cons(head: s, tail: rest.term.steps), result: rest.term.result))
+      },
+      rs_try(at, scrutinee, ok_name, shape) => {
+        let ok_res = finish_term(tail, result, wrap_ok, next);
+        let err_res = try_err_term(at, shape, ok_res.next);
+        let err_binders: list[bytes] = if shape.has_error { [made_name(ok_res.next)] } else { [] };
+        let arms = [
+          ir_arm(cases: [ir_case(case_index: shape.ok_index, binders: [ok_name])], body: ok_res.term),
+          ir_arm(cases: [ir_case(case_index: shape.err_index, binders: err_binders)], body: err_res.term)
+        ];
+        got_term(next: err_res.next, term: term(steps: [],
+          result: value(at: at, kind: v_switch(scrutinee: scrutinee, arms: arms))))
+      }
+    }
+  }
+}
+
+fn lower_expr_term(self: expr@compiler/checked, wrap_ok: maybe[try_shape@compiler/checked], next: int) -> got_term {
+  let v = self.lower_value([], next, true, wrap_ok);
+  finish_term(v.done.reversed(), v.value, wrap_ok, v.next)
+}
+
+fn lower_stmts(self: list[stmt@compiler/checked], done: list[raw_step], next: int,
+  result: expr@compiler/checked, wrap_ok: maybe[try_shape@compiler/checked]) -> got_term {
+  match self {
+    nil() => {
+      let v = result.lower_value(done, next, true, wrap_ok);
+      finish_term(v.done.reversed(), v.value, wrap_ok, v.next)
+    },
+    cons(head, tail) => match head {
+      s_bind(name, bound) => {
+        let v = bound.lower_value(done, next, false, missing());
+        tail.lower_stmts(cons(head: rs_step(s: st_let(name: name, made: false, value: v.value)), tail: v.done),
+          v.next, result, wrap_ok)
+      },
+      s_run(ran) => {
+        let v = ran.lower_value(done, next, false, missing());
+        tail.lower_stmts(cons(head: rs_step(s: st_run(value: v.value)), tail: v.done), v.next, result, wrap_ok)
+      }
+    }
+  }
+}
+
+fn lower_block(self: block@compiler/checked, wrap_ok: maybe[try_shape@compiler/checked], next: int) -> got_term {
+  self.stmts.lower_stmts([], next, self.result, wrap_ok)
 }
 
 fn lower_func(self: func@compiler/checked) -> ir_func {
-  ir_func(name: self.name, params: self.params, body: self.body.lower_block(0).term)
+  ir_func(name: self.name, params: self.params, body: self.body.lower_block(missing(), 0).term)
 }
 
 fn lower_funcs(self: list[func@compiler/checked]) -> list[ir_func] {

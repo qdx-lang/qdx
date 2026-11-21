@@ -251,6 +251,22 @@ contains: true
 lines: one | two
 ```
 
+## Results
+
+In `core/result.qdx`. A value that is either a result or an error, with `unit` for a function that succeeds with nothing to return:
+
+```text
+record unit {}
+union result[T, E] { ok(value: T), err(error: E) }
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `r.is_ok()` | `bool` | Whether `r` holds `ok`. |
+| `r.is_err()` | `bool` | Whether `r` holds `err`. |
+| `r.unwrap()` | `T` | The value of `ok`, or stops the program showing `E` (`E: shown`). |
+| `r.unwrap_or(fallback: T)` | `T` | The value of `ok`, or `fallback` when `r` holds `err`. |
+
 ## Maybe
 
 In `core/maybe.qdx`. A value that may be missing:
@@ -258,6 +274,12 @@ In `core/maybe.qdx`. A value that may be missing:
 ```text
 union maybe[T] { missing(), found(value: T) }
 ```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `m.unwrap()` | `T` | The value of `found`, or stops the program if `m` is `missing`. |
+| `m.unwrap_or(fallback: T)` | `T` | The value of `found`, or `fallback` when `m` is `missing`. |
+| `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `missing`. |
 
 ## Cases
 
