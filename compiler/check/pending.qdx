@@ -1,0 +1,317 @@
+record p_expr { at: pos@compiler/ast, kind: p_expr_kind }
+
+record p_placed { slot: int, value: p_expr }
+
+record p_arm { cases: list[case_match@compiler/checked], body: p_expr }
+
+record p_block { stmts: list[p_stmt], result: p_expr }
+
+union p_stmt {
+  ps_bind(name: bytes, value: p_expr),
+  ps_run(value: p_expr)
+}
+
+union p_expr_kind {
+  pe_int(value: int),
+  pe_bool(value: bool),
+  pe_bytes(text: bytes),
+  pe_var(name: bytes),
+  pe_neg(operand: p_expr),
+  pe_not(operand: p_expr),
+  pe_binary(op: arith_op@compiler/checked, left: p_expr, right: p_expr),
+  pe_compare(ctx: context, kind: comparison@compiler/ast, by: compared_by@compiler/ast,
+    left_at: pos@compiler/ast, right_at: pos@compiler/ast, compared: itype, left: p_expr, right: p_expr),
+  pe_if(cond: p_expr, then_block: p_block, else_block: p_block),
+  pe_call(ctx: context, name: bytes, shown: bytes, sig: signature@compiler/builtins,
+    type_args: list[itype], args: list[p_expr]),
+  pe_make(tagged: bool, case_index: int, fields: list[p_placed]),
+  pe_block(body: p_block),
+  pe_get(target: p_expr, index: int),
+  pe_region(body: p_block, kept: itype),
+  pe_switch(scrutinee: p_expr, arms: list[p_arm]),
+  pe_shape(name: bytes, of: itype, args: list[p_expr]),
+  pe_try(ctx: context, operand: p_expr, is_result: bool, ok_index: int, err_index: int,
+    ret_union: bytes, err_in: itype, err_out: ty@compiler/ast),
+  pe_keep(blocks: list[p_block], exprs: list[p_expr], value: p_expr),
+  pe_hole(hole: int)
+}
+
+union deferred_item {
+  df_dot_call(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: int,
+    e: expr@compiler/ast, head_typed: typed, head_ast: expr@compiler/ast, name: bytes,
+    type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], addressed: bool, res_ty: itype),
+  df_field(at: pos@compiler/ast, ctx: context, hole: int, target_expr: expr@compiler/ast,
+    target_typed: typed, name: bytes, res_ty: itype),
+  df_update(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: int,
+    e: expr@compiler/ast, base_expr: expr@compiler/ast, base_typed: typed,
+    inits: list[init@compiler/ast], res_ty: itype),
+  df_match(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: int,
+    e: expr@compiler/ast, scrutinee_expr: expr@compiler/ast, scrutinee_typed: typed,
+    arms: list[arm@compiler/ast], res_ty: itype),
+  df_append(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: int,
+    e: expr@compiler/ast, appended: bytes, left_ast: expr@compiler/ast, left_typed: typed,
+    right_ast: expr@compiler/ast, right_typed: typed, res_ty: itype),
+  df_try(at: pos@compiler/ast, ctx: context, hole: int, op_typed: typed,
+    names: try_names@compiler/ast, res_ty: itype)
+}
+
+fn is_unresolved_var(self: solver, t: itype) -> bool {
+  match self.resolve(t) {
+    iv_var(_) => true,
+    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => false
+  }
+}
+
+fn item_trigger(self: deferred_item) -> itype {
+  match self {
+    df_dot_call(_, _, _, _, _, head_typed, _, _, _, _, _, _) => head_typed.type,
+    df_field(_, _, _, _, target_typed, _, _) => target_typed.type,
+    df_update(_, _, _, _, _, _, base_typed, _, _) => base_typed.type,
+    df_match(_, _, _, _, _, _, scrutinee_typed, _, _) => scrutinee_typed.type,
+    df_append(_, _, _, _, _, _, _, left_typed, _, _, _) => left_typed.type,
+    df_try(_, _, _, op_typed, _, _) => op_typed.type
+  }
+}
+
+fn run_deferred_item(self: solver, item: deferred_item) -> solver {
+  match item {
+    df_dot_call(at, ctx, env, hole, e, head_typed, head_ast, name, type_args, args, addressed, res_ty) => {
+      let resolved = ctx.finish_dot_call(env, e, name, type_args, args, addressed, found(value: res_ty), head_typed, head_ast, self);
+      let next = resolved.state.unify_assign(at, "dot call result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_field(at, ctx, hole, target_expr, target_typed, name, res_ty) => {
+      let resolved_ty = self.resolve(target_typed.type);
+      let field = ctx.ifield_of(at, target_expr, resolved_ty, name, self);
+      let next = self.unify_assign(at, "field access", res_ty, field.type);
+      next.fill_hole(hole, p_expr(at: at, kind: pe_get(target: target_typed.value, index: field.index)))
+    },
+    df_update(at, ctx, env, hole, e, base_expr, base_typed, inits, res_ty) => {
+      let resolved = ctx.finish_update(env, e, base_expr, base_typed, inits, self);
+      let next = resolved.state.unify_assign(at, "record update", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_match(at, ctx, env, hole, e, scrutinee_expr, scrutinee_typed, arms, res_ty) => {
+      let resolved = ctx.finish_match(env, e, scrutinee_expr, scrutinee_typed, arms, found(value: res_ty), self);
+      let next = resolved.state.unify_assign(at, "match result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_append(at, ctx, env, hole, e, appended, left_ast, left_typed, right_ast, right_typed, res_ty) => {
+      let resolved = ctx.finish_append(env, e, appended, left_ast, left_typed, right_ast, right_typed, self);
+      let next = resolved.state.unify_assign(at, "append result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_try(at, ctx, hole, op_typed, names, res_ty) => {
+      let resolved = ctx.finish_try(at, op_typed, names, self);
+      let next = resolved.state.unify_assign(at, "try result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    }
+  }
+}
+
+record pass_res { state: solver, stuck: list[deferred_item], progress: bool }
+
+fn run_deferred_pass(self: list[deferred_item], state: solver, stuck: list[deferred_item],
+  progress: bool) -> pass_res {
+  match self {
+    nil() => pass_res(state: state, stuck: stuck.reversed(), progress: progress),
+    cons(head, tail) =>
+      if state.is_unresolved_var(head.item_trigger()) {
+        tail.run_deferred_pass(state, cons(head: head, tail: stuck), progress)
+      } else {
+        let next = state.run_deferred_item(head);
+        tail.run_deferred_pass(next, stuck, true)
+      }
+  }
+}
+
+fn resolve_deferred_loop(self: solver) -> solver {
+  match self.deferred {
+    nil() => self,
+    cons(_, _) => {
+      let todo = self.deferred.reversed();
+      let clean = self with { deferred: [] };
+      let pass = todo.run_deferred_pass(clean, [], false);
+      let combined = pass.stuck.reversed() ++ pass.state.deferred;
+      let after = pass.state with { deferred: combined };
+      if pass.progress { after.resolve_deferred_loop() } else { after }
+    }
+  }
+}
+
+fn solve_all(self: solver) -> solver {
+  let after_pass = self.resolve_deferred_loop();
+  let defaulted = after_pass.default_int_vars();
+  let next_state = match defaulted.state.deferred {
+    nil() => defaulted.state,
+    cons(_, _) =>
+      if defaulted.changed { defaulted.state.solve_all() } else { defaulted.state }
+  };
+  next_state.check_all_resolved();
+  next_state
+}
+
+fn finalize_compare(self: solver, at: pos@compiler/ast, ctx: context, kind: comparison@compiler/ast,
+  by: compared_by@compiler/ast, left_at: pos@compiler/ast, right_at: pos@compiler/ast,
+  compared: itype, left: p_expr, right: p_expr) -> expr@compiler/checked {
+  let t = self.concrete_ty(compared);
+  let l = self.finalize_expr(left);
+  let r = self.finalize_expr(right);
+  if t.is_never() or t.compared_by_machine() {
+    if not kind.is_equality() and not t.ordered_by_machine() {
+      fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
+    } else { 0 };
+    expr@compiler/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r))
+  } else {
+    let first = if kind.is_equality() { by.equals } else { by.order };
+    let preferred = ctx.comparing_with(t, first);
+    let usable = if preferred.reason.len() == 0 or not kind.is_equality() { preferred }
+      else {
+        let ordered = ctx.comparing_with(t, by.order);
+        if ordered.reason.len() == 0 { ordered } else { preferred }
+      };
+    if usable.reason.len() != 0 {
+      fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be "
+        ++ kind.comparison_words() ++ usable.reason)
+    } else { 0 };
+    ctx.check_operator_layers(at, usable.chosen, ctx.home_candidates(t, usable.chosen.bare_name@compiler/names()));
+    let shown = usable.chosen.unlabelled@compiler/names();
+    let type_args: list[ty@compiler/ast] = match ctx.find_signature(usable.chosen) {
+      missing() => panic("comparison choice lost its signature"),
+      found(sig) => {
+        let bindings: map[bytes, ty@compiler/ast] = match sig.params {
+          nil() => empty_map(),
+          cons(p0, later) => {
+            let b0 = p0.unified(t, empty_map[bytes, ty@compiler/ast]());
+            let b1 = match later {
+              nil() => b0,
+              cons(p1, _) => p1.unified(t, b0)
+            };
+            b1
+          }
+        };
+        let args = bound_args(at, shown, sig.type_params, bindings);
+        ctx.check_constrained_args(at, shown, sig, sig.type_params, args);
+        args
+      }
+    };
+    let call = expr@compiler/checked(at: at, kind: k_call(name: usable.chosen, type_args: type_args, args: [l, r]));
+    let by_equals = usable.chosen.bare_name@compiler/names() == by.equals.bare_name@compiler/names();
+    let zero = expr@compiler/checked(at: at, kind: k_int(value: 0));
+    let by_call = expr@compiler/checked(at: at, kind:
+      if by_equals {
+        if kind == c_eq@compiler/ast() { call.kind } else { k_not(operand: call) }
+      } else { k_compare(op: kind.compare_op(), compared: t_int(), left: call, right: zero) });
+    expr@compiler/checked(at: at, kind: k_by_type(of: t,
+      machine: expr@compiler/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r)),
+      other: by_call))
+  }
+}
+
+fn finalize_try(self: solver, at: pos@compiler/ast, ctx: context, operand: p_expr,
+  is_result: bool, ok_index: int, err_index: int, ret_union: bytes, err_in: itype,
+  err_out: ty@compiler/ast) -> expr@compiler/checked {
+  let op_val = self.finalize_expr(operand);
+  if is_result {
+    let concrete_in = self.concrete_ty(err_in);
+    let wrap = ctx.wrapped_error_case(at, concrete_in, err_out);
+    expr@compiler/checked(at: at, kind: k_try(operand: op_val,
+      shape: try_shape@compiler/checked(ok_index: ok_index, err_index: err_index,
+        has_error: true, wrap_case: wrap, ret_union: ret_union, error_type: err_out)))
+  } else {
+    expr@compiler/checked(at: at, kind: k_try(operand: op_val,
+      shape: try_shape@compiler/checked(ok_index: ok_index, err_index: err_index,
+        has_error: false, wrap_case: missing(), ret_union: ret_union, error_type: t_never())))
+  }
+}
+
+fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
+  expr@compiler/checked(at: e.at, kind: match e.kind {
+    pe_int(value) => k_int(value: value),
+    pe_bool(value) => k_bool(value: value),
+    pe_bytes(text) => k_bytes(text: text),
+    pe_var(name) => k_var(name: name),
+    pe_neg(operand) => k_neg(operand: self.finalize_expr(operand)),
+    pe_not(operand) => k_not(operand: self.finalize_expr(operand)),
+    pe_binary(op, left, right) => k_binary(op: op,
+      left: self.finalize_expr(left), right: self.finalize_expr(right)),
+    pe_compare(ctx, kind, by, left_at, right_at, compared, left, right) =>
+      self.finalize_compare(e.at, ctx, kind, by, left_at, right_at, compared, left, right).kind,
+    pe_if(cond, then_block, else_block) => k_if(cond: self.finalize_expr(cond),
+      then_block: self.finalize_block(then_block), else_block: self.finalize_block(else_block)),
+    pe_call(ctx, name, shown, sig, type_args, args) => {
+      let concrete = self.all_concrete_ty(type_args);
+      ctx.check_constrained_args(e.at, shown, sig, sig.type_params, concrete);
+      ctx.call_kind(e.at, name, sig, concrete, self.finalize_exprs(args))
+    },
+    pe_make(tagged, case_index, fields) =>
+      k_make(tagged: tagged, case_index: case_index, fields: self.finalize_fields(fields)),
+    pe_block(body) => k_block(body: self.finalize_block(body)),
+    pe_get(target, index) => k_get(target: self.finalize_expr(target), index: index),
+    pe_region(body, kept) => k_region(body: self.finalize_block(body), kept: self.concrete_ty(kept)),
+    pe_switch(scrutinee, arms) =>
+      k_switch(scrutinee: self.finalize_expr(scrutinee), arms: self.finalize_arms(arms)),
+    pe_shape(name, of, args) =>
+      k_shape(name: name, of: self.concrete_ty(of), args: self.finalize_exprs(args)),
+    pe_try(ctx, operand, is_result, ok_index, err_index, ret_union, err_in, err_out) =>
+      self.finalize_try(e.at, ctx, operand, is_result, ok_index, err_index, ret_union, err_in, err_out).kind,
+    pe_keep(blocks, exprs, value) => {
+      self.finalize_blocks(blocks);
+      self.finalize_exprs(exprs);
+      self.finalize_expr(value).kind
+    },
+    pe_hole(hole) => match self.holes.value_of(hole) {
+      found(inner) => self.finalize_expr(inner).kind,
+      missing() => panic("missing deferred expression hole")
+    }
+  })
+}
+
+fn finalize_blocks(self: solver, blocks: list[p_block]) -> int {
+  match blocks {
+    nil() => 0,
+    cons(head, tail) => {
+      self.finalize_block(head);
+      self.finalize_blocks(tail)
+    }
+  }
+}
+
+fn finalize_exprs(self: solver, exprs: list[p_expr]) -> list[expr@compiler/checked] {
+  match exprs {
+    nil() => [],
+    cons(head, tail) => cons(head: self.finalize_expr(head), tail: self.finalize_exprs(tail))
+  }
+}
+
+fn finalize_fields(self: solver, fields: list[p_placed]) -> list[placed@compiler/checked] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: placed@compiler/checked(slot: head.slot, value: self.finalize_expr(head.value)),
+      tail: self.finalize_fields(tail))
+  }
+}
+
+fn finalize_arms(self: solver, arms: list[p_arm]) -> list[arm@compiler/checked] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: arm@compiler/checked(cases: head.cases, body: self.finalize_expr(head.body)),
+      tail: self.finalize_arms(tail))
+  }
+}
+
+fn finalize_stmts(self: solver, stmts: list[p_stmt]) -> list[stmt@compiler/checked] {
+  match stmts {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      ps_bind(name, value) => s_bind@compiler/checked(name: name, value: self.finalize_expr(value)),
+      ps_run(value) => s_run@compiler/checked(value: self.finalize_expr(value))
+    }, tail: self.finalize_stmts(tail))
+  }
+}
+
+fn finalize_block(self: solver, b: p_block) -> block@compiler/checked {
+  block@compiler/checked(stmts: self.finalize_stmts(b.stmts), result: self.finalize_expr(b.result))
+}

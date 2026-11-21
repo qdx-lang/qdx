@@ -179,35 +179,43 @@ fn declare_funcs(self: map[bytes, symbol], funcs: list[func@compiler/ast]) -> ma
   }
 }
 
-fn param_env(self: func@compiler/ast, params: list[param@compiler/ast], env: map[bytes, ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+fn param_env(self: func@compiler/ast, params: list[param@compiler/ast], env: map[bytes, itype]) -> map[bytes, itype] {
   match params {
     nil() => env,
     cons(head, tail) => match env.value_of(not_ignored_name(self.at, head.name)) {
       found(_) => fail@compiler/report(self.at, "parameter '" ++ head.name ++ "' of '" ++ self.name.unlabelled@compiler/names()
         ++ "' is declared more than once"),
-      missing() => self.param_env(tail, env.with_entry(head.name, head.type))
+      missing() => self.param_env(tail, env.with_entry(head.name, head.type.to_itype()))
     }
   }
 }
 
 fn checked_func(self: context, f: func@compiler/ast) -> generic {
-  let expected: maybe[ty@compiler/ast] = match f.test {
-    missing() => f.ret.expecting(),
+  let expected: maybe[itype] = match f.test {
+    missing() => found(value: f.ret.to_itype()),
     found(t) => match t.stops {
-      missing() => f.ret.expecting(),
+      missing() => found(value: f.ret.to_itype()),
       found(_) => missing()
     }
   };
   let body = self.inside_function(f)
     .typed_block_of(f.param_env(f.params, empty_map()),
-    f.body, expected);
+    f.body, expected, empty_solver());
+  let pre_solve = match f.test {
+    missing() => body.state.unify_assign(f.body.result.at,
+      "result of '" ++ f.name.unlabelled@compiler/names() ++ "'", f.ret.to_itype(), body.type),
+    found(_) => body.state
+  };
+  let solved = pre_solve.solve_all();
+  let finalized = solved.finalize_block(body.value);
+  let res_type = solved.concrete_ty(body.type);
   match f.test {
-    missing() => expect_type(f.body.result.at, "result of '" ++ f.name.unlabelled@compiler/names() ++ "'", f.ret, body.type),
-    found(t) => f.check_test_body(t, body)
+    missing() => 0,
+    found(t) => f.check_test_body(t, finalized, res_type)
   };
   generic(type_params: f.type_params,
-    value: func(name: f.name, params: f.params.param_names@compiler/ast(), body: body.value),
-    result: body.type)
+    value: func(name: f.name, params: f.params.param_names@compiler/ast(), body: finalized),
+    result: res_type)
 }
 
 fn checked_funcs(self: context, funcs: list[func@compiler/ast]) -> list[generic] {
