@@ -12,7 +12,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | --- | --- | --- | --- | --- |
 | `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P7` to `P10`) without layout noise |
 | `P6` | The third inlining rule, for a function whose body is no larger than the call | `performance.md` | none | `P8` unrolling, which gains almost nothing without it |
-| `P7` | Record unboxing: read-only records, worker/wrapper and records returned as fields are built, union results in registers are left | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
+| `P7` | Record unboxing, with read-only records, worker/wrapper and records returned as fields built and union results in registers left | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
 | `P8` | Unrolling a self tail call whose cases the compiler knows, then dead record reuse and loop regions | `performance.md` | `P6`, `P7`, `P9` | `sha256_records` near OpenSSL's integer code; fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
 | `P9` | The rest of the register backend, which is masked sums in 32-bit instructions, fewer register moves and in-place reuse, after all eleven value registers with one frame, CPR, live ranges by branch, direct self tail calls, 32-bit masks and x1 | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
@@ -34,7 +34,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
 | `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none | Removes $O(n^2)$ library paths; better compiler errors |
-| `G1` | Errors as values: `result`, `?`, error unions passed on by their cases, `main` giving a `result`, and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
+| `G1` | Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
 | `G2` | Fixed-width integers, `u8` to `u64` and `i8` to `i64`, with literals typed by unification | `integers.md` | `G1` | Width in the type; `u32` SHA-256 with no masks; byte readers for every width |
 
 ### Dependencies between tracks

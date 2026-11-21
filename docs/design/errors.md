@@ -2,7 +2,7 @@
 
 Status: decided 21 November 2026, not built. It comes after the compiler steps of `performance.md` and `backend.md` that end with union results in registers, and before `integers.md`.
 
-qdx has no general way for a function to say that it failed and why. `std` does it two ways: `read_file` stops the program when the file cannot be opened, and `make_directory` gives back the kernel's negative error number as an `int`. `maybe` says that something is missing but not why, and `text_to_int` stops the program on text that is not a number. A program has no way to handle a failure that something outside it causes, such as a missing file or bad input, except by stopping. This design makes such failures values, as Rust, Go, Swift and Zig do, with a `result` type, the `?` operator to pass a failure up, and errors in `std` that say what went wrong.
+qdx has no general way for a function to say that it failed and why, and `std` reports a failure in two ways that do not agree. `read_file` stops the program when the file cannot be opened, while `make_directory` gives back the kernel's negative error number as an `int`. `maybe` says that something is missing but not why, and `text_to_int` stops the program on text that is not a number. A program has no way to handle a failure that something outside it causes, such as a missing file or bad input, except by stopping. This design makes such failures values, as Rust, Go, Swift and Zig do, with a `result` type, the `?` operator to pass a failure up, and errors in `std` that say what went wrong.
 
 ## Requirements
 
@@ -39,7 +39,15 @@ fn main() -> int {
 
 A function that succeeds with nothing to give gives `result[unit, E]`, where `unit` is a record with no fields that `core` declares, as Rust's `()` and Kotlin's `Unit` are, so success is `ok(value: unit())`.
 
-`core` also gives `result` and `maybe` the functions agents reach for in Rust: `r.unwrap()`, which gives the value or stops the program showing the error, `r.unwrap_or(fallback)`, `r.is_ok()`, `r.is_err()`, `m.unwrap()`, `m.unwrap_or(fallback)` and `m.ok_or(error)`, which turns a `maybe` into a `result`. Rust's `expect(message)` is left out, since `expect` is a built-in that a library function cannot share a name with. `map`, `and_then` and the rest that take a function come with function values, as `functions.md` sets out.
+`core` also gives `result` and `maybe` the functions agents reach for in Rust.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `r.unwrap()`, `m.unwrap()` | the value | The value, or a stop that shows the error, for a failure the program states cannot happen. |
+| `r.unwrap_or(fallback)`, `m.unwrap_or(fallback)` | the value | The value, or `fallback`. |
+| `r.is_ok()`, `r.is_err()` | `bool` | Which case `r` holds. |
+| `m.ok_or(error)` | `result` | `ok` with the value of `m`, or `err` with `error` when `m` is missing. |
+ Rust's `expect(message)` is left out, since `expect` is a built-in that a library function cannot share a name with. `map`, `and_then` and the rest that take a function come with function values, as `functions.md` sets out.
 
 ### `?`
 
@@ -79,7 +87,7 @@ fn configured_port(path: bytes) -> result[int, config_error] {
 }
 ```
 
-When the error a `?` passes on is not the function's error type, and the function's error type is a union with exactly one case whose only field has that error's type, `?` puts the error in that case: an `io_error` becomes `reading(error: ...)` and a `parse_error` becomes `port(error: ...)`. With no such case, or more than one, the compiler gives an error that names the type to add a case to, or the cases that clash. This is what Rust programs write with a `From` implementation for each inner error, usually derived with `#[from]`, and qdx states it with the union alone, since a qdx trait cannot take the inner error as a type parameter.
+When the error a `?` passes on is not the function's error type, and the function's error type is a union with exactly one case whose only field has that error's type, `?` puts the error in that case, so above an `io_error` becomes `reading(error: ...)` and a `parse_error` becomes `port(error: ...)`. With no such case, or more than one, the compiler gives an error that names the type to add a case to, or the cases that clash. This is what Rust programs write with a `From` implementation for each inner error, usually derived with `#[from]`, and qdx states it with the union alone, since a qdx trait cannot take the inner error as a type parameter.
 
 ### `main`
 
@@ -87,7 +95,7 @@ When the error a `?` passes on is not the function's error type, and the functio
 
 ### What still stops the program
 
-A bug stops the program with its place, as today: an index outside `bytes` or a list, division by zero, a negative shift count, running out of memory, `expect` that does not hold, and `panic`. `unwrap` on an `err` or a `missing` is a `panic`, since a program that calls it states that the failure cannot happen.
+A bug stops the program with its place, as today, because no caller could do anything better with it. That covers an index outside `bytes` or a list, division by zero, a negative shift count, running out of memory, an `expect` that does not hold, and `panic`. `unwrap` on an `err` or a `missing` is a `panic`, since a program that calls it states that the failure cannot happen.
 
 ## `std` and `core`
 
