@@ -218,19 +218,6 @@ fn checked_funcs(self: context, funcs: list[func@compiler/ast]) -> list[generic]
   }
 }
 
-fn check_main(self: list[func@compiler/ast]) -> int {
-  match self {
-    nil() => fail_program@compiler/report("no 'main' function (expected: fn main() -> int)"),
-    cons(head, tail) =>
-      if head.name != "main" { tail.check_main() }
-      else if head.params.len() != 0 or head.ret != t_int()
-        or head.type_params.len() != 0 {
-        fail@compiler/report(head.at, "'main' must take no parameters and return int")
-      }
-      else { 0 }
-  }
-}
-
 fn signature_of(self: func@compiler/ast) -> signature@compiler/builtins {
   signature(name: self.name, type_params: self.type_params, constraints: self.constraints,
     params: self.params.param_types@compiler/ast(), ret: self.ret,
@@ -390,7 +377,7 @@ pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   region { prog.impls.check_impls_distinct(empty_map()) };
   let symbols = with_types.declare_traits(prog.traits).declare_consts(prog.consts).declare_funcs(prog.funcs);
   let declared = context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
-    suggestions: suggestions, module: "", derived: missing(), layers: layers);
+    suggestions: suggestions, module: "", derived: missing(), layers: layers, returning: missing());
   region {
     symbols.check_record_params(prog.records);
     symbols.check_union_params(prog.unions);
@@ -406,17 +393,26 @@ pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   let ctx = written.with_symbols(symbols.declare_funcs(others.extra));
   let views = ctx.union_views(unions, ctx.record_views(prog.records, empty_map()));
   let shapes = prog.records.shapes_of@compiler/checked(unions, views);
-  let all_written = others.funcs ++ others.extra;
+  let entry: maybe[func@compiler/ast] = match tests_of {
+    missing() => ctx.check_main(prog.funcs, program_module),
+    found(_) => missing()
+  };
+  let base_written = others.funcs ++ others.extra;
+  let all_written = match entry {
+    missing() => base_written,
+    found(f) => cons(head: f, tail: base_written)
+  };
+  let root_name = match entry {
+    missing() => "main",
+    found(_) => main_entry_root
+  };
   let d = demand(funcs: all_written.func_table(empty_map()), impls_of: ctx.impl_names_by_trait_func(prog.impls, empty_map()),
     by_func: prog.traits.traits_by_func(empty_map()), shapes: shapes);
   let funcs = ctx.checked_reached(d, all_written, program_module, prog.traits, prog.records.view_names(unions));
   region { funcs.check_tests_arguments(prog.funcs) };
   let traits = prog.traits.trait_func_set(empty_map());
   match tests_of {
-    missing() => {
-      prog.funcs.check_main();
-      program(shapes: shapes, funcs: shapes.funcs_with_instances(funcs, traits), root: "main")
-    },
+    missing() => program(shapes: shapes, funcs: shapes.funcs_with_instances(funcs, traits), root: root_name),
     found(module) => shapes.test_program(module, prog.funcs, funcs, traits, symbols.listed_type([
       list_item_name@compiler/ast,
       list_item_name@compiler/ast ++ address_mark@compiler/names ++ core_module@compiler/names
