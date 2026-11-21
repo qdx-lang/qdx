@@ -1,6 +1,6 @@
 # Performance
 
-Status: started 17 November 2026, revised 20 November. `--count-instructions` is documented in `docs/content/commands.md`, `tasks -- bench` and `tasks -- compare` in `docs/content/building.md`, and the IR, its passes and the code generator in `docs/content/internals.md`. What is left is below.
+Status: started 17 November 2026, revised 21 November. `--count-instructions` is documented in `docs/content/commands.md`, `tasks -- bench` and `tasks -- compare` in `docs/content/building.md`, and the IR, its passes and the code generator in `docs/content/internals.md`. What is left is below.
 
 ## Requirements
 
@@ -26,7 +26,7 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixed values and written shapes, and matching in place, `tasks -- bench` counts these.
+After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixed values and written shapes, matching in place, comparing bytes a word at a time, `len` keeping registers, and loop regions, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
@@ -42,7 +42,7 @@ After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixe
 
 **Unrolling over written shapes** lets a field of a fixed value be a name bound once in the function that makes the value, so a list written in the source is taken apart by the copies and never made. `sha256_lists` ran 0.524 of the instructions and, by `tasks -- compare`, 0.288 (0.282 to 0.295) of the time, with 946 page faults instead of 7,050, because every round had made its short lists such as `[first, second]` to sum them. The others were unchanged. The compiler ran 0.990 of the instructions building `tasks` and 0.996 (0.989 to 1.007) of the time, and grew by 1.8%. Its own pass cost went up by about 1.6% of its instructions, because a function now becomes a candidate wherever a made value meets a call that could unroll, which its own unrolled code paid back.
 
-`sha256_records` runs 0.96 of the instructions of `sha256_parameters` in this count, and 0.91 of the instructions and 0.81 of the cycles on hashing 16 MiB alone, so requirement 1 is met.
+`sha256_records` runs 0.996 of the instructions of `sha256_parameters` in this count, and 0.91 of the instructions and 0.81 of the cycles on hashing 16 MiB alone, so requirement 1 is met.
 
 **Matching in place** replaced step 7 of `backend.md`, reusing a dead record in place, after profiling showed that step had nothing left to work on. The record it was built for, the state `sha256_rounds` made each round, is no longer made at all since unboxing and unrolling, and `allocation` no longer allocates. What `sha256_lists` did spend was 36% of its instructions in `sha256_back`, which stored the list it matched on in a frame slot and read it back on every step, and most of its allocations were short lists such as `[first, second].sha256_sum()`, made and consumed at once, which reuse cannot touch. The compiler spent 4% of its instructions in the allocator. A `match` now reads its value from the register or frame slot the value already has. Instructions came to 0.825 for `sha256_lists` and 0.920 for the compiler building `tasks`, with the others within 0.1%, and `tasks -- compare` showed 0.957 (0.952 to 0.971) for `sha256_lists` and 0.975 (0.961 to 0.985) for the compiler, whose binary shrank by 4%. The first version read every field into its register in order, and a field nothing reads could take the register the value was in, which `empty_list_takes_its_type_from_its_position` caught.
 
@@ -75,7 +75,7 @@ SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256-s
 Measured on hashing alone, with the input made before the clock starts, `sha256_records` runs 542 instructions a byte at about 70 MiB/s and `sha256_parameters` 252 at about 95 MiB/s. The milestones on the way are these.
 
 1. **The three gaps in the first allocator** (step 1 of `backend.md`) are built. `sha256_parameters` runs 202 instructions a byte at an unchanged 95 MiB/s, and `sha256_records` 504 at about 78 MiB/s, as the result above sets out.
-2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. **All eleven registers** (step 3), most of it built, kept a round's temporaries out of the stack and computes values straight into their registers, bringing `sha256_parameters` to 165 instructions a byte at about 116 MiB/s and `sha256_records` to 426 at about 98 MiB/s.
+2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. **Ten value registers** (step 3), built, kept a round's temporaries out of the stack and computes values straight into their registers, bringing `sha256_parameters` to 165 instructions a byte at about 116 MiB/s and `sha256_records` to 426 at about 98 MiB/s.
 3. **Records cost what parameters cost,** requirement 1, is met. Records returned as fields (step 4 of `backend.md`) stopped `sha256_rounds` making a state record each round, copying slots through a free register took its loop's time off where its code fell, and dropping copies let the round read the state where it is. `sha256_records` runs 158 instructions a byte at 0.86 of the cycles of `sha256_parameters`, which runs 168.
 4. **Scalar C.** The fastest integer code, OpenSSL's, writes its rounds out, so the state moves between registers by renaming and the window sits in 16 stack slots at fixed offsets, and it runs about 43 instructions a byte by its own source and about 555 MB/s on this machine. A copy of `sha256_records` whose block was written out by hand as 64 rounds of plain `let`s, with no window record and no list, ran 149 instructions a byte at 64 KiB against 155, because its small helpers, now called from many places, were no longer inlined and the block made 382 calls. With the helpers written in place it ran 96, of which the block took 56 and the reading of input words 28. The compiler work this calls for comes in three steps, in this order, since each pays only once the one before it is built. The first, the third inlining rule of step 6, is built and brings a copy that calls its helpers from each round to 90 instructions a byte. Unrolling in step 8 is built and brought `sha256_records` itself to 95, and fewer register moves, step 6 of `backend.md`, to 82, as their results above set out. Working masked sums out in 32-bit instructions, step 5 of `backend.md`, is built and took that copy to 92 instructions a byte, because its sums were each cut to 32 bits by a zero-extending move and its round constants were loaded whole, and now neither happens. The rest of the gap is not compiler work. Input words are read a byte at a time with a bounds check on each byte, which needs the language to say more and is designed apart from this document.
 
@@ -85,11 +85,11 @@ Measured on hashing alone, with the input made before the clock starts, `sha256_
 
 ## Order of work
 
-Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. Steps 4, 5 and 6 are built.
+Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. Steps 4, 5, 6 and 8 are built.
 
 1. **The rest of the measuring.** Counts per class of instruction, and the layout mode once a time claim is smaller than the spread `tasks -- compare` shows with no change at all, which is 2 to 5% today.
 2. **Bit built-ins.** A built-in is only ever an operation the machine has, which is what makes it one of the compiler's primitives, and anything that can be written from them is library code. The four rotations are built and `std/crypto/sha256` uses them. `byte_swap_32`, `byte_swap_64`, `leading_zeros`, `trailing_zeros` and `count_ones` will come when a program needs them, and in the same form, which means a count taken modulo the width where there is one, a result defined for every input including 0, a single instruction where the target has one, and a case whose expected values were worked out independently of qdx. qdx targets x1, which `docs/content/internals.md` defines as x86-64-v3 with Linux 5.14, so `count_ones`, `leading_zeros` and `trailing_zeros` are each one instruction (`popcnt`, `lzcnt`, `tzcnt`), and each gives a defined result for 0, the width of the word. Recognising the hand-written shift-and-or form instead was rejected, because LLVM's rotate matching needed repeated miscompile fixes and qdx would also need to prove that the count lies between 1 and 31.
-3. **The heap.** Doubling with `brk` is built. Zeroing on region exit is measured again once steps 7 and 8 have removed most of the records those regions hold, comparing `rep stosq` and zeroing at allocation with today's `rep stosb`, bearing in mind that dropping it means `raw_alloc` and new bytes must clear whatever they rely on being zero. The 3x scratch the evacuation routine reserves is measured at the same time.
+3. **The heap.** Doubling with `brk` is built. Zeroing on region exit is measured again now that step 8 and the record parts of step 7 have removed most of the records those regions hold, comparing `rep stosq` and zeroing at allocation with today's `rep stosb`, bearing in mind that dropping it means `raw_alloc` and new bytes must clear whatever they rely on being zero. The 3x scratch the evacuation routine reserves is measured at the same time.
 4. **The first emitter.** Built, and replaced by step 9.
 5. **An IR.** Built.
 6. **Inlining with no constant.** Built.

@@ -53,10 +53,10 @@ fn main() -> int {
 There are three ways to walk a list, and they differ in stack use.
 
 - **Fold it into one value**, as `sum` does. The answer is carried in a parameter and the function calls itself last, so the length of the list costs no stack.
-- **Build a new list in order**, as `doubled` does. The call to itself is not last, because its result still has to be wrapped, so stack use grows with the length. This is fine for thousands of items.
-- **Build a list backwards**, as `reversed_ints` does. It moves items onto a second list and calls itself last.
+- **Build a new list in order**, as `doubled` does. Because the call to itself directly fills a field of the new `cons` cell, the compiler turns it into a loop that fills each cell in place, so it also runs in constant stack.
+- **Build a list backwards**, as `reversed_ints` does. It moves items onto a second list and calls itself last, which helps when building from an accumulator loop before reversing once at the end.
 
-For a very long list, build the result backwards and reverse it once at the end. The library's `reversed` does that for any item type.
+The library's `reversed` flips any list in constant stack.
 
 ## A value that may be missing
 

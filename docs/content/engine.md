@@ -165,6 +165,7 @@ These stop the program with the place of the call:
 | `only the newest version can be stepped; restore it first` | `arena_step` is given an older version. |
 | `the entity has no such component` | `arena_get_...` is asked for a component the entity does not have. |
 | `index is outside this step's spawns` | `arena_spawned` is given an index the step did not spawn. |
+| `the operating system gave no memory for a world` | The kernel refuses to map a page for a world's storage. |
 
 ## Fixed-point numbers
 

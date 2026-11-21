@@ -73,7 +73,7 @@ fn main() -> int { 6 * points_for_a_double }
 
 ## Comparing objects by identity
 
-`==` never asks whether two values are the same object in memory. It compares contents: two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is`, `===` or `equals`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
+`==` never asks whether two values are the same object in memory. It compares contents: two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
 
 ```qdx
 record player { name: bytes, points: int }
@@ -113,7 +113,7 @@ fn main() -> int { print(5) }
 argument of 'print' must be bytes but is int
 ```
 
-Write `print(int_to_text(5))`.
+Write `print(5.int_to_text())`.
 
 ## An if without else
 

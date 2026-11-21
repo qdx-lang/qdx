@@ -8,7 +8,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 ## Programs
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "#modules" >}}).
-- A file contains nothing but declarations of functions, constants, records, unions, components and worlds, and they can appear in any order and in any file.
+- A file contains nothing but declarations of functions (each optionally followed by its tests), constants, records, unions, components, worlds, traits and impls, and they can appear in any order and in any file.
 - Execution starts at `main`, declared exactly as `fn main() -> int` in the program's own directory. Its result is the exit status. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -63,7 +63,7 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 A name is made of letters, digits and underscores and cannot start with a digit. The reserved words are `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
 
-Every top-level name is unique within its directory, because functions, constants, records, unions and union cases all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types, counted by the type's name alone, so `list[int]` and `list[T]` are one type here. A `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory, because functions, tests, constants, records, unions, union cases, components, worlds and traits all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types, counted by the type's name alone, so `list[int]` and `list[T]` are one type here. A `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Modules
 
@@ -74,7 +74,7 @@ A name is written in one of two ways.
 - **Bare**, as `parts.joined(", ")`. It is looked up in the directory of the file and then in `core`, and the directory wins. So a program can declare its own `sorted` or `found`, and a name added to `core` later can never break it.
 - **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
 
-A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `component` and `world`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
+A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `component`, `world` and `trait`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
 
 ```text
 arena/                 a program
@@ -269,7 +269,7 @@ From loosest to tightest:
 | `-` `~` before a value | `int` | `int` |
 | `.field` | a record | the field's type |
 
-The six comparisons share one level and do not chain: an expression holds at most one without parentheses. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
+The six comparisons share one level and do not chain: an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
 
 The bit operators work on the 64 bits of an `int`:
 
@@ -709,7 +709,7 @@ fn main() -> int { (-1).checked() }
 
 There are no loops. Repetition is a function that calls itself, with whatever changes passed as a parameter.
 
-A function that calls itself as the last thing it does reuses its stack frame, so it can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm or the final line of a block in that position.
+A function that calls itself as the last thing it does reuses its stack frame, so it can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm or the final line of a block in that position. A function that makes a record or union case directly around the value of its call to itself, such as `cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
 
 ```qdx
 fn count_down(remaining: int) -> int {
@@ -761,7 +761,7 @@ The region made 100,004 list cells. Only the four that make up its value are kep
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
 - Leaving a region zeroes the space the region used. When the value stays on the heap, it reserves scratch memory of three times what the region used, copies the kept part once, and zeroes the temporary space; when it stays off the heap, such as an `int` or a world, it reserves nothing.
 - Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "commands#profile-regions" >}}).
-- Nothing made before a region and still in use is freed. A value that a loop replaces on every round, and passes from one round to the next outside any region, stays on the heap for the rest of the run. Keep such state in the [engine's world]({{< relref "engine" >}}).
+- Nothing made before a region and still in use is freed. When a function calling itself last passes a `region`'s value directly as an argument and its other arguments hold only numbers or comparisons, each round's new state replaces the last round's instead of accumulating. A value replaced outside any region still stays on the heap for the rest of the run, or can live in the [engine's world]({{< relref "engine" >}}).
 - An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
 
 ## Built-in functions
