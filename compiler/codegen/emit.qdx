@@ -426,9 +426,7 @@ fn with_frame(self: operation, disp: int) -> code {
   (rex_bytes(self.wide, register_rax, 0) ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
 }
 
-fn with_immediate(self: operation, value: int) -> code {
-  (rex_bytes(self.wide, 0, register_rax) ++ self.immediate ++ value.imm32()).raw()
-}
+fn with_immediate(self: operation, value: int) -> code { self.immediate_applied(register_rax, value) }
 
 fn with_rcx(self: operation) -> code { self.with_register(register_rcx) }
 
@@ -1403,8 +1401,12 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: int, tail: bool, l
 fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: pending, cond: atom@compiler/ir,
   then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[int]) -> code {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
-  let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(jmp_over(else_code.size()));
+  let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(self.past(tail, else_code.size()));
   self.branch(env, depth, p, cond, false, then_code.size()).seq3(then_code, else_code)
+}
+
+fn past(self: fn_info, tail: bool, distance: int) -> code {
+  if tail { self.leaving } else { jmp_over(distance) }
 }
 
 fn is_condition_kind(self: value@compiler/ir) -> bool {
@@ -1503,10 +1505,10 @@ fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: int) -> code {
   match self {
     nil() => c_empty(),
     cons(head, tail) => match tail {
-      nil() => cmp_rax_imm32(head.case_index).seq(jump_over(if_not_zero, arm_size)),
+      nil() => cmp_rax_number(head.case_index).seq(jump_over(if_not_zero, arm_size)),
       cons(_, _) => {
         let rest = tail.tag_dispatch(arm_size);
-        cmp_rax_imm32(head.case_index).seq3(jump_over(if_zero, rest.size()), rest)
+        cmp_rax_number(head.case_index).seq3(jump_over(if_zero, rest.size()), rest)
       }
     }
   }
@@ -1575,14 +1577,14 @@ fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: lis
         nil() => if is_last {
           stub_chain(code: stub, before_body: stub.size())
         } else {
-          let check = cmp_rax_imm32(head.case_index)
+          let check = cmp_rax_number(head.case_index)
             .seq3(jump_over(if_not_zero, stub.size() + shared_body_size), stub);
           stub_chain(code: check, before_body: check.size())
         },
         cons(_, _) => {
           let rest = self.general_stubs(tail, canonical, from, slots, shared_body_size, is_last);
           let hit = stub.seq(jmp_over(rest.before_body));
-          let whole = cmp_rax_imm32(head.case_index).seq4(jump_over(if_not_zero, hit.size()), hit, rest.code);
+          let whole = cmp_rax_number(head.case_index).seq4(jump_over(if_not_zero, hit.size()), hit, rest.code);
           stub_chain(code: whole, before_body: whole.size())
         }
       }
@@ -1604,7 +1606,7 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, f
         nil() => arm_body,
         cons(_, _) => {
           let later_code = self.emitted_arms(env, depth, tail, from, later, into);
-          let arm_code = arm_body.seq(jmp_over(later_code.size()));
+          let arm_code = arm_body.seq(self.past(tail, later_code.size()));
           from.word_into(register_rax, 0).seq4(head.cases.tag_dispatch(arm_code.size()), arm_code, later_code)
         }
       }
@@ -1619,7 +1621,7 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, f
         },
         cons(_, _) => {
           let later_code = self.emitted_arms(env, depth, tail, from, later, into);
-          let shared_body = body_code.seq(jmp_over(later_code.size()));
+          let shared_body = body_code.seq(self.past(tail, later_code.size()));
           let chain = self.general_stubs(head.cases, canonical, from, targets.slots, shared_body.size(), false);
           from.word_into(register_rax, 0).seq4(chain.code, shared_body, later_code)
         }
@@ -2164,12 +2166,12 @@ fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bo
     missing() => looping(mark: missing(), facts: loop_facts(regions: false, self_args: [], arith: empty_map(), seen: empty_map(),
       twice: empty_map()), free: empty_map(), now: false)
   };
+  let leaving = mov_rsp_rbp().seq3(pop_rbp(), ret_removing_words(f.params.len() - in_registers));
   let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
-    registers: places.registers, unread: places.unread, looping: loops);
+    registers: places.registers, unread: places.unread, looping: loops, leaving: leaving);
   let marked = loops.mark != missing();
   let rest = start.code.seq4(start.moves.sequenced(),
-    info.emitted_term(start.env, if marked { start.pushed + 1 } else { start.pushed }, true, f.body),
-    mov_rsp_rbp().seq3(pop_rbp(), ret_removing_words(f.params.len() - in_registers)));
+    info.emitted_term(start.env, if marked { start.pushed + 1 } else { start.pushed }, true, f.body), leaving);
   let mark_code = if marked { slot_stored(start.pushed, register_r15) } else { c_empty() };
   prologue().seq(frame_reserved(word * rest.frame_words().larger(mark_code.frame_words()))).seq(mark_code).seq(rest)
 }

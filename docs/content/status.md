@@ -115,6 +115,10 @@ These are intended, and nothing below works today.
 
 Newest first. A change that can break an existing program is marked.
 
+**22 November 2026**
+
+- An arm or branch that stops the program, as one calling `panic` does, is placed after the ones that go on, so a loop runs straight through on its usual path, and small numbers and compares with 0 take shorter instructions. SHA-256 written with lists or records takes about 0.96 of the time, and the compiler about 0.975.
+
 **21 November 2026**
 
 - Compares joined by `and` and `or` jump as soon as one side decides instead of making a truth value first, and a number is loaded with the shortest instruction that holds it. The compiler runs 0.975 of the instructions it did and is 3% smaller.
