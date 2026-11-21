@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **21 November 2026**
 
+- Comparing two `bytes` values, which `==`, `<` and every map with `bytes` keys do, compares eight bytes at a time, and `len` keeps values in their registers. The compiler takes about 0.88 of the time it did.
 - A list or other value written in the source and passed straight to a function that takes it apart is unrolled even when its elements are worked out, as in `[first, second].sum()`, so the value is never made. SHA-256 written with lists runs 0.524 of the instructions and about 0.29 of the time.
 - A `match` reads the value it matches on from where the value already is, instead of copying it to the stack first. SHA-256 written with lists runs 0.825 of the instructions and about 0.96 of the time, and the compiler 0.920 of the instructions and about 0.975 of the time, with a binary 4% smaller.
 - A parameter keeps the register its argument arrives in, a comparison of a number in a register compares it there, and a sum of two values that stay live is one `lea`. Allocating a million records runs 0.875 of the instructions and about 0.88 of the time, and SHA-256 written with records 0.862 of the instructions and about 0.96 of the time.

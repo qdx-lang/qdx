@@ -30,11 +30,13 @@ After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixe
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 40,168,858 |
-| `sha256_records` | 5,353,834 |
-| `sha256_parameters` | 5,572,768 |
-| `allocation` | 7,001,456 |
-| `compiler_builds_tasks` | 137,793,263 |
+| `sha256_lists` | 40,166,609 |
+| `sha256_records` | 5,353,630 |
+| `sha256_parameters` | 5,572,564 |
+| `allocation` | 7,001,382 |
+| `compiler_builds_tasks` | 137,841,485 |
+
+**Comparing bytes a word at a time, and `len` keeping registers,** came from profiling the compiler building `tasks`, where three functions took 42% of its instructions. The `bytes` comparison routine, which every map lookup with a name for its key calls, took 20.5% with `repe cmpsb`, and now compares eight bytes at a time. A search for a byte took 8.9%, with every name in a frame slot, because `len` counted as a built-in that loses every register although it is one load. The compiler took 0.883 (0.878 to 0.891) of the time and ran 0.967 of the instructions, `len` giving the instructions and the comparison the time, since the count had charged `repe cmpsb` once per byte as it now charges the loop's instructions. The benchmarks did not move outside noise.
 
 **Unrolling over written shapes** lets a field of a fixed value be a name bound once in the function that makes the value, so a list written in the source is taken apart by the copies and never made. `sha256_lists` ran 0.524 of the instructions and, by `tasks -- compare`, 0.288 (0.282 to 0.295) of the time, with 946 page faults instead of 7,050, because every round had made its short lists such as `[first, second]` to sum them. The others were unchanged. The compiler ran 0.990 of the instructions building `tasks` and 0.996 (0.989 to 1.007) of the time, and grew by 1.8%. Its own pass cost went up by about 1.6% of its instructions, because a function now becomes a candidate wherever a made value meets a call that could unroll, which its own unrolled code paid back.
 
