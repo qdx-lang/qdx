@@ -1,0 +1,188 @@
+fn value_stops(self: value, stops: map[bytes, bool]) -> bool {
+  match self.kind {
+    v_builtin(which, _) => which == m_halt@compiler/builtins(),
+    v_call(name, type_args, _) => stops.is_set(name.call_label(type_args)),
+    v_if(_, then_term, else_term) => then_term.term_stops(stops) and else_term.term_stops(stops),
+    v_switch(_, arms) => arms.all_stop(stops),
+    v_block(body) | v_region(body, _) => body.term_stops(stops),
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => false
+  }
+}
+
+fn all_stop(self: list[ir_arm], stops: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => head.body.term_stops(stops) and tail.all_stop(stops)
+  }
+}
+
+fn steps_stop(self: list[step], stops: map[bytes, bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) | st_fields(_, bound) => bound.value_stops(stops) or tail.steps_stop(stops),
+      st_run(ran) => ran.value_stops(stops) or tail.steps_stop(stops)
+    }
+  }
+}
+
+fn term_stops(self: term, stops: map[bytes, bool]) -> bool {
+  self.steps.steps_stop(stops) or self.result.value_stops(stops)
+}
+
+record stopping { stops: map[bytes, bool], changed: bool }
+
+fn stops_round(self: list[ir_func], s: stopping) -> stopping {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.stops_round(if s.stops.is_set(head.name) or not head.body.term_stops(s.stops) { s }
+      else { stopping(stops: s.stops.with_entry(head.name, true), changed: true) })
+  }
+}
+
+fn stopping_funcs(self: list[ir_func], stops: map[bytes, bool]) -> map[bytes, bool] {
+  let round = self.stops_round(stopping(stops: stops, changed: false));
+  if round.changed { self.stopping_funcs(round.stops) } else { round.stops }
+}
+
+fn going_arms(self: list[ir_arm], stops: map[bytes, bool], going: bool) -> list[ir_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.body.term_stops(stops) != going { cons(head: head, tail: tail.going_arms(stops, going)) }
+      else { tail.going_arms(stops, going) }
+  }
+}
+
+fn arranged_arms(self: list[ir_arm], stops: map[bytes, bool]) -> list[ir_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: ir_arm(cases: head.cases, body: head.body.arranged_term(stops)),
+      tail: tail.arranged_arms(stops))
+  }
+}
+
+fn inverted(self: compare_op@compiler/checked) -> compare_op@compiler/checked {
+  match self {
+    cmp_eq() => cmp_ne@compiler/checked(),
+    cmp_ne() => cmp_eq@compiler/checked(),
+    cmp_lt() => cmp_ge@compiler/checked(),
+    cmp_ge() => cmp_lt@compiler/checked(),
+    cmp_le() => cmp_gt@compiler/checked(),
+    cmp_gt() => cmp_le@compiler/checked()
+  }
+}
+
+fn compare_made(self: list[step], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      st_let(bound_name, made, bound) => if bound_name == name {
+        made and match bound.kind {
+          v_compare(_, _, _, _) => true,
+          v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _) | v_if(_, _, _)
+            | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+            | v_get(_, _) | v_region(_, _) | v_switch(_, _) => false
+        }
+      } else { tail.compare_made(name) },
+      st_run(_) | st_fields(_, _) => tail.compare_made(name)
+    }
+  }
+}
+
+record arranged { value: value, flipped: list[bytes] }
+
+fn arranged_value(self: value, stops: map[bytes, bool], before: list[step]) -> arranged {
+  let at = self.at;
+  match self.kind {
+    v_if(cond, then_term, else_term) => {
+      let then_arranged = then_term.arranged_term(stops);
+      let else_arranged = else_term.arranged_term(stops);
+      let flip = match cond.kind {
+        a_var(name) => before.compare_made(name) and then_arranged.term_stops(stops) and not else_arranged.term_stops(stops),
+        a_int(_) | a_bool(_) | a_bytes(_) => false
+      };
+      if flip {
+        let flipped: list[bytes] = match cond.kind {
+          a_var(name) => [name],
+          a_int(_) | a_bool(_) | a_bytes(_) => []
+        };
+        arranged(value: value(at: at, kind: v_if(cond: cond, then_term: else_arranged, else_term: then_arranged)), flipped: flipped)
+      } else {
+        arranged(value: value(at: at, kind: v_if(cond: cond, then_term: then_arranged, else_term: else_arranged)), flipped: [])
+      }
+    },
+    v_switch(scrutinee, arms) => arranged(value: value(at: at, kind: v_switch(scrutinee: scrutinee,
+      arms: arms.going_arms(stops, true).arranged_arms(stops) ++ arms.going_arms(stops, false).arranged_arms(stops))),
+      flipped: []),
+    v_short(op, left, right) => arranged(value: value(at: at, kind: v_short(op: op, left: left, right: right.arranged_term(stops))),
+      flipped: []),
+    v_block(body) => arranged(value: value(at: at, kind: v_block(body: body.arranged_term(stops))), flipped: []),
+    v_region(body, kept) => arranged(value: value(at: at, kind: v_region(body: body.arranged_term(stops), kept: kept)), flipped: []),
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_compare(_, _, _, _) | v_call(_, _, _)
+      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => arranged(value: self, flipped: [])
+  }
+}
+
+record arranged_steps { steps: list[step], flipped: list[bytes] }
+
+fn steps_arranged(self: list[step], stops: map[bytes, bool], all: list[step], done: arranged_steps) -> arranged_steps {
+  match self {
+    nil() => arranged_steps(steps: done.steps.reversed(), flipped: done.flipped),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let a = bound.arranged_value(stops, all);
+        tail.steps_arranged(stops, all, arranged_steps(steps: cons(head: st_let(name: name, made: made, value: a.value),
+          tail: done.steps), flipped: a.flipped ++ done.flipped))
+      },
+      st_run(ran) => {
+        let a = ran.arranged_value(stops, all);
+        tail.steps_arranged(stops, all, arranged_steps(steps: cons(head: st_run(value: a.value), tail: done.steps),
+          flipped: a.flipped ++ done.flipped))
+      },
+      st_fields(names, bound) => {
+        let a = bound.arranged_value(stops, all);
+        tail.steps_arranged(stops, all, arranged_steps(steps: cons(head: st_fields(names: names, value: a.value), tail: done.steps),
+          flipped: a.flipped ++ done.flipped))
+      }
+    }
+  }
+}
+
+fn with_compares_inverted(self: list[step], names: list[bytes]) -> list[step] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      st_let(name, made, bound) => if names.contains(name) {
+        match bound.kind {
+          v_compare(op, compared, left, right) => st_let(name: name, made: made,
+            value: value(at: bound.at, kind: v_compare(op: op.inverted(), compared: compared, left: left, right: right))),
+          v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _) | v_if(_, _, _)
+            | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+            | v_get(_, _) | v_region(_, _) | v_switch(_, _) => head
+        }
+      } else { head },
+      st_run(_) | st_fields(_, _) => head
+    }, tail: tail.with_compares_inverted(names))
+  }
+}
+
+fn arranged_term(self: term, stops: map[bytes, bool]) -> term {
+  let s = self.steps.steps_arranged(stops, self.steps, arranged_steps(steps: [], flipped: []));
+  let r = self.result.arranged_value(stops, self.steps);
+  let flipped = s.flipped ++ r.flipped;
+  term(steps: if flipped == [] { s.steps } else { s.steps.with_compares_inverted(flipped) }, result: r.value)
+}
+
+fn arranged_funcs(self: list[ir_func], stops: map[bytes, bool]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: ir_func(name: head.name, params: head.params, body: head.body.arranged_term(stops)),
+      tail: tail.arranged_funcs(stops))
+  }
+}
+
+pub fn with_stopping_paths_last(self: ir_program) -> ir_program {
+  let stops = self.funcs.stopping_funcs(empty_map());
+  if stops.map_height() == 0 { self } else { self with { funcs: self.funcs.arranged_funcs(stops) } }
+}
