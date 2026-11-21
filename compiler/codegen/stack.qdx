@@ -36,6 +36,18 @@ const aux_entry_words = 2
 
 const fixed_minimum_signal_stack = 2048
 
+const recommended_signal_stack = 8192
+
+const sys_getrlimit = 97
+
+const resource_stack = 3
+
+const resource_limit_words = 2
+
+const stack_guard_gap = 256 * page_size@core/sys
+
+const user_address_space = 1 << 47
+
 const argument_words_after_count = 2
 
 const siginfo_address_offset = 16
@@ -185,16 +197,17 @@ fn signal_stack_set() -> code {
     plus_number(register_rax, word * argument_words_after_count));
   let past_environment = loaded(register_rcx, register_rax, 0)
     .seq3(plus_number(register_rax, word), compared_with_number(register_rcx, 0)).jump_back(if_not_zero);
-  let missing_kernel = stop_saying(x1_needed@core/sys ++ "\n");
+  let found = loaded(register_rdx, register_rax, word);
+  let not_given = mov_register_number(register_rdx, recommended_signal_stack).seq(jmp_over(found.size()));
   let next_entry = plus_number(register_rax, word * aux_entry_words).seq(compared_with_number(register_rcx, aux_null));
   let back_size = jump_over(if_not_zero, 0).size();
   let search = loaded(register_rcx, register_rax, 0)
     .seq3(compared_with_number(register_rcx, aux_minimum_signal_stack),
-    jump_over(if_zero, next_entry.size() + back_size + missing_kernel.size()))
-    .seq(next_entry).jump_back(if_not_zero).seq(missing_kernel);
+    jump_over(if_zero, next_entry.size() + back_size + not_given.size()))
+    .seq(next_entry).jump_back(if_not_zero).seq3(not_given, found);
   let at_least_fixed = mov_register_number(register_rdx, fixed_minimum_signal_stack);
-  let reserved = loaded(register_rdx, register_rax, word)
-    .seq3(compared_with_number(register_rdx, fixed_minimum_signal_stack), jump_over(if_above_or_equal, at_least_fixed.size()))
+  let reserved = compared_with_number(register_rdx, fixed_minimum_signal_stack)
+    .seq(jump_over(if_above_or_equal, at_least_fixed.size()))
     .seq(at_least_fixed)
     .seq7(plus_number(register_rdx, word * handler_stack_words), minus(register_rsp, register_rdx),
     masking().immediate_applied(register_rsp, -stack_alignment), moved(register_rcx, register_rsp),
@@ -204,13 +217,24 @@ fn signal_stack_set() -> code {
 }
 
 fn main_stack_made() -> code {
-  let length = page_size@core/sys * stack_start_pages;
-  mov_register_number(register_rdi, 0)
-    .seq7(mov_register_number(register_rsi, length), mov_register_number(register_rdx, protect_read_write),
+  let smallest = page_size@core/sys * stack_start_pages;
+  let limit_asked = push_zero().seq(push_zero())
+    .seq6(mov_register_number(register_rdi, resource_stack), moved(register_rsi, register_rsp), kernel_call_numbered(sys_getrlimit),
+    loaded(register_rcx, register_rsp, 0), pop_words(resource_limit_words));
+  let at_smallest = mov_register_number(register_r12, smallest);
+  let sized = moved(register_r12, register_rcx)
+    .seq5(masking().immediate_applied(register_r12, -page_size@core/sys), compared_with_number(register_r12, smallest),
+    jump_over(if_above_or_equal, at_smallest.size()), at_smallest)
+    .seq5(mov_register_number(register_rax, user_address_space), compared_with(register_rcx, register_rax),
+    jump_over(if_below, at_smallest.size()), at_smallest);
+  let hint = moved(register_rdi, register_r13)
+    .seq5(masking().immediate_applied(register_rdi, -page_size@core/sys), minus(register_rdi, register_rcx),
+    minus(register_rdi, register_r12), plus_number(register_rdi, -stack_guard_gap));
+  limit_asked.seq3(sized, hint)
+    .seq7(moved(register_rsi, register_r12), mov_register_number(register_rdx, protect_read_write),
     mov_register_number(register_r10, map_anonymous_private), mov_register_number(register_r8, no_file),
     mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys)).seq(is_kernel_error(register_rax))
     .seq5(stop_when(if_above_or_equal, "error: out of memory\n"), moved(register_rbx, register_rax),
     protected(register_rbx, protect_none), stored(register_r13, stack_bottom_slot, register_rbx))
-    .seq5(mov_register_number(register_rax, length), stored(register_r13, stack_size_slot, register_rax),
-    plus(register_rbx, register_rax), moved(register_rsp, register_rbx))
+    .seq4(stored(register_r13, stack_size_slot, register_r12), plus(register_rbx, register_r12), moved(register_rsp, register_rbx))
 }
