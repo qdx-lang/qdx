@@ -1,6 +1,6 @@
 # Errors
 
-Status: decided 21 November 2026, not built. It comes after the compiler steps of `performance.md` and `backend.md` that end with union results in registers, and before `integers.md`.
+Status: decided 21 November 2026, not built. The union results in registers it waited for are built, and it comes before `integers.md`.
 
 qdx has no general way for a function to say that it failed and why, and `std` reports a failure in two ways that do not agree. `read_file` stops the program when the file cannot be opened, while `make_directory` gives back the kernel's negative error number as an `int`. `maybe` says that something is missing but not why, and `text_to_int` stops the program on text that is not a number. A program has no way to handle a failure that something outside it causes, such as a missing file or bad input, except by stopping. This design makes such failures values, as Rust, Go, Swift and Zig do, with a `result` type, the `?` operator to pass a failure up, and errors in `std` that say what went wrong.
 
@@ -123,7 +123,7 @@ made from the kernel's error number, as Rust's `io::ErrorKind` is, keeping the n
 
 ## Cost
 
-A `result` is a union, and a union value today is the address of a block made on the heap, so every `ok(value: ...)` would allocate on a run with nothing wrong. Union results in registers, the step of `backend.md` before this one, removes that: a function whose every result is a union case made there gives the case number in `rax` and the case's fields in the next registers, as records returned as fields do, and a `match` or a `?` on the result tests `rax` with no load. A correct run then pays one compare and one branch for each `?`, which the code that reads the value needs anyway, and nothing for a `result` it returns. This design waits for that step, since requirement 3 holds only with it.
+A `result` is a union, and a union value today is the address of a block made on the heap, so every `ok(value: ...)` would allocate on a run with nothing wrong. Union results in registers, built before this design under Unions returned as fields in `docs/content/internals.md`, remove that. A function whose every result is a union case made there gives the case number in `rax` and the case's fields in the next registers, as records returned as fields do, and a `match` or a `?` on the result tests the case number in a register with no load. A correct run then pays one compare and one branch for each `?`, which the code that reads the value needs anyway, and nothing for a `result` it returns. Requirement 3 holds only with that step, and holds for a `result` a caller matches on or passes up with `?`, while one that a caller keeps whole, in a list for instance, is made there as before.
 
 ## Code
 

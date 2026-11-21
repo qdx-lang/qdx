@@ -117,6 +117,7 @@ Newest first. A change that can break an existing program is marked.
 
 **21 November 2026**
 
+- A function whose results are all union cases it makes gives back the case number and the fields in registers, and a `match` on its result tests the case number without the union being made. The compiler takes about 0.98 of the time it did, with 4% fewer page faults.
 - Added or-patterns (`case1(...) | case2(...) => expr`) in `match` arms with full binder support across different positions and orders, keeping shared arm bodies unified through IR and code generation, and collapsed repetitive matches across the compiler. Building `tasks` runs 0.935 of the instructions it did, and the compiler is about 15% smaller.
 - Added record updates (`value with { field: expr, ... }`), which build a new record with chosen fields replaced while keeping the rest unchanged, desugaring in the checker so existing optimisations apply.
 - A function that calls itself last with the value of a region as an argument gives back each earlier round's state, so such a loop holds memory for one state however long it runs. SHA-256 written with records peaks at 32.8 MB instead of 48.9 MB on 16 MiB of input, and written with parameters runs about 0.92 of the time.
