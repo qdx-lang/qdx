@@ -91,7 +91,8 @@ fn direct_modrm(reg: int, rm: int) -> int {
 }
 
 fn mov_registers(target: int, source: int) -> code {
-  (wide_rex(source, target).byte() ++ mov_to_rm ++ direct_modrm(source, target).byte()).raw()
+  if target == source { c_empty() }
+  else { (wide_rex(source, target).byte() ++ mov_to_rm ++ direct_modrm(source, target).byte()).raw() }
 }
 
 fn xchg_registers(first: int, second: int) -> code {
@@ -1058,7 +1059,54 @@ fn spot_moves_in_order(self: list[spot_move]) -> code {
   }
 }
 
+fn unread_registers(self: list[spot_move], all: list[spot_move]) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => if all.reads_spot(head.target) { tail.unread_registers(all) }
+        else { cons(head: number, tail: tail.unread_registers(all)) },
+      at_slot(_) => tail.unread_registers(all)
+    }
+  }
+}
+
+record slot_copy { move: spot_move, target: int, source: int }
+
+fn as_slot_copy(self: spot_move) -> maybe[slot_copy] {
+  match self.target {
+    at_register(_) => missing(),
+    at_slot(target) => match self.source {
+      at_register(_) => missing(),
+      at_slot(source) => found(value: slot_copy(move: self, target: target, source: source))
+    }
+  }
+}
+
+fn unread_slot_copy(self: list[spot_move], all: list[spot_move]) -> maybe[slot_copy] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.as_slot_copy() {
+      found(copy) => if all.reads_spot(head.target) { tail.unread_slot_copy(all) } else { found(value: copy) },
+      missing() => tail.unread_slot_copy(all)
+    }
+  }
+}
+
 fn spot_moves_done(self: list[spot_move], depth: int, scratch: list[int]) -> code {
+  match self.unread_slot_copy(self) {
+    found(copy) => {
+      let rest = self.without_spot_move(copy.move);
+      match rest.unread_registers(rest) ++ scratch {
+        cons(spare, _) => mov_register_from_frame(spare, copy.source).seq(mov_frame_from_register(copy.target, spare))
+          .seq(rest.spot_moves_done(depth, scratch)),
+        nil() => self.spot_moves_in_turn(depth, scratch)
+      }
+    },
+    missing() => self.spot_moves_in_turn(depth, scratch)
+  }
+}
+
+fn spot_moves_in_turn(self: list[spot_move], depth: int, scratch: list[int]) -> code {
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
