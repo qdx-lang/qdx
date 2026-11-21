@@ -449,7 +449,15 @@ fn combined(self: map[bytes, place], op: operation, left: atom@compiler/ir, righ
       }
     } else { fallback }
   } else if right.is_text() { fallback }
-  else {
+  else if op.is_adding() and not self.is_in_rax(left) {
+    match self.operated_into(op, register_rax, left, right) {
+      found(summed) => summed,
+      missing() => match self.applied_from(op, right) {
+        found(applied) => self.load_rax(left).seq(applied),
+        missing() => fallback
+      }
+    }
+  } else {
     match self.applied_from(op, right) {
       found(applied) => self.load_rax(left).seq(applied),
       missing() => fallback
@@ -728,7 +736,18 @@ fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/ast, 
     env.args_in_registers([left, right])
       .seq4(c_call(to: to_function(name: eq)), xor_rax_1(), mov_ecx_imm32(0).seq(cmp_rax_rcx()))
   } else {
-    env.combined(comparing(), left, right)
+    let in_place: maybe[code] = match env.source_of(left) {
+      found(s) => match s {
+        from_register(number) => env.operated_into(comparing(), number, left, right),
+        from_frame(_) => missing(),
+        from_immediate(_) => missing()
+      },
+      missing() => missing()
+    };
+    match in_place {
+      found(c) => c,
+      missing() => env.combined(comparing(), left, right)
+    }
   }
 }
 
@@ -2211,10 +2230,26 @@ fn chosen_from(self: list[int], ahead: lost, reads: list[point]) -> maybe[chosen
   }
 }
 
+fn without_register(self: list[int], number: int) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head == number { tail } else { cons(head: head, tail: tail.without_register(number)) }
+  }
+}
+
+fn preferred_from(self: list[int], hint: maybe[int], ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match hint {
+    found(number) => if self.contains(number) and number.keeps_through(ahead, reads) {
+      found(value: chosen(number: number, rest: self.without_register(number)))
+    } else { self.chosen_from(ahead, reads) },
+    missing() => self.chosen_from(ahead, reads)
+  }
+}
+
 record placing { registers: map[bytes, int], evicted: map[bytes, bool] }
 
 fn assigned(self: list[defined], ends: map[bytes, int], reads: map[bytes, list[point]], clobbers: lost,
-  actives: list[active], free: list[int], done: placing, twice: map[bytes, bool]) -> map[bytes, int] {
+  actives: list[active], free: list[int], done: placing, twice: map[bytes, bool], hints: map[bytes, int]) -> map[bytes, int] {
   match self {
     nil() => done.registers.map_entries().without_evicted(done.evicted, empty_map()),
     cons(head, tail) => {
@@ -2226,18 +2261,18 @@ fn assigned(self: list[defined], ends: map[bytes, int], reads: map[bytes, list[p
       let ahead = lost(all: clobbers.all.after(head.at), partial: clobbers.partial.partial_after(head.at));
       let value_reads = reads.reads_of(head.name);
       let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
-      if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice) }
+      if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
       else {
-        match now.free.chosen_from(ahead, value_reads) {
+        match now.free.preferred_from(hints.value_of(head.name), ahead, value_reads) {
           found(c) => tail.assigned(ends, reads, ahead,
             cons(head: active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
-            placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice),
+            placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
           missing() => match now.actives.latest_ending(end, ahead, value_reads) {
-            missing() => tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice),
+            missing() => tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints),
             found(longest) => tail.assigned(ends, reads, ahead,
               cons(head: active(end: end, number: longest.number, name: head.name), tail: now.actives.without_active(longest)),
               now.free, placing(registers: done.registers.with_entry(head.name, longest.number),
-                evicted: done.evicted.with_entry(longest.name, true)), twice)
+                evicted: done.evicted.with_entry(longest.name, true)), twice, hints)
           }
         }
       }
@@ -2278,7 +2313,19 @@ fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/checked, params
     twice: empty_map()).live_term(self);
   let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   allocation(registers: found_live.defs.reversed().assigned(found_live.ends, found_live.reads, lost_in_order,
-    [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice), unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+    [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+    params.param_hints(argument_registers(), empty_map())),
+    unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+}
+
+fn param_hints(self: list[bytes], registers: list[int], hints: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => hints,
+    cons(head, tail) => match registers {
+      nil() => hints,
+      cons(number, later) => tail.param_hints(later, hints.with_entry(head, number))
+    }
+  }
 }
 
 fn emitted_funcs(self: shapes@compiler/checked, profile: bool, fields: map[bytes, int], funcs: list[ir_func@compiler/ir])
