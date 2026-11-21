@@ -1,6 +1,6 @@
 # SHA-256 benchmark (`8fc9b42`, `3eaa2a4`, `56c2c61`)
 
-This report follows how the compiler's optimisations changed SHA-256 speed and memory use, from the first performance baseline at `8fc9b42` to the register backend at `56c2c61` and the steps of `docs/design/backend.md` after it.
+This report follows how the compiler's optimisations changed SHA-256 speed and memory use, from the first performance baseline at `8fc9b42` to the register backend at `56c2c61` and its later steps.
 
 Every time, instruction count and memory figure below covers the call to `sha256()` alone. The input buffer is made before the clock starts, and the digest is formatted and printed after it stops.
 
@@ -147,13 +147,13 @@ The copy with all three fixes passed the test suite, recorded at the time as 618
 
 With the fixes, `sha256_parameters` still ran about 202 instructions a byte, where `gcc -O2` runs about 38. The processor hides much of the cost of pushes and pops to the stack, so removing 20% of them saved only 10 to 14% of the time. The remaining gap of about 3.7 times came from both the backend and the way the qdx source represents the algorithm.
 
-In the backend, only 8 registers were allocated, and with `a` to `g` held in them a single register was left for temporaries, which were spilled with `push` and `add rsp`. The plan was to give values `rax`, `rcx` and `rdx`, use fixed frames made with `sub rsp, N`, jump into the allocated registers on a self tail call, and use the x1 instructions `rorx`, `shrx` and `andn`. `sha256_records` needs returns in several registers (`backend.md`, step 4) so that `sha256_rounds` stops allocating a `sha256_state` on every round. Loop regions (`performance.md`, step 8) and the zeroing on region exit (`P3b`) account for the heap growth across blocks, the fivefold peak RAM and about 10% of time in page faults.
+In the backend, only 8 registers were allocated, and with `a` to `g` held in them a single register was left for temporaries, which were spilled with `push` and `add rsp`. The plan was to give values `rax`, `rcx` and `rdx`, use fixed frames made with `sub rsp, N`, jump into the allocated registers on a self tail call, and use the x1 instructions `rorx`, `shrx` and `andn`. `sha256_records` needs returns in several registers (the register backend, step 4) so that `sha256_rounds` stops allocating a `sha256_state` on every round. Loop regions (`performance.md`, step 8) and the zeroing on region exit (`P3b`) account for the heap growth across blocks, the fivefold peak RAM and about 10% of time in page faults.
 
 In the source, a 16-word window passed through 25 recursive parameters copies 14 stack words on every round, 28 memory operations a round and 1,792 a block, where C indexes a flat `uint32_t w[64]` and copies nothing. The 64 round constants are walked as a linked list on the heap, input words are read a byte at a time with bounds checks instead of with 32-bit loads, and `next_word` runs on all 64 rounds instead of 48.
 
-## 5. After step 1 of `backend.md` (20 Nov)
+## 5. After step 1 of the register backend (20 Nov)
 
-Step 1 of `backend.md` built the three fixes tried in section 4 into the compiler. A value read only in one arm of a `match` or `if` now keeps its register across a call in another arm, and a self tail call with more than eleven arguments moves them straight into place as one parallel move. `x & 0xffffffff` became one 32-bit move. The table measures hashing alone, against the commit before it.
+Step 1 of the register backend built the three fixes tried in section 4 into the compiler. A value read only in one arm of a `match` or `if` now keeps its register across a call in another arm, and a self tail call with more than eleven arguments moves them straight into place as one parallel move. `x & 0xffffffff` became one 32-bit move. The table measures hashing alone, against the commit before it.
 
 | Variant | Instructions (`64 KiB`) | Per byte | `1 MiB` pure time | Throughput |
 | --- | --- | --- | --- | --- |
@@ -163,7 +163,7 @@ Step 1 of `backend.md` built the three fixes tried in section 4 into the compile
 
 Times are medians of 40 interleaved runs at `1 MiB` on one pinned core, minus a setup-only binary (1.96 ms). Page faults and region totals did not change.
 
-`sha256_parameters` lost a fifth of its instructions but no time. Its tail call now moves the window slot to slot with `push`/`pop` on memory instead of pushing all 25 arguments, but the instructions removed were pushes and pops that the processor's stack engine already ran almost for free. Each round is bound by the dependency chain through `a` and `e` and by the reads of the window from memory, which x1 (`rorx`, `andn`) and all eleven registers (steps 2 and 3 of `backend.md`) address. `sha256_records` gained 9%, because its rounds kept values in registers across the record its `nil` arm makes.
+`sha256_parameters` lost a fifth of its instructions but no time. Its tail call now moves the window slot to slot with `push`/`pop` on memory instead of pushing all 25 arguments, but the instructions removed were pushes and pops that the processor's stack engine already ran almost for free. Each round is bound by the dependency chain through `a` and `e` and by the reads of the window from memory, which x1 (`rorx`, `andn`) and all eleven registers (steps 2 and 3 of the register backend) address. `sha256_records` gained 9%, because its rounds kept values in registers across the record its `nil` arm makes.
 
 ### Step 2, x1
 

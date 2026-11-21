@@ -70,7 +70,7 @@ A function used as a value is written by name, so `rg "score_of"` finds every pl
 
 ## Order of work
 
-Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. They change `compiler/codegen/emit.qdx`, which `backend.md` is also reworking, so they are not built at the same time as a step of `P9`.
+Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. They change `compiler/codegen/emit.qdx`, so they are not built at the same time as another change to the code generator.
 
 1. **Function values** (`F1a`) bring the type, taking a named function's value and calls through a value. They also bring equality, hashing, showing and encoding by identity, the descriptors, and copying a function for a known function argument, all documented in `language.md`, `internals.md` and `library.md`.
 2. **Closures** (`F1b`) bring the written form chosen with the benchmark, captures, and closure blocks with their own copy and scan routines. They are compared by place and captures, and a function is copied for a known closure as for a known function.

@@ -1,6 +1,6 @@
 # Recursion and the stack
 
-Status: decided 20 November 2026, to build after steps 7 to 9 of `performance.md`. The register calling convention with callee-removes-arguments (`ret 8n`) is built in the new backend (`backend.md`); the growing stack, general tail calls (including the right side of `and` and `or`) and the fallback return for more than 8,191 stack arguments are not built.
+Status: decided 20 November 2026, to build after steps 7 to 9 of `performance.md`. The register calling convention with callee-removes-arguments (`ret 8n`) is built in the register backend, as Calls in `docs/content/internals.md` describes; the growing stack, general tail calls (including the right side of `and` and `or`) and the fallback return for more than 8,191 stack arguments are not built.
 
 qdx has no loops and no mutation, so recursion is the only way to repeat anything. That makes two guarantees part of the language, and today it gives neither in full.
 
