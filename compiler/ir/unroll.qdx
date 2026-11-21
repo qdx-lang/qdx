@@ -1,0 +1,1283 @@
+const unroll_mark = "%unroll"
+
+const part_mark = "%part"
+
+union fixed {
+  f_int(value: int),
+  f_bool(value: bool),
+  f_case(tagged: bool, case_index: int, fields: list[placed_fixed])
+}
+
+record placed_fixed { slot: int, value: fixed }
+
+union passed_value { pv_none(), pv_fixed(value: fixed), pv_varies() }
+
+record scope { env: map[bytes, maybe[fixed]], escaped: map[bytes, bool] }
+
+record unrolling { funcs: map[bytes, ir_func], shrinking: map[bytes, int], possible: map[bytes, list[bool]] }
+
+record active_unroll { label: bytes, size: int }
+
+record got_simple { next: int, unfolded: bool, scope: scope, steps: list[step], result: value }
+
+record got_simple_value { next: int, unfolded: bool, scope: scope, before: list[step], value: value }
+
+record got_simple_arms { next: int, unfolded: bool, arms: list[ir_arm] }
+
+fn fixed_size(self: fixed) -> int {
+  match self {
+    f_int(_) => 1,
+    f_bool(_) => 1,
+    f_case(_, _, fields) => 1 + fields.fields_size()
+  }
+}
+
+fn fields_size(self: list[placed_fixed]) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) => head.value.fixed_size() + tail.fields_size()
+  }
+}
+
+fn is_case(self: fixed) -> bool {
+  match self {
+    f_int(_) => false,
+    f_bool(_) => false,
+    f_case(_, _, _) => true
+  }
+}
+
+fn field_in_slot(self: list[placed_fixed], slot: int) -> maybe[fixed] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.slot == slot { found(value: head.value) } else { tail.field_in_slot(slot) }
+  }
+}
+
+fn atom_at(self: list[atom], index: int) -> maybe[atom] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.atom_at(index - 1) }
+  }
+}
+
+fn fixed_named(self: map[bytes, maybe[fixed]], name: bytes) -> maybe[fixed] {
+  match self.value_of(name) {
+    found(value) => value,
+    missing() => missing()
+  }
+}
+
+fn fixed_atom(self: atom, env: map[bytes, maybe[fixed]]) -> maybe[fixed] {
+  match self.kind {
+    a_int(value) => found(value: f_int(value: value)),
+    a_bool(value) => found(value: f_bool(value: value)),
+    a_bytes(_) => missing(),
+    a_var(name) => env.fixed_named(name)
+  }
+}
+
+fn fixed_fields(self: list[placed_atom], env: map[bytes, maybe[fixed]], done: list[placed_fixed])
+  -> maybe[list[placed_fixed]] {
+  match self {
+    nil() => found(value: done.reversed()),
+    cons(head, tail) => match head.value.fixed_atom(env) {
+      found(value) => tail.fixed_fields(env, cons(head: placed_fixed(slot: head.slot, value: value), tail: done)),
+      missing() => missing()
+    }
+  }
+}
+
+fn fixed_value(self: value, sc: scope) -> maybe[fixed] {
+  match self.kind {
+    v_atom(a) => a.fixed_atom(sc.env),
+    v_make(tagged, case_index, fields) => match fields.fixed_fields(sc.env, []) {
+      found(placed) => found(value: f_case(tagged: tagged, case_index: case_index, fields: placed)),
+      missing() => missing()
+    },
+    v_block(body) => match body.steps.fixed_steps(sc) {
+      found(inner) => body.result.fixed_value(inner),
+      missing() => missing()
+    },
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+fn with_fixed(self: scope, name: bytes, value: maybe[fixed]) -> scope {
+  let kept: maybe[fixed] = match value {
+    found(f) => if f.is_case() and self.escaped.contains(name) { missing() } else { value },
+    missing() => missing()
+  };
+  if kept == missing() and not self.env.contains(name) { self }
+  else { scope(env: self.env.with_entry(name, kept), escaped: self.escaped) }
+}
+
+fn bound_in(self: scope, name: bytes, bound: value) -> scope { self.with_fixed(name, bound.fixed_value(self)) }
+
+fn shadowed_by(self: scope, names: list[bytes]) -> scope {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_fixed(head, missing()).shadowed_by(tail)
+  }
+}
+
+fn fixed_steps(self: list[step], sc: scope) -> maybe[scope] {
+  match self {
+    nil() => found(value: sc),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => match bound.fixed_value(sc) {
+        found(given) => tail.fixed_steps(sc.with_fixed(name, found(value: given))),
+        missing() => missing()
+      },
+      st_run(_) => missing(),
+      st_fields(_, _) => missing()
+    }
+  }
+}
+
+fn var_name(self: atom) -> maybe[bytes] {
+  match self.kind {
+    a_var(name) => found(value: name),
+    a_int(_) => missing(),
+    a_bool(_) => missing(),
+    a_bytes(_) => missing()
+  }
+}
+
+fn escaped_in_term(self: term, escaped: map[bytes, bool]) -> map[bytes, bool] {
+  self.result.escaped_in_value(self.steps.escaped_in_steps(escaped))
+}
+
+fn escaped_in_steps(self: list[step], escaped: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => escaped,
+    cons(head, tail) => tail.escaped_in_steps(match head {
+      st_let(_, _, bound) => bound.escaped_in_value(escaped),
+      st_run(ran) => ran.escaped_in_value(escaped),
+      st_fields(_, bound) => bound.escaped_in_value(escaped)
+    })
+  }
+}
+
+fn escaped_in_arms(self: list[ir_arm], escaped: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => escaped,
+    cons(head, tail) => tail.escaped_in_arms(head.body.escaped_in_term(escaped))
+  }
+}
+
+fn escaped_in_value(self: value, escaped: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_binary(_, left, right) => right.atom_named(left.atom_named(escaped)),
+    v_builtin(_, args) => args.atoms_named(escaped),
+    v_world(_, _, _, _, args) => args.atoms_named(escaped),
+    v_short(_, _, right) => right.escaped_in_term(escaped),
+    v_if(_, then_term, else_term) => else_term.escaped_in_term(then_term.escaped_in_term(escaped)),
+    v_block(body) => body.escaped_in_term(escaped),
+    v_region(body, _) => body.escaped_in_term(escaped),
+    v_switch(_, arms) => arms.escaped_in_arms(escaped),
+    v_atom(_) => escaped,
+    v_neg(_) => escaped,
+    v_not(_) => escaped,
+    v_compare(_, _, _, _) => escaped,
+    v_call(_, _, _) => escaped,
+    v_make(_, _, _) => escaped,
+    v_get(_, _) => escaped
+  }
+}
+
+record switch_seen { scrutinee: bytes, binders: list[bytes] }
+
+fn switches_in_term(self: term, seen: list[switch_seen]) -> list[switch_seen] {
+  self.result.switches_in_value(self.steps.switches_in_steps(seen))
+}
+
+fn switches_in_steps(self: list[step], seen: list[switch_seen]) -> list[switch_seen] {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.switches_in_steps(match head {
+      st_let(_, _, bound) => bound.switches_in_value(seen),
+      st_run(ran) => ran.switches_in_value(seen),
+      st_fields(_, bound) => bound.switches_in_value(seen)
+    })
+  }
+}
+
+fn switches_in_arms(self: list[ir_arm], scrutinee: maybe[bytes], seen: list[switch_seen]) -> list[switch_seen] {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.switches_in_arms(scrutinee, head.body.switches_in_term(match scrutinee {
+      found(name) => cons(head: switch_seen(scrutinee: name, binders: head.binders), tail: seen),
+      missing() => seen
+    }))
+  }
+}
+
+fn switches_in_value(self: value, seen: list[switch_seen]) -> list[switch_seen] {
+  match self.kind {
+    v_switch(scrutinee, arms) => arms.switches_in_arms(scrutinee.var_name(), seen),
+    v_short(_, _, right) => right.switches_in_term(seen),
+    v_if(_, then_term, else_term) => else_term.switches_in_term(then_term.switches_in_term(seen)),
+    v_block(body) => body.switches_in_term(seen),
+    v_region(body, _) => body.switches_in_term(seen),
+    v_call(_, _, _) => seen,
+    v_atom(_) => seen,
+    v_neg(_) => seen,
+    v_not(_) => seen,
+    v_binary(_, _, _) => seen,
+    v_compare(_, _, _, _) => seen,
+    v_builtin(_, _) => seen,
+    v_world(_, _, _, _, _) => seen,
+    v_make(_, _, _) => seen,
+    v_get(_, _) => seen
+  }
+}
+
+fn binders_on(self: list[switch_seen], name: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.scrutinee == name { head.binders ++ tail.binders_on(name) } else { tail.binders_on(name) }
+  }
+}
+
+fn self_args_at(self: list[call_site], own: bytes, index: int) -> list[atom] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.label != own { tail.self_args_at(own, index) } else {
+      match head.args.atom_at(index) {
+        found(arg) => cons(head: arg, tail: tail.self_args_at(own, index)),
+        missing() => tail.self_args_at(own, index)
+      }
+    }
+  }
+}
+
+fn all_parts(self: list[atom], binders: list[bytes]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match head.var_name() {
+      found(name) => binders.contains(name) and tail.all_parts(binders),
+      missing() => false
+    }
+  }
+}
+
+fn shrinking_from(self: func_calls, switches: list[switch_seen], params: list[bytes], index: int) -> maybe[int] {
+  match params {
+    nil() => missing(),
+    cons(head, tail) => {
+      let passed = self.sites.self_args_at(self.func.name, index);
+      if passed != [] and passed.all_parts(switches.binders_on(head)) { found(value: index) }
+      else { self.shrinking_from(switches, tail, index + 1) }
+    }
+  }
+}
+
+fn calls_label(self: list[call_site], label: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.label == label or tail.calls_label(label)
+  }
+}
+
+fn shrinking_funcs(self: list[func_calls], found_so_far: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => found_so_far,
+    cons(head, tail) => tail.shrinking_funcs(if not head.sites.calls_label(head.func.name) { found_so_far } else {
+      match head.shrinking_from(head.func.body.switches_in_term([]), head.func.params, 0) {
+        found(index) => found_so_far.with_entry(head.func.name, index),
+        missing() => found_so_far
+      }
+    })
+  }
+}
+
+record call_site { label: bytes, args: list[atom] }
+
+record calls_seen { sites: list[call_site], built: map[bytes, bool] }
+
+fn is_built_atom(self: atom, built: map[bytes, bool]) -> bool {
+  match self.kind {
+    a_var(name) => built.contains(name),
+    a_int(_) => true,
+    a_bool(_) => true,
+    a_bytes(_) => false
+  }
+}
+
+fn all_built(self: list[placed_atom], built: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => head.value.is_built_atom(built) and tail.all_built(built)
+  }
+}
+
+fn is_built(self: value, built: map[bytes, bool]) -> bool {
+  match self.kind {
+    v_make(_, _, fields) => fields.all_built(built),
+    v_atom(a) => a.var_name() != missing() and a.is_built_atom(built),
+    v_block(body) => body.result.is_built(built),
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_short(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_if(_, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_get(_, _) => false,
+    v_region(_, _) => false,
+    v_switch(_, _) => false
+  }
+}
+
+fn calls_in_term(self: term, seen: calls_seen) -> calls_seen {
+  self.result.calls_in_value(self.steps.calls_in_steps(seen))
+}
+
+fn calls_in_steps(self: list[step], seen: calls_seen) -> calls_seen {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.calls_in_steps(match head {
+      st_let(name, _, bound) => {
+        let inner = bound.calls_in_value(seen);
+        if bound.is_built(inner.built) { calls_seen(sites: inner.sites, built: inner.built.with_entry(name, true)) }
+        else { inner }
+      },
+      st_run(ran) => ran.calls_in_value(seen),
+      st_fields(_, bound) => bound.calls_in_value(seen)
+    })
+  }
+}
+
+fn calls_in_arms(self: list[ir_arm], seen: calls_seen) -> calls_seen {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.calls_in_arms(head.body.calls_in_term(seen))
+  }
+}
+
+fn calls_in_value(self: value, seen: calls_seen) -> calls_seen {
+  match self.kind {
+    v_call(name, type_args, args) => calls_seen(
+      sites: cons(head: call_site(label: name.call_label(type_args), args: args), tail: seen.sites), built: seen.built),
+    v_short(_, _, right) => right.calls_in_term(seen),
+    v_if(_, then_term, else_term) => else_term.calls_in_term(then_term.calls_in_term(seen)),
+    v_block(body) => body.calls_in_term(seen),
+    v_region(body, _) => body.calls_in_term(seen),
+    v_switch(_, arms) => arms.calls_in_arms(seen),
+    v_atom(_) => seen,
+    v_neg(_) => seen,
+    v_not(_) => seen,
+    v_binary(_, _, _) => seen,
+    v_compare(_, _, _, _) => seen,
+    v_builtin(_, _) => seen,
+    v_world(_, _, _, _, _) => seen,
+    v_make(_, _, _) => seen,
+    v_get(_, _) => seen
+  }
+}
+
+record func_calls { func: ir_func, sites: list[call_site], built: map[bytes, bool] }
+
+fn with_calls(self: list[ir_func]) -> list[func_calls] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let seen = head.body.calls_in_term(calls_seen(sites: [], built: empty_map()));
+      cons(head: func_calls(func: head, sites: seen.sites, built: seen.built), tail: tail.with_calls())
+    }
+  }
+}
+
+fn any_site_of(self: list[call_site], own: bytes, labels: map[bytes, int]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.label != own and labels.contains(head.label)) or tail.any_site_of(own, labels)
+  }
+}
+
+record incoming { caller: func_calls, args: list[atom] }
+
+fn sites_labelled(self: list[call_site], caller: func_calls, label: bytes, found_so_far: list[incoming]) -> list[incoming] {
+  match self {
+    nil() => found_so_far,
+    cons(head, tail) => tail.sites_labelled(caller, label,
+      if head.label == label { cons(head: incoming(caller: caller, args: head.args), tail: found_so_far) } else { found_so_far })
+  }
+}
+
+fn incoming_of(self: list[func_calls], label: bytes, found_so_far: list[incoming]) -> list[incoming] {
+  match self {
+    nil() => found_so_far,
+    cons(head, tail) => tail.incoming_of(label, head.sites.sites_labelled(head, label, found_so_far))
+  }
+}
+
+fn any_built_arg(self: list[atom], built: map[bytes, bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head.var_name() {
+      found(name) => built.contains(name) or tail.any_built_arg(built),
+      missing() => tail.any_built_arg(built)
+    }
+  }
+}
+
+fn seeded_labels(self: list[call_site], built: map[bytes, bool], labels: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => labels,
+    cons(head, tail) => tail.seeded_labels(built,
+      if head.args.any_built_arg(built) { labels.with_entry(head.label, 0) } else { labels })
+  }
+}
+
+fn seed_labels(self: list[func_calls], labels: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => labels,
+    cons(head, tail) => tail.seed_labels(if head.built.map_height() == 0 { labels } else {
+      head.sites.seeded_labels(head.built, labels)
+    })
+  }
+}
+
+record relay_memo { known: map[bytes, bool], visiting: map[bytes, bool] }
+
+record got_relay { relays: bool, memo: relay_memo }
+
+fn passes_any_param(self: list[atom], params: list[bytes]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head.var_name() {
+      found(name) => params.contains(name) or tail.passes_any_param(params),
+      missing() => tail.passes_any_param(params)
+    }
+  }
+}
+
+fn sites_relay(self: list[func_calls], sites: list[call_site], f: ir_func, shrinking: map[bytes, int], memo: relay_memo)
+  -> got_relay {
+  match sites {
+    nil() => got_relay(relays: false, memo: memo),
+    cons(head, tail) => {
+      let direct = head.label != f.name and match shrinking.value_of(head.label) {
+        found(index) => match head.args.atom_at(index) {
+          found(arg) => [arg].passes_any_param(f.params),
+          missing() => false
+        },
+        missing() => false
+      };
+      if direct { got_relay(relays: true, memo: memo) }
+      else if head.label == f.name or not head.args.passes_any_param(f.params) { self.sites_relay(tail, f, shrinking, memo) }
+      else {
+        let inner = self.relays(head.label, shrinking, memo);
+        if inner.relays { inner } else { self.sites_relay(tail, f, shrinking, inner.memo) }
+      }
+    }
+  }
+}
+
+fn relays(self: list[func_calls], label: bytes, shrinking: map[bytes, int], memo: relay_memo) -> got_relay {
+  match memo.known.value_of(label) {
+    found(known) => got_relay(relays: known, memo: memo),
+    missing() => if memo.visiting.contains(label) { got_relay(relays: false, memo: memo) } else {
+      match self.func_labelled(label) {
+        missing() => got_relay(relays: false, memo: memo),
+        found(f) => {
+          let inner = self.sites_relay(f.sites, f.func, shrinking,
+            relay_memo(known: memo.known, visiting: memo.visiting.with_entry(label, true)));
+          got_relay(relays: inner.relays,
+            memo: relay_memo(known: inner.memo.known.with_entry(label, inner.relays), visiting: memo.visiting))
+        }
+      }
+    }
+  }
+}
+
+fn relaying(self: list[func_calls], labels: list[map_entry[bytes, int]], shrinking: map[bytes, int], memo: relay_memo,
+  kept: map[bytes, int]) -> map[bytes, int] {
+  match labels {
+    nil() => kept,
+    cons(head, tail) => {
+      let r = self.relays(head.key, shrinking, memo);
+      self.relaying(tail, shrinking, r.memo, if r.relays { kept.with_entry(head.key, 0) } else { kept })
+    }
+  }
+}
+
+fn passes_flagged(self: list[atom], params: list[bytes], flags: list[bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head.var_name() {
+      found(name) => match params.param_index(name, 0) {
+        found(index) => flags.flag_at(index) or tail.passes_flagged(params, flags),
+        missing() => tail.passes_flagged(params, flags)
+      },
+      missing() => tail.passes_flagged(params, flags)
+    }
+  }
+}
+
+fn forwarded_labels(self: list[call_site], params: list[bytes], flags: list[bool], labels: map[bytes, int])
+  -> map[bytes, int] {
+  match self {
+    nil() => labels,
+    cons(head, tail) => tail.forwarded_labels(params, flags,
+      if head.args.passes_flagged(params, flags) { labels.with_entry(head.label, 0) } else { labels })
+  }
+}
+
+fn func_labelled(self: list[func_calls], label: bytes) -> maybe[func_calls] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.func.name == label { found(value: head) } else { tail.func_labelled(label) }
+  }
+}
+
+record possibility { possible: map[bytes, list[bool]], candidates: map[bytes, int] }
+
+fn possible_among(self: list[func_calls], labels: list[map_entry[bytes, int]], roots: map[bytes, bool],
+  before: map[bytes, list[bool]], next: possibility) -> possibility {
+  match labels {
+    nil() => next,
+    cons(head, tail) => self.possible_among(tail, roots, before, if roots.contains(head.key) { next } else {
+      match self.func_labelled(head.key) {
+        missing() => next,
+        found(f) => {
+          let flags = f.func.params.possible_flags(f.func, self.incoming_of(head.key, []), 0, before);
+          if not flags.any_flag() { next } else {
+            possibility(possible: next.possible.with_entry(head.key, flags),
+              candidates: f.sites.forwarded_labels(f.func.params, flags, next.candidates))
+          }
+        }
+      }
+    })
+  }
+}
+
+fn possible_params(self: list[func_calls], roots: map[bytes, bool], state: possibility) -> map[bytes, list[bool]] {
+  let next = self.possible_among(state.candidates.map_entries(), roots, state.possible,
+    possibility(possible: empty_map(), candidates: state.candidates));
+  if next.possible.map_entries() == state.possible.map_entries()
+    and next.candidates.map_entries() == state.candidates.map_entries() { state.possible }
+  else { self.possible_params(roots, next) }
+}
+
+fn param_index(self: list[bytes], name: bytes, index: int) -> maybe[int] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head == name { found(value: index) } else { tail.param_index(name, index + 1) }
+  }
+}
+
+fn flag_at(self: list[bool], index: int) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if index == 0 { head } else { tail.flag_at(index - 1) }
+  }
+}
+
+fn is_promising(self: atom, caller: func_calls, possible: map[bytes, list[bool]]) -> bool {
+  match self.var_name() {
+    missing() => false,
+    found(name) => caller.built.contains(name) or match caller.func.params.param_index(name, 0) {
+      found(index) => match possible.value_of(caller.func.name) {
+        found(flags) => flags.flag_at(index),
+        missing() => false
+      },
+      missing() => false
+    }
+  }
+}
+
+fn all_promising(self: list[incoming], own: ir_func, index: int, possible: map[bytes, list[bool]], any: bool) -> bool {
+  match self {
+    nil() => any,
+    cons(head, tail) => match head.args.atom_at(index) {
+      missing() => false,
+      found(arg) => {
+        let passes_own = head.caller.func.name == own.name and match own.params.param_index_of(index) {
+          found(param) => arg.var_name() == found(value: param),
+          missing() => false
+        };
+        if passes_own { tail.all_promising(own, index, possible, any) }
+        else { arg.is_promising(head.caller, possible) and tail.all_promising(own, index, possible, true) }
+      }
+    }
+  }
+}
+
+fn param_index_of(self: list[bytes], index: int) -> maybe[bytes] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.param_index_of(index - 1) }
+  }
+}
+
+fn possible_flags(self: list[bytes], f: ir_func, sites: list[incoming], index: int, possible: map[bytes, list[bool]])
+  -> list[bool] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: sites.all_promising(f, index, possible, false),
+      tail: tail.possible_flags(f, sites, index + 1, possible))
+  }
+}
+
+fn any_flag(self: list[bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head or tail.any_flag()
+  }
+}
+
+
+fn could_unroll(self: func_calls, shrinking: map[bytes, int], possible: map[bytes, list[bool]]) -> bool {
+  self.sites.any_promising_shrink(self, shrinking, possible)
+}
+
+fn any_promising_shrink(self: list[call_site], f: func_calls, shrinking: map[bytes, int], possible: map[bytes, list[bool]])
+  -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.label != f.func.name and match shrinking.value_of(head.label) {
+      found(index) => match head.args.atom_at(index) {
+        found(arg) => arg.is_promising(f, possible),
+        missing() => false
+      },
+      missing() => false
+    }) or tail.any_promising_shrink(f, shrinking, possible)
+  }
+}
+
+fn any_could_unroll(self: list[func_calls], shrinking: map[bytes, int], possible: map[bytes, list[bool]]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.could_unroll(shrinking, possible) or tail.any_could_unroll(shrinking, possible)
+  }
+}
+
+fn labels_of(self: list[map_entry[bytes, list[bool]]], labels: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => labels,
+    cons(head, tail) => tail.labels_of(labels.with_entry(head.key, 0))
+  }
+}
+
+fn calling(self: list[func_calls], labels: map[bytes, int]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.sites.any_site_of("", labels) { cons(head: head.func, tail: tail.calling(labels)) }
+      else { tail.calling(labels) }
+  }
+}
+
+fn joined(self: passed_value, given: maybe[fixed]) -> passed_value {
+  match given {
+    missing() => pv_varies(),
+    found(value) => match self {
+      pv_none() => pv_fixed(value: value),
+      pv_fixed(old) => if old == value { self } else { pv_varies() },
+      pv_varies() => self
+    }
+  }
+}
+
+fn none_passed(self: list[atom]) -> list[passed_value] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: pv_none(), tail: tail.none_passed())
+  }
+}
+
+fn joined_args(self: list[passed_value], args: list[atom], own: list[bytes], env: map[bytes, maybe[fixed]])
+  -> list[passed_value] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match args {
+      nil() => panic("a call has fewer arguments than its function"),
+      cons(arg, later) => {
+        let passes_own = match own {
+          nil() => false,
+          cons(param, _) => arg.var_name() == found(value: param)
+        };
+        let rest_own: list[bytes] = match own {
+          nil() => [],
+          cons(_, others) => others
+        };
+        cons(head: if passes_own { head } else { head.joined(arg.fixed_atom(env)) },
+          tail: tail.joined_args(later, rest_own, env))
+      }
+    }
+  }
+}
+
+record site_walk { caller: ir_func, demanded: map[bytes, int] }
+
+fn sites_at_call(self: map[bytes, list[passed_value]], walk: site_walk, env: map[bytes, maybe[fixed]], label: bytes,
+  args: list[atom]) -> map[bytes, list[passed_value]] {
+  if not walk.demanded.contains(label) { self } else {
+    let old = match self.value_of(label) {
+      found(passed) => passed,
+      missing() => args.none_passed()
+    };
+    self.with_entry(label, old.joined_args(args, if label == walk.caller.name { walk.caller.params } else { [] }, env))
+  }
+}
+
+fn sites_in_term(self: term, walk: site_walk, sc: scope, sites: map[bytes, list[passed_value]])
+  -> map[bytes, list[passed_value]] {
+  self.steps.sites_in_steps(walk, sc, sites, self.result)
+}
+
+fn sites_in_steps(self: list[step], walk: site_walk, sc: scope, sites: map[bytes, list[passed_value]], result: value)
+  -> map[bytes, list[passed_value]] {
+  match self {
+    nil() => result.sites_in_value(walk, sc, sites),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => tail.sites_in_steps(walk, sc.bound_in(name, bound),
+        bound.sites_in_value(walk, sc, sites), result),
+      st_run(ran) => tail.sites_in_steps(walk, sc, ran.sites_in_value(walk, sc, sites), result),
+      st_fields(names, bound) => tail.sites_in_steps(walk, sc.shadowed_by(names),
+        bound.sites_in_value(walk, sc, sites), result)
+    }
+  }
+}
+
+fn sites_in_arms(self: list[ir_arm], walk: site_walk, sc: scope, sites: map[bytes, list[passed_value]])
+  -> map[bytes, list[passed_value]] {
+  match self {
+    nil() => sites,
+    cons(head, tail) => tail.sites_in_arms(walk, sc,
+      head.body.sites_in_term(walk, sc.shadowed_by(head.binders), sites))
+  }
+}
+
+fn sites_in_value(self: value, walk: site_walk, sc: scope, sites: map[bytes, list[passed_value]])
+  -> map[bytes, list[passed_value]] {
+  match self.kind {
+    v_call(name, type_args, args) => sites.sites_at_call(walk, sc.env, name.call_label(type_args), args),
+    v_short(_, _, right) => right.sites_in_term(walk, sc, sites),
+    v_if(_, then_term, else_term) => else_term.sites_in_term(walk, sc, then_term.sites_in_term(walk, sc, sites)),
+    v_block(body) => body.sites_in_term(walk, sc, sites),
+    v_region(body, _) => body.sites_in_term(walk, sc, sites),
+    v_switch(_, arms) => arms.sites_in_arms(walk, sc, sites),
+    v_atom(_) => sites,
+    v_neg(_) => sites,
+    v_not(_) => sites,
+    v_binary(_, _, _) => sites,
+    v_compare(_, _, _, _) => sites,
+    v_builtin(_, _) => sites,
+    v_world(_, _, _, _, _) => sites,
+    v_make(_, _, _) => sites,
+    v_get(_, _) => sites
+  }
+}
+
+fn params_scope(self: list[bytes], passed: list[maybe[fixed]], sc: scope) -> scope {
+  match self {
+    nil() => sc,
+    cons(head, tail) => match passed {
+      nil() => sc,
+      cons(given, later) => tail.params_scope(later, sc.with_fixed(head, given))
+    }
+  }
+}
+
+fn start_scope(self: ir_func, params: map[bytes, list[maybe[fixed]]]) -> scope {
+  let sc = scope(env: empty_map(), escaped: self.body.escaped_in_term(empty_map()));
+  match params.value_of(self.name) {
+    found(passed) => self.params.params_scope(passed, sc),
+    missing() => sc
+  }
+}
+
+fn all_sites(self: list[ir_func], demanded: map[bytes, int], params: map[bytes, list[maybe[fixed]]],
+  sites: map[bytes, list[passed_value]]) -> map[bytes, list[passed_value]] {
+  match self {
+    nil() => sites,
+    cons(head, tail) => tail.all_sites(demanded, params,
+      head.body.sites_in_term(site_walk(caller: head, demanded: demanded), head.start_scope(params), sites))
+  }
+}
+
+fn fixed_passes(self: list[passed_value]) -> list[maybe[fixed]] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      pv_fixed(value) => found(value: value),
+      pv_none() => missing(),
+      pv_varies() => missing()
+    }, tail: tail.fixed_passes())
+  }
+}
+
+fn any_fixed(self: list[maybe[fixed]]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head != missing() or tail.any_fixed()
+  }
+}
+
+fn params_from_sites(self: list[ir_func], sites: map[bytes, list[passed_value]], roots: map[bytes, bool],
+  params: map[bytes, list[maybe[fixed]]]) -> map[bytes, list[maybe[fixed]]] {
+  match self {
+    nil() => params,
+    cons(head, tail) => tail.params_from_sites(sites, roots,
+      if roots.contains(head.name) { params } else {
+        match sites.value_of(head.name) {
+          found(passed) => {
+            let given = passed.fixed_passes();
+            if given.any_fixed() { params.with_entry(head.name, given) } else { params }
+          },
+          missing() => params
+        }
+      })
+  }
+}
+
+fn settled_params(self: list[ir_func], targets: list[ir_func], demanded: map[bytes, int], roots: map[bytes, bool],
+  params: map[bytes, list[maybe[fixed]]]) -> map[bytes, list[maybe[fixed]]] {
+  let next = targets.params_from_sites(self.all_sites(demanded, params, empty_map()), roots, empty_map());
+  if next.map_entries() == params.map_entries() { params } else { self.settled_params(targets, demanded, roots, next) }
+}
+
+fn allows(self: list[active_unroll], label: bytes, size: int) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => (head.label != label or size < head.size) and tail.allows(label, size)
+  }
+}
+
+fn scalar_atom(self: atom, env: map[bytes, maybe[fixed]]) -> atom {
+  match self.kind {
+    a_var(name) => match env.fixed_named(name) {
+      found(value) => match value {
+        f_int(number) => atom(at: self.at, kind: a_int(value: number)),
+        f_bool(truth) => atom(at: self.at, kind: a_bool(value: truth)),
+        f_case(_, _, _) => self
+      },
+      missing() => self
+    },
+    a_int(_) => self,
+    a_bool(_) => self,
+    a_bytes(_) => self
+  }
+}
+
+fn scalar_atoms(self: list[atom], env: map[bytes, maybe[fixed]]) -> list[atom] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.scalar_atom(env), tail: tail.scalar_atoms(env))
+  }
+}
+
+fn scalar_placed(self: list[placed_atom], env: map[bytes, maybe[fixed]]) -> list[placed_atom] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: placed_atom(slot: head.slot, value: head.value.scalar_atom(env)),
+      tail: tail.scalar_placed(env))
+  }
+}
+
+fn with_scalars(self: value, env: map[bytes, maybe[fixed]]) -> value {
+  value(at: self.at, kind: match self.kind {
+    v_atom(a) => v_atom(a: a.scalar_atom(env)),
+    v_neg(operand) => v_neg(operand: operand.scalar_atom(env)),
+    v_not(operand) => v_not(operand: operand.scalar_atom(env)),
+    v_binary(op, left, right) => v_binary(op: op, left: left.scalar_atom(env), right: right.scalar_atom(env)),
+    v_short(op, left, right) => v_short(op: op, left: left.scalar_atom(env), right: right),
+    v_compare(op, compared, left, right) =>
+      v_compare(op: op, compared: compared, left: left.scalar_atom(env), right: right.scalar_atom(env)),
+    v_if(cond, then_term, else_term) => v_if(cond: cond.scalar_atom(env), then_term: then_term, else_term: else_term),
+    v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args.scalar_atoms(env)),
+    v_builtin(which, args) => v_builtin(which: which, args: args.scalar_atoms(env)),
+    v_world(op, name, component_index, layout, args) => v_world(op: op, name: name, component_index: component_index,
+      layout: layout, args: args.scalar_atoms(env)),
+    v_make(tagged, case_index, fields) => v_make(tagged: tagged, case_index: case_index, fields: fields.scalar_placed(env)),
+    v_block(body) => v_block(body: body),
+    v_get(target, index) => v_get(target: target, index: index),
+    v_region(body, kept) => v_region(body: body, kept: kept),
+    v_switch(scrutinee, arms) => v_switch(scrutinee: scrutinee, arms: arms)
+  })
+}
+
+fn arm_for(self: list[ir_arm], case_index: int) -> maybe[ir_arm] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.case_index == case_index { found(value: head) } else { tail.arm_for(case_index) }
+  }
+}
+
+fn literal_atom(self: fixed, at: pos@compiler/ast) -> maybe[atom] {
+  match self {
+    f_int(number) => found(value: atom(at: at, kind: a_int(value: number))),
+    f_bool(truth) => found(value: atom(at: at, kind: a_bool(value: truth))),
+    f_case(_, _, _) => missing()
+  }
+}
+
+record got_parts { steps: list[step], placed: list[placed_atom] }
+
+fn parts_made(self: list[placed_fixed], name: bytes, at: pos@compiler/ast, done: got_parts) -> got_parts {
+  match self {
+    nil() => got_parts(steps: done.steps, placed: done.placed.reversed()),
+    cons(head, tail) => match head.value.literal_atom(at) {
+      found(a) => tail.parts_made(name, at,
+        got_parts(steps: done.steps, placed: cons(head: placed_atom(slot: head.slot, value: a), tail: done.placed))),
+      missing() => {
+        let part = name ++ part_mark ++ head.slot.int_to_text();
+        tail.parts_made(name, at, got_parts(steps: done.steps ++ head.value.materialized(part, at),
+          placed: cons(head: placed_atom(slot: head.slot, value: atom(at: at, kind: a_var(name: part))), tail: done.placed)))
+      }
+    }
+  }
+}
+
+fn materialized(self: fixed, name: bytes, at: pos@compiler/ast) -> list[step] {
+  match self {
+    f_case(tagged, case_index, fields) => {
+      let parts = fields.parts_made(name, at, got_parts(steps: [], placed: []));
+      parts.steps ++ [st_let(name: name, made: false,
+        value: value(at: at, kind: v_make(tagged: tagged, case_index: case_index, fields: parts.placed)))]
+    },
+    f_int(number) => [st_let(name: name, made: false, value: value(at: at, kind: v_atom(a: atom(at: at, kind: a_int(value: number)))))],
+    f_bool(truth) => [st_let(name: name, made: false, value: value(at: at, kind: v_atom(a: atom(at: at, kind: a_bool(value: truth)))))]
+  }
+}
+
+fn binders_fixed(self: list[bytes], fields: list[placed_fixed], slot: int, sc: scope) -> scope {
+  match self {
+    nil() => sc,
+    cons(head, tail) => tail.binders_fixed(fields, slot + 1, sc.with_fixed(head, fields.field_in_slot(slot)))
+  }
+}
+
+fn binders_made(self: list[bytes], fields: list[placed_fixed], slot: int, read: map[bytes, bool], at: pos@compiler/ast)
+  -> list[step] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.binders_made(fields, slot + 1, read, at);
+      if not read.contains(head) { rest } else {
+        match fields.field_in_slot(slot) {
+          found(value) => value.materialized(head, at) ++ rest,
+          missing() => panic("a fixed case has fewer fields than its arm binds")
+        }
+      }
+    }
+  }
+}
+
+fn spliced(self: got_simple, unfolded: bool) -> got_simple_value {
+  got_simple_value(next: self.next, unfolded: unfolded or self.unfolded, scope: self.scope, before: self.steps,
+    value: self.result)
+}
+
+fn wrapped(self: value, next: int, unfolded: bool, sc: scope, kind: value_kind) -> got_simple_value {
+  got_simple_value(next: next, unfolded: unfolded, scope: sc, before: [], value: value(at: self.at, kind: kind))
+}
+
+fn kept_value(self: value, next: int, sc: scope) -> got_simple_value {
+  got_simple_value(next: next, unfolded: false, scope: sc, before: [], value: self)
+}
+
+fn chosen_arm(self: unrolling, sc: scope, active: list[active_unroll], next: int, arm: ir_arm,
+  fields: list[placed_fixed]) -> got_simple_value {
+  let body = self.simplified_term(arm.binders.binders_fixed(fields, 0, sc), active, next, true, arm.body);
+  let read = term(steps: body.steps, result: body.result).term_named(empty_map());
+  got_simple_value(next: body.next, unfolded: body.unfolded, scope: body.scope,
+    before: arm.binders.binders_made(fields, 0, read, arm.body.result.at) ++ body.steps, value: body.result)
+}
+
+fn unfolded_call(self: unrolling, sc: scope, active: list[active_unroll], next: int, v: value, label: bytes,
+  args: list[atom]) -> got_simple_value {
+  let chosen: maybe[int] = match self.shrinking.value_of(label) {
+    found(index) => match args.atom_at(index) {
+      found(arg) => match arg.fixed_atom(sc.env) {
+        found(given) => if given.is_case() and active.allows(label, given.fixed_size()) {
+          found(value: given.fixed_size())
+        } else { missing() },
+        missing() => missing()
+      },
+      missing() => missing()
+    },
+    missing() => missing()
+  };
+  match chosen {
+    missing() => v.kept_value(next, sc),
+    found(size) => match self.funcs.value_of(label) {
+      missing() => v.kept_value(next, sc),
+      found(f) => {
+        let suffix = unroll_mark ++ next.int_to_text();
+        let bindings = f.params.param_bindings(args, suffix, [], empty_map(), []);
+        let body = f.body.renamed_term(bindings.renames, suffix, true);
+        let copy = term(steps: bindings.steps ++ body.steps, result: body.result);
+        let inner = scope(env: sc.env, escaped: copy.escaped_in_term(sc.escaped));
+        self.simplified_term(inner, cons(head: active_unroll(label: label, size: size), tail: active), next + 1, true,
+          copy).spliced(true)
+      }
+    }
+  }
+}
+
+fn simplified_arms(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool,
+  arms: list[ir_arm], done: list[ir_arm], unfolded: bool) -> got_simple_arms {
+  match arms {
+    nil() => got_simple_arms(next: next, unfolded: unfolded, arms: done.reversed()),
+    cons(head, tail) => {
+      let body = self.simplified_term(sc.shadowed_by(head.binders), active, next, in_copy, head.body);
+      self.simplified_arms(sc, active, body.next, in_copy, tail,
+        cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+          body: term(steps: body.steps, result: body.result)), tail: done), unfolded or body.unfolded)
+    }
+  }
+}
+
+fn switch_kept(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, v: value,
+  scrutinee: atom, arms: list[ir_arm]) -> got_simple_value {
+  let a = self.simplified_arms(sc, active, next, in_copy, arms, [], false);
+  v.wrapped(a.next, a.unfolded, sc, v_switch(scrutinee: scrutinee, arms: a.arms))
+}
+
+fn simplified_switch(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, v: value,
+  scrutinee: atom, arms: list[ir_arm]) -> got_simple_value {
+  let given: maybe[fixed] = if in_copy { scrutinee.fixed_atom(sc.env) } else { missing() };
+  match given {
+    found(value) => match value {
+      f_case(_, case_index, fields) => match arms.arm_for(case_index) {
+        found(arm) => self.chosen_arm(sc, active, next, arm, fields),
+        missing() => self.switch_kept(sc, active, next, in_copy, v, scrutinee, arms)
+      },
+      f_int(_) => self.switch_kept(sc, active, next, in_copy, v, scrutinee, arms),
+      f_bool(_) => self.switch_kept(sc, active, next, in_copy, v, scrutinee, arms)
+    },
+    missing() => self.switch_kept(sc, active, next, in_copy, v, scrutinee, arms)
+  }
+}
+
+fn simplified_if(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, v: value,
+  cond: atom, then_term: term, else_term: term) -> got_simple_value {
+  match cond.kind {
+    a_bool(truth) => if in_copy {
+      self.simplified_term(sc, active, next, true, if truth { then_term } else { else_term }).spliced(false)
+    } else { self.if_kept(sc, active, next, in_copy, v, cond, then_term, else_term) },
+    a_int(_) => self.if_kept(sc, active, next, in_copy, v, cond, then_term, else_term),
+    a_bytes(_) => self.if_kept(sc, active, next, in_copy, v, cond, then_term, else_term),
+    a_var(_) => self.if_kept(sc, active, next, in_copy, v, cond, then_term, else_term)
+  }
+}
+
+fn if_kept(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, v: value,
+  cond: atom, then_term: term, else_term: term) -> got_simple_value {
+  let t = self.simplified_term(sc, active, next, in_copy, then_term);
+  let e = self.simplified_term(sc, active, t.next, in_copy, else_term);
+  v.wrapped(e.next, t.unfolded or e.unfolded, sc, v_if(cond: cond, then_term: term(steps: t.steps, result: t.result),
+    else_term: term(steps: e.steps, result: e.result)))
+}
+
+fn simplified_value(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, original: value)
+  -> got_simple_value {
+  let v = if in_copy { original.with_scalars(sc.env) } else { original };
+  match v.kind {
+    v_call(name, type_args, args) => self.unfolded_call(sc, active, next, v, name.call_label(type_args), args),
+    v_switch(scrutinee, arms) => self.simplified_switch(sc, active, next, in_copy, v, scrutinee, arms),
+    v_if(cond, then_term, else_term) => self.simplified_if(sc, active, next, in_copy, v, cond, then_term, else_term),
+    v_block(body) => {
+      let b = self.simplified_term(sc, active, next, in_copy, body);
+      v.wrapped(b.next, b.unfolded, sc, v_block(body: term(steps: b.steps, result: b.result)))
+    },
+    v_region(body, kept) => {
+      let b = self.simplified_term(sc, active, next, in_copy, body);
+      v.wrapped(b.next, b.unfolded, sc, v_region(body: term(steps: b.steps, result: b.result), kept: kept))
+    },
+    v_short(op, left, right) => {
+      let r = self.simplified_term(sc, active, next, in_copy, right);
+      v.wrapped(r.next, r.unfolded, sc, v_short(op: op, left: left, right: term(steps: r.steps, result: r.result)))
+    },
+    v_atom(_) => v.kept_value(next, sc),
+    v_neg(_) => v.kept_value(next, sc),
+    v_not(_) => v.kept_value(next, sc),
+    v_binary(_, _, _) => v.kept_value(next, sc),
+    v_compare(_, _, _, _) => v.kept_value(next, sc),
+    v_builtin(_, _) => v.kept_value(next, sc),
+    v_world(_, _, _, _, _) => v.kept_value(next, sc),
+    v_make(_, _, _) => v.kept_value(next, sc),
+    v_get(_, _) => v.kept_value(next, sc)
+  }
+}
+
+fn simplified_steps(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool,
+  steps: list[step], done: list[step], unfolded: bool, result: value) -> got_simple {
+  match steps {
+    nil() => {
+      let r = self.simplified_value(sc, active, next, in_copy, result);
+      got_simple(next: r.next, unfolded: unfolded or r.unfolded, scope: r.scope,
+        steps: (r.before.reversed() ++ done).reversed(), result: r.value)
+    },
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let r = self.simplified_value(sc, active, next, in_copy, bound);
+        self.simplified_steps(r.scope.bound_in(name, r.value), active, r.next, in_copy, tail,
+          cons(head: st_let(name: name, made: made, value: r.value), tail: r.before.reversed() ++ done),
+          unfolded or r.unfolded, result)
+      },
+      st_run(ran) => {
+        let r = self.simplified_value(sc, active, next, in_copy, ran);
+        self.simplified_steps(r.scope, active, r.next, in_copy, tail,
+          cons(head: st_run(value: r.value), tail: r.before.reversed() ++ done), unfolded or r.unfolded, result)
+      },
+      st_fields(names, bound) => {
+        let r = self.simplified_value(sc, active, next, in_copy, bound);
+        self.simplified_steps(r.scope.shadowed_by(names), active, r.next, in_copy, tail,
+          cons(head: st_fields(names: names, value: r.value), tail: r.before.reversed() ++ done),
+          unfolded or r.unfolded, result)
+      }
+    }
+  }
+}
+
+fn simplified_term(self: unrolling, sc: scope, active: list[active_unroll], next: int, in_copy: bool, t: term)
+  -> got_simple {
+  self.simplified_steps(sc, active, next, in_copy, t.steps, [], false, t.result)
+}
+
+fn fixed_arg_at(self: unrolling, sc: scope, own: bytes, label: bytes, args: list[atom]) -> bool {
+  label != own and match self.shrinking.value_of(label) {
+    found(index) => match args.atom_at(index) {
+      found(arg) => match arg.fixed_atom(sc.env) {
+        found(given) => given.is_case(),
+        missing() => false
+      },
+      missing() => false
+    },
+    missing() => false
+  }
+}
+
+fn fixed_call_in_term(self: unrolling, sc: scope, own: bytes, t: term) -> bool {
+  self.fixed_call_in_steps(sc, own, t.steps, t.result)
+}
+
+fn fixed_call_in_steps(self: unrolling, sc: scope, own: bytes, steps: list[step], result: value) -> bool {
+  match steps {
+    nil() => self.fixed_call_in_value(sc, own, result),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => self.fixed_call_in_value(sc, own, bound)
+        or self.fixed_call_in_steps(sc.bound_in(name, bound), own, tail, result),
+      st_run(ran) => self.fixed_call_in_value(sc, own, ran) or self.fixed_call_in_steps(sc, own, tail, result),
+      st_fields(names, bound) => self.fixed_call_in_value(sc, own, bound)
+        or self.fixed_call_in_steps(sc.shadowed_by(names), own, tail, result)
+    }
+  }
+}
+
+fn fixed_call_in_arms(self: unrolling, sc: scope, own: bytes, arms: list[ir_arm]) -> bool {
+  match arms {
+    nil() => false,
+    cons(head, tail) => self.fixed_call_in_term(sc.shadowed_by(head.binders), own, head.body)
+      or self.fixed_call_in_arms(sc, own, tail)
+  }
+}
+
+fn fixed_call_in_value(self: unrolling, sc: scope, own: bytes, v: value) -> bool {
+  match v.kind {
+    v_call(name, type_args, args) => self.fixed_arg_at(sc, own, name.call_label(type_args), args),
+    v_short(_, _, right) => self.fixed_call_in_term(sc, own, right),
+    v_if(_, then_term, else_term) => self.fixed_call_in_term(sc, own, then_term) or self.fixed_call_in_term(sc, own, else_term),
+    v_block(body) => self.fixed_call_in_term(sc, own, body),
+    v_region(body, _) => self.fixed_call_in_term(sc, own, body),
+    v_switch(_, arms) => self.fixed_call_in_arms(sc, own, arms),
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_get(_, _) => false
+  }
+}
+
+fn unrolled_func(self: unrolling, f: func_calls, params: map[bytes, list[maybe[fixed]]]) -> maybe[ir_func] {
+  if not f.could_unroll(self.shrinking, self.possible) { missing() } else {
+    let start = f.func.start_scope(params);
+    if not self.fixed_call_in_term(start, f.func.name, f.func.body) { missing() } else {
+      let body = self.simplified_term(start, [active_unroll(label: f.func.name, size: 0)], 0, false, f.func.body);
+      if body.unfolded {
+        found(value: ir_func(name: f.func.name, params: f.func.params, body: term(steps: body.steps, result: body.result)))
+      } else { missing() }
+    }
+  }
+}
+
+record got_unrolled { funcs: list[ir_func], changed: bool }
+
+fn unrolled_funcs(self: unrolling, funcs: list[func_calls], params: map[bytes, list[maybe[fixed]]]) -> got_unrolled {
+  match funcs {
+    nil() => got_unrolled(funcs: [], changed: false),
+    cons(head, tail) => {
+      let rest = self.unrolled_funcs(tail, params);
+      match self.unrolled_func(head, params) {
+        found(f) => got_unrolled(funcs: cons(head: f, tail: rest.funcs), changed: true),
+        missing() => got_unrolled(funcs: cons(head: head.func, tail: rest.funcs), changed: rest.changed)
+      }
+    }
+  }
+}
+
+fn named_in(self: list[func_calls], names: map[bytes, int]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if names.contains(head.func.name) { cons(head: head.func, tail: tail.named_in(names)) }
+      else { tail.named_in(names) }
+  }
+}
+
+fn root_set(self: ir_program) -> map[bytes, bool] {
+  let views = self.shapes.views.map_entries().view_functions();
+  cons(head: self.root, tail: self.funcs.root_labels(views, [])).names_set(empty_map())
+}
+
+fn names_set(self: list[bytes], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.names_set(set.with_entry(head, true))
+  }
+}
+
+pub fn with_known_calls_unrolled(self: ir_program) -> ir_program {
+  let calls = self.funcs.with_calls();
+  let shrinking = calls.shrinking_funcs(empty_map());
+  if shrinking.map_height() == 0 { self } else {
+    let seeds = calls.relaying(calls.seed_labels(empty_map()).map_entries(), shrinking,
+      relay_memo(known: empty_map(), visiting: empty_map()), empty_map());
+    let roots: map[bytes, bool] = if seeds.map_height() == 0 { empty_map() } else { self.root_set() };
+    let possible: map[bytes, list[bool]] = if seeds.map_height() == 0 { empty_map() } else {
+      calls.possible_params(roots, possibility(possible: empty_map(), candidates: seeds))
+    };
+    if not calls.any_could_unroll(shrinking, possible) { self } else {
+      let targets = possible.map_entries().labels_of(empty_map());
+      let params: map[bytes, list[maybe[fixed]]] = if targets.map_height() == 0 { empty_map() } else {
+        calls.calling(targets).settled_params(calls.named_in(targets), targets, roots, empty_map())
+      };
+      let context = unrolling(funcs: self.funcs.funcs_by_label(empty_map()), shrinking: shrinking, possible: possible);
+      let unrolled = context.unrolled_funcs(calls, params);
+      if unrolled.changed {
+        ir_program(shapes: self.shapes, funcs: unrolled.funcs, root: self.root, fields: self.fields).without_unreached()
+      } else { self }
+    }
+  }
+}

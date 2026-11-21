@@ -146,17 +146,21 @@ fn without_names(self: map[bytes, bytes], names: list[bytes]) -> map[bytes, byte
   }
 }
 
-fn renamed_arms(self: list[ir_arm], renames: map[bytes, bytes], suffix: bytes) -> list[ir_arm] {
+fn renamed_binders(self: list[bytes], renames: map[bytes, bytes], suffix: bytes, all: bool) -> map[bytes, bytes] {
+  if all { self.renamed_with(suffix, renames) } else { renames.without_names(self) }
+}
+
+fn renamed_arms(self: list[ir_arm], renames: map[bytes, bytes], suffix: bytes, all: bool) -> list[ir_arm] {
   match self {
     nil() => [],
     cons(head, tail) => cons(
-      head: ir_arm(case_index: head.case_index, binders: head.binders,
-        body: head.body.renamed_term(renames.without_names(head.binders), suffix)),
-      tail: tail.renamed_arms(renames, suffix))
+      head: ir_arm(case_index: head.case_index, binders: if all { head.binders.suffixed(suffix) } else { head.binders },
+        body: head.body.renamed_term(head.binders.renamed_binders(renames, suffix, all), suffix, all)),
+      tail: tail.renamed_arms(renames, suffix, all))
   }
 }
 
-fn renamed_value(self: value, renames: map[bytes, bytes], suffix: bytes) -> value {
+fn renamed_value(self: value, renames: map[bytes, bytes], suffix: bytes, all: bool) -> value {
   value(at: self.at, kind: match self.kind {
     v_atom(a) => v_atom(a: a.renamed_atom(renames)),
     v_neg(operand) => v_neg(operand: operand.renamed_atom(renames)),
@@ -164,46 +168,53 @@ fn renamed_value(self: value, renames: map[bytes, bytes], suffix: bytes) -> valu
     v_binary(op, left, right) =>
       v_binary(op: op, left: left.renamed_atom(renames), right: right.renamed_atom(renames)),
     v_short(op, left, right) =>
-      v_short(op: op, left: left.renamed_atom(renames), right: right.renamed_term(renames, suffix)),
+      v_short(op: op, left: left.renamed_atom(renames), right: right.renamed_term(renames, suffix, all)),
     v_compare(op, compared, left, right) => v_compare(op: op, compared: compared,
       left: left.renamed_atom(renames), right: right.renamed_atom(renames)),
     v_if(cond, then_term, else_term) => v_if(cond: cond.renamed_atom(renames),
-      then_term: then_term.renamed_term(renames, suffix), else_term: else_term.renamed_term(renames, suffix)),
+      then_term: then_term.renamed_term(renames, suffix, all), else_term: else_term.renamed_term(renames, suffix, all)),
     v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args.renamed_atoms(renames)),
     v_builtin(which, args) => v_builtin(which: which, args: args.renamed_atoms(renames)),
     v_world(op, name, component_index, layout, args) => v_world(op: op, name: name,
       component_index: component_index, layout: layout, args: args.renamed_atoms(renames)),
     v_make(tagged, case_index, fields) =>
       v_make(tagged: tagged, case_index: case_index, fields: fields.renamed_placed(renames)),
-    v_block(body) => v_block(body: body.renamed_term(renames, suffix)),
+    v_block(body) => v_block(body: body.renamed_term(renames, suffix, all)),
     v_get(target, index) => v_get(target: target.renamed_atom(renames), index: index),
-    v_region(body, kept) => v_region(body: body.renamed_term(renames, suffix), kept: kept),
+    v_region(body, kept) => v_region(body: body.renamed_term(renames, suffix, all), kept: kept),
     v_switch(scrutinee, arms) =>
-      v_switch(scrutinee: scrutinee.renamed_atom(renames), arms: arms.renamed_arms(renames, suffix))
+      v_switch(scrutinee: scrutinee.renamed_atom(renames), arms: arms.renamed_arms(renames, suffix, all))
   })
 }
 
-fn renamed_steps(self: list[step], renames: map[bytes, bytes], suffix: bytes, done: list[step],
+fn renamed_steps(self: list[step], renames: map[bytes, bytes], suffix: bytes, all: bool, done: list[step],
   result: value) -> term {
   match self {
-    nil() => term(steps: done.reversed(), result: result.renamed_value(renames, suffix)),
+    nil() => term(steps: done.reversed(), result: result.renamed_value(renames, suffix, all)),
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
-        let new_value = bound.renamed_value(renames, suffix);
-        let new_name = if made { name ++ suffix } else { name };
-        tail.renamed_steps(renames.with_entry(name, new_name), suffix,
+        let new_value = bound.renamed_value(renames, suffix, all);
+        let new_name = if made or all { name ++ suffix } else { name };
+        tail.renamed_steps(renames.with_entry(name, new_name), suffix, all,
           cons(head: st_let(name: new_name, made: made, value: new_value), tail: done), result)
       },
-      st_run(ran) => tail.renamed_steps(renames, suffix,
-        cons(head: st_run(value: ran.renamed_value(renames, suffix)), tail: done), result),
-      st_fields(names, bound) => tail.renamed_steps(renames, suffix,
-        cons(head: st_fields(names: names, value: bound.renamed_value(renames, suffix)), tail: done), result)
+      st_run(ran) => tail.renamed_steps(renames, suffix, all,
+        cons(head: st_run(value: ran.renamed_value(renames, suffix, all)), tail: done), result),
+      st_fields(names, bound) => {
+        let new_value = bound.renamed_value(renames, suffix, all);
+        if all {
+          tail.renamed_steps(names.renamed_with(suffix, renames), suffix, all,
+            cons(head: st_fields(names: names.suffixed(suffix), value: new_value), tail: done), result)
+        } else {
+          tail.renamed_steps(renames, suffix, all, cons(head: st_fields(names: names, value: new_value), tail: done), result)
+        }
+      }
     }
   }
 }
 
-fn renamed_term(self: term, renames: map[bytes, bytes], suffix: bytes) -> term {
-  self.steps.renamed_steps(renames, suffix, [], self.result)
+fn renamed_term(self: term, renames: map[bytes, bytes], suffix: bytes, all: bool) -> term {
+  self.steps.renamed_steps(renames, suffix, all, [], self.result)
 }
 
 fn param_bound(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
@@ -279,7 +290,7 @@ fn inlined_call(self: inlining, active: list[bytes], next: int, v: value, f: ir_
   args: list[atom]) -> got_inlined_value {
   let suffix = inlined_mark ++ next.int_to_text();
   let bindings = f.params.param_bindings(args, suffix, [], empty_map(), f.body.names_bound_in_term([]));
-  let body = f.body.renamed_term(bindings.renames, suffix);
+  let body = f.body.renamed_term(bindings.renames, suffix, false);
   let inner = self.inlined_term(cons(head: f.name, tail: active), next + 1, body);
   got_inlined_value(next: inner.next, value: value(at: v.at, kind: v_block(body:
     term(steps: bindings.steps ++ inner.term.steps, result: inner.term.result))))
