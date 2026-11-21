@@ -1,0 +1,216 @@
+const register_rsp = 4
+
+const register_rbp = 5
+
+const register_r13 = 13
+
+const register_r14 = 14
+
+const sys_mprotect = 10
+
+const sys_sigaltstack = 131
+
+const signal_segmentation_fault = 11
+
+const sigaction_has_siginfo = 4
+
+const sigaction_on_stack = 0x08000000
+
+const protect_none = 0
+
+const protect_read_write = protect_read@core/sys | protect_write@core/sys
+
+const map_anonymous_private = map_private@core/sys | map_anonymous@core/sys
+
+const map_fixed_noreplace = 0x100000
+
+const no_file = -1
+
+const kernel_error_lowest = -4095
+
+const aux_null = 0
+
+const aux_minimum_signal_stack = 51
+
+const aux_entry_words = 2
+
+const fixed_minimum_signal_stack = 2048
+
+const argument_words_after_count = 2
+
+const siginfo_address_offset = 16
+
+const context_r13_offset = 80
+
+const context_rbp_offset = 120
+
+const context_rsp_offset = 160
+
+const stack_bottom_slot = -(3 * word)
+
+const stack_size_slot = -(4 * word)
+
+const stack_start_pages = 2
+
+const signal_stack_words = 3
+
+const handler_stack_words = sigaction_words
+
+const stack_alignment = 16
+
+const word_shift = 3
+
+const jump_opcode = "\xE9"
+
+const store_to_rm = "\x89"
+
+fn loaded(target: int, base: int, disp: int) -> code { field_into(target, base, disp) }
+
+fn stored(base: int, disp: int, source: int) -> code {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  (rex_for(true, source, base).byte() ++ store_to_rm ++ (rm_frame_base | reg_bits(source) | (base & register_low_bits)).byte()
+    ++ sib ++ disp.imm32()).raw()
+}
+
+fn moved(target: int, source: int) -> code { mov_registers(target, source) }
+
+fn plus(target: int, source: int) -> code { adding().applied_into(target, from_register(number: source)) }
+
+fn minus(target: int, source: int) -> code { subtracting().applied_into(target, from_register(number: source)) }
+
+fn compared_with(target: int, source: int) -> code { comparing().applied_into(target, from_register(number: source)) }
+
+fn plus_number(target: int, value: int) -> code { adding().immediate_applied(target, value) }
+
+fn compared_with_number(target: int, value: int) -> code { comparing().immediate_applied(target, value) }
+
+fn pushed(number: int) -> code {
+  ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ (push_base + (number & register_low_bits)).byte()).raw()
+}
+
+fn kernel_call_numbered(call: int) -> code { mov_register_number(register_rax, call).seq(syscall()) }
+
+fn jump_back(self: code, condition: bytes) -> code {
+  self.seq(c_relative(prefix: condition, distance: -(self.size() + condition.len() + imm32_size)))
+}
+
+fn mapped(at: int, length: int, flags: int) -> code {
+  moved(register_rdi, at).seq7(moved(register_rsi, length), mov_register_number(register_rdx, protect_read_write),
+    mov_register_number(register_r10, flags), mov_register_number(register_r8, no_file),
+    mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys))
+}
+
+fn protected(at: int, protection: int) -> code {
+  moved(register_rdi, at).seq3(mov_register_number(register_rsi, page_size@core/sys),
+    mov_register_number(register_rdx, protection)).seq(kernel_call_numbered(sys_mprotect))
+}
+
+fn unmapped(at: int, length: int) -> code {
+  moved(register_rdi, at).seq3(moved(register_rsi, length), kernel_call_numbered(sys_munmap@core/sys))
+}
+
+fn is_kernel_error(number: int) -> code { compared_with_number(number, kernel_error_lowest) }
+
+fn inside_old(address: int, scratch: int) -> code {
+  moved(scratch, address).seq3(minus(scratch, register_r14), compared_with(scratch, register_rbp))
+}
+
+fn stack_recorded() -> code {
+  stored(register_r15, stack_bottom_slot, register_r13).seq4(plus(register_rbp, register_rbp),
+    stored(register_r15, stack_size_slot, register_rbp), ret())
+}
+
+fn default_restored() -> code {
+  push_zero().seq4(push_zero(), push_zero(), push_zero())
+    .seq4(mov_register_number(register_rdi, signal_segmentation_fault), moved(register_rsi, register_rsp), xor_edx_edx())
+    .seq4(mov_register_number(register_r10, kernel_signal_set_size), kernel_call_numbered(sys_rt_sigaction),
+    pop_words(sigaction_words)).seq(ret())
+}
+
+fn frames_moved() -> code {
+  let moved_one = plus(register_rdx, register_r12).seq3(stored(register_rax, 0, register_rdx), moved(register_rax, register_rdx));
+  let step = loaded(register_rdx, register_rax, 0).seq(inside_old(register_rdx, register_rcx));
+  step.seq3(jump_over(if_above_or_equal, moved_one.size() + jmp_over(0).size()), moved_one).jump_back(jump_opcode)
+}
+
+fn copied_stack() -> code {
+  let fresh = mov_register_number(register_rdi, 0).seq(moved(register_rsi, register_rbp)).seq(plus(register_rsi, register_rbp))
+    .seq7(mov_register_number(register_rdx, protect_read_write), mov_register_number(register_r10, map_anonymous_private),
+    mov_register_number(register_r8, no_file), mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys),
+    is_kernel_error(register_rax));
+  let out_of_memory = stop_saying("error: out of memory\n");
+  let delta = moved(register_r12, register_r13).seq5(plus(register_r12, register_rbp), plus(register_r12, register_rbp),
+    minus(register_r12, register_r14), minus(register_r12, register_rbp));
+  let from_guard_top = moved(register_rsi, register_rdx);
+  let copy = loaded(register_rsi, register_rbx, context_rsp_offset)
+    .seq5(moved(register_rdx, register_r14), plus_number(register_rdx, page_size@core/sys), compared_with(register_rsi, register_rdx),
+    jump_over(if_above_or_equal, from_guard_top.size()))
+    .seq(from_guard_top)
+    .seq7(moved(register_rcx, register_r14), plus(register_rcx, register_rbp), minus(register_rcx, register_rsi),
+    moved(register_rdi, register_rsi), plus(register_rdi, register_r12), rep_movsb());
+  let rsp_moved = loaded(register_rax, register_rbx, context_rsp_offset)
+    .seq3(plus(register_rax, register_r12), stored(register_rbx, context_rsp_offset, register_rax));
+  let rbp_moved = plus(register_rax, register_r12).seq3(stored(register_rbx, context_rbp_offset, register_rax), frames_moved());
+  let rbp_check = loaded(register_rax, register_rbx, context_rbp_offset)
+    .seq3(inside_old(register_rax, register_rcx), jump_over(if_above_or_equal, rbp_moved.size()));
+  fresh.seq5(jump_over(if_below, out_of_memory.size()), out_of_memory, moved(register_r13, register_rax),
+    protected(register_r13, protect_none))
+    .seq7(delta, copy, rsp_moved, rbp_check, rbp_moved, unmapped(register_r14, register_rbp)).seq(stack_recorded())
+}
+
+fn growth_handler() -> code {
+  let not_ours = default_restored();
+  let in_place = protected(register_r13, protect_none).seq3(protected(register_r14, protect_read_write), stack_recorded());
+  let stray_unmapped = unmapped(register_rax, register_rbp);
+  let copy = is_kernel_error(register_rax).seq4(jump_over(if_above_or_equal, stray_unmapped.size()), stray_unmapped,
+    copied_stack());
+  let attempt = moved(register_r13, register_r14)
+    .seq7(minus(register_r13, register_rbp), mapped(register_r13, register_rbp, map_anonymous_private | map_fixed_noreplace),
+    compared_with(register_rax, register_r13), jump_over(if_not_zero, in_place.size()), in_place, copy);
+  let in_window = loaded(register_r9, register_rbx, context_rsp_offset)
+    .seq6(moved(register_rax, register_r12), minus(register_rax, register_r9), plus_number(register_rax, word),
+    compared_with_number(register_rax, page_size@core/sys + word), jump_over(if_above_or_equal, attempt.size()));
+  let in_guard = moved(register_rax, register_r12)
+    .seq5(minus(register_rax, register_r14), compared_with_number(register_rax, page_size@core/sys),
+    jump_over(if_above_or_equal, in_window.size() + attempt.size()), in_window);
+  moved(register_rbx, register_rdx)
+    .seq5(loaded(register_r12, register_rsi, siginfo_address_offset), loaded(register_r15, register_rbx, context_r13_offset),
+    loaded(register_r14, register_r15, stack_bottom_slot), loaded(register_rbp, register_r15, stack_size_slot))
+    .seq4(in_guard, attempt, not_ours)
+}
+
+fn signal_stack_set() -> code {
+  let at_environment = loaded(register_rax, register_r13, 0)
+    .seq4(shifted_into(register_rax, shift_left_kind, word_shift), plus(register_rax, register_r13),
+    plus_number(register_rax, word * argument_words_after_count));
+  let past_environment = loaded(register_rcx, register_rax, 0)
+    .seq3(plus_number(register_rax, word), compared_with_number(register_rcx, 0)).jump_back(if_not_zero);
+  let missing_kernel = stop_saying(x1_needed@core/sys ++ "\n");
+  let next_entry = plus_number(register_rax, word * aux_entry_words).seq(compared_with_number(register_rcx, aux_null));
+  let back_size = jump_over(if_not_zero, 0).size();
+  let search = loaded(register_rcx, register_rax, 0)
+    .seq3(compared_with_number(register_rcx, aux_minimum_signal_stack),
+    jump_over(if_zero, next_entry.size() + back_size + missing_kernel.size()))
+    .seq(next_entry).jump_back(if_not_zero).seq(missing_kernel);
+  let at_least_fixed = mov_register_number(register_rdx, fixed_minimum_signal_stack);
+  let reserved = loaded(register_rdx, register_rax, word)
+    .seq3(compared_with_number(register_rdx, fixed_minimum_signal_stack), jump_over(if_above_or_equal, at_least_fixed.size()))
+    .seq(at_least_fixed)
+    .seq7(plus_number(register_rdx, word * handler_stack_words), minus(register_rsp, register_rdx),
+    masking().immediate_applied(register_rsp, -stack_alignment), moved(register_rcx, register_rsp),
+    pushed(register_rdx).seq3(push_zero(), pushed(register_rcx)), moved(register_rdi, register_rsp))
+    .seq4(mov_register_number(register_rsi, 0), kernel_call_numbered(sys_sigaltstack), pop_words(signal_stack_words));
+  at_environment.seq4(past_environment, search, reserved)
+}
+
+fn main_stack_made() -> code {
+  let length = page_size@core/sys * stack_start_pages;
+  mov_register_number(register_rdi, 0)
+    .seq7(mov_register_number(register_rsi, length), mov_register_number(register_rdx, protect_read_write),
+    mov_register_number(register_r10, map_anonymous_private), mov_register_number(register_r8, no_file),
+    mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys)).seq(is_kernel_error(register_rax))
+    .seq5(stop_when(if_above_or_equal, "error: out of memory\n"), moved(register_rbx, register_rax),
+    protected(register_rbx, protect_none), stored(register_r13, stack_bottom_slot, register_rbx))
+    .seq5(mov_register_number(register_rax, length), stored(register_r13, stack_size_slot, register_rax),
+    plus(register_rbx, register_rax), moved(register_rsp, register_rbx))
+}

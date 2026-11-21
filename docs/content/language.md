@@ -749,7 +749,7 @@ fn main() -> int { count_down(10000000) }
 7
 ```
 
-Any other call uses stack until it returns, and a chain deep enough to fill the stack ends the program without a message.
+Any other call uses stack until it returns. The stack grows as the calls need it, so recursion is limited only by the memory the system gives the program, as the heap is, and when the system has no more, the program writes `error: out of memory` and exits with 1.
 
 ## Regions
 
