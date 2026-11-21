@@ -1443,18 +1443,17 @@ fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: 
   }
 }
 
-fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, subject: int,
+fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, from: subject,
   arms: list[ir_arm@compiler/ir], into: maybe[int]) -> code {
   match arms {
     nil() => c_empty(),
     cons(head, later) => match later {
-      nil() => self.emitted_arm(env, depth, tail, subject, head, into),
+      nil() => self.emitted_arm(env, depth, tail, from, head, into),
       cons(_, _) => {
-        let later_code = self.emitted_arms(env, depth, tail, subject, later, into);
-        let arm_code = self.emitted_arm(env, depth, tail, subject, head, into).seq(jmp_over(later_code.size()));
-        mov_rax_from_frame(subject)
-          .seq6(mov_rax_from_rax_plus(0), cmp_rax_imm32(head.case_index), jump_over(if_not_zero, arm_code.size()),
-          arm_code, later_code)
+        let later_code = self.emitted_arms(env, depth, tail, from, later, into);
+        let arm_code = self.emitted_arm(env, depth, tail, from, head, into).seq(jmp_over(later_code.size()));
+        from.word_into(register_rax, 0)
+          .seq5(cmp_rax_imm32(head.case_index), jump_over(if_not_zero, arm_code.size()), arm_code, later_code)
       }
     }
   }
@@ -1527,29 +1526,80 @@ fn fields_returned(self: map[bytes, place], fields: list[placed_atom@compiler/ir
   placed.moves.sequenced().seq(self.performed(placed.loads))
 }
 
-fn fields_bound(self: fn_info, binders: list[bytes], subject: int, index: int, depth: int, done: bound_fields)
-  -> bound_fields {
+union subject { in_subject_frame(disp: int), in_subject_register(number: int) }
+
+fn subject_of(self: map[bytes, place], scrutinee: atom@compiler/ir) -> maybe[subject] {
+  match scrutinee.atom_name() {
+    found(name) => match self.place_of(name) {
+      in_register(number) => found(value: in_subject_register(number: number)),
+      in_frame(disp) => found(value: in_subject_frame(disp: disp)),
+      in_rax() => missing()
+    },
+    missing() => missing()
+  }
+}
+
+fn word_into(self: subject, target: int, disp: int) -> code {
+  match self {
+    in_subject_frame(slot) => mov_rax_from_frame(slot).seq(field_into(target, register_rax, disp)),
+    in_subject_register(number) => field_into(target, number, disp)
+  }
+}
+
+fn overwrites(self: subject, number: int) -> bool {
+  match self {
+    in_subject_frame(_) => false,
+    in_subject_register(held) => held == number
+  }
+}
+
+fn any_overwriting(self: fn_info, binders: list[bytes], from: subject) -> bool {
   match binders {
-    nil() => done,
-    cons(head, tail) => {
-      let field = mov_rax_from_frame(subject);
-      let disp = word * (union_tag_words + index);
-      let next = match self.registers.value_of(head) {
-        found(number) => bound_fields(code: done.code.seq3(field, field_into(number, register_rax, disp)),
-          env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed),
-        missing() => bound_fields(code: done.code.seq4(field, mov_rax_from_rax_plus(disp),
-          slot_stored(depth + done.pushed, register_rax)),
-          env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1)
-      };
-      self.fields_bound(tail, subject, index + 1, depth, next)
+    nil() => false,
+    cons(head, tail) => match self.registers.value_of(head) {
+      found(number) => from.overwrites(number) or self.any_overwriting(tail, from),
+      missing() => self.any_overwriting(tail, from)
     }
   }
 }
 
-fn emitted_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, subject: int, a: ir_arm@compiler/ir,
+fn fields_bound(self: fn_info, binders: list[bytes], from: subject, index: int, depth: int, done: bound_fields,
+  overwriting: bool) -> bound_fields {
+  match binders {
+    nil() => done,
+    cons(head, tail) => {
+      let disp = word * (union_tag_words + index);
+      let next = match self.registers.value_of(head) {
+        found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+          done
+        } else {
+          bound_fields(code: done.code.seq(from.word_into(number, disp)),
+            env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
+        },
+        missing() => if overwriting { done } else {
+          bound_fields(code: done.code.seq(from.word_into(register_rax, disp)).seq(slot_stored(depth + done.pushed, register_rax)),
+            env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1)
+        }
+      };
+      self.fields_bound(tail, from, index + 1, depth, next, overwriting)
+    }
+  }
+}
+
+fn emitted_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, from: subject, a: ir_arm@compiler/ir,
   into: maybe[int]) -> code {
-  let bound = self.fields_bound(a.binders, subject, 0, depth, bound_fields(code: c_empty(), env: env, pushed: 0));
+  let kept = self.fields_bound(a.binders, from, 0, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
+  let bound = self.fields_bound(a.binders, from, 0, depth, kept, true);
   bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, a.body, into))
+}
+
+fn switched(self: fn_info, env: map[bytes, place], depth: int, tail: bool, scrutinee: atom@compiler/ir,
+  arms: list[ir_arm@compiler/ir], into: maybe[int]) -> code {
+  match env.subject_of(scrutinee) {
+    found(from) => self.emitted_arms(env, depth, tail, from, arms, into),
+    missing() => env.load_rax(scrutinee).seq(slot_stored(depth, register_rax))
+      .seq(self.emitted_arms(env, depth + 1, tail, in_subject_frame(disp: local_disp(depth)), arms, into))
+  }
 }
 
 fn smaller(self: int, other: int) -> int { if self < other { self } else { other } }
@@ -1589,9 +1639,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     v_block(body) => self.emitted_term(env, depth, tail, body),
     v_get(target, index) => env.load_rax(target).seq(mov_rax_from_rax_plus(word * index)),
     v_region(body, kept) => self.emitted_region(env, depth, v.at, body, kept),
-    v_switch(scrutinee, arms) => env.load_rax(scrutinee)
-      .seq(slot_stored(depth, register_rax)).seq(self.emitted_arms(env, depth + 1, tail, local_disp(depth), arms,
-        missing()))
+    v_switch(scrutinee, arms) => self.switched(env, depth, tail, scrutinee, arms, missing())
   }
 }
 
@@ -1651,9 +1699,7 @@ fn value_to(self: fn_info, env: map[bytes, place], depth: int, p: pending, v: va
     found(direct) => direct,
     missing() => match v.kind {
       v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, found(value: target)),
-      v_switch(scrutinee, arms) => env.load_rax(scrutinee)
-        .seq(slot_stored(depth, register_rax)).seq(self.emitted_arms(env, depth + 1, false, local_disp(depth), arms,
-        found(value: target))),
+      v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, found(value: target)),
       v_block(body) => self.emitted_term_to(env, depth, false, body, found(value: target)),
       v_atom(_) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
       v_neg(_) => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target)),
