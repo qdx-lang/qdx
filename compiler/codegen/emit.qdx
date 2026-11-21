@@ -1,10 +1,51 @@
 record pending { appends: map[bytes, value@compiler/ir], compares: map[bytes, value@compiler/ir],
   complements: map[bytes, atom@compiler/ir], append_pieces: map[bytes, bool], conditions: map[bytes, bool],
-  masked: map[bytes, bool] }
+  masked: map[bytes, bool], widths: width_state }
+
+record width_state { narrow: map[bytes, bool], now: bool, fed: map[bytes, bool], sums: map[bytes, value@compiler/ir] }
 
 fn no_pending() -> pending {
   pending(appends: empty_map(), compares: empty_map(), complements: empty_map(), append_pieces: empty_map(),
-    conditions: empty_map(), masked: empty_map())
+    conditions: empty_map(), masked: empty_map(),
+    widths: width_state(narrow: empty_map(), now: false, fed: empty_map(), sums: empty_map()))
+}
+
+fn with_widths(self: pending, widths: width_state) -> pending {
+  pending(appends: self.appends, compares: self.compares, complements: self.complements, append_pieces: self.append_pieces,
+    conditions: self.conditions, masked: self.masked, widths: widths)
+}
+
+fn with_narrow(self: pending, n: narrowing) -> pending {
+  self.with_widths(width_state(narrow: n.narrow, now: false, fed: n.fed, sums: self.widths.sums))
+}
+
+fn narrowed_now(self: pending, now: bool) -> pending {
+  if now == self.widths.now { self } else {
+    self.with_widths(width_state(narrow: self.widths.narrow, now: now, fed: self.widths.fed, sums: self.widths.sums))
+  }
+}
+
+fn with_sum(self: pending, name: bytes, sum: value@compiler/ir) -> pending {
+  self.with_widths(width_state(narrow: self.widths.narrow, now: self.widths.now, fed: self.widths.fed,
+    sums: self.widths.sums.with_entry(name, sum)))
+}
+
+fn for_let(self: pending, name: bytes) -> pending { self.narrowed_now(self.widths.narrow.contains(name)) }
+
+fn sum_of(self: pending, a: atom@compiler/ir) -> maybe[value@compiler/ir] {
+  match a.atom_name() {
+    found(name) => self.widths.sums.value_of(name),
+    missing() => missing()
+  }
+}
+
+fn is_wide(self: pending) -> bool { not self.widths.now }
+
+fn is_narrow_atom(self: pending, a: atom@compiler/ir) -> bool {
+  match a.atom_name() {
+    found(name) => self.widths.narrow.contains(name),
+    missing() => false
+  }
 }
 
 fn complemented(self: pending, a: atom@compiler/ir) -> maybe[atom@compiler/ir] {
@@ -336,7 +377,20 @@ fn loaded_operands(self: map[bytes, place], left: atom@compiler/ir, right: atom@
   else { self.load_rax(left).seq(self.load_rcx(right)) }
 }
 
-record operation { from_rm: bytes, immediate: bytes, commutes: bool }
+record operation { from_rm: bytes, immediate: bytes, commutes: bool, wide: bool }
+
+fn sized(self: operation, wide: bool) -> operation {
+  if wide == self.wide { self } else { operation(from_rm: self.from_rm, immediate: self.immediate, commutes: self.commutes, wide: wide) }
+}
+
+fn rex_bytes(wide: bool, reg: int, rm: int) -> bytes {
+  let rex = rex_for(wide, reg, rm);
+  if rex == rex_base { "" } else { rex.byte() }
+}
+
+fn fits_immediate(self: operation, value: int) -> bool {
+  not self.wide or (value >= imm32_lowest and value <= imm32_highest)
+}
 
 const imm32_lowest = -(1 << 31)
 
@@ -344,39 +398,37 @@ const imm32_highest = (1 << 31) - 1
 
 const register_direct_rax = 0xC0
 
-fn adding() -> operation { operation(from_rm: "\x03", immediate: "\x81\xC0", commutes: true) }
+fn adding() -> operation { operation(from_rm: "\x03", immediate: "\x81\xC0", commutes: true, wide: true) }
 
-fn subtracting() -> operation { operation(from_rm: "\x2B", immediate: "\x81\xE8", commutes: false) }
+fn subtracting() -> operation { operation(from_rm: "\x2B", immediate: "\x81\xE8", commutes: false, wide: true) }
 
-fn multiplying() -> operation { operation(from_rm: "\x0F\xAF", immediate: "\x69\xC0", commutes: true) }
+fn multiplying() -> operation { operation(from_rm: "\x0F\xAF", immediate: "\x69\xC0", commutes: true, wide: true) }
 
-fn masking() -> operation { operation(from_rm: "\x23", immediate: "\x81\xE0", commutes: true) }
+fn masking() -> operation { operation(from_rm: "\x23", immediate: "\x81\xE0", commutes: true, wide: true) }
 
-fn merging() -> operation { operation(from_rm: "\x0B", immediate: "\x81\xC8", commutes: true) }
+fn merging() -> operation { operation(from_rm: "\x0B", immediate: "\x81\xC8", commutes: true, wide: true) }
 
-fn flipping() -> operation { operation(from_rm: "\x33", immediate: "\x81\xF0", commutes: true) }
+fn flipping() -> operation { operation(from_rm: "\x33", immediate: "\x81\xF0", commutes: true, wide: true) }
 
-fn comparing() -> operation { operation(from_rm: "\x3B", immediate: "\x81\xF8", commutes: false) }
+fn comparing() -> operation { operation(from_rm: "\x3B", immediate: "\x81\xF8", commutes: false, wide: true) }
 
 fn with_register(self: operation, number: int) -> code {
-  let rex = rex_wide | (if number.is_extended() { rex_extends_rm } else { 0 });
-  (rex.byte() ++ self.from_rm ++ (register_direct_rax | (number & register_low_bits)).byte()).raw()
+  (rex_bytes(self.wide, register_rax, number) ++ self.from_rm ++ (register_direct_rax | (number & register_low_bits)).byte()).raw()
 }
 
 fn with_frame(self: operation, disp: int) -> code {
-  (rex_wide.byte() ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
+  (rex_bytes(self.wide, register_rax, 0) ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
 }
 
 fn with_immediate(self: operation, value: int) -> code {
-  (rex_wide.byte() ++ self.immediate ++ value.imm32()).raw()
+  (rex_bytes(self.wide, 0, register_rax) ++ self.immediate ++ value.imm32()).raw()
 }
 
 fn with_rcx(self: operation) -> code { self.with_register(register_rcx) }
 
 fn applied_from(self: map[bytes, place], op: operation, source: atom@compiler/ir) -> maybe[code] {
   match source.kind {
-    a_int(value) => if value >= imm32_lowest and value <= imm32_highest { found(value: op.with_immediate(value)) }
-      else { missing() },
+    a_int(value) => if op.fits_immediate(value) { found(value: op.with_immediate(value)) } else { missing() },
     a_bool(value) => found(value: op.with_immediate(value.bool_value())),
     a_bytes(_) => missing(),
     a_var(name) => match self.place_of(name) {
@@ -455,14 +507,14 @@ fn noted_value(self: pending, v: value@compiler/ir) -> pending {
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
       pending(appends: self.appends, compares: self.compares, complements: self.complements,
         append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right), conditions: self.conditions,
-        masked: self.masked)
+        masked: self.masked, widths: self.widths)
     } else if op == arith_bit_and@compiler/checked() {
       pending(appends: self.appends, compares: self.compares, complements: self.complements,
         append_pieces: self.append_pieces, conditions: self.conditions,
-        masked: self.masked.with_atom_name(left).with_atom_name(right))
+        masked: self.masked.with_atom_name(left).with_atom_name(right), widths: self.widths)
     } else { self },
     v_if(cond, _, _) => pending(appends: self.appends, compares: self.compares, complements: self.complements,
-      append_pieces: self.append_pieces, conditions: self.conditions.with_atom_name(cond), masked: self.masked),
+      append_pieces: self.append_pieces, conditions: self.conditions.with_atom_name(cond), masked: self.masked, widths: self.widths),
     v_atom(_) => self,
     v_neg(_) => self,
     v_not(_) => self,
@@ -479,6 +531,112 @@ fn noted_value(self: pending, v: value@compiler/ir) -> pending {
   }
 }
 
+fn keeps_low_half(self: arith_op@compiler/checked) -> bool {
+  match self {
+    arith_add() => true,
+    arith_sub() => true,
+    arith_mul() => true,
+    arith_bit_and() => true,
+    arith_bit_or() => true,
+    arith_bit_xor() => true,
+    arith_div() => false,
+    arith_mod() => false,
+    arith_shift_left() => false,
+    arith_shift_right() => false,
+    arith_shift_right_zero() => false,
+    arith_append() => false,
+    arith_and() => false,
+    arith_or() => false
+  }
+}
+
+fn masked_operand(self: value@compiler/ir) -> maybe[atom@compiler/ir] {
+  match self.kind {
+    v_binary(op, left, right) => if op != arith_bit_and@compiler/checked() { missing() }
+      else if right.written_int() == found(value: low_half_mask) { found(value: left) }
+      else if left.written_int() == found(value: low_half_mask) { found(value: right) }
+      else { missing() },
+    v_atom(_) => missing(),
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+record narrowing { demanded: map[bytes, bool], narrow: map[bytes, bool], masked_reads: map[bytes, bool], fed: map[bytes, bool] }
+
+fn demanding(self: narrowing, a: atom@compiler/ir) -> narrowing {
+  narrowing(demanded: self.demanded.with_atom_name(a), narrow: self.narrow, masked_reads: self.masked_reads, fed: self.fed)
+}
+
+fn demanded_by(self: narrowing, v: value@compiler/ir) -> narrowing {
+  match v.masked_operand() {
+    found(operand) => {
+      let asked = self.demanding(operand);
+      narrowing(demanded: asked.demanded, narrow: asked.narrow, masked_reads: asked.masked_reads.with_atom_name(operand),
+        fed: asked.fed)
+    },
+    missing() => self
+  }
+}
+
+fn narrowed(self: narrowing, name: bytes) -> narrowing {
+  narrowing(demanded: self.demanded, narrow: self.narrow.with_entry(name, true), masked_reads: self.masked_reads,
+    fed: if self.masked_reads.contains(name) { self.fed.with_entry(name, true) } else { self.fed })
+}
+
+fn narrowed_steps(self: list[step@compiler/ir], n: narrowing) -> narrowing {
+  match self {
+    nil() => n,
+    cons(head, tail) => tail.narrowed_steps(match head {
+      st_let(name, made, bound) => {
+        let asked = n.demanded_by(bound);
+        match bound.kind {
+          v_binary(op, left, right) => if made and asked.demanded.contains(name) and op.keeps_low_half() {
+            asked.narrowed(name).demanding(left).demanding(right)
+          } else { asked },
+          v_atom(_) => asked,
+          v_neg(_) => asked,
+          v_not(_) => asked,
+          v_short(_, _, _) => asked,
+          v_compare(_, _, _, _) => asked,
+          v_if(_, _, _) => asked,
+          v_call(_, _, _) => asked,
+          v_builtin(_, _) => asked,
+          v_world(_, _, _, _, _) => asked,
+          v_make(_, _, _) => asked,
+          v_block(_) => asked,
+          v_get(_, _) => asked,
+          v_region(_, _) => asked,
+          v_switch(_, _) => asked
+        }
+      },
+      st_run(ran) => n.demanded_by(ran),
+      st_fields(_, bound) => n.demanded_by(bound)
+    })
+  }
+}
+
+fn narrow_names(self: list[step@compiler/ir], result: value@compiler/ir) -> narrowing {
+  self.reversed().narrowed_steps(narrowing(demanded: empty_map(), narrow: empty_map(), masked_reads: empty_map(),
+    fed: empty_map()).demanded_by(result))
+}
+
+fn noted_term(self: term@compiler/ir) -> pending {
+  let noted = self.steps.noted_steps(no_pending(), self.result);
+  if noted.masked.map_height() == 0 { noted } else { noted.with_narrow(self.steps.narrow_names(self.result)) }
+}
+
 fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/ir) -> pending {
   match self {
     nil() => p.noted_value(result),
@@ -493,20 +651,21 @@ fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/
 fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> maybe[pending] {
   if not made { missing() } else {
     match v.kind {
-      v_binary(op, left, right) => if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
+      v_binary(op, left, right) => if self.widths.fed.contains(name) { found(value: self.with_sum(name, v)) }
+      else if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
         found(value: pending(appends: self.appends.with_entry(name, v), compares: self.compares,
           complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
-          masked: self.masked))
+          masked: self.masked, widths: self.widths))
       } else if op == arith_bit_xor@compiler/checked() and right.written_int() == found(value: all_ones)
         and self.masked.contains(name) and left.written_int() == missing() {
         found(value: pending(appends: self.appends, compares: self.compares,
           complements: self.complements.with_entry(name, left), append_pieces: self.append_pieces,
-          conditions: self.conditions, masked: self.masked))
+          conditions: self.conditions, masked: self.masked, widths: self.widths))
       } else { missing() },
       v_compare(_, _, _, _) => if self.conditions.contains(name) {
         found(value: pending(appends: self.appends, compares: self.compares.with_entry(name, v),
           complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
-          masked: self.masked))
+          masked: self.masked, widths: self.widths))
       } else { missing() },
       v_atom(_) => missing(),
       v_neg(_) => missing(),
@@ -644,7 +803,57 @@ const low_half_mask = (1 << 32) - 1
 
 const mov_32_from_rm = "\x8B"
 
-fn low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
+fn low_half_into_eax(self: map[bytes, place], p: pending, a: atom@compiler/ir) -> code {
+  match p.sum_of(a) {
+    found(sum) => self.narrow_sum_into_rax(p.narrowed_now(true), sum),
+    missing() => if p.is_narrow_atom(a) { self.load_rax(a) } else { self.masked_low_half_into_eax(a) }
+  }
+}
+
+fn operation_of(self: arith_op@compiler/checked) -> maybe[operation] {
+  match self {
+    arith_add() => found(value: adding()),
+    arith_sub() => found(value: subtracting()),
+    arith_mul() => found(value: multiplying()),
+    arith_bit_or() => found(value: merging()),
+    arith_bit_xor() => found(value: flipping()),
+    arith_bit_and() => missing(),
+    arith_div() => missing(),
+    arith_mod() => missing(),
+    arith_shift_left() => missing(),
+    arith_shift_right() => missing(),
+    arith_shift_right_zero() => missing(),
+    arith_append() => missing(),
+    arith_and() => missing(),
+    arith_or() => missing()
+  }
+}
+
+fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/ir) -> code {
+  match sum.kind {
+    v_binary(op, left, right) => match op.operation_of() {
+      found(o) => self.combined(o.sized(false), left, right),
+      missing() => if op == arith_bit_and@compiler/checked() { self.masked(p, left, right) }
+        else { panic("a deferred sum is an operation that does not keep the low half") }
+    },
+    v_atom(_) => panic("a deferred sum is not an operation"),
+    v_neg(_) => panic("a deferred sum is not an operation"),
+    v_not(_) => panic("a deferred sum is not an operation"),
+    v_short(_, _, _) => panic("a deferred sum is not an operation"),
+    v_compare(_, _, _, _) => panic("a deferred sum is not an operation"),
+    v_if(_, _, _) => panic("a deferred sum is not an operation"),
+    v_call(_, _, _) => panic("a deferred sum is not an operation"),
+    v_builtin(_, _) => panic("a deferred sum is not an operation"),
+    v_world(_, _, _, _, _) => panic("a deferred sum is not an operation"),
+    v_make(_, _, _) => panic("a deferred sum is not an operation"),
+    v_block(_) => panic("a deferred sum is not an operation"),
+    v_get(_, _) => panic("a deferred sum is not an operation"),
+    v_region(_, _) => panic("a deferred sum is not an operation"),
+    v_switch(_, _) => panic("a deferred sum is not an operation")
+  }
+}
+
+fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
   match a.kind {
     a_var(name) => match self.place_of(name) {
       in_register(number) => ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ mov_32_from_rm
@@ -660,9 +869,9 @@ fn low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
 
 const all_ones = -1
 
-fn andn_into_rax(first: int, second: rm_operand) -> code {
+fn andn_into_rax(first: int, second: rm_operand, wide: bool) -> code {
   (vex_three_bytes ++ (second.vex_rm_bits(register_rax) | vex_map_0f38).byte()
-    ++ (vex_wide | ((~first & vex_register_bits) << vex_register_shift) | vex_no_prefix).byte()
+    ++ ((if wide { vex_wide } else { 0 }) | ((~first & vex_register_bits) << vex_register_shift) | vex_no_prefix).byte()
     ++ andn_opcode ++ second.modrm_low.byte() ++ second.disp).raw()
 }
 
@@ -674,13 +883,13 @@ fn rcx_operand() -> rm_operand {
   rm_operand(modrm_low: register_direct | register_rcx, extended: false, disp: "")
 }
 
-fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir) -> code {
-  let general = self.load_rcx(kept).seq3(self.load_rax(inverted), andn_into_rax(register_rax, rcx_operand()));
+fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool) -> code {
+  let general = self.load_rcx(kept).seq3(self.load_rax(inverted), andn_into_rax(register_rax, rcx_operand(), wide));
   match inverted.atom_name() {
     missing() => general,
     found(name) => match self.place_of(name) {
       in_register(number) => match self.rm_of(kept) {
-        found(operand) => andn_into_rax(number, operand),
+        found(operand) => andn_into_rax(number, operand, wide),
         missing() => general
       },
       in_frame(_) => general,
@@ -691,13 +900,13 @@ fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compi
 
 fn masked(self: map[bytes, place], p: pending, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
   match p.complemented(left) {
-    found(inverted) => self.not_and(inverted, right),
+    found(inverted) => self.not_and(inverted, right, p.is_wide()),
     missing() => match p.complemented(right) {
-      found(inverted) => self.not_and(inverted, left),
+      found(inverted) => self.not_and(inverted, left, p.is_wide()),
       missing() =>
-        if right.written_int() == found(value: low_half_mask) { self.low_half_into_eax(left) }
-        else if left.written_int() == found(value: low_half_mask) { self.low_half_into_eax(right) }
-        else { self.combined(masking(), left, right) }
+        if right.written_int() == found(value: low_half_mask) { self.low_half_into_eax(p, left) }
+        else if left.written_int() == found(value: low_half_mask) { self.low_half_into_eax(p, right) }
+        else { self.combined(masking().sized(p.is_wide()), left, right) }
     }
   }
 }
@@ -705,12 +914,12 @@ fn masked(self: map[bytes, place], p: pending, left: atom@compiler/ir, right: at
 fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@compiler/ast,
   op: arith_op@compiler/checked, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
   match op {
-    arith_add() => env.combined(adding(), left, right),
-    arith_sub() => env.combined(subtracting(), left, right),
-    arith_mul() => env.combined(multiplying(), left, right),
+    arith_add() => env.combined(adding().sized(p.is_wide()), left, right),
+    arith_sub() => env.combined(subtracting().sized(p.is_wide()), left, right),
+    arith_mul() => env.combined(multiplying().sized(p.is_wide()), left, right),
     arith_bit_and() => env.masked(p, left, right),
-    arith_bit_or() => env.combined(merging(), left, right),
-    arith_bit_xor() => env.combined(flipping(), left, right),
+    arith_bit_or() => env.combined(merging().sized(p.is_wide()), left, right),
+    arith_bit_xor() => env.combined(flipping().sized(p.is_wide()), left, right),
     arith_append() => env.emitted_append(p.pieces_of(left, p.pieces_of(right, []))),
     arith_div() => self.emitted_division(env, at, left, right, false),
     arith_mod() => self.emitted_division(env, at, left, right, true),
@@ -1406,9 +1615,10 @@ fn reads_first(self: shapes@compiler/checked, v: value@compiler/ir, name: bytes)
 fn read_next(self: shapes@compiler/checked, p: pending, name: bytes, later: list[step@compiler/ir], result: value@compiler/ir) -> bool {
   match later {
     nil() => self.reads_first(result, name),
-    cons(head, _) => match head {
+    cons(head, rest) => match head {
       st_let(next_name, made, bound) => match p.deferred(next_name, made, bound) {
-        found(_) => false,
+        found(_) => p.widths.fed.contains(next_name) and self.reads_first(bound, name)
+          and self.read_next(p, next_name, rest, result),
         missing() => self.reads_first(bound, name)
       },
       st_run(ran) => self.reads_first(ran, name),
@@ -1458,17 +1668,17 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
       st_let(name, made, bound) => match p.deferred(name, made, bound) {
         found(waiting) => self.emitted_steps(env, depth, tail, waiting, later, result, into),
         missing() => if made and self.shapes.read_next(p, name, later, result) {
-          self.emitted_value(env, depth, false, p, bound)
+          self.emitted_value(env, depth, false, p.for_let(name), bound)
             .seq(self.emitted_steps(env.with_entry(name, in_rax()), depth, tail, p, later, result, into))
         } else if made and self.unread.contains(name) {
           self.emitted_steps(env, depth, tail, p, later, result, into)
         } else { match self.registers.value_of(name) {
-          found(number) => self.value_to(env, depth, p, bound, number)
+          found(number) => self.value_to(env, depth, p.for_let(name), bound, number)
             .seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), depth, tail, p, later,
             result, into)),
           missing() => match env.frame_copied(bound) {
             found(disp) => self.emitted_steps(env.with_entry(name, in_frame(disp: disp)), depth, tail, p, later, result, into),
-            missing() => self.emitted_value(env, depth, false, p, bound)
+            missing() => self.emitted_value(env, depth, false, p.for_let(name), bound)
               .seq3(slot_stored(depth, register_rax),
               self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), depth + 1, tail, p,
                 later, result, into))
@@ -1516,7 +1726,7 @@ fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[int] {
 
 fn emitted_term_to(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t: term@compiler/ir, into: maybe[int])
   -> code {
-  self.emitted_steps(env, depth, tail, t.steps.noted_steps(no_pending(), t.result), t.steps, t.result, into)
+  self.emitted_steps(env, depth, tail, t.noted_term(), t.steps, t.result, into)
 }
 
 fn emitted_term(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t: term@compiler/ir) -> code {
@@ -1766,8 +1976,34 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
       s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).partly_lost_at(allocation_clobbers(), true, at)
     } else {
-      s.used_at(p.and_operand(left), at).used_at(p.and_operand(right), at)
-        .scratch_at(s.binary_uses_rcx(p, op, left, right), op.divides(), at)
+      let masked_sum: maybe[value@compiler/ir] = if p.widths.sums.map_height() == 0 { missing() } else {
+        match v.masked_operand() {
+          found(operand) => p.sum_of(operand),
+          missing() => missing()
+        }
+      };
+      match masked_sum {
+        found(sum) => match sum.kind {
+          v_binary(inner, a, b) => s.used_at(p.and_operand(a), at).used_at(p.and_operand(b), at)
+            .scratch_at(s.binary_uses_rcx(p, inner, a, b), false, at),
+          v_atom(_) => panic("a deferred sum is not an operation"),
+          v_neg(_) => panic("a deferred sum is not an operation"),
+          v_not(_) => panic("a deferred sum is not an operation"),
+          v_short(_, _, _) => panic("a deferred sum is not an operation"),
+          v_compare(_, _, _, _) => panic("a deferred sum is not an operation"),
+          v_if(_, _, _) => panic("a deferred sum is not an operation"),
+          v_call(_, _, _) => panic("a deferred sum is not an operation"),
+          v_builtin(_, _) => panic("a deferred sum is not an operation"),
+          v_world(_, _, _, _, _) => panic("a deferred sum is not an operation"),
+          v_make(_, _, _) => panic("a deferred sum is not an operation"),
+          v_block(_) => panic("a deferred sum is not an operation"),
+          v_get(_, _) => panic("a deferred sum is not an operation"),
+          v_region(_, _) => panic("a deferred sum is not an operation"),
+          v_switch(_, _) => panic("a deferred sum is not an operation")
+        },
+        missing() => s.used_at(p.and_operand(left), at).used_at(p.and_operand(right), at)
+          .scratch_at(s.binary_uses_rcx(p, op, left, right), op.divides(), at)
+      }
     },
     v_short(_, left, right) => s.used_at(left, at).live_term(right),
     v_compare(_, compared, left, right) => {
@@ -1842,7 +2078,7 @@ fn live_steps(self: live, p: pending, steps: list[step@compiler/ir], result: val
 }
 
 fn live_term(self: live, t: term@compiler/ir) -> live {
-  self.live_steps(t.steps.noted_steps(no_pending(), t.result), t.steps, t.result)
+  self.live_steps(t.noted_term(), t.steps, t.result)
 }
 
 record active { end: int, number: int, name: bytes }
