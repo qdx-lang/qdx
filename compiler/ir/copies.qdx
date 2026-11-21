@@ -1,0 +1,301 @@
+record copying { renames: map[bytes, bytes], once: map[bytes, bool] }
+
+fn source_of(self: copying, a: atom) -> maybe[bytes] {
+  match a.renamed_atom(self.renames).kind {
+    a_var(name) => if self.once.is_set(name) { found(value: name) } else { missing() },
+    a_int(_) => missing(),
+    a_bool(_) => missing(),
+    a_bytes(_) => missing()
+  }
+}
+
+fn shadowed(self: copying, names: list[bytes]) -> copying {
+  match names {
+    nil() => self,
+    cons(head, tail) => if self.renames.contains(head) {
+      copying(renames: self.renames.with_entry(head, head), once: self.once).shadowed(tail)
+    } else { self.shadowed(tail) }
+  }
+}
+
+fn copied_atom(self: value) -> maybe[bytes] {
+  match self.kind {
+    v_atom(a) => match a.kind {
+      a_var(name) => found(value: name),
+      a_int(_) => missing(),
+      a_bool(_) => missing(),
+      a_bytes(_) => missing()
+    },
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+record source_count { bindings: int, made: bool }
+
+fn counted_binding(self: map[bytes, source_count], name: bytes, made: bool) -> map[bytes, source_count] {
+  match self.value_of(name) {
+    found(known) => self.with_entry(name, source_count(bindings: known.bindings + 1, made: known.made or made)),
+    missing() => self
+  }
+}
+
+fn counted_bindings(self: map[bytes, source_count], names: list[bytes]) -> map[bytes, source_count] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.counted_binding(head, false).counted_bindings(tail)
+  }
+}
+
+fn sources_in_steps(self: list[step], result: value, sources: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self {
+    nil() => result.sources_in_value(sources),
+    cons(head, tail) => tail.sources_in_steps(result, match head {
+      st_let(_, _, bound) => match bound.copied_atom() {
+        found(source) => if sources.contains(source) { sources } else { sources.with_entry(source, source_count(bindings: 0, made: false)) },
+        missing() => bound.sources_in_value(sources)
+      },
+      st_run(ran) => ran.sources_in_value(sources),
+      st_fields(_, bound) => bound.sources_in_value(sources)
+    })
+  }
+}
+
+fn sources_in_arms(self: list[ir_arm], sources: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self {
+    nil() => sources,
+    cons(head, tail) => tail.sources_in_arms(head.body.steps.sources_in_steps(head.body.result, sources))
+  }
+}
+
+fn sources_in_value(self: value, sources: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self.kind {
+    v_short(_, _, right) => right.steps.sources_in_steps(right.result, sources),
+    v_if(_, then_term, else_term) => else_term.steps.sources_in_steps(else_term.result,
+      then_term.steps.sources_in_steps(then_term.result, sources)),
+    v_block(body) => body.steps.sources_in_steps(body.result, sources),
+    v_region(body, _) => body.steps.sources_in_steps(body.result, sources),
+    v_switch(_, arms) => arms.sources_in_arms(sources),
+    v_atom(_) => sources,
+    v_neg(_) => sources,
+    v_not(_) => sources,
+    v_binary(_, _, _) => sources,
+    v_compare(_, _, _, _) => sources,
+    v_call(_, _, _) => sources,
+    v_builtin(_, _) => sources,
+    v_world(_, _, _, _, _) => sources,
+    v_make(_, _, _) => sources,
+    v_get(_, _) => sources
+  }
+}
+
+fn bindings_in_steps(self: list[step], result: value, counts: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self {
+    nil() => result.bindings_in_value(counts),
+    cons(head, tail) => tail.bindings_in_steps(result, match head {
+      st_let(name, made, bound) => bound.bindings_in_value(counts).counted_binding(name, made),
+      st_run(ran) => ran.bindings_in_value(counts),
+      st_fields(names, bound) => bound.bindings_in_value(counts).counted_bindings(names)
+    })
+  }
+}
+
+fn bindings_in_arms(self: list[ir_arm], counts: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.bindings_in_arms(head.body.steps.bindings_in_steps(head.body.result,
+      counts.counted_bindings(head.binders)))
+  }
+}
+
+fn bindings_in_value(self: value, counts: map[bytes, source_count]) -> map[bytes, source_count] {
+  match self.kind {
+    v_short(_, _, right) => right.steps.bindings_in_steps(right.result, counts),
+    v_if(_, then_term, else_term) => else_term.steps.bindings_in_steps(else_term.result,
+      then_term.steps.bindings_in_steps(then_term.result, counts)),
+    v_block(body) => body.steps.bindings_in_steps(body.result, counts),
+    v_region(body, _) => body.steps.bindings_in_steps(body.result, counts),
+    v_switch(_, arms) => arms.bindings_in_arms(counts),
+    v_atom(_) => counts,
+    v_neg(_) => counts,
+    v_not(_) => counts,
+    v_binary(_, _, _) => counts,
+    v_compare(_, _, _, _) => counts,
+    v_call(_, _, _) => counts,
+    v_builtin(_, _) => counts,
+    v_world(_, _, _, _, _) => counts,
+    v_make(_, _, _) => counts,
+    v_get(_, _) => counts
+  }
+}
+
+fn kept_sources(self: list[map_entry[bytes, source_count]], once: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => once,
+    cons(head, tail) => tail.kept_sources(if head.value.bindings == 1 and not head.value.made { once.with_entry(head.key, true) }
+      else { once })
+  }
+}
+
+fn sources_bound_once(self: ir_func) -> map[bytes, bool] {
+  let sources = self.body.steps.sources_in_steps(self.body.result, empty_map());
+  self.body.steps.bindings_in_steps(self.body.result, sources.counted_bindings(self.params)).map_entries()
+    .kept_sources(empty_map())
+}
+
+fn copied_steps(self: list[step], c: copying, done: list[step], result: value) -> term {
+  match self {
+    nil() => term(steps: done.reversed(), result: result.copied_value(c)),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let copied_from: maybe[bytes] = match bound.kind {
+          v_atom(a) => c.source_of(a),
+          v_neg(_) => missing(),
+          v_not(_) => missing(),
+          v_binary(_, _, _) => missing(),
+          v_short(_, _, _) => missing(),
+          v_compare(_, _, _, _) => missing(),
+          v_if(_, _, _) => missing(),
+          v_call(_, _, _) => missing(),
+          v_builtin(_, _) => missing(),
+          v_world(_, _, _, _, _) => missing(),
+          v_make(_, _, _) => missing(),
+          v_block(_) => missing(),
+          v_get(_, _) => missing(),
+          v_region(_, _) => missing(),
+          v_switch(_, _) => missing()
+        };
+        match copied_from {
+          found(source) => tail.copied_steps(copying(renames: c.renames.with_entry(name, source), once: c.once), done, result),
+          missing() => tail.copied_steps(c.shadowed([name]),
+            cons(head: st_let(name: name, made: made, value: bound.copied_value(c)), tail: done), result)
+        }
+      },
+      st_run(ran) => tail.copied_steps(c, cons(head: st_run(value: ran.copied_value(c)), tail: done), result),
+      st_fields(names, bound) => tail.copied_steps(c.shadowed(names),
+        cons(head: st_fields(names: names, value: bound.copied_value(c)), tail: done), result)
+    }
+  }
+}
+
+fn copied_term(self: term, c: copying) -> term { self.steps.copied_steps(c, [], self.result) }
+
+fn copied_arms(self: list[ir_arm], c: copying) -> list[ir_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+      body: head.body.copied_term(c.shadowed(head.binders))), tail: tail.copied_arms(c))
+  }
+}
+
+fn copied_value(self: value, c: copying) -> value {
+  let renames = c.renames;
+  value(at: self.at, kind: match self.kind {
+    v_atom(a) => v_atom(a: a.renamed_atom(renames)),
+    v_neg(operand) => v_neg(operand: operand.renamed_atom(renames)),
+    v_not(operand) => v_not(operand: operand.renamed_atom(renames)),
+    v_binary(op, left, right) => v_binary(op: op, left: left.renamed_atom(renames), right: right.renamed_atom(renames)),
+    v_short(op, left, right) => v_short(op: op, left: left.renamed_atom(renames), right: right.copied_term(c)),
+    v_compare(op, compared, left, right) => v_compare(op: op, compared: compared,
+      left: left.renamed_atom(renames), right: right.renamed_atom(renames)),
+    v_if(cond, then_term, else_term) => v_if(cond: cond.renamed_atom(renames),
+      then_term: then_term.copied_term(c), else_term: else_term.copied_term(c)),
+    v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args.renamed_atoms(renames)),
+    v_builtin(which, args) => v_builtin(which: which, args: args.renamed_atoms(renames)),
+    v_world(op, name, component_index, layout, args) => v_world(op: op, name: name,
+      component_index: component_index, layout: layout, args: args.renamed_atoms(renames)),
+    v_make(tagged, case_index, fields) => v_make(tagged: tagged, case_index: case_index, fields: fields.renamed_placed(renames)),
+    v_block(body) => v_block(body: body.copied_term(c)),
+    v_get(target, index) => v_get(target: target.renamed_atom(renames), index: index),
+    v_region(body, kept) => v_region(body: body.copied_term(c), kept: kept),
+    v_switch(scrutinee, arms) => v_switch(scrutinee: scrutinee.renamed_atom(renames), arms: arms.copied_arms(c))
+  })
+}
+
+fn has_copy_in_steps(self: list[step], result: value) -> bool {
+  match self {
+    nil() => result.has_copy_in_value(),
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => match bound.kind {
+        v_atom(a) => match a.kind {
+          a_var(_) => true,
+          a_int(_) => tail.has_copy_in_steps(result),
+          a_bool(_) => tail.has_copy_in_steps(result),
+          a_bytes(_) => tail.has_copy_in_steps(result)
+        },
+        v_neg(_) => tail.has_copy_in_steps(result),
+        v_not(_) => tail.has_copy_in_steps(result),
+        v_binary(_, _, _) => tail.has_copy_in_steps(result),
+        v_compare(_, _, _, _) => tail.has_copy_in_steps(result),
+        v_call(_, _, _) => tail.has_copy_in_steps(result),
+        v_builtin(_, _) => tail.has_copy_in_steps(result),
+        v_world(_, _, _, _, _) => tail.has_copy_in_steps(result),
+        v_make(_, _, _) => tail.has_copy_in_steps(result),
+        v_get(_, _) => tail.has_copy_in_steps(result),
+        v_short(_, _, _) => bound.has_copy_in_value() or tail.has_copy_in_steps(result),
+        v_if(_, _, _) => bound.has_copy_in_value() or tail.has_copy_in_steps(result),
+        v_block(_) => bound.has_copy_in_value() or tail.has_copy_in_steps(result),
+        v_region(_, _) => bound.has_copy_in_value() or tail.has_copy_in_steps(result),
+        v_switch(_, _) => bound.has_copy_in_value() or tail.has_copy_in_steps(result)
+      },
+      st_run(ran) => ran.has_copy_in_value() or tail.has_copy_in_steps(result),
+      st_fields(_, bound) => bound.has_copy_in_value() or tail.has_copy_in_steps(result)
+    }
+  }
+}
+
+fn has_copy(self: term) -> bool { self.steps.has_copy_in_steps(self.result) }
+
+fn has_copy_in_arms(self: list[ir_arm]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.has_copy() or tail.has_copy_in_arms()
+  }
+}
+
+fn has_copy_in_value(self: value) -> bool {
+  match self.kind {
+    v_short(_, _, right) => right.has_copy(),
+    v_if(_, then_term, else_term) => then_term.has_copy() or else_term.has_copy(),
+    v_block(body) => body.has_copy(),
+    v_region(body, _) => body.has_copy(),
+    v_switch(_, arms) => arms.has_copy_in_arms(),
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_get(_, _) => false
+  }
+}
+
+fn without_copies_funcs(self: list[ir_func]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if not head.body.has_copy() { head } else {
+      let once = head.sources_bound_once();
+      if once.map_entries() == [] { head }
+      else { ir_func(name: head.name, params: head.params, body: head.body.copied_term(copying(renames: empty_map(), once: once))) }
+    }, tail: tail.without_copies_funcs())
+  }
+}
+
+pub fn without_copies(self: ir_program) -> ir_program {
+  ir_program(shapes: self.shapes, funcs: self.funcs.without_copies_funcs(), root: self.root, fields: self.program_fields())
+}
