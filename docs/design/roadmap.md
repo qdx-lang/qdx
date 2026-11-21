@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 21 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `errors.md`, `integers.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 22 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `integers.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -36,7 +36,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 | `U1` | Record updates (`value with { field: expr }`), built, desugared in the checker to `k_make` and used across `compiler/` | `status.md` | none | Concise field updates on records without copying unchanged fields or repeating module addresses |
 | `U2` | Or-patterns in `match` arms (`a() \| b() => expr`), built with shared arm bodies in IR and codegen and used across `compiler/` | `status.md` | none | Collapsed repetitive `match` arms across 39 `compiler/` files, cutting `compiler_builds_tasks` to 0.935 of its instructions and shrinking the compiler binary by 14.7% |
 | `U3` | Nested union patterns (`found(d_record(decl))`), compiled to `k_switch` decision trees in the checker | `patterns.md` | `U2`; re-evaluated after `G1` and `F1b` | Collapses nested `match` blocks on `maybe`, `result` and `list` if remaining counts after `G1` and `F1b` justify a pattern-matrix compiler |
-| `G1` | Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
+| `G1` | Errors as values, built, with `result`, `unit`, `?`, error unions passed on by their cases, `main` giving a `result`, and `parse`, `decode`, `std/io` and `std/process` returning results | `status.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
 | `G2` | Fixed-width integers, `u8` to `u64` and `i8` to `i64`, with literals typed by unification | `integers.md` | `G1` | Width in the type; `u32` SHA-256 with no masks; byte readers for every width |
 
 ### Dependencies between tracks
@@ -51,7 +51,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
 1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
-2. **Language core.** With `U1` (record updates) and `U2` (or-patterns) built, next are `G1` (errors as values), `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures), with `U3` (nested union patterns) re-evaluated once `G1` and `F1b` settle.
+2. **Language core.** With `U1` (record updates), `U2` (or-patterns) and `G1` (errors as values) built, next are `G2` (fixed-width integers and unification, since `G2` makes `parse` generic over every integer width on `G1`'s `result`), `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures), with `U3` (nested union patterns) re-evaluated once `G1` and `F1b` settle.
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1`, `H2` (if taken), and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
@@ -67,9 +67,9 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 8. `P1a` adds an instruction-class breakdown to `--count-instructions` (which needs no new flag and can land at any time) and a seeded code layout mode (`--layout-seed`, after `K1` in Track E), so that timing changes under 5% can be judged.
 9. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
-### Track G: errors and integers (`errors.md`, `integers.md`)
+### Track G: errors and integers (`integers.md`)
 
-1. `G1` adds `result`, `?` and the error unions of `core` and `std`, in the order of work in `errors.md`, once union results come back in registers.
+1. `G1` (built) added `result`, `unit`, `?`, single-case error-union wrapping, `main` returning `result[int, E]`, and `parse`, `decode`, `std/io` and `std/process` returning typed `result` errors.
 2. `G2` adds the fixed-width integers, in the order of work in `integers.md`, starting with literals typed by unification.
 
 ### Track F: function values (`functions.md`)

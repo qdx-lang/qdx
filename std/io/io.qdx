@@ -2,6 +2,32 @@ pub const mode_plain = 420
 
 pub const mode_executable = 493
 
+pub union io_error {
+  not_found(path: bytes),
+  permission_denied(path: bytes),
+  already_exists(path: bytes),
+  not_a_directory(path: bytes),
+  is_a_directory(path: bytes),
+  no_space(path: bytes),
+  other(path: bytes, code: int)
+}
+
+pub fn io_error_of(path: bytes, kernel_result: int) -> io_error {
+  let code = -kernel_result;
+  if code == error_no_entry@core/sys { not_found(path: path) }
+  else if code == error_access@core/sys or code == error_not_permitted@core/sys { permission_denied(path: path) }
+  else if code == error_exists@core/sys { already_exists(path: path) }
+  else if code == error_not_directory@core/sys { not_a_directory(path: path) }
+  else if code == error_is_directory@core/sys { is_a_directory(path: path) }
+  else if code == error_no_space@core/sys { no_space(path: path) }
+  else { other(path: path, code: code) }
+}
+test io_error_of_maps_kernel_codes {
+  io_error_of("a", -error_no_entry@core/sys) == not_found(path: "a")
+    and io_error_of("b", -error_exists@core/sys) == already_exists(path: "b")
+    and io_error_of("c", -99) == other(path: "c", code: 99)
+}
+
 fn opens(path: bytes, flags: int) -> bool {
   let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, 0);
   if fd < 0 { false } else {
@@ -18,8 +44,8 @@ pub fn is_file(path: bytes) -> bool {
   opens(path, open_read_only@core/sys) and not is_directory(path)
 }
 test is_file_and_is_directory_distinguish_entries {
-  make_directory("dir");
-  write_file("dir/item.txt", "ok", mode_plain);
+  make_directory("dir").unwrap();
+  write_file("dir/item.txt", "ok", mode_plain).unwrap();
   is_directory("dir") and not is_file("dir")
     and is_file("dir/item.txt") and not is_directory("dir/item.txt")
 }
@@ -38,73 +64,93 @@ test directory_part_keeps_the_trailing_slash {
   "a/b/c.qdx".directory_part() == "a/b/" and "plain.qdx".directory_part() == ""
 }
 
-pub fn read_file(path: bytes) -> bytes {
+pub fn read_file(path: bytes) -> result[bytes, io_error] {
   let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), open_read_only@core/sys, 0);
-  if fd < 0 { panic("cannot open " ++ path) } else {
+  if fd < 0 { err(error: io_error_of(path, fd)) } else if is_directory(path) {
+    kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+    err(error: is_a_directory(path: path))
+  } else {
     let size = kernel_call@core/sys(sys_lseek@core/sys, fd, 0, seek_from_end@core/sys);
-    if size < 0 { panic("cannot measure " ++ path) } else {
+    if size < 0 {
+      kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+      err(error: io_error_of(path, size))
+    } else {
       kernel_call@core/sys(sys_lseek@core/sys, fd, 0, seek_from_start@core/sys);
       let content = raw_alloc(size);
-      read_fully(fd, raw_addr(content), size);
+      let read_res = read_all(path, fd, raw_addr(content), size);
       kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
-      content
+      read_res?;
+      ok(value: content)
     }
   }
 }
 test read_file_returns_what_write_file_stored {
-  write_file("saved.txt", "saved text", mode_plain);
-  read_file("saved.txt") == "saved text"
-}
-test read_file_of_a_missing_file_stops stops "cannot open no_such_file.txt" {
-  read_file("no_such_file.txt")
+  write_file("saved.txt", "saved text", mode_plain).unwrap();
+  read_file("saved.txt") == ok(value: "saved text")
+    and read_file("no_such_file.txt") == err(error: not_found(path: "no_such_file.txt"))
 }
 
-fn create_file(path: bytes, mode: int) -> int {
+fn create_file(path: bytes, mode: int) -> result[int, io_error] {
   kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
   let flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys;
   let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, mode);
-  if fd < 0 { panic("cannot create " ++ path) } else { fd }
+  if fd < 0 { err(error: io_error_of(path, fd)) } else { ok(value: fd) }
 }
 
-pub fn write_file(path: bytes, content: bytes, mode: int) -> int {
-  let fd = create_file(path, mode);
-  write_fully(fd, raw_addr(content), content.len());
-  kernel_call@core/sys(sys_close@core/sys, fd, 0, 0)
+fn write_all(path: bytes, fd: int, from: int, remaining: int) -> result[unit, io_error] {
+  if remaining == 0 { ok(value: unit()) } else {
+    let written = kernel_call@core/sys(sys_write@core/sys, fd, from, remaining);
+    if written <= 0 { err(error: io_error_of(path, written)) } else {
+      write_all(path, fd, from + written, remaining - written)
+    }
+  }
+}
+
+pub fn write_file(path: bytes, content: bytes, mode: int) -> result[unit, io_error] {
+  let fd = create_file(path, mode)?;
+  let written = write_all(path, fd, raw_addr(content), content.len());
+  kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+  written
 }
 test write_file_replaces_earlier_content {
-  write_file("note.txt", "a long first version", mode_plain);
-  write_file("note.txt", "short", mode_plain) == 0 and read_file("note.txt") == "short"
+  write_file("note.txt", "a long first version", mode_plain).unwrap();
+  write_file("note.txt", "short", mode_plain) == ok(value: unit())
+    and read_file("note.txt") == ok(value: "short")
 }
 
-pub fn make_directory(path: bytes) -> int {
-  kernel_call@core/sys(sys_mkdir@core/sys, raw_addr(path), mode_directory@core/sys, 0)
+pub fn make_directory(path: bytes) -> result[unit, io_error] {
+  let r = kernel_call@core/sys(sys_mkdir@core/sys, raw_addr(path), mode_directory@core/sys, 0);
+  if r < 0 { err(error: io_error_of(path, r)) } else { ok(value: unit()) }
 }
 test make_directory_reports_when_the_directory_already_exists {
-  make_directory("once") == 0 and make_directory("once") < 0
+  make_directory("once") == ok(value: unit())
+    and make_directory("once") == err(error: already_exists(path: "once"))
 }
 
-pub fn file_names(directory: bytes) -> list[bytes] {
+pub fn file_names(directory: bytes) -> result[list[bytes], io_error] {
   let flags = open_read_only@core/sys | open_directory@core/sys;
   let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(directory), flags, 0);
-  if fd < 0 { panic("cannot list " ++ directory) } else {
-    let names = region { names_in_directory(fd, raw_alloc(page_size@core/sys), []).sorted() };
+  if fd < 0 { err(error: io_error_of(directory, fd)) } else {
+    let names = region { names_in_directory(directory, fd, raw_alloc(page_size@core/sys), []) };
     kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
     names
   }
 }
 test file_names_lists_a_directory_in_order {
-  make_directory("listed");
-  write_file("listed/b.txt", "", mode_plain);
-  write_file("listed/a.txt", "", mode_plain);
-  file_names("listed") == ["a.txt", "b.txt"]
+  make_directory("listed").unwrap();
+  write_file("listed/b.txt", "", mode_plain).unwrap();
+  write_file("listed/a.txt", "", mode_plain).unwrap();
+  file_names("listed") == ok(value: ["a.txt", "b.txt"])
+    and file_names("missing_dir") == err(error: not_found(path: "missing_dir"))
 }
 
-fn names_in_directory(fd: int, buffer: bytes, names: list[bytes]) -> list[bytes] {
+fn names_in_directory(directory: bytes, fd: int, buffer: bytes, names: list[bytes])
+  -> result[list[bytes], io_error] {
   let filled = kernel_call@core/sys(sys_getdents64@core/sys, fd, raw_addr(buffer), buffer.len());
-  if filled < 0 { panic("cannot read a directory") }
-  else if filled == 0 { names }
+  if filled < 0 { err(error: io_error_of(directory, filled)) }
+  else if filled == 0 { ok(value: names.sorted()) }
   else {
-    names_in_directory(fd, buffer,
+    names_in_directory(directory, fd, buffer,
       names_in_entries(raw_addr(buffer), raw_addr(buffer) + filled, names))
   }
 }
@@ -133,11 +179,11 @@ fn length_to_zero(from: int, counted: int) -> int {
   if raw_peek(from + counted) == 0 { counted } else { length_to_zero(from, counted + 1) }
 }
 
-fn read_fully(fd: int, to: int, remaining: int) -> int {
-  if remaining == 0 { 0 } else {
+fn read_all(path: bytes, fd: int, to: int, remaining: int) -> result[unit, io_error] {
+  if remaining == 0 { ok(value: unit()) } else {
     let got = kernel_call@core/sys(sys_read@core/sys, fd, to, remaining);
-    if got <= 0 { panic("read failed") } else {
-      read_fully(fd, to + got, remaining - got)
-    }
+    if got < 0 { err(error: io_error_of(path, got)) }
+    else if got == 0 { err(error: other(path: path, code: 0)) }
+    else { read_all(path, fd, to + got, remaining - got) }
   }
 }

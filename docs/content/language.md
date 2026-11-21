@@ -9,7 +9,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "#modules" >}}).
 - A file contains nothing but declarations of functions (each optionally followed by its tests), constants, records, unions, components, worlds, traits and impls, and they can appear in any order and in any file.
-- Execution starts at `main`, declared exactly as `fn main() -> int` in the program's own directory. Its result is the exit status. The operating system keeps the lowest eight bits.
+- Execution starts at `main`, declared in the program's own directory as `fn main() -> int` or `fn main() -> result[int, E]` where `E` has `shown` (or is `never`). When `main` gives `int` or `ok(value: status)`, that number is the exit status; when it gives `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.
 
 ```qdx
@@ -267,9 +267,9 @@ From loosest to tightest:
 | `++` | two `bytes`, or two lists of one type | the same |
 | `*` `/` `%` | `int` | `int` |
 | `-` `~` before a value | `int` | `int` |
-| `.field` | a record | the field's type |
+| `.field`, `?` | a record; a `result` or `maybe` | the field's type; its unwrapped value |
 
-The six comparisons share one level and do not chain: an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `and` and `or` skip their right side when the left side already decides the result.
+The six comparisons share one level and do not chain: an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
 The bit operators work on the 64 bits of an `int`:
 
@@ -476,6 +476,36 @@ fn main() -> int {
 
 ```status
 3
+```
+
+## Errors and `?`
+
+A function that can fail returns `result[T, E]` (`ok(value: T)` or `err(error: E)`), and one that succeeds with nothing to give returns `result[unit, E]` with `unit()`. Postfix `?` unwraps a `result` or `maybe`: on `ok(value)` or `found(value)` it evaluates to `value`, and on `err(error)` or `missing()` it returns that failure from the enclosing function, including from inside calls, `if`, `match`, blocks, and `region`s. To use `?` on a `maybe` inside a function returning a `result`, convert it first with `.ok_or(error)`.
+
+When the error inside `?` differs from the enclosing function's error type `E`, and `E` is a union with exactly one case whose single field has that inner error's type, `?` automatically wraps the inner error in that case. `main` may return `result[int, E]` for any `E` with `shown` (or `never`).
+
+```qdx
+union port_error { parse(error: parse_error), missing_port() }
+
+fn parse_positive(text: bytes) -> result[int, port_error] {
+  let n = text.parse()?;
+  if n > 0 { ok(value: n) } else { err(error: missing_port()) }
+}
+
+fn check_unit(text: bytes) -> result[unit, port_error] {
+  parse_positive(text)?;
+  ok(value: unit())
+}
+
+fn main() -> result[int, port_error] {
+  let port = region { parse_positive("8080")? };
+  check_unit(port.int_to_text())?;
+  ok(value: port - 8080)
+}
+```
+
+```status
+0
 ```
 
 ## Type parameters
@@ -842,7 +872,7 @@ fn main() -> int {
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
-**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[int, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library. It runs on an x1 machine, an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on an x1 machine pays nothing for the message.
 
@@ -902,7 +932,7 @@ additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = ( "-" | "~" ) unary | update ;
 update         = access { "with" "{" name ":" expression { "," name ":" expression } "}" } ;
-access         = primary { "." ( call | name ) } ;
+access         = primary { "." ( call | name ) | "?" } ;
 primary        = integer | bytes | character | "true" | "false" | reference
                | call | make | if | match | region | block | list | fold | build
                | "(" expression ")" ;

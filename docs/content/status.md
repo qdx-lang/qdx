@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 21 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 22 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -17,6 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
 - Records, record updates (`value with { field: expr }`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
+- Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[int, E]`.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
@@ -39,12 +40,12 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes, with slicing, joining, comparing and searching, numbers to and from text, hexadecimal text, and bytes literals.
+- Bytes, with slicing, joining, comparing and searching, signed decimal parsing (`parse` returning `result[int, parse_error]`), hexadecimal text, and bytes literals.
 - SHA-256.
-- Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded`.
+- Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded` (returning `result[..., decode_error]`).
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
-- Files, directories, command-line arguments, and running other programs.
+- Files, directories, command-line arguments, and running other programs, returning `io_error`.
 
 **The engine**
 
@@ -61,7 +62,6 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error`.
 - Fixed-width integers (`u8` to `u64` and `i8` to `i64`), with number literals and empty lists typed by local unification.
 - Function values and closures.
 
@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Added `result[T, E]`, `unit`, the `?` operator for `result` and `maybe` with single-case error-union wrapping, and `main` returning `result[int, E]`; added `unwrap`, `unwrap_or` and `is_ok`/`is_err` on `result`, and `unwrap`, `unwrap_or` and `ok_or` on `maybe`. **Breaking:** replaced `text_to_int` with signed `parse` returning `result[int, parse_error]`; changed `decode` and `decoded_value` to return `result[..., decode_error]`; added `io_error@std/io` and `io_error_of@std/io` and changed `read_file`, `write_file`, `make_directory` and `file_names` in `std/io` and `run_program`, `run_program_measured` and `run_image` in `std/process` (with `pipe2` child error reporting) to return `result[..., io_error@std/io]`. Added `sys_pipe2`, `open_close_on_exec` and `error_*` constants to `core/sys`.
 - Leaving a region no longer clears the memory the region used, and keeping a value from it needs scratch of twice the region instead of three times. A region that keeps a small value out of 96 MB takes 36 ms instead of about 100.
 - Every call in last position runs in constant stack, including functions that call each other and the right side of `and` and `or`. The compiler takes about 0.975 of the time it did.
 - The stack grows as calls need it, limited only by the memory the system gives, instead of ending the program with no message past 8 MB. Comparing two values 1,000,000 levels deep through a first field now succeeds, and a recursion 50,000,000 calls deep takes 0.63 s.
