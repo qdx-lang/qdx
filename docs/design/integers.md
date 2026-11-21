@@ -42,13 +42,13 @@ Nothing is converted from one integer type to another unless the program says so
 
 ### Literals
 
-A number literal has no type of its own. It takes the type of the place it is written for: a `let` with a type, a parameter, a field, a return, or the other side of an operator. A literal that nothing gives a type to is `i64`. A character literal such as `'a'` is a number literal with the value of its byte, so `b.byte_at(i) == 'a'` compares two `u8`s.
+A number literal has no type of its own. It takes the type of the place it is written for, whether that is a `let` with a type, a parameter, a field, a function's result or the other side of an operator. A literal that nothing gives a type to is `i64`. A character literal such as `'a'` is a number literal with the value of its byte, so `b.byte_at(i) == 'a'` compares two `u8`s.
 
 A decimal literal must fit its type as written, so `let x: u8 = 300` is a compile error that gives the range of `u8`. `-` stays an operator, but when it applies directly to a literal the checker folds the two before checking the fit, as Rust does, so `-128` fits `i8` and `-9223372036854775808` fits `i64`, which today has to be written in hexadecimal, while `x -1` still subtracts. A hexadecimal literal gives the bits of its type, and must fit in its width: `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0x1FF` fits neither.
 
 ### Working out types
 
-Types are worked out by unification inside each function, the method of Hindley and Milner that Rust, Haskell and Swift use, while every function still writes its parameter and result types in full. A literal, an empty list `[]`, a case made with no field to show its type arguments, such as `missing()`, and a `let` with no written type each start with an unknown type. Every use adds what it requires: both sides of an operator have one type, an argument has its parameter's type, a field its declared type, and so on. When the body is checked, an unknown that can only be an integer and was never decided becomes `i64`, as in Rust, where it becomes `i32`, and in Haskell's defaulting rules. Any other unknown that is still open is an error that says what to write, as today.
+Types are worked out by unification inside each function, the method of Hindley and Milner that Rust, Haskell and Swift use, while every function still writes its parameter and result types in full. A literal, an empty list `[]`, a case made with no field to show its type arguments, such as `missing()`, and a `let` with no written type each start with an unknown type. Every use adds what it requires, so the two sides of an operator get one type, an argument gets its parameter's type and a field value gets its field's type. When the body is checked, an unknown that can only be an integer and was never decided becomes `i64`, as in Rust, where it becomes `i32`, and in Haskell's defaulting rules. Any other unknown that is still open is an error that says what to write, as today.
 
 ```qdx
 fn main() -> i64 {
@@ -73,7 +73,7 @@ The shifts `<<`, `>>` and `>>>` take a value of any integer type and a count of 
 
 ### Conversions
 
-A conversion is a call with the type's name: `u32(x)`, `i64(x)`, and `int(x)`, which is the same as `i64(x)`. It keeps the lowest bits that fit the new width and reads them as the new type, as `as` does in Rust and conversions do in Go, so `u8(300)` is 44 and `i8(u8(200))` is -56. A conversion to a wider type keeps the value, filling with copies of the sign for a signed source. A conversion to the same type is allowed and does nothing.
+A conversion is a call with the type's name, such as `u32(x)` or `i64(x)`, and `int(x)` is the same as `i64(x)`. It keeps the lowest bits that fit the new width and reads them as the new type, as `as` does in Rust and conversions do in Go, so `u8(300)` is 44 and `i8(u8(200))` is -56. Widening keeps the value, filling with copies of the sign when the source is signed, and converting to the type a value already has is allowed and does nothing.
 
 `core` gives one checked conversion, `x.try_into()`, which takes its target type from where its result goes, as in `let small: maybe[u8] = x.try_into()`, and gives `found(value)` when the value fits and `missing()` when it does not, as `try_into` does in Rust. It gives a `maybe` and not a `result`, because a conversion can fail only one way, by not fitting, and Rust's error for it carries nothing more. One generic function is one name to learn where a function for each type would be eight.
 
@@ -105,11 +105,11 @@ Every integer type has `rotate_left(count)` and `rotate_right(count)`, which rot
 
 `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded` hold for every integer type. `encode` writes the width's bytes, lowest first, so a `u32` takes 4 bytes where it would take 8 as an `i64`. A world component field may have any integer type, as it may be an `i64` today.
 
-An operator on a value whose type is a type parameter is a call by name, as a comparison is today: `a + b` is `a.add(b)`, `a & b` is `a.bit_and(b)`, and so on for each operator, looked up as `equals` and `order` are. `core` declares a trait `integer` with those functions and implements it for the eight types with the built-in operators, so the compiler knows the operators of its primitive types and nothing of the trait. In a function copied for `u32`, `a.add(b)` is the `u32` sum, so the generic code costs what the plain code does. That lets `core` write `try_into`, `parse` and the checked and saturating operations once each, and lets a program write a sum over a list of any integer type.
+An operator on a value whose type is a type parameter is a call by name, looked up as `equals` and `order` are for a comparison today, so `a + b` is `a.add(b)` and `a & b` is `a.bit_and(b)`, with one name for each operator. `core` declares a trait `integer` with those functions and implements it for the eight types with the built-in operators, so the compiler knows the operators of its primitive types and nothing of the trait. In a function copied for `u32`, `a.add(b)` is the `u32` sum, so the generic code costs what the plain code does. That lets `core` write `try_into`, `parse` and the checked and saturating operations once each, and lets a program write a sum over a list of any integer type.
 
 ### Constants
 
-A number constant has no type of its own, as in Go. It is a named literal, so each use gives it a type as it would a literal written there, and it must fit that type: `const word_mask = 0xFFFFFFFF` is a `u32` where a `u32` is expected and an `i64` where nothing says otherwise. The compiler works a constant out exactly, with no wrapping, so `(1 << 32) - 1` is 4,294,967,295 wherever it is used, and a constant that does not fit a use is an error at that use. A `bytes` or `bool` constant keeps its type, as today.
+A number constant has no type of its own, as in Go. It is a named literal, so each use gives it a type as it would a literal written there, and it must fit that type. `const word_mask = 0xFFFFFFFF` is then a `u32` where a `u32` is expected and an `i64` where nothing says otherwise. The compiler works a constant out exactly, with no wrapping, so `(1 << 32) - 1` is 4,294,967,295 wherever it is used, and a constant that does not fit a use is an error at that use. A `bytes` or `bool` constant keeps its type, as today.
 
 ## Representation and code
 
@@ -160,4 +160,4 @@ Each step is its own set of commits, with the full suite, `tasks -- bench`, `tas
 - Go's conversions between integer types: <https://go.dev/ref/spec#Conversions>
 - Swift's overflow operators: <https://docs.swift.org/swift-book/documentation/the-swift-programming-language/advancedoperators/>
 - The binary search overflow in the Java library: <https://research.google/blog/extra-extra-read-all-about-it-nearly-all-binary-searches-and-mergesorts-are-broken/>
-- Hindley-Milner type inference: Milner, A theory of type polymorphism in programming, JCSS 1978; Damas and Milner, Principal type-schemes for functional programs, POPL 1982
+- Milner, A theory of type polymorphism in programming, JCSS 1978, and Damas and Milner, Principal type-schemes for functional programs, POPL 1982, on Hindley-Milner type inference
