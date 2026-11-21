@@ -59,7 +59,7 @@ These are intended, and nothing below works today.
 
 **The language**
 
-- Freeing memory outside regions. A value kept from before a region is never freed.
+- Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
 
 **The toolchain**
@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **21 November 2026**
 
+- A function that calls itself last with the value of a region as an argument gives back each earlier round's state, so such a loop holds memory for one state however long it runs. SHA-256 written with records peaks at 32.8 MB instead of 48.9 MB on 16 MiB of input, and written with parameters runs about 0.92 of the time.
 - Comparing two `bytes` values, which `==`, `<` and every map with `bytes` keys do, compares eight bytes at a time, and `len` keeps values in their registers. The compiler takes about 0.88 of the time it did.
 - A list or other value written in the source and passed straight to a function that takes it apart is unrolled even when its elements are worked out, as in `[first, second].sum()`, so the value is never made. SHA-256 written with lists runs 0.524 of the instructions and about 0.29 of the time.
 - A `match` reads the value it matches on from where the value already is, instead of copying it to the stack first. SHA-256 written with lists runs 0.825 of the instructions and about 0.96 of the time, and the compiler 0.920 of the instructions and about 0.975 of the time, with a binary 4% smaller.

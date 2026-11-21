@@ -80,6 +80,8 @@ const register_r11 = 11
 
 const register_r12 = 12
 
+const register_r15 = 15
+
 const rex_wide = 0x48
 
 const rex_extends_rm = 1
@@ -1620,7 +1622,11 @@ fn emitted_region(self: fn_info, env: map[bytes, place], depth: int, at: pos@com
     site.region_profile_entry()
       .seq5(push_rdx(), self.shapes.region_exit(kept), pop_rdx(), site.region_profile_kept())
   } else { self.shapes.region_exit(kept) };
-  mov_rax_r15().seq5(slot_stored(depth, register_rax), self.emitted_term(env, depth + 1, false, body),
+  let mark = match self.looping.mark {
+    found(disp) => if self.looping.now { mov_register_from_frame(register_rax, disp) } else { mov_rax_r15() },
+    missing() => mov_rax_r15()
+  };
+  mark.seq5(slot_stored(depth, register_rax), self.with_loop_now(false).emitted_term(env, depth + 1, false, body),
     mov_register_from_frame(register_rdx, local_disp(depth)), leave)
 }
 
@@ -1747,12 +1753,14 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
         } else if made and self.unread.contains(name) {
           self.emitted_steps(env, depth, tail, p, later, result, into)
         } else { match self.registers.value_of(name) {
-          found(number) => self.value_to(env, depth, p.for_let(name), bound, number)
+          found(number) => self.with_loop_now(self.is_loop_region(name, bound, later, tail, result))
+            .value_to(env, depth, p.for_let(name), bound, number)
             .seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), depth, tail, p, later,
             result, into)),
           missing() => match env.frame_copied(bound) {
             found(disp) => self.emitted_steps(env.with_entry(name, in_frame(disp: disp)), depth, tail, p, later, result, into),
-            missing() => self.emitted_value(env, depth, false, p.for_let(name), bound)
+            missing() => self.with_loop_now(self.is_loop_region(name, bound, later, tail, result))
+              .emitted_value(env, depth, false, p.for_let(name), bound)
               .seq3(slot_stored(depth, register_rax),
               self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), depth + 1, tail, p,
                 later, result, into))
@@ -1807,17 +1815,292 @@ fn emitted_term(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t
   self.emitted_term_to(env, depth, tail, t, missing())
 }
 
+record loop_facts {
+  regions: bool, self_args: list[list[atom@compiler/ir]], arith: map[bytes, list[atom@compiler/ir]],
+  seen: map[bytes, bool], twice: map[bytes, bool]
+}
+
+fn bound_by(self: loop_facts, name: bytes) -> loop_facts {
+  loop_facts(regions: self.regions, self_args: self.self_args, arith: self.arith, seen: self.seen.with_entry(name, true),
+    twice: if self.seen.contains(name) { self.twice.with_entry(name, true) } else { self.twice })
+}
+
+fn all_bound_by(self: loop_facts, names: list[bytes]) -> loop_facts {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.bound_by(head).all_bound_by(tail)
+  }
+}
+
+fn arith_operands(self: value@compiler/ir) -> maybe[list[atom@compiler/ir]] {
+  match self.kind {
+    v_binary(op, left, right) => if op == arith_append@compiler/checked() { missing() } else { found(value: [left, right]) },
+    v_neg(operand) => found(value: [operand]),
+    v_not(operand) => found(value: [operand]),
+    v_compare(_, compared, left, right) => if compared == t_int@compiler/ast() or compared == t_bool@compiler/ast() {
+      found(value: [left, right])
+    } else { missing() },
+    v_atom(_) => missing(),
+    v_short(_, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+fn loop_facts_term(self: term@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  self.result.loop_facts_value(own, self.steps.loop_facts_steps(own, facts))
+}
+
+fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
+  match self {
+    nil() => facts,
+    cons(head, tail) => tail.loop_facts_steps(own, match head {
+      st_let(name, _, bound) => {
+        let inner = bound.loop_facts_value(own, facts).bound_by(name);
+        match bound.arith_operands() {
+          found(operands) => loop_facts(regions: inner.regions, self_args: inner.self_args,
+            arith: inner.arith.with_entry(name, operands), seen: inner.seen, twice: inner.twice),
+          missing() => inner
+        }
+      },
+      st_run(ran) => ran.loop_facts_value(own, facts),
+      st_fields(names, bound) => bound.loop_facts_value(own, facts).all_bound_by(names)
+    })
+  }
+}
+
+fn loop_facts_arms(self: list[ir_arm@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
+  match self {
+    nil() => facts,
+    cons(head, tail) => tail.loop_facts_arms(own, head.body.loop_facts_term(own, facts.all_bound_by(head.binders)))
+  }
+}
+
+fn loop_facts_value(self: value@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  match self.kind {
+    v_call(name, type_args, args) => if name.instance_label@compiler/ast(type_args) != own { facts } else {
+      loop_facts(regions: facts.regions, self_args: cons(head: args, tail: facts.self_args), arith: facts.arith,
+        seen: facts.seen, twice: facts.twice)
+    },
+    v_region(body, _) => {
+      let inner = body.loop_facts_term(own, facts);
+      loop_facts(regions: true, self_args: inner.self_args, arith: inner.arith, seen: inner.seen, twice: inner.twice)
+    },
+    v_short(_, _, right) => right.loop_facts_term(own, facts),
+    v_if(_, then_term, else_term) => else_term.loop_facts_term(own, then_term.loop_facts_term(own, facts)),
+    v_block(body) => body.loop_facts_term(own, facts),
+    v_switch(_, arms) => arms.loop_facts_arms(own, facts),
+    v_atom(_) => facts,
+    v_neg(_) => facts,
+    v_not(_) => facts,
+    v_binary(_, _, _) => facts,
+    v_compare(_, _, _, _) => facts,
+    v_builtin(_, _) => facts,
+    v_world(_, _, _, _, _) => facts,
+    v_make(_, _, _) => facts,
+    v_get(_, _) => facts
+  }
+}
+
+fn address_free(self: atom@compiler/ir, facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self.kind {
+    a_int(_) => true,
+    a_bool(_) => true,
+    a_bytes(_) => false,
+    a_var(name) => free.contains(name) or (not facts.twice.contains(name) and match facts.arith.value_of(name) {
+      found(operands) => operands.all_address_free(facts, free),
+      missing() => false
+    })
+  }
+}
+
+fn all_address_free(self: list[atom@compiler/ir], facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => head.address_free(facts, free) and tail.all_address_free(facts, free)
+  }
+}
+
+fn param_free_at(self: list[list[atom@compiler/ir]], index: int, facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match head.item_at(index) {
+      found(arg) => arg.address_free(facts, free) and tail.param_free_at(index, facts, free),
+      missing() => false
+    }
+  }
+}
+
+fn item_at(self: list[atom@compiler/ir], index: int) -> maybe[atom@compiler/ir] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.item_at(index - 1) }
+  }
+}
+
+fn free_params(self: list[bytes], index: int, facts: loop_facts, free: map[bytes, bool], kept: map[bytes, bool])
+  -> map[bytes, bool] {
+  match self {
+    nil() => kept,
+    cons(head, tail) => tail.free_params(index + 1, facts, free,
+      if free.contains(head) and not facts.twice.contains(head) and facts.self_args.param_free_at(index, facts, free) {
+        kept.with_entry(head, true)
+      } else { kept })
+  }
+}
+
+fn settled_free(self: list[bytes], facts: loop_facts, free: map[bytes, bool]) -> map[bytes, bool] {
+  let next = self.free_params(0, facts, free, empty_map());
+  if next.map_entries() == free.map_entries() { free } else { self.settled_free(facts, next) }
+}
+
+fn names_true(self: list[bytes], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.names_true(set.with_entry(head, true))
+  }
+}
+
+record loop_shape { has_region: bool, calls_itself: bool }
+
+fn both(self: loop_shape, other: loop_shape) -> loop_shape {
+  loop_shape(has_region: self.has_region or other.has_region, calls_itself: self.calls_itself or other.calls_itself)
+}
+
+fn shape_term(self: term@compiler/ir, own: bytes) -> loop_shape {
+  self.steps.shape_steps(own, self.result.shape_value(own))
+}
+
+fn shape_steps(self: list[step@compiler/ir], own: bytes, after: loop_shape) -> loop_shape {
+  match self {
+    nil() => after,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) => bound.shape_value(own).both(tail.shape_steps(own, after)),
+      st_run(ran) => ran.shape_value(own).both(tail.shape_steps(own, after)),
+      st_fields(_, bound) => bound.shape_value(own).both(tail.shape_steps(own, after))
+    }
+  }
+}
+
+fn shape_arms(self: list[ir_arm@compiler/ir], own: bytes) -> loop_shape {
+  match self {
+    nil() => loop_shape(has_region: false, calls_itself: false),
+    cons(head, tail) => head.body.shape_term(own).both(tail.shape_arms(own))
+  }
+}
+
+fn shape_value(self: value@compiler/ir, own: bytes) -> loop_shape {
+  match self.kind {
+    v_call(name, type_args, _) => loop_shape(has_region: false, calls_itself: name.instance_label@compiler/ast(type_args) == own),
+    v_region(body, _) => loop_shape(has_region: true, calls_itself: false).both(body.shape_term(own)),
+    v_short(_, _, right) => right.shape_term(own),
+    v_if(_, then_term, else_term) => then_term.shape_term(own).both(else_term.shape_term(own)),
+    v_block(body) => body.shape_term(own),
+    v_switch(_, arms) => arms.shape_arms(own),
+    v_atom(_) => loop_shape(has_region: false, calls_itself: false),
+    v_neg(_) => loop_shape(has_region: false, calls_itself: false),
+    v_not(_) => loop_shape(has_region: false, calls_itself: false),
+    v_binary(_, _, _) => loop_shape(has_region: false, calls_itself: false),
+    v_compare(_, _, _, _) => loop_shape(has_region: false, calls_itself: false),
+    v_builtin(_, _) => loop_shape(has_region: false, calls_itself: false),
+    v_world(_, _, _, _, _) => loop_shape(has_region: false, calls_itself: false),
+    v_make(_, _, _) => loop_shape(has_region: false, calls_itself: false),
+    v_get(_, _) => loop_shape(has_region: false, calls_itself: false)
+  }
+}
+
+fn loop_regions_of(self: ir_func@compiler/ir) -> maybe[loop_facts] {
+  let shape = self.body.shape_term(self.name);
+  if not (shape.has_region and shape.calls_itself) { missing() } else { self.loop_regions_walked() }
+}
+
+fn loop_regions_walked(self: ir_func@compiler/ir) -> maybe[loop_facts] {
+  let facts = self.body.loop_facts_term(self.name, loop_facts(regions: false, self_args: [], arith: empty_map(),
+    seen: self.params.names_true(empty_map()), twice: empty_map()));
+  if facts.regions and facts.self_args != [] { found(value: facts) } else { missing() }
+}
+
 fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bool, named: ir_func@compiler/ir) -> code {
   let f = named;
   let disps = param_disps(f.params.len(), 0);
   let places = region { f.body.allocation_of(self, f.params) };
-  let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
-    registers: places.registers, unread: places.unread);
   let in_registers = f.params.len().smaller(register_count());
   let start = f.params.entered(places.registers, disps, 0, entry(code: c_empty(), env: empty_map(), pushed: 0, moves: []));
-  let body = start.code.seq4(start.moves.sequenced(), info.emitted_term(start.env, start.pushed, true, f.body),
+  let loops = match f.loop_regions_of() {
+    found(facts) => looping(mark: found(value: local_disp(start.pushed)), facts: facts,
+      free: f.params.settled_free(facts, f.params.names_true(empty_map())), now: false),
+    missing() => looping(mark: missing(), facts: loop_facts(regions: false, self_args: [], arith: empty_map(), seen: empty_map(),
+      twice: empty_map()), free: empty_map(), now: false)
+  };
+  let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
+    registers: places.registers, unread: places.unread, looping: loops);
+  let marked = loops.mark != missing();
+  let rest = start.code.seq4(start.moves.sequenced(),
+    info.emitted_term(start.env, if marked { start.pushed + 1 } else { start.pushed }, true, f.body),
     mov_rsp_rbp().seq3(pop_rbp(), ret_removing_words(f.params.len() - in_registers)));
-  prologue().seq3(frame_reserved(word * body.frame_words()), body)
+  let mark_code = if marked { slot_stored(start.pushed, register_r15) } else { c_empty() };
+  prologue().seq(frame_reserved(word * rest.frame_words().larger(mark_code.frame_words()))).seq(mark_code).seq(rest)
+}
+
+fn with_loop_now(self: fn_info, now: bool) -> fn_info {
+  if self.looping.now == now { self } else {
+    fn_info(shapes: self.shapes, self_name: self.self_name, self_param_disps: self.self_param_disps, profile: self.profile,
+      registers: self.registers, unread: self.unread, returns_fields: self.returns_fields,
+      looping: looping(mark: self.looping.mark, facts: self.looping.facts, free: self.looping.free, now: now))
+  }
+}
+
+fn args_kept_apart(self: list[atom@compiler/ir], kept: bytes, l: looping, found_kept: bool) -> bool {
+  match self {
+    nil() => found_kept,
+    cons(head, tail) => if head.is_named(kept) { not found_kept and tail.args_kept_apart(kept, l, true) }
+      else { head.address_free(l.facts, l.free) and tail.args_kept_apart(kept, l, found_kept) }
+  }
+}
+
+fn is_loop_region(self: fn_info, name: bytes, bound: value@compiler/ir, later: list[step@compiler/ir], tail: bool,
+  result: value@compiler/ir) -> bool {
+  self.looping.mark != missing() and tail and later == [] and match bound.kind {
+    v_region(_, _) => match result.kind {
+      v_call(callee, type_args, args) => callee.instance_label@compiler/ast(type_args) == self.self_name
+        and args.args_kept_apart(name, self.looping, false),
+      v_atom(_) => false,
+      v_neg(_) => false,
+      v_not(_) => false,
+      v_binary(_, _, _) => false,
+      v_short(_, _, _) => false,
+      v_compare(_, _, _, _) => false,
+      v_if(_, _, _) => false,
+      v_builtin(_, _) => false,
+      v_world(_, _, _, _, _) => false,
+      v_make(_, _, _) => false,
+      v_block(_) => false,
+      v_get(_, _) => false,
+      v_region(_, _) => false,
+      v_switch(_, _) => false
+    },
+    v_atom(_) => false,
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_short(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_if(_, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_block(_) => false,
+    v_get(_, _) => false,
+    v_switch(_, _) => false
+  }
 }
 
 fn frame_words(self: code) -> int {
@@ -1839,7 +2122,22 @@ fn frame_words(self: code) -> int {
 
 fn larger(self: int, other: int) -> int { if self > other { self } else { other } }
 
-fn body_entry(self: code) -> int { prologue().size() + frame_reserved(word * self.frame_words()).size() }
+fn body_entry(self: code) -> int {
+  match self {
+    c_seq(_, first, _) => first.size(),
+    c_empty() => 0,
+    c_raw(_) => 0,
+    c_data(_) => 0,
+    c_repeat(_) => 0,
+    c_call(_) => 0,
+    c_branch(_, _) => 0,
+    c_rip(_, _) => 0,
+    c_relative(_, _) => 0,
+    c_site(_, _, _, _) => 0,
+    c_jump_to_body_start() => 0,
+    c_frame_slot(_) => 0
+  }
+}
 
 fn sub_rsp_imm32(value: int) -> code { ("\x48\x81\xEC" ++ value.imm32()).raw() }
 
