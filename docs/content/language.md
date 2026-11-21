@@ -399,6 +399,30 @@ fn main() -> int { point(x: 3, y: 4).moved_right(10).x }
 13
 ```
 
+To make a new record with chosen fields changed and the rest kept from an existing record, write `with` and the new fields in braces:
+
+```qdx
+record player { name: bytes, x: int, y: int }
+
+fn moved_by(self: player, dx: int, dy: int) -> player {
+  self with { x: self.x + dx, y: self.y + dy }
+}
+
+fn main() -> int {
+  let start = player(name: "mira", x: 3, y: 4);
+  let next = start.moved_by(10, 0) with { y: 20 };
+  start.x + next.x + next.y
+}
+```
+
+```status
+36
+```
+
+- **Order and immutability.** `base` is evaluated once before any updated field, and the updated fields are evaluated in the order written; the old value is never changed.
+- **Rules.** At least one field must be named, and at least one field of the record must stay unchanged (if every field changes, construct the record by name instead). A field can appear at most once and must keep the base record's type, including any type arguments.
+- **Syntax and scope.** `with` is contextual, so a variable or field can still be named `with`. `value.step() with { x: 1 }` and `value with { x: 1 } with { y: 2 }` need no parentheses, while reading a field on the result writes `(value with { x: 1 }).y`. An [opaque record](#opaque-types) can be updated only in the directory that declares it.
+
 ## Unions and match
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
@@ -874,7 +898,8 @@ bits           = "&" | "|" | "^" | "<<" | ">>" | ">>>" ;
 compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
-unary          = ( "-" | "~" ) unary | access ;
+unary          = ( "-" | "~" ) unary | update ;
+update         = access { "with" "{" name ":" expression { "," name ":" expression } "}" } ;
 access         = primary { "." ( call | name ) } ;
 primary        = integer | bytes | character | "true" | "false" | reference
                | call | make | if | match | region | block | list | fold | build
@@ -898,5 +923,5 @@ region         = "region" block ;
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - `trait`, `impl` and `for` are words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
-- `fold` and `build` start an expression only when a name follows them, and `derived` and `needs` only after a trait function's result type. In a type, `field.type` names the type of the field a `build` is making.
+- `fold` and `build` start an expression only when a name follows them, and `derived` and `needs` only after a trait function's result type. `with` starts a record update only right after an `access` expression. In a type, `field.type` names the type of the field a `build` is making.
 - An address is one token: no space comes between the name, the `@` and the path.

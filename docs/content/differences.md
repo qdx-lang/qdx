@@ -41,16 +41,16 @@ fn main() -> int {
 
 ## Changing a field
 
-A record cannot be modified. Make a new record from the old one.
+A record cannot be modified. Make a new record from the old one with `with` to change chosen fields while keeping the rest, or construct the record by name when every field changes.
 
 ```qdx
-record player { points: int, rounds: int }
+record player { name: bytes, points: int, rounds: int }
 
 fn after_round(self: player, scored: int) -> player {
-  player(points: self.points + scored, rounds: self.rounds + 1)
+  self with { points: self.points + scored, rounds: self.rounds + 1 }
 }
 
-fn main() -> int { player(points: 10, rounds: 1).after_round(7).points }
+fn main() -> int { player(name: "mira", points: 10, rounds: 1).after_round(7).points }
 ```
 
 ```status

@@ -98,7 +98,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 ### Track D: library, engine and language (`status.md`, `updates.md`)
 
-- `U1` (`updates.md`) lands early (ahead of `G1` and `G2`), adding `value with { field: expr }` in the parser and checker so callers update selected fields of a record without repeating the type or copying unchanged fields.
+- `U1` (`updates.md`) Step 1 is built (`value with { field: expr }` in the parser and checker), and Step 2 (compiler boilerplate cleanup) remains before deleting `updates.md`.
 - `L1` can be done whenever needed (`stdin` after `G1`). It replaces the insertion sort in `core/list.qdx:sorted` with merge sort, makes `core/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io/io.qdx`, and lets the compiler report more than one error.
 - The engine work runs from `E1` to `E2` after Proposal 4 settles whether worlds stay in the compiler or move to `engine/` on top of `R1`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
 

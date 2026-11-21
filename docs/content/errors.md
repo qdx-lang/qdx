@@ -210,6 +210,42 @@ a block must end with a result expression
 
 The last line of a block is its value and has no semicolon. Remove the semicolon after the last expression, or add the value the block should produce.
 
+### expected '{' after 'with'
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { (point(x: 1, y: 2) with x: 3).x }
+```
+
+```error
+expected '{' after 'with', as in value with { field: value }
+```
+
+### a record update must change at least one field
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { (point(x: 1, y: 2) with {}).x }
+```
+
+```error
+a record update must change at least one field
+```
+
+### use ':' in a record update
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { (point(x: 1, y: 2) with { x = 3 }).x }
+```
+
+```error
+use ':' in a record update, as in value with { field: value }
+```
+
 ### unknown type
 
 ```qdx
@@ -689,6 +725,30 @@ only records have fields, but this is int
 ```
 
 A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of bytes, use `len`.
+
+### 'with' updates a record, but this is ...
+
+```qdx
+fn main() -> int { (1 with { x: 2 }).x }
+```
+
+```error
+'with' updates a record, but this is int
+```
+
+### all fields of ... are updated
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { (point(x: 1, y: 2) with { x: 3, y: 4 }).x }
+```
+
+```error
+all fields of 'point' are updated; write point(...) instead
+```
+
+When every field changes, make the record by its name instead of `with`.
 
 ### only unions can be matched
 
@@ -1756,7 +1816,7 @@ fn main() -> int {
 the cases of 'map' are not visible outside core, because it is opaque
 ```
 
-An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making an opaque record or reading one of its fields. Use the functions its directory makes `pub`.
+An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making, reading or updating an opaque record outside its directory. Use the functions its directory makes `pub`.
 
 ### ... is opaque and gives no 'compared as'
 

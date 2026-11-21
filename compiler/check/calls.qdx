@@ -235,6 +235,7 @@ fn typed_by_use(self: context, e: expr@compiler/ast) -> bool {
     e_binary(_, _, _) => false,
     e_if(_, _, _) => false,
     e_field(_, _) => false,
+    e_update(_, _) => false,
     e_match(_, _) => false,
     e_block(_) => false,
     e_region(_) => false,
@@ -300,6 +301,7 @@ fn shape_of_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compil
     e_binary(_, _, _) => missing(),
     e_if(_, _, _) => missing(),
     e_field(_, _) => missing(),
+    e_update(_, _) => missing(),
     e_match(_, _) => missing(),
     e_block(_) => missing(),
     e_region(_) => missing(),
@@ -381,6 +383,7 @@ fn receiver_name(self: expr@compiler/ast) -> bytes {
     e_binary(_, _, _) => "",
     e_if(_, _, _) => "",
     e_field(_, _) => "",
+    e_update(_, _) => "",
     e_match(_, _) => "",
     e_block(_) => "",
     e_region(_) => "",
@@ -761,6 +764,114 @@ fn check_all_given(at: pos@compiler/ast, name: bytes, fields: list[param@compile
 
 fn no_fields_in(self: expr@compiler/ast, t: ty@compiler/ast) -> never {
   fail@compiler/report(self.at, "only records have fields, but this is " ++ t.type_name())
+}
+
+fn cannot_update(self: expr@compiler/ast, t: ty@compiler/ast) -> never {
+  fail@compiler/report(self.at, "'with' updates a record, but this is " ++ t.type_name())
+}
+
+fn is_checked_var(self: expr@compiler/checked) -> bool {
+  match self.kind {
+    k_var(_) => true,
+    k_int(_) => false,
+    k_bool(_) => false,
+    k_bytes(_) => false,
+    k_neg(_) => false,
+    k_not(_) => false,
+    k_binary(_, _, _) => false,
+    k_compare(_, _, _, _) => false,
+    k_if(_, _, _) => false,
+    k_call(_, _, _) => false,
+    k_builtin(_, _) => false,
+    k_world(_, _, _, _, _) => false,
+    k_make(_, _, _) => false,
+    k_block(_) => false,
+    k_get(_, _) => false,
+    k_region(_, _) => false,
+    k_switch(_, _) => false,
+    k_shape(_, _, _) => false,
+    k_by_type(_, _, _) => false
+  }
+}
+
+fn typed_update_inits(self: context, env: map[bytes, ty@compiler/ast], record_label: bytes,
+  inits: list[init@compiler/ast], fields: list[param@compiler/ast], seen: list[bytes])
+  -> list[placed@compiler/checked] {
+  match inits {
+    nil() => [],
+    cons(head, tail) =>
+      if seen.contains(head.name) {
+        fail@compiler/report(head.value.at,
+          "field '" ++ head.name ++ "' of '" ++ record_label ++ "' is given more than once")
+      } else {
+        match fields.field_position(head.name, 0) {
+          missing() =>
+            fail@compiler/report(head.value.at,
+              "record '" ++ record_label ++ "' has no field '" ++ head.name ++ "'"),
+          found(found) => {
+            let value = self.typed_expr(env, head.value, found.type.expecting());
+            expect_type(head.value.at, "field '" ++ head.name ++ "' of '" ++ record_label ++ "'",
+              found.type, value.type);
+            cons(head: placed(slot: found.index, value: value.value),
+              tail: self.typed_update_inits(env, record_label, tail, fields, cons(head: head.name, tail: seen)))
+          }
+        }
+      }
+  }
+}
+
+fn copied_fields(self: list[param@compiler/ast], at: pos@compiler/ast, given: list[bytes], index: int,
+  base_ref: expr@compiler/checked) -> list[placed@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if given.contains(head.name) {
+        tail.copied_fields(at, given, index + 1, base_ref)
+      } else {
+        cons(head: placed(slot: index, value: expr@compiler/checked(at: at, kind: k_get(target: base_ref, index: index))),
+          tail: tail.copied_fields(at, given, index + 1, base_ref))
+      }
+  }
+}
+
+fn typed_update(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, base: expr@compiler/ast,
+  inits: list[init@compiler/ast], expected: maybe[ty@compiler/ast]) -> typed {
+  let b = self.typed_expr(env, base, expected);
+  match b.type {
+    t_record(record_name, args) => {
+      match self.record_named(record_name) {
+        found(decl) =>
+          self.check_representation_visible(e.at, "fields", record_name, decl.at, decl.hidden),
+        missing() => 0
+      };
+      let fields = self.fields_of(record_name, args);
+      let label = b.type.type_name();
+      let updated = self.typed_update_inits(env, label, inits, fields, []);
+      if inits.len() >= fields.len() {
+        fail@compiler/report(e.at, "all fields of '" ++ label ++ "' are updated; write " ++ record_name ++ "(...) instead")
+      } else { 0 };
+      let given = inits.init_names();
+      if b.value.is_checked_var() {
+        let copied = fields.copied_fields(e.at, given, 0, b.value);
+        typed(type: b.type, value: e.rebuilt(k_make(tagged: false, case_index: 0, fields: updated ++ copied)))
+      } else {
+        let fresh = "<update:" ++ e.at.line.int_to_text() ++ ":" ++ e.at.col.int_to_text() ++ ">";
+        let base_ref = e.rebuilt(k_var(name: fresh));
+        let copied = fields.copied_fields(e.at, given, 0, base_ref);
+        let made = e.rebuilt(k_make(tagged: false, case_index: 0, fields: updated ++ copied));
+        typed(type: b.type, value: e.rebuilt(k_block(body: block@compiler/checked(
+          stmts: [s_bind(name: fresh, value: b.value)], result: made))))
+      }
+    },
+    t_int() => base.cannot_update(b.type),
+    t_bool() => base.cannot_update(b.type),
+    t_bytes() => base.cannot_update(b.type),
+    t_never() => base.cannot_update(b.type),
+    t_entity() => base.cannot_update(b.type),
+    t_union(_, _) => base.cannot_update(b.type),
+    t_world(_) => base.cannot_update(b.type),
+    t_param(_) => base.cannot_update(b.type)
+  }
 }
 
 fn field_of(self: context, at: pos@compiler/ast, target: expr@compiler/ast, t: ty@compiler/ast,

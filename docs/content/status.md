@@ -16,7 +16,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
 - The types `int`, `bool`, `bytes`, `never` and `entity`.
-- Records, unions, and `match` that must cover every case.
+- Records, record updates (`value with { field: expr }`), unions, and `match` that must cover every case.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
@@ -64,7 +64,6 @@ These are intended, and nothing below works today.
 - Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error`.
 - Fixed-width integers (`u8` to `u64` and `i8` to `i64`), with number literals and empty lists typed by local unification.
 - Function values and closures.
-- Record updates (`value with { field: expr }`).
 - A growing stack and general tail calls, including mutual recursion and the right side of `and` and `or`.
 
 **The toolchain**
@@ -118,6 +117,7 @@ Newest first. A change that can break an existing program is marked.
 
 **21 November 2026**
 
+- Added record updates (`value with { field: expr, ... }`), which build a new record with chosen fields replaced while keeping the rest unchanged, desugaring in the checker so existing optimisations apply.
 - A function that calls itself last with the value of a region as an argument gives back each earlier round's state, so such a loop holds memory for one state however long it runs. SHA-256 written with records peaks at 32.8 MB instead of 48.9 MB on 16 MiB of input, and written with parameters runs about 0.92 of the time.
 - Comparing two `bytes` values, which `==`, `<` and every map with `bytes` keys do, compares eight bytes at a time, and `len` keeps values in their registers. The compiler takes about 0.88 of the time it did.
 - A list or other value written in the source and passed straight to a function that takes it apart is unrolled even when its elements are worked out, as in `[first, second].sum()`, so the value is never made. SHA-256 written with lists runs 0.524 of the instructions and about 0.29 of the time.
