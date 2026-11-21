@@ -1,6 +1,6 @@
 # Match patterns
 
-Status: `U2` (or-patterns) Step 1 built and seeded 21 November 2026, Step 2 (`compiler/` cleanup) remains; `U3` (nested union patterns) conditional on re-measuring after `G1` and `F1b`.
+Status: `U2` (or-patterns) built and seeded 21 November 2026; `U3` (nested union patterns) conditional on re-measuring after `G1` and `F1b`.
 
 Every `match` in qdx today names one case per arm, so cases that share an answer must repeat its expression in every arm. Across `compiler/`, `core/`, `std/`, `engine/` and `tasks/`, 111 `match` blocks repeat an identical arm body five or more times across separate union cases (such as `expr_kind`, `value_kind`, `ty` and `declared`), and 106 `match` arms immediately open a second `match` on one of their bound names (54 on `cons`, 33 on `found` and 19 on other union cases). This design adds two compatible extensions while keeping the rule that `match` covers closed unions with no catch-all `_ =>` arm: or-patterns across flat union cases (`U2`), and nested union patterns (`U3`, conditional on `U2` and on how many nested `match` blocks remain once `G1` and `F1b` land).
 
@@ -114,7 +114,7 @@ Unlike record updates (`U1`), `U2` must **not** desugar in the checker by copyin
 Every compiler step ends with `bootstrap/qdx run tasks -- check`, `tasks -- bench`, `tasks -- compare` and a reseed.
 
 1. **`U2` feature.** Implement `U2` across `compiler/` without using `|` arms inside `compiler/` yet. Add `.case` files under `tasks/cases/language/` covering zero-binder arms, mixed arity, same-slot binders, different-slot and swapped-order binders (both in registers and spilled to the frame), generic unions, `others` with earlier `|` arms, constant unrolling and inlining over `|` arms, and every compile error. Document `U2` in `docs/content/language.md`, `docs/content/errors.md` and `docs/content/status.md`. Reseed.
-2. **`U2` compiler cleanup.** Collapse repetitive `match` arms across `compiler/` using `|` (measuring binary size and `tasks -- bench` / `tasks -- compare` to confirm neutral or faster execution and fewer instructions). Reseed.
+2. **`U2` compiler cleanup.** Built 21 November 2026. Collapsed repetitive `match` arms across 39 `compiler/` files, bringing `compiler_builds_tasks` down to `129,136,262` instructions and the compiler binary to `957,762` bytes. Reseeded.
 3. **`U3` nested union patterns (conditional).** Once `G1` and `F1b` land, re-measure remaining nested `match` blocks across the workspace. If justified, extend `pattern` with nested sub-patterns, implement Maranget usefulness checking and decision-tree lowering to `k_switch` inside `compiler/check/`, add `.case` tests and docs, reseed, clean up remaining nested matches across the codebase, reseed again, and remove this file once settled.
 
 ## Rejected

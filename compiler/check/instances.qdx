@@ -4,28 +4,22 @@ record generic { type_params: list[bytes], value: func@compiler/checked, result:
 
 fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: list[instance]) -> list[instance] {
   match e.kind {
-    k_int(value) => acc,
-    k_bool(value) => acc,
-    k_bytes(text) => acc,
-    k_var(name) => acc,
-    k_neg(operand) => self.calls_in_expr(operand, acc),
-    k_not(operand) => self.calls_in_expr(operand, acc),
-    k_binary(op, left, right) => self.calls_in_expr(right, self.calls_in_expr(left, acc)),
-    k_compare(op, compared, left, right) => self.calls_in_expr(right, self.calls_in_expr(left, acc)),
+    k_neg(operand) | k_not(operand) => self.calls_in_expr(operand, acc),
+    k_binary(_, left, right) | k_compare(_, _, left, right) =>
+      self.calls_in_expr(right, self.calls_in_expr(left, acc)),
     k_if(cond, then_block, else_block) =>
       self.calls_in_block(else_block, self.calls_in_block(then_block, self.calls_in_expr(cond, acc))),
     k_call(name, type_args, args) => self.calls_in_exprs(args,
       if type_args.len() == 0 { acc }
       else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
-    k_builtin(which, args) => self.calls_in_exprs(args, acc),
-    k_world(op, name, component_index, layout, args) => self.calls_in_exprs(args, acc),
+    k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
+      self.calls_in_exprs(args, acc),
     k_make(tagged, case_index, fields) => self.calls_in_fields(fields, acc),
-    k_block(body) => self.calls_in_block(body, acc),
+    k_block(body) | k_region(body, _) => self.calls_in_block(body, acc),
     k_get(target, index) => self.calls_in_expr(target, acc),
-    k_region(body, kept) => self.calls_in_block(body, acc),
     k_switch(scrutinee, arms) => self.calls_in_arms(arms, self.calls_in_expr(scrutinee, acc)),
-    k_shape(_, _, args) => self.calls_in_exprs(args, acc),
-    k_by_type(_, machine, other) => self.calls_in_expr(other, self.calls_in_expr(machine, acc))
+    k_by_type(_, machine, other) => self.calls_in_expr(other, self.calls_in_expr(machine, acc)),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc
   }
 }
 
@@ -55,8 +49,7 @@ fn calls_in_stmts(self: shapes@compiler/checked, stmts: list[stmt@compiler/check
   match stmts {
     nil() => acc,
     cons(head, tail) => self.calls_in_stmts(tail, match head {
-      s_bind(name, value) => self.calls_in_expr(value, acc),
-      s_run(value) => self.calls_in_expr(value, acc)
+      s_bind(_, value) | s_run(value) => self.calls_in_expr(value, acc)
     })
   }
 }
@@ -72,14 +65,9 @@ const shape_index_local = "<shape index>"
 fn shape_case_names(self: substitution, t: ty@compiler/ast) -> list[bytes] {
   match t {
     t_union(name, args) => self.shapes.cases_of(name, args).case_names_bare(),
-    t_record(_, _) => [t.bare_type_name()],
-    t_int() => [t.bare_type_name()],
-    t_bool() => [t.bare_type_name()],
-    t_bytes() => [t.bare_type_name()],
-    t_never() => [t.bare_type_name()],
-    t_entity() => [t.bare_type_name()],
-    t_world(_) => [t.bare_type_name()],
-    t_param(_) => panic("a shape call kept a type parameter")
+    t_param(_) => panic("a shape call kept a type parameter"),
+    t_record(_, _) | t_int() | t_bool() | t_bytes() | t_never() | t_entity()
+      | t_world(_) => [t.bare_type_name()]
   }
 }
 
@@ -129,28 +117,16 @@ fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: 
 fn is_type_param(self: ty@compiler/ast) -> bool {
   match self {
     t_param(_) => true,
-    t_int() => false,
-    t_bool() => false,
-    t_bytes() => false,
-    t_never() => false,
-    t_entity() => false,
-    t_record(_, _) => false,
-    t_union(_, _) => false,
-    t_world(_) => false
+    t_int() | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
+      | t_union(_, _) | t_world(_) => false
   }
 }
 
 fn is_union_type(self: ty@compiler/ast) -> bool {
   match self {
     t_union(_, _) => true,
-    t_param(_) => false,
-    t_int() => false,
-    t_bool() => false,
-    t_bytes() => false,
-    t_never() => false,
-    t_entity() => false,
-    t_record(_, _) => false,
-    t_world(_) => false
+    t_param(_) | t_int() | t_bool() | t_bytes() | t_never() | t_entity()
+      | t_record(_, _) | t_world(_) => false
   }
 }
 
@@ -199,10 +175,6 @@ fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler
 fn expr_substituted(self: expr@compiler/checked, b: substitution)
   -> expr@compiler/checked {
   expr(at: self.at, kind: match self.kind {
-    k_int(value) => self.kind,
-    k_bool(value) => self.kind,
-    k_bytes(text) => self.kind,
-    k_var(name) => self.kind,
     k_neg(operand) => k_neg(operand: operand.expr_substituted(b)),
     k_not(operand) => k_not(operand: operand.expr_substituted(b)),
     k_binary(op, left, right) =>
@@ -232,7 +204,8 @@ fn expr_substituted(self: expr@compiler/checked, b: substitution)
       }
       else if t.compared_by_machine() { machine.expr_substituted(b).kind }
       else { other.expr_substituted(b).kind }
-    }
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => self.kind
   })
 }
 
@@ -330,15 +303,8 @@ fn has_label(self: instances_seen, label: bytes) -> bool { self.labels.contains(
 
 fn type_size(self: ty@compiler/ast) -> int {
   match self {
-    t_record(_, args) => 1 + args.types_size(),
-    t_union(_, args) => 1 + args.types_size(),
-    t_int() => 1,
-    t_bool() => 1,
-    t_bytes() => 1,
-    t_never() => 1,
-    t_entity() => 1,
-    t_world(_) => 1,
-    t_param(_) => 1
+    t_record(_, args) | t_union(_, args) => 1 + args.types_size(),
+    t_int() | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => 1
   }
 }
 
