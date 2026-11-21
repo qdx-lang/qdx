@@ -483,7 +483,8 @@ fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/
     nil() => p.noted_value(result),
     cons(head, tail) => match head {
       st_let(_, _, bound) => tail.noted_steps(p.noted_value(bound), result),
-      st_run(ran) => tail.noted_steps(p.noted_value(ran), result)
+      st_run(ran) => tail.noted_steps(p.noted_value(ran), result),
+      st_fields(_, bound) => tail.noted_steps(p.noted_value(bound), result)
     }
   }
 }
@@ -1171,6 +1172,71 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, s
 
 record bound_fields { code: code, env: map[bytes, place], pushed: int }
 
+record taken_fields { code: code, env: map[bytes, place], pushed: int, moves: list[reg_move] }
+
+fn return_registers() -> list[int] {
+  [register_rax, register_rdx, register_rcx, register_rsi, register_rdi, register_r8, register_r9, register_r10, register_r11,
+    register_rbx, register_r12]
+}
+
+fn fields_taken(self: fn_info, names: list[bytes], sources: list[int], depth: int, done: taken_fields) -> taken_fields {
+  match names {
+    nil() => done,
+    cons(head, tail) => match sources {
+      nil() => panic("a function returned more fields than there are registers"),
+      cons(source, later) => self.fields_taken(tail, later, depth, if self.unread.contains(head) { done } else {
+        match self.registers.value_of(head) {
+        found(number) => taken_fields(code: done.code, env: done.env.with_entry(head, in_register(number: number)),
+          pushed: done.pushed,
+          moves: if number == source { done.moves } else { cons(head: reg_move(target: number, source: source), tail: done.moves) }),
+        missing() => taken_fields(code: done.code.seq(slot_stored(depth + done.pushed, source)),
+          env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1,
+          moves: done.moves)
+      } })
+    }
+  }
+}
+
+fn arranged_into(self: map[bytes, place], atoms: list[atom@compiler/ir], targets: list[int], done: arranged) -> arranged {
+  match atoms {
+    nil() => done,
+    cons(head, tail) => match targets {
+      nil() => panic("a record has more fields than there are registers to return them in"),
+      cons(target, later) => {
+        let source: maybe[int] = match head.atom_name() {
+          missing() => missing(),
+          found(name) => match self.place_of(name) {
+            in_register(number) => found(value: number),
+            in_rax() => found(value: register_rax),
+            in_frame(_) => missing()
+          }
+        };
+        self.arranged_into(tail, later, match source {
+          found(number) => if number == target { done }
+            else { arranged(moves: cons(head: reg_move(target: target, source: number), tail: done.moves), loads: done.loads) },
+          missing() => arranged(moves: done.moves, loads: cons(head: load_move(target: target, source: head), tail: done.loads))
+        })
+      }
+    }
+  }
+}
+
+fn slot_atom(self: list[placed_atom@compiler/ir], slot: int) -> atom@compiler/ir {
+  match self {
+    nil() => panic("a record reached a return without one of its fields"),
+    cons(head, tail) => if head.slot == slot { head.value } else { tail.slot_atom(slot) }
+  }
+}
+
+fn in_slot_order(self: list[placed_atom@compiler/ir], slot: int) -> list[atom@compiler/ir] {
+  if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
+}
+
+fn fields_returned(self: map[bytes, place], fields: list[placed_atom@compiler/ir]) -> code {
+  let placed = self.arranged_into(fields.in_slot_order(0), return_registers(), arranged(moves: [], loads: []));
+  placed.moves.sequenced().seq(self.performed(placed.loads))
+}
+
 fn fields_bound(self: fn_info, binders: list[bytes], subject: int, index: int, depth: int, done: bound_fields)
   -> bound_fields {
   match binders {
@@ -1227,7 +1293,9 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     v_builtin(which, args) => env.emitted_builtin(v.at, which, args),
     v_world(op, name, component_index, layout, args) =>
       env.pushed_atoms(args).seq(gen_world_op(v.at, name, op, component_index, layout)),
-    v_make(tagged, case_index, fields) => env.emitted_make(tagged, case_index, fields),
+    v_make(tagged, case_index, fields) =>
+      if tail and self.returns_fields and not tagged { env.fields_returned(fields) }
+      else { env.emitted_make(tagged, case_index, fields) },
     v_block(body) => self.emitted_term(env, depth, tail, body),
     v_get(target, index) => env.load_rax(target).seq(mov_rax_from_rax_plus(word * index)),
     v_region(body, kept) => self.emitted_region(env, depth, v.at, body, kept),
@@ -1281,7 +1349,8 @@ fn read_next(self: shapes@compiler/checked, p: pending, name: bytes, later: list
         found(_) => false,
         missing() => self.reads_first(bound, name)
       },
-      st_run(ran) => self.reads_first(ran, name)
+      st_run(ran) => self.reads_first(ran, name),
+      st_fields(_, bound) => self.reads_first(bound, name)
     }
   }
 }
@@ -1335,15 +1404,51 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
           found(number) => self.value_to(env, depth, p, bound, number)
             .seq(self.emitted_steps(env.with_entry(name, in_register(number: number)), depth, tail, p, later,
             result, into)),
-          missing() => self.emitted_value(env, depth, false, p, bound)
-            .seq3(slot_stored(depth, register_rax),
-            self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), depth + 1, tail, p,
-              later, result, into))
+          missing() => match env.frame_copied(bound) {
+            found(disp) => self.emitted_steps(env.with_entry(name, in_frame(disp: disp)), depth, tail, p, later, result, into),
+            missing() => self.emitted_value(env, depth, false, p, bound)
+              .seq3(slot_stored(depth, register_rax),
+              self.emitted_steps(env.with_entry(name, in_frame(disp: local_disp(depth))), depth + 1, tail, p,
+                later, result, into))
+          }
         } }
       },
       st_run(ran) => self.emitted_value(env, depth, false, p, ran)
-        .seq(self.emitted_steps(env, depth, tail, p, later, result, into))
+        .seq(self.emitted_steps(env, depth, tail, p, later, result, into)),
+      st_fields(names, bound) => {
+        let taken = self.fields_taken(names, return_registers(), depth, taken_fields(code: c_empty(), env: env, pushed: 0,
+          moves: []));
+        self.emitted_value(env, depth, false, p, bound).seq4(taken.code, taken.moves.sequenced(),
+          self.emitted_steps(taken.env, depth + taken.pushed, tail, p, later, result, into))
+      }
     }
+  }
+}
+
+fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[int] {
+  match v.kind {
+    v_atom(a) => match a.atom_name() {
+      found(source) => match self.place_of(source) {
+        in_frame(disp) => found(value: disp),
+        in_register(_) => missing(),
+        in_rax() => missing()
+      },
+      missing() => missing()
+    },
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_make(_, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
   }
 }
 
@@ -1356,11 +1461,11 @@ fn emitted_term(self: fn_info, env: map[bytes, place], depth: int, tail: bool, t
   self.emitted_term_to(env, depth, tail, t, missing())
 }
 
-fn emitted_func(self: shapes@compiler/checked, profile: bool, named: ir_func@compiler/ir) -> code {
+fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bool, named: ir_func@compiler/ir) -> code {
   let f = named;
   let disps = param_disps(f.params.len(), 0);
   let places = region { f.body.allocation_of(self, f.params) };
-  let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile,
+  let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
     registers: places.registers, unread: places.unread);
   let in_registers = f.params.len().smaller(register_count());
   let start = f.params.entered(places.registers, disps, 0, entry(code: c_empty(), env: empty_map(), pushed: 0, moves: []));
@@ -1567,6 +1672,13 @@ fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
   }
 }
 
+fn fields_defined(self: live, names: list[bytes]) -> live {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.defining(head, true, self.next).fields_defined(tail)
+  }
+}
+
 fn binders_defined(self: live, binders: list[bytes]) -> live {
   match binders {
     nil() => self,
@@ -1661,7 +1773,8 @@ fn live_steps(self: live, p: pending, steps: list[step@compiler/ir], result: val
           else { after.defining(name, made, after.next).live_steps(p, later, result) }
         }
       },
-      st_run(ran) => self.live_value(p, ran).holding("").live_steps(p, later, result)
+      st_run(ran) => self.live_value(p, ran).holding("").live_steps(p, later, result),
+      st_fields(names, bound) => self.live_value(p, bound).holding("").fields_defined(names).live_steps(p, later, result)
     }
   }
 }
@@ -1870,15 +1983,18 @@ fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/checked, params
     [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice), unread: found_live.defs.unread_of(found_live.ends, empty_map()))
 }
 
-fn emitted_funcs(self: shapes@compiler/checked, profile: bool, funcs: list[ir_func@compiler/ir]) -> list[code_part] {
+fn emitted_funcs(self: shapes@compiler/checked, profile: bool, fields: map[bytes, int], funcs: list[ir_func@compiler/ir])
+  -> list[code_part] {
   match funcs {
     nil() => [],
-    cons(head, tail) => cons(head: code_part(to: to_function(name: head.name), body: self.emitted_func(profile, head)),
-      tail: self.emitted_funcs(profile, tail))
+    cons(head, tail) => cons(head: code_part(to: to_function(name: head.name),
+      body: self.emitted_func(profile, fields.contains(head.name), head)),
+      tail: self.emitted_funcs(profile, fields, tail))
   }
 }
 
 pub fn emitted_program(self: ir_program@compiler/ir, profile: bool, counting: bool) -> bytes {
   let shapes = self.program_shapes();
-  shapes.program_image(shapes.emitted_funcs(profile, self.program_funcs()), self.program_root(), counting)
+  shapes.program_image(shapes.emitted_funcs(profile, self.program_fields(), self.program_funcs()), self.program_root(),
+    counting)
 }

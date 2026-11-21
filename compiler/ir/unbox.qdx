@@ -146,8 +146,24 @@ fn spliced_steps(self: list[step], renames: map[bytes, bytes], suffix: bytes, do
           cons(head: st_let(name: new_name, made: made, value: bound.renamed_value(renames, suffix)), tail: done))
       },
       st_run(ran) => tail.spliced_steps(renames, suffix,
-        cons(head: st_run(value: ran.renamed_value(renames, suffix)), tail: done))
+        cons(head: st_run(value: ran.renamed_value(renames, suffix)), tail: done)),
+      st_fields(names, bound) => tail.spliced_steps(names.renamed_with(suffix, renames), suffix,
+        cons(head: st_fields(names: names.suffixed(suffix), value: bound.renamed_value(renames, suffix)), tail: done))
     }
+  }
+}
+
+fn suffixed(self: list[bytes], suffix: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head ++ suffix, tail: tail.suffixed(suffix))
+  }
+}
+
+fn renamed_with(self: list[bytes], suffix: bytes, renames: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self {
+    nil() => renames,
+    cons(head, tail) => tail.renamed_with(suffix, renames.with_entry(head, head ++ suffix))
   }
 }
 
@@ -231,6 +247,10 @@ fn flattened_steps(self: list[step], next: int, done: list[step], result: value)
       st_run(ran) => {
         let v = ran.flattened_value(next);
         tail.flattened_steps(v.next, cons(head: st_run(value: v.value), tail: done), result)
+      },
+      st_fields(names, bound) => {
+        let v = bound.flattened_value(next);
+        tail.flattened_steps(v.next, cons(head: st_fields(names: names, value: v.value), tail: done), result)
       }
     }
   }
@@ -273,7 +293,8 @@ fn steps_use(self: list[step], param: bytes, u: param_use) -> param_use {
     nil() => u,
     cons(head, tail) => match head {
       st_let(_, _, bound) => tail.steps_use(param, bound.value_use(param, u)),
-      st_run(ran) => tail.steps_use(param, ran.value_use(param, u))
+      st_run(ran) => tail.steps_use(param, ran.value_use(param, u)),
+      st_fields(_, bound) => tail.steps_use(param, bound.value_use(param, u))
     }
   }
 }
@@ -324,13 +345,14 @@ fn param_plan_of(self: bytes, body: term) -> param_plan {
   else { p_split(indexes: u.fields.sorted().without_repeats()) }
 }
 
-fn param_plans(self: list[bytes], body: term, made_at_every_call: list[bool]) -> list[param_plan] {
+fn param_plans(self: list[bytes], body: term, made_at_every_call: list[bool], forced: list[bytes]) -> list[param_plan] {
   match self {
     nil() => [],
     cons(head, tail) => match made_at_every_call {
-      nil() => cons(head: p_kept(), tail: tail.param_plans(body, [])),
-      cons(made, later) => cons(head: if made { head.param_plan_of(body) } else { p_kept() },
-        tail: tail.param_plans(body, later))
+      nil() => cons(head: if forced.contains(head) { head.param_plan_of(body) } else { p_kept() },
+        tail: tail.param_plans(body, [], forced)),
+      cons(made, later) => cons(head: if made or forced.contains(head) { head.param_plan_of(body) } else { p_kept() },
+        tail: tail.param_plans(body, later, forced))
     }
   }
 }
@@ -413,7 +435,8 @@ fn steps_sites(self: list[step], env: list[known], s: scan, result: value) -> sc
     nil() => result.value_sites(env, s),
     cons(head, tail) => match head {
       st_let(name, _, bound) => tail.steps_sites(env.with_known(name, bound), bound.value_sites(env, s), result),
-      st_run(ran) => tail.steps_sites(env, ran.value_sites(env, s), result)
+      st_run(ran) => tail.steps_sites(env, ran.value_sites(env, s), result),
+      st_fields(names, bound) => tail.steps_sites(env.without_names_known(names), bound.value_sites(env, s), result)
     }
   }
 }
@@ -433,21 +456,21 @@ fn funcs_sites(self: list[ir_func], done: scanned) -> scanned {
   }
 }
 
-fn calls_planned_in_arms(self: list[ir_arm], plans: map[bytes, list[param_plan]]) -> bool {
+fn calls_any_of_in_arms[V](self: list[ir_arm], labels: map[bytes, V]) -> bool {
   match self {
     nil() => false,
-    cons(head, tail) => if head.body.calls_planned(plans) { true } else { tail.calls_planned_in_arms(plans) }
+    cons(head, tail) => if head.body.calls_any_of(labels) { true } else { tail.calls_any_of_in_arms(labels) }
   }
 }
 
-fn calls_planned_in_value(self: value, plans: map[bytes, list[param_plan]]) -> bool {
+fn calls_any_of_in_value[V](self: value, labels: map[bytes, V]) -> bool {
   match self.kind {
-    v_call(name, type_args, _) => plans.contains(name.call_label(type_args)),
-    v_short(_, _, right) => right.calls_planned(plans),
-    v_if(_, then_term, else_term) => if then_term.calls_planned(plans) { true } else { else_term.calls_planned(plans) },
-    v_block(body) => body.calls_planned(plans),
-    v_region(body, _) => body.calls_planned(plans),
-    v_switch(_, arms) => arms.calls_planned_in_arms(plans),
+    v_call(name, type_args, _) => labels.contains(name.call_label(type_args)),
+    v_short(_, _, right) => right.calls_any_of(labels),
+    v_if(_, then_term, else_term) => if then_term.calls_any_of(labels) { true } else { else_term.calls_any_of(labels) },
+    v_block(body) => body.calls_any_of(labels),
+    v_region(body, _) => body.calls_any_of(labels),
+    v_switch(_, arms) => arms.calls_any_of_in_arms(labels),
     v_atom(_) => false,
     v_neg(_) => false,
     v_not(_) => false,
@@ -460,18 +483,19 @@ fn calls_planned_in_value(self: value, plans: map[bytes, list[param_plan]]) -> b
   }
 }
 
-fn calls_planned_in_steps(self: list[step], plans: map[bytes, list[param_plan]], result: value) -> bool {
+fn calls_any_of_in_steps[V](self: list[step], labels: map[bytes, V], result: value) -> bool {
   match self {
-    nil() => result.calls_planned_in_value(plans),
+    nil() => result.calls_any_of_in_value(labels),
     cons(head, tail) => match head {
-      st_let(_, _, bound) => if bound.calls_planned_in_value(plans) { true } else { tail.calls_planned_in_steps(plans, result) },
-      st_run(ran) => if ran.calls_planned_in_value(plans) { true } else { tail.calls_planned_in_steps(plans, result) }
+      st_let(_, _, bound) => if bound.calls_any_of_in_value(labels) { true } else { tail.calls_any_of_in_steps(labels, result) },
+      st_run(ran) => if ran.calls_any_of_in_value(labels) { true } else { tail.calls_any_of_in_steps(labels, result) },
+      st_fields(_, bound) => if bound.calls_any_of_in_value(labels) { true } else { tail.calls_any_of_in_steps(labels, result) }
     }
   }
 }
 
-fn calls_planned(self: term, plans: map[bytes, list[param_plan]]) -> bool {
-  self.steps.calls_planned_in_steps(plans, self.result)
+fn calls_any_of[V](self: term, labels: map[bytes, V]) -> bool {
+  self.steps.calls_any_of_in_steps(labels, self.result)
 }
 
 fn splits_any(self: list[param_plan]) -> bool {
@@ -484,18 +508,22 @@ fn splits_any(self: list[param_plan]) -> bool {
   }
 }
 
-fn plans_of(self: list[ir_func], fixed: map[bytes, bool], sites: map[bytes, list[bool]],
+fn plans_of(self: list[ir_func], fixed: map[bytes, bool], sites: map[bytes, list[bool]], forced: map[bytes, list[bytes]],
   plans: map[bytes, list[param_plan]]) -> map[bytes, list[param_plan]] {
   match self {
     nil() => plans,
     cons(head, tail) =>
-      if fixed.contains(head.name) { tail.plans_of(fixed, sites, plans) } else {
+      if fixed.contains(head.name) { tail.plans_of(fixed, sites, forced, plans) } else {
         let made_at_every_call: list[bool] = match sites.value_of(head.name) {
           found(known) => known,
           missing() => []
         };
-        let planned = head.params.param_plans(head.body, made_at_every_call);
-        tail.plans_of(fixed, sites, if planned.splits_any() { plans.with_entry(head.name, planned) } else { plans })
+        let forced_here: list[bytes] = match forced.value_of(head.name) {
+          found(names) => names,
+          missing() => []
+        };
+        let planned = head.params.param_plans(head.body, made_at_every_call, forced_here);
+        tail.plans_of(fixed, sites, forced, if planned.splits_any() { plans.with_entry(head.name, planned) } else { plans })
       }
   }
 }
@@ -755,6 +783,11 @@ fn rewritten_steps(self: rewriting, steps: list[step], env: list[known], next: i
         let r = self.rewritten_value(ran, env, next, pinned);
         self.rewritten_steps(tail, env, r.next, r.pinned,
           cons(head: st_run(value: r.value), tail: r.before.reversed() ++ done), result)
+      },
+      st_fields(names, bound) => {
+        let r = self.rewritten_value(bound, env, next, pinned);
+        self.rewritten_steps(tail, env.without_names_known(names), r.next, r.pinned,
+          cons(head: st_fields(names: names, value: r.value), tail: r.before.reversed() ++ done), result)
       }
     }
   }
@@ -799,7 +832,8 @@ fn steps_named(self: list[step], used: map[bytes, bool]) -> map[bytes, bool] {
     nil() => used,
     cons(head, tail) => match head {
       st_let(_, _, bound) => tail.steps_named(bound.value_named(used)),
-      st_run(ran) => tail.steps_named(ran.value_named(used))
+      st_run(ran) => tail.steps_named(ran.value_named(used)),
+      st_fields(_, bound) => tail.steps_named(bound.value_named(used))
     }
   }
 }
@@ -863,7 +897,8 @@ fn record_block_in_steps(self: list[step], result: value) -> bool {
         found(body) => if body.makes_record() or body.has_record_block() { true } else { tail.record_block_in_steps(result) },
         missing() => if bound.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
       },
-      st_run(ran) => if ran.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
+      st_run(ran) => if ran.record_block_in_value() { true } else { tail.record_block_in_steps(result) },
+      st_fields(_, bound) => if bound.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
     }
   }
 }
@@ -913,7 +948,8 @@ fn pruned_steps(self: list[step], p: pruning) -> list[step] {
             value: bound.pruned_value(p)),
             tail: tail.pruned_steps(p))
         },
-      st_run(ran) => cons(head: st_run(value: ran.pruned_value(p)), tail: tail.pruned_steps(p))
+      st_run(ran) => cons(head: st_run(value: ran.pruned_value(p)), tail: tail.pruned_steps(p)),
+      st_fields(names, bound) => cons(head: st_fields(names: names, value: bound.pruned_value(p)), tail: tail.pruned_steps(p))
     }
   }
 }
@@ -957,7 +993,8 @@ fn dead_pins_in_steps(self: list[step], used: map[bytes, bool], pinned: map[byte
       st_let(name, _, bound) =>
         if bound.is_pure() and not used.contains(name) { tail.dead_pins_in_steps(used, bound.value_named(pinned), result) }
         else { tail.dead_pins_in_steps(used, bound.dead_pins_in_value(used, pinned), result) },
-      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins_in_value(used, pinned), result)
+      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins_in_value(used, pinned), result),
+      st_fields(_, bound) => tail.dead_pins_in_steps(used, bound.dead_pins_in_value(used, pinned), result)
     }
   }
 }
@@ -974,7 +1011,7 @@ fn as_set(self: list[bytes], set: map[bytes, bool]) -> map[bytes, bool] {
 }
 
 fn needs_rewrite(self: ir_func, plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool]) -> bool {
-  plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_planned(plans)
+  plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of(plans)
 }
 
 fn unboxed_func(self: ir_func, plans: map[bytes, list[param_plan]]) -> ir_func {
@@ -1018,9 +1055,12 @@ fn flattened_funcs(self: list[ir_func]) -> list[ir_func] {
 pub fn with_records_unboxed(self: ir_program) -> ir_program {
   let views = self.shapes.views.map_entries().view_functions();
   let fixed = cons(head: self.root, tail: self.funcs.root_labels(views, [])).as_set(empty_map());
-  let flat = self.funcs.flattened_funcs();
+  let flattened = self.funcs.flattened_funcs();
+  let field_plan = flattened.field_plan_of(fixed);
+  let flat = flattened.fields_returned_funcs(field_plan);
   let found_sites = flat.funcs_sites(scanned(sites: empty_map(), forwarding: empty_map()));
-  let plans = flat.plans_of(fixed, found_sites.sites, empty_map());
-  ir_program(shapes: self.shapes, funcs: flat.unboxed_funcs(plans, found_sites.forwarding), root: self.root)
+  let plans = flat.plans_of(fixed, found_sites.sites, field_plan.forced, empty_map());
+  ir_program(shapes: self.shapes, funcs: flat.unboxed_funcs(plans, found_sites.forwarding).fields_taken_funcs(field_plan.counts),
+    root: self.root, fields: field_plan.counts)
 }
 
