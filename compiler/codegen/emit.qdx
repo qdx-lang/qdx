@@ -1,11 +1,11 @@
 record pending { appends: map[bytes, value@compiler/ir], compares: map[bytes, value@compiler/ir],
-  complements: map[bytes, atom@compiler/ir], append_pieces: map[bytes, bool], conditions: map[bytes, bool],
-  masked: map[bytes, bool], widths: width_state }
+  shorts: map[bytes, value@compiler/ir], complements: map[bytes, atom@compiler/ir], append_pieces: map[bytes, bool],
+  conditions: map[bytes, bool], masked: map[bytes, bool], widths: width_state }
 
 record width_state { narrow: map[bytes, bool], now: bool, fed: map[bytes, bool], sums: map[bytes, value@compiler/ir] }
 
 fn no_pending() -> pending {
-  pending(appends: empty_map(), compares: empty_map(), complements: empty_map(), append_pieces: empty_map(),
+  pending(appends: empty_map(), compares: empty_map(), shorts: empty_map(), complements: empty_map(), append_pieces: empty_map(),
     conditions: empty_map(), masked: empty_map(),
     widths: width_state(narrow: empty_map(), now: false, fed: empty_map(), sums: empty_map()))
 }
@@ -596,8 +596,78 @@ fn narrow_names(self: list[step@compiler/ir], result: value@compiler/ir) -> narr
 }
 
 fn noted_term(self: term@compiler/ir) -> pending {
-  let noted = self.steps.noted_steps(no_pending(), self.result);
+  let steps_noted = self.steps.noted_steps(no_pending(), self.result);
+  let noted = steps_noted with { conditions: self.result.short_condition(self.steps.short_conditions(steps_noted.conditions)) };
   if noted.masked.map_height() == 0 { noted } else { noted.with_narrow(self.steps.narrow_names(self.result)) }
+}
+
+fn short_condition(self: value@compiler/ir, conditions: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_short(_, left, _) => conditions.with_atom_name(left),
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => conditions
+  }
+}
+
+fn short_conditions(self: list[step@compiler/ir], conditions: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => conditions,
+    cons(head, tail) => tail.short_conditions(match head {
+      st_let(_, _, bound) => bound.short_condition(conditions),
+      st_run(_) | st_fields(_, _) => conditions
+    })
+  }
+}
+
+record chain { p: pending, cond: atom@compiler/ir }
+
+fn branch_chain(self: term@compiler/ir) -> maybe[chain] {
+  let named = self.result_named();
+  match named.result.kind {
+    v_atom(a) => {
+      let noted = named.steps.noted_steps(no_pending(), named.result);
+      let conditions = named.steps.short_conditions(noted.conditions.with_atom_name(a));
+      match (noted with { conditions: conditions }).all_deferred(named.steps) {
+        found(p) => found(value: chain(p: p, cond: a)),
+        missing() => missing()
+      }
+    },
+    v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn result_named(self: term@compiler/ir) -> term@compiler/ir {
+  let at = self.result.at;
+  match self.result.kind {
+    v_compare(_, _, _, _) | v_short(_, _, _) => term@compiler/ir(
+      steps: self.steps ++ [st_let@compiler/ir(name: branch_mark, made: true, value: self.result)],
+      result: value@compiler/ir(at: at, kind: v_atom@compiler/ir(a: atom@compiler/ir(at: at, kind: a_var@compiler/ir(name: branch_mark))))),
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => self
+  }
+}
+
+const branch_mark = "%branch"
+
+fn all_deferred(self: pending, steps: list[step@compiler/ir]) -> maybe[pending] {
+  match steps {
+    nil() => found(value: self),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => match bound.kind {
+        v_compare(_, _, _, _) | v_short(_, _, _) => match self.deferred(name, made, bound) {
+          found(waiting) => waiting.all_deferred(tail),
+          missing() => missing()
+        },
+        v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_if(_, _, _) | v_call(_, _, _)
+          | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
+          | v_region(_, _) | v_switch(_, _) => missing()
+      },
+      st_run(_) | st_fields(_, _) => missing()
+    }
+  }
 }
 
 fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/ir) -> pending {
@@ -623,7 +693,10 @@ fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> may
       v_compare(_, _, _, _) => if self.conditions.contains(name) {
         found(value: self with { compares: self.compares.with_entry(name, v) })
       } else { missing() },
-      v_atom(_) | v_neg(_) | v_not(_) | v_short(_, _, _) | v_if(_, _, _)
+      v_short(_, _, _) => if self.conditions.contains(name) {
+        found(value: self with { shorts: self.shorts.with_entry(name, v) })
+      } else { missing() },
+      v_atom(_) | v_neg(_) | v_not(_) | v_if(_, _, _)
         | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
         | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
         | v_switch(_, _) => missing()
@@ -1331,24 +1404,60 @@ fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: 
   then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[int]) -> code {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
   let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(jmp_over(else_code.size()));
-  let fused: maybe[code] = match cond.atom_name() {
+  self.branch(env, depth, p, cond, false, then_code.size()).seq3(then_code, else_code)
+}
+
+fn is_condition_kind(self: value@compiler/ir) -> bool {
+  match self.kind {
+    v_compare(_, _, _, _) | v_short(_, _, _) => true,
+    v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => false
+  }
+}
+
+fn is_deferred_condition(self: pending, cond: atom@compiler/ir) -> bool {
+  match cond.atom_name() {
+    missing() => false,
+    found(name) => self.compares.contains(name) or self.shorts.contains(name)
+  }
+}
+
+fn tested_jump(self: map[bytes, place], cond: atom@compiler/ir, when: bool, distance: int) -> code {
+  self.load_rax(cond).seq3(test_rax_rax(), jump_over(if when { if_not_zero } else { if_zero }, distance))
+}
+
+fn branch(self: fn_info, env: map[bytes, place], depth: int, p: pending, cond: atom@compiler/ir, when: bool, distance: int)
+  -> code {
+  let named: maybe[value@compiler/ir] = match cond.atom_name() {
     missing() => missing(),
     found(name) => match p.compares.value_of(name) {
-      missing() => missing(),
-      found(v) => match v.kind {
-        v_compare(op, compared, left, right) =>
-          found(value: self.atom_flags(env, compared, left, right)
-            .seq(jump_over(jump_unless(op.condition_of()), then_code.size()))),
-        v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _)
-          | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
-          | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
-          | v_region(_, _) | v_switch(_, _) => missing()
-      }
+      found(v) => found(value: v),
+      missing() => p.shorts.value_of(name)
     }
   };
-  match fused {
-    found(test) => test.seq3(then_code, else_code),
-    missing() => env.load_rax(cond).seq3(test_rax_rax(), jump_over(if_zero, then_code.size())).seq3(then_code, else_code)
+  match named {
+    missing() => env.tested_jump(cond, when, distance),
+    found(v) => match v.kind {
+      v_compare(op, compared, left, right) => self.atom_flags(env, compared, left, right)
+        .seq(jump_over(if when { jump_when(op.condition_of()) } else { jump_unless(op.condition_of()) }, distance)),
+      v_short(op, left, right) => {
+        let jumps_when_left = op == arith_or@compiler/checked();
+        let right_code = self.term_branch(env, depth, right, when, distance);
+        let left_distance = if when == jumps_when_left { right_code.size() + distance } else { right_code.size() };
+        self.branch(env, depth, p, left, jumps_when_left, left_distance).seq(right_code)
+      },
+      v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
+        | v_switch(_, _) => env.tested_jump(cond, when, distance)
+    }
+  }
+}
+
+fn term_branch(self: fn_info, env: map[bytes, place], depth: int, t: term@compiler/ir, when: bool, distance: int) -> code {
+  match t.branch_chain() {
+    found(chained) => self.branch(env, depth, chained.p, chained.cond, when, distance),
+    missing() => self.emitted_term(env, depth, false, t).seq3(test_rax_rax(),
+      jump_over(if when { if_not_zero } else { if_zero }, distance))
   }
 }
 
@@ -1695,8 +1804,15 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     v_binary(op, left, right) => self.emitted_binary(env, p, v.at, op, left, right),
     v_short(op, left, right) => {
       let right_code = self.emitted_term(env, depth, false, right);
-      let decided = if op == arith_and@compiler/checked() { if_zero } else { if_not_zero };
-      env.load_rax(left).seq3(test_rax_rax(), jump_over(decided, right_code.size())).seq(right_code)
+      let is_or = op == arith_or@compiler/checked();
+      if p.is_deferred_condition(left) {
+        let decided = mov_register_number(register_rax, if is_or { 1 } else { 0 });
+        let rest = right_code.seq(jmp_over(decided.size()));
+        self.branch(env, depth, p, left, is_or, rest.size()).seq3(rest, decided)
+      } else {
+        env.load_rax(left).seq3(test_rax_rax(), jump_over(if is_or { if_not_zero } else { if_zero }, right_code.size()))
+          .seq(right_code)
+      }
     },
     v_compare(op, compared, left, right) => self.emitted_compare(env, op, compared, left, right),
     v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term, missing()),
@@ -1753,7 +1869,7 @@ fn read_next(self: shapes@compiler/checked, p: pending, name: bytes, later: list
     nil() => self.reads_first(result, name),
     cons(head, rest) => match head {
       st_let(next_name, made, bound) => match p.deferred(next_name, made, bound) {
-        found(_) => p.widths.fed.contains(next_name) and self.reads_first(bound, name)
+        found(_) => (p.widths.fed.contains(next_name) or bound.is_condition_kind()) and self.reads_first(bound, name)
           and self.read_next(p, next_name, rest, result),
         missing() => self.reads_first(bound, name)
       },
@@ -2305,6 +2421,30 @@ fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], 
   }
 }
 
+fn live_condition(self: live, p: pending, cond: atom@compiler/ir, at: int) -> live {
+  let named: maybe[value@compiler/ir] = match cond.atom_name() {
+    missing() => missing(),
+    found(name) => match p.compares.value_of(name) {
+      found(v) => found(value: v),
+      missing() => p.shorts.value_of(name)
+    }
+  };
+  match named {
+    missing() => self.used_at(cond, at),
+    found(v) => match v.kind {
+      v_compare(_, kind, left, right) => {
+        let read = self.used_at(left, at).used_at(right, at);
+        if kind == t_bytes@compiler/ast() or kind.is_world() { read.clobbered_at(at) }
+        else { read.scratch_at(self.combined_uses_rcx(false, left, right), false, at) }
+      },
+      v_short(_, left, right) => self.live_condition(p, left, at).live_term(right),
+      v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
+        | v_switch(_, _) => self.used_at(cond, at)
+    }
+  }
+}
+
 fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
   let at = self.next;
   let s = self.advanced();
@@ -2332,33 +2472,15 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
           .scratch_at(s.binary_uses_rcx(p, op, left, right), op.divides(), at)
       }
     },
-    v_short(_, left, right) => s.used_at(left, at).live_term(right),
+    v_short(_, left, right) => s.live_condition(p, left, at).live_term(right),
     v_compare(_, compared, left, right) => {
       let read = s.used_at(left, at).used_at(right, at);
       if compared == t_bytes@compiler/ast() or compared.is_world() { read.clobbered_at(at) }
       else { read.scratch_at(s.combined_uses_rcx(false, left, right), false, at) }
     },
-    v_if(cond, then_term, else_term) => {
-      let fused: live = match cond.atom_name() {
-        missing() => s,
-        found(name) => match p.compares.value_of(name) {
-          missing() => s,
-          found(compared) => match compared.kind {
-            v_compare(_, kind, left, right) => {
-              let read = s.used_at(left, at).used_at(right, at);
-              if kind == t_bytes@compiler/ast() or kind.is_world() { read.clobbered_at(at) }
-              else { read.scratch_at(s.combined_uses_rcx(false, left, right), false, at) }
-            },
-            v_atom(_) | v_neg(_) | v_not(_) | v_binary(_, _, _) | v_short(_, _, _)
-              | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
-              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
-              | v_region(_, _) | v_switch(_, _) => s
-          }
-        }
-      };
-      fused.used_at(cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
-        .within(s.arms)
-    },
+    v_if(cond, then_term, else_term) =>
+      s.live_condition(p, cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
+        .within(s.arms),
     v_call(_, _, args) | v_world(_, _, _, _, args) => s.all_used_at(args, at).clobbered_at(at),
     v_builtin(which, args) => if which.keeps_registers() {
       let no_scratch = which == m_len@compiler/builtins()
