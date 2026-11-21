@@ -57,6 +57,13 @@ fn first_field_type(self: try_pair, fields: list[param@compiler/ast], t: ty@comp
   }
 }
 
+fn first_field_type_itype(self: try_pair, fields: list[param@compiler/ast], args: list[itype]) -> itype {
+  match fields {
+    nil() => panic("missing field in try pair"),
+    cons(head, _) => head.type.substituted_itype(self.params.bindings_of_itype(args))
+  }
+}
+
 fn matches_pair(t: ty@compiler/ast, p: maybe[try_pair]) -> bool {
   match p {
     missing() => false,
@@ -64,8 +71,15 @@ fn matches_pair(t: ty@compiler/ast, p: maybe[try_pair]) -> bool {
   }
 }
 
-fn try_expected_operand(self: context, res: maybe[try_pair], may: maybe[try_pair],
-  expected: maybe[ty@compiler/ast]) -> maybe[ty@compiler/ast] {
+fn matches_pair_itype(t: itype, p: maybe[try_pair]) -> bool {
+  match p {
+    missing() => false,
+    found(pair) => t.itype_base_name() == pair.owner
+  }
+}
+
+fn try_expected_operand_itype(self: context, res: maybe[try_pair], may: maybe[try_pair],
+  expected: maybe[itype]) -> maybe[itype] {
   match expected {
     missing() => missing(),
     found(want_val) => match self.returning {
@@ -73,24 +87,24 @@ fn try_expected_operand(self: context, res: maybe[try_pair], may: maybe[try_pair
       found(ret_t) => match res {
         found(rp) =>
           if ret_t.base_name() == rp.owner {
-            found(value: t_union@compiler/ast(name: rp.owner,
-              args: [want_val, rp.first_field_type(rp.err_fields, ret_t)]))
+            found(value: iv_union(name: rp.owner,
+              args: [want_val, rp.first_field_type(rp.err_fields, ret_t).to_itype()]))
           } else {
-            self.maybe_expected_operand(may, ret_t, want_val)
+            self.maybe_expected_operand_itype(may, ret_t, want_val)
           },
-        missing() => self.maybe_expected_operand(may, ret_t, want_val)
+        missing() => self.maybe_expected_operand_itype(may, ret_t, want_val)
       }
     }
   }
 }
 
-fn maybe_expected_operand(self: context, may: maybe[try_pair], ret_t: ty@compiler/ast,
-  want_val: ty@compiler/ast) -> maybe[ty@compiler/ast] {
+fn maybe_expected_operand_itype(self: context, may: maybe[try_pair], ret_t: ty@compiler/ast,
+  want_val: itype) -> maybe[itype] {
   match may {
     missing() => missing(),
     found(mp) =>
       if ret_t.base_name() == mp.owner {
-        found(value: t_union@compiler/ast(name: mp.owner, args: [want_val]))
+        found(value: iv_union(name: mp.owner, args: [want_val]))
       } else { missing() }
   }
 }
@@ -150,66 +164,90 @@ fn wrapped_error_case(self: context, at: pos@compiler/ast, err_in: ty@compiler/a
   }
 }
 
-fn try_result(self: context, at: pos@compiler/ast, op: typed, rp: try_pair) -> typed {
+fn try_result(self: context, at: pos@compiler/ast, op: typed, rp: try_pair, st: solver) -> typed {
   self.check_representation_visible(at, "cases", rp.owner, rp.home, rp.hidden);
+  let resolved = st.resolve(op.type);
   match self.returning {
     missing() => fail@compiler/report(at, "'?' can only be used inside a function that returns a result or maybe"),
     found(ret_t) =>
       if ret_t.base_name() != rp.owner {
-        fail@compiler/report(at, "'?' on '" ++ op.type.type_name()
+        fail@compiler/report(at, "'?' on '" ++ st.itype_name(resolved)
           ++ "' requires this function to return a result, but it returns " ++ ret_t.type_name())
       } else {
-        let val_type = rp.first_field_type(rp.ok_fields, op.type);
-        let err_in = rp.first_field_type(rp.err_fields, op.type);
+        let val_type = rp.first_field_type_itype(rp.ok_fields, resolved.itype_args_of());
+        let err_in = rp.first_field_type_itype(rp.err_fields, resolved.itype_args_of());
         let err_out = rp.first_field_type(rp.err_fields, ret_t);
-        let wrap = self.wrapped_error_case(at, err_in, err_out);
-        typed(type: val_type, value: expr@compiler/checked(at: at, kind: k_try(operand: op.value,
-          shape: try_shape@compiler/checked(ok_index: rp.ok_index, err_index: rp.err_index,
-            has_error: true, wrap_case: wrap, ret_union: rp.owner, error_type: err_out))))
+        let r_err_in = st.resolve(err_in);
+        let should_unify = match r_err_in {
+          iv_var(_) => true,
+          iv_record(name, _) | iv_union(name, _) => name == err_out.base_name(),
+          iv_fixed(_) => false
+        };
+        let next = if should_unify { st.unify_assign(at, "error of '?'", err_out.to_itype(), r_err_in) } else { st };
+        typed(type: next.resolve(val_type), value: p_expr(at: at, kind: pe_try(ctx: self,
+          operand: op.value, is_result: true, ok_index: rp.ok_index, err_index: rp.err_index,
+          ret_union: rp.owner, err_in: next.resolve(err_in), err_out: err_out)), state: next)
       }
   }
 }
 
-fn try_maybe(self: context, at: pos@compiler/ast, op: typed, mp: try_pair, res: maybe[try_pair]) -> typed {
+fn try_maybe(self: context, at: pos@compiler/ast, op: typed, mp: try_pair, res: maybe[try_pair],
+  st: solver) -> typed {
   self.check_representation_visible(at, "cases", mp.owner, mp.home, mp.hidden);
+  let resolved = st.resolve(op.type);
   match self.returning {
     missing() => fail@compiler/report(at, "'?' can only be used inside a function that returns a result or maybe"),
     found(ret_t) =>
       if ret_t.base_name() == mp.owner {
-        let val_type = mp.first_field_type(mp.ok_fields, op.type);
-        typed(type: val_type, value: expr@compiler/checked(at: at, kind: k_try(operand: op.value,
-          shape: try_shape@compiler/checked(ok_index: mp.ok_index, err_index: mp.err_index,
-            has_error: false, wrap_case: missing(), ret_union: mp.owner, error_type: t_never()))))
+        let val_type = mp.first_field_type_itype(mp.ok_fields, resolved.itype_args_of());
+        typed(type: st.resolve(val_type), value: p_expr(at: at, kind: pe_try(ctx: self,
+          operand: op.value, is_result: false, ok_index: mp.ok_index, err_index: mp.err_index,
+          ret_union: mp.owner, err_in: iv_fixed(t: t_never()), err_out: t_never())), state: st)
       } else if matches_pair(ret_t, res) {
-        fail@compiler/report(at, "'?' on '" ++ op.type.type_name()
+        fail@compiler/report(at, "'?' on '" ++ st.itype_name(resolved)
           ++ "' cannot be used in a function returning '" ++ ret_t.type_name()
           ++ "': turn it into a result with '.ok_or(...)' first")
       } else {
-        fail@compiler/report(at, "'?' on '" ++ op.type.type_name()
+        fail@compiler/report(at, "'?' on '" ++ st.itype_name(resolved)
           ++ "' requires this function to return a maybe, but it returns " ++ ret_t.type_name())
       }
   }
 }
 
-fn typed_try(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
-  operand: expr@compiler/ast, names: try_names@compiler/ast, expected: maybe[ty@compiler/ast]) -> typed {
+fn finish_try(self: context, at: pos@compiler/ast, op: typed, names: try_names@compiler/ast, st: solver) -> typed {
   let res = self.result_pair(names);
   let may = self.maybe_pair(names);
-  let expected_op = self.try_expected_operand(res, may, expected);
-  let op = self.typed_expr(env, operand, expected_op);
-  if matches_pair(op.type, res) {
+  let t = st.resolve(op.type);
+  if st.is_unresolved_var(t) {
+    let hole_got = st.reserve_hole();
+    let fv = hole_got.state.fresh_var(vk_general(), o_result(at: at));
+    let res_ty = iv_var(id: fv.id);
+    let item = df_try(at: at, ctx: self, hole: hole_got.hole, op_typed: op, names: names, res_ty: res_ty);
+    typed(type: res_ty, value: p_expr(at: at, kind: pe_hole(hole: hole_got.hole)),
+      state: fv.state.queue_deferred(item))
+  } else if matches_pair_itype(t, res) {
     match res {
-      found(rp) => self.try_result(e.at, op, rp),
+      found(rp) => self.try_result(at, op, rp, st),
       missing() => panic("missing matched result pair")
     }
-  } else if matches_pair(op.type, may) {
+  } else if matches_pair_itype(t, may) {
     match may {
-      found(mp) => self.try_maybe(e.at, op, mp, res),
+      found(mp) => self.try_maybe(at, op, mp, res, st),
       missing() => panic("missing matched maybe pair")
     }
   } else {
-    fail@compiler/report(e.at, "'?' works on a result or maybe, not " ++ op.type.type_name())
+    fail@compiler/report(at, "'?' works on a result or maybe, not " ++ st.itype_name(t))
   }
+}
+
+fn typed_try(self: context, env: map[bytes, itype], e: expr@compiler/ast,
+  operand: expr@compiler/ast, names: try_names@compiler/ast, expected: maybe[itype],
+  st: solver) -> typed {
+  let res = self.result_pair(names);
+  let may = self.maybe_pair(names);
+  let expected_op = self.try_expected_operand_itype(res, may, expected);
+  let op = self.typed_expr(env, operand, expected_op, st);
+  self.finish_try(e.at, op, names, op.state)
 }
 
 fn resolved_in_program(self: context, program_module: bytes, bare: bytes) -> bytes {

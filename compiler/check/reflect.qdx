@@ -4,8 +4,8 @@ const pair_mark = ".pair"
 
 const made_mark = ".made"
 
-fn part_of(self: ty@compiler/ast, scope: derived_scope, state: ty@compiler/ast) -> ty@compiler/ast {
-  t_record(name: scope.part, args: [self, state])
+fn part_of_itype(self: itype, scope: derived_scope, state: itype) -> itype {
+  iv_record(name: scope.part, args: [self, state])
 }
 
 fn self_type() -> ty@compiler/ast { t_param(name: self_param@compiler/ast) }
@@ -24,78 +24,102 @@ fn with_field_constraints(self: context, field: bytes, scope: derived_scope) -> 
     ++ cons(head: scope.trait, tail: scope.needs).constraints_on@compiler/ast(field ++ field_type_mark@compiler/ast))
 }
 
-fn check_self_value(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, what: bytes) -> int {
-  let t = self.typed_expr(env, e, missing()).type;
-  if t == self_type() { 0 }
-  else { fail@compiler/report(e.at, "'" ++ what ++ "' goes through the fields of a value of the type being derived, but this is " ++ t.type_name()) }
+record self_checked { exprs: list[p_expr], state: solver }
+
+fn check_self_value(self: context, env: map[bytes, itype], e: expr@compiler/ast, what: bytes,
+  st: solver) -> typed {
+  let checked = self.typed_expr(env, e, missing(), st);
+  let rt = checked.state.resolve(checked.type);
+  if rt == iv_fixed(t: self_type()) { checked }
+  else {
+    fail@compiler/report(e.at, "'" ++ what ++ "' goes through the fields of a value of the type being derived, but this is "
+      ++ checked.state.itype_name(rt))
+  }
 }
 
-fn check_each_self(self: context, env: map[bytes, ty@compiler/ast], values: list[expr@compiler/ast]) -> int {
+fn check_each_self(self: context, env: map[bytes, itype], values: list[expr@compiler/ast],
+  st: solver) -> self_checked {
   match values {
-    nil() => 0,
+    nil() => self_checked(exprs: [], state: st),
     cons(head, tail) => {
-      self.check_self_value(env, head, "fold");
-      self.check_each_self(env, tail)
+      let one = self.check_self_value(env, head, "fold", st);
+      let rest = self.check_each_self(env, tail, one.state);
+      self_checked(exprs: cons(head: one.value, tail: rest.exprs), state: rest.state)
     }
   }
 }
 
-fn typed_other(self: context, env: map[bytes, ty@compiler/ast], at: pos@compiler/ast, other: maybe[block@compiler/ast],
-  wanted: bool, want: ty@compiler/ast, what: bytes) -> int {
+record other_checked { blocks: list[p_block], state: solver }
+
+fn typed_other(self: context, env: map[bytes, itype], at: pos@compiler/ast, other: maybe[block@compiler/ast],
+  wanted: bool, want: itype, what: bytes, st: solver) -> other_checked {
   match other {
     missing() =>
-      if wanted { fail@compiler/report(at, "'" ++ what ++ "' needs an 'else' block for the case it cannot follow") } else { 0 },
+      if wanted { fail@compiler/report(at, "'" ++ what ++ "' needs an 'else' block for the case it cannot follow") }
+      else { other_checked(blocks: [], state: st) },
     found(value) =>
       if not wanted { fail@compiler/report(at, "'" ++ what ++ "' takes no 'else' block here") }
       else {
-        let checked = self.typed_block_of(env, value, want.expecting());
-        expect_type(value.result.at, "the 'else' block of '" ++ what ++ "'", want, checked.type)
+        let checked = self.typed_block_of(env, value, found(value: st.resolve(want)), st);
+        let next = checked.state.unify_assign(value.result.at, "the 'else' block of '" ++ what ++ "'", want, checked.type);
+        other_checked(blocks: [checked.value], state: next)
       }
   }
 }
 
-fn typed_fold(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, field: bytes,
+fn typed_fold(self: context, env: map[bytes, itype], e: expr@compiler/ast, field: bytes,
   values: list[expr@compiler/ast], state: bytes, start: expr@compiler/ast, body: block@compiler/ast,
-  other: maybe[block@compiler/ast]) -> typed {
+  other: maybe[block@compiler/ast], st: solver) -> typed {
   let scope = self.derived_at(e.at, "fold");
-  self.check_each_self(env, values);
+  let each = self.check_each_self(env, values, st);
   let paired = values.len() == 2;
-  let first = self.typed_expr(env, start, missing());
-  self.typed_other(env, e.at, other, paired, first.type, "fold");
+  let first = self.typed_expr(env, start, missing(), each.state);
+  let other_res = self.typed_other(env, e.at, other, paired, first.type, "fold", first.state);
   let mark = if paired { pair_mark } else { single_mark };
-  let inner = env.with_entry(state, first.type).with_entry(field, t_param(name: field ++ mark));
-  let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body, first.type.expecting());
-  expect_type(body.result.at, "the body of 'fold'", first.type, checked.type);
-  typed(type: first.type, value: first.value)
+  let inner = env.with_entry(state, first.type).with_entry(field, iv_fixed(t: t_param(name: field ++ mark)));
+  let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body,
+    found(value: other_res.state.resolve(first.type)), other_res.state);
+  let next3 = checked.state.unify_assign(body.result.at, "the body of 'fold'", first.type, checked.type);
+  typed(type: next3.resolve(first.type), value: e.p_rebuilt(pe_keep(
+    blocks: other_res.blocks ++ [checked.value], exprs: each.exprs, value: first.value)), state: next3)
 }
 
-fn typed_build(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, form: build_form@compiler/ast,
-  state: bytes, start: expr@compiler/ast, body: block@compiler/ast, other: maybe[block@compiler/ast]) -> typed {
+fn typed_build(self: context, env: map[bytes, itype], e: expr@compiler/ast, form: build_form@compiler/ast,
+  state: bytes, start: expr@compiler/ast, body: block@compiler/ast, other: maybe[block@compiler/ast],
+  st: solver) -> typed {
   let scope = self.derived_at(e.at, "build");
-  let mark = match form {
-    b_record() => made_mark,
+  let form_checked = match form {
     b_case(index) => {
-      expect_type(index.at, "the case of 'build'", t_int(), self.typed_expr(env, index, t_int().expecting()).type);
-      made_mark
+      let int_t = iv_fixed(t: t_int());
+      let idx = self.typed_expr(env, index, found(value: int_t), st);
+      let next = idx.state.require_int(index.at, "the case of 'build'", idx.type);
+      self_checked(exprs: [idx.value], state: next)
     },
     b_like(value) => {
-      self.check_self_value(env, value, "build like");
-      single_mark
-    }
+      let checked = self.check_self_value(env, value, "build like", st);
+      self_checked(exprs: [checked.value], state: checked.state)
+    },
+    b_record() => self_checked(exprs: [], state: st)
   };
-  let first = self.typed_expr(env, start, missing());
-  let result = self_type().part_of(scope, first.type);
+  let mark = match form {
+    b_record() | b_case(_) => made_mark,
+    b_like(_) => single_mark
+  };
+  let first = self.typed_expr(env, start, missing(), form_checked.state);
+  let result = self_type().to_itype().part_of_itype(scope, first.type);
   let has_other = match form {
     b_case(_) => true,
     b_record() | b_like(_) => false
   };
-  self.typed_other(env, e.at, other, has_other, result, "build");
+  let other_res = self.typed_other(env, e.at, other, has_other, result, "build", first.state);
   let field = build_field@compiler/ast;
-  let want = field.field_type_of().part_of(scope, first.type);
-  let inner = env.with_entry(state, first.type).with_entry(field, t_param(name: field ++ mark));
-  let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body, want.expecting());
-  expect_type(body.result.at, "the body of 'build'", want, checked.type);
-  typed(type: result, value: first.value)
+  let want = field.field_type_of().to_itype().part_of_itype(scope, first.type);
+  let inner = env.with_entry(state, first.type).with_entry(field, iv_fixed(t: t_param(name: field ++ mark)));
+  let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body,
+    found(value: other_res.state.resolve(want)), other_res.state);
+  let next2 = checked.state.unify_assign(body.result.at, "the body of 'build'", want, checked.type);
+  typed(type: next2.resolve(result), value: e.p_rebuilt(pe_keep(
+    blocks: other_res.blocks ++ [checked.value], exprs: form_checked.exprs, value: first.value)), state: next2)
 }
 
 fn field_member_type(at: pos@compiler/ast, field: bytes, mark: bytes, member: bytes) -> ty@compiler/ast {
@@ -113,17 +137,20 @@ fn field_member_type(at: pos@compiler/ast, field: bytes, mark: bytes, member: by
   }
 }
 
-fn field_marker(self: map[bytes, ty@compiler/ast], target: expr@compiler/ast) -> maybe[bytes] {
+fn field_marker(self: map[bytes, itype], target: expr@compiler/ast) -> maybe[bytes] {
   match target.kind {
     e_var(name) => match self.value_of(name) {
       found(value) => match value {
-        t_param(p) =>
-          if p == name ++ single_mark { found(value: single_mark) }
-          else if p == name ++ pair_mark { found(value: pair_mark) }
-          else if p == name ++ made_mark { found(value: made_mark) }
-          else { missing() },
-        t_int() | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-          | t_union(_, _) | t_world(_) => missing()
+        iv_fixed(t) => match t {
+          t_param(p) =>
+            if p == name ++ single_mark { found(value: single_mark) }
+            else if p == name ++ pair_mark { found(value: pair_mark) }
+            else if p == name ++ made_mark { found(value: made_mark) }
+            else { missing() },
+          t_int() | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
+            | t_union(_, _) | t_world(_) => missing()
+        },
+        iv_var(_) | iv_record(_, _) | iv_union(_, _) => missing()
       },
       missing() => missing()
     },
@@ -178,16 +205,23 @@ fn check_shape_form(at: pos@compiler/ast, name: bytes, dotted: bool, wants_dot: 
   } else { 0 }
 }
 
-fn typed_shape_call(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast, name: bytes,
-  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], dotted: bool) -> typed {
+fn typed_shape_with_first(self: context, e: expr@compiler/ast, name: bytes,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], first: typed, st: solver) -> typed {
+  check_shape_form(e.at, name, true, true, type_args, false, args, 1);
+  typed(type: iv_fixed(t: if name == case_index_shape { t_int() } else { t_bytes() }),
+    value: e.p_rebuilt(pe_shape(name: name, of: first.type, args: [first.value])), state: st)
+}
+
+fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast, name: bytes,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], dotted: bool, st: solver) -> typed {
   if name == case_index_shape or name == case_name_shape {
     check_shape_form(e.at, name, dotted, true, type_args, false, args, 1);
     match args {
       nil() => panic("a shape call lost its value"),
       cons(head, _) => {
-        let value = self.typed_expr(env, head, missing());
-        typed(type: if name == case_index_shape { t_int() } else { t_bytes() },
-          value: e.rebuilt(k_shape(name: name, of: value.type, args: [value.value])))
+        let value = self.typed_expr(env, head, missing(), st);
+        typed(type: iv_fixed(t: if name == case_index_shape { t_int() } else { t_bytes() }),
+          value: e.p_rebuilt(pe_shape(name: name, of: value.type, args: [value.value])), state: value.state)
       }
     }
   }
@@ -203,15 +237,17 @@ fn typed_shape_call(self: context, env: map[bytes, ty@compiler/ast], e: expr@com
       match args {
         nil() => panic("a shape call lost its index"),
         cons(head, _) => {
-          let index = self.typed_expr(env, head, t_int().expecting());
-          expect_type(head.at, "the index given to '" ++ name ++ "'", t_int(), index.type);
-          typed(type: t_bytes(), value: e.rebuilt(k_shape(name: name, of: of, args: [index.value])))
+          let int_t = iv_fixed(t: t_int());
+          let index = self.typed_expr(env, head, found(value: int_t), st);
+          let next = index.state.require_int(head.at, "the index given to '" ++ name ++ "'", index.type);
+          typed(type: iv_fixed(t: t_bytes()),
+            value: e.p_rebuilt(pe_shape(name: name, of: of.to_itype(), args: [index.value])), state: next)
         }
       }
     }
     else {
-      typed(type: if name == case_count_shape { t_int() } else { t_bytes() },
-        value: e.rebuilt(k_shape(name: name, of: of, args: [])))
+      typed(type: iv_fixed(t: if name == case_count_shape { t_int() } else { t_bytes() }),
+        value: e.p_rebuilt(pe_shape(name: name, of: of.to_itype(), args: [])), state: st)
     }
   }
 }
@@ -224,8 +260,13 @@ fn check_derived_funcs(self: context, t: trait_decl@compiler/ast, funcs: list[tr
         missing() => 0,
         found(d) => {
           let env = head.params.params_env(empty_map());
-          let checked = self.inside_derived(t, head, d).typed_block_of(env, d.body, head.ret.expecting());
-          expect_type(d.body.result.at, "result of '" ++ head.name.bare_name@compiler/names() ++ "'", head.ret, checked.type)
+          let ret = head.ret.to_itype();
+          let checked = self.inside_derived(t, head, d).typed_block_of(env, d.body, found(value: ret), empty_solver());
+          let after = checked.state.unify_assign(d.body.result.at,
+            "result of '" ++ head.name.bare_name@compiler/names() ++ "'", ret, checked.type);
+          let solved = after.solve_all();
+          solved.finalize_block(checked.value);
+          0
         }
       };
       self.check_derived_funcs(t, tail)
@@ -233,10 +274,10 @@ fn check_derived_funcs(self: context, t: trait_decl@compiler/ast, funcs: list[tr
   }
 }
 
-fn params_env(self: list[param@compiler/ast], env: map[bytes, ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+fn params_env(self: list[param@compiler/ast], env: map[bytes, itype]) -> map[bytes, itype] {
   match self {
     nil() => env,
-    cons(head, tail) => tail.params_env(env.with_entry(head.name, head.type))
+    cons(head, tail) => tail.params_env(env.with_entry(head.name, head.type.to_itype()))
   }
 }
 
