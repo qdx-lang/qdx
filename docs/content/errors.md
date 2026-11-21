@@ -353,17 +353,29 @@ no 'main' function (expected: fn main() -> int)
 
 This message has no position. Declare `main` in the program's directory or file.
 
-### 'main' must take no parameters and return int
+### 'main' must take no parameters and return int or result[int, E]
 
 ```qdx
 fn main(n: int) -> int { n }
 ```
 
 ```error
-'main' must take no parameters and return int
+'main' must take no parameters and return int or result[int, E]
 ```
 
-Read command-line arguments with `arg_count()` and `arg(index)`.
+Read command-line arguments with `arg_count()` and `arg(index)`. Returning `result[int, E]` requires `E` to implement `shown` (or be `never`).
+
+### 'main' error type '...' cannot be shown
+
+```qdx
+fn main() -> result[int, entity] { ok(value: 0) }
+```
+
+```error
+'main' error type 'entity' cannot be shown
+```
+
+When `main` returns `result[int, E]` and returns `err(error)`, the program prints `error: ` followed by `error.show()`, so `E` must implement `shown` (such as a union deriving `shown`) or be `never`.
 
 ## Types
 
@@ -599,6 +611,50 @@ fn main() -> int { point(x: 1, y: 2).size() }
 ```
 
 A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> int` beside the other, or call a function that `point` has.
+
+### '?' works on a result or maybe, not ...
+
+```qdx
+fn main() -> int { 1? }
+```
+
+```error
+'?' works on a result or maybe, not int
+```
+
+Postfix `?` unwraps `result[T, E]` or `maybe[T]`.
+
+### '?' cannot turn ... into ...
+
+```qdx
+union first_error { bad_first() }
+union second_error { bad_second() }
+
+fn step() -> result[int, first_error] { err(error: bad_first()) }
+
+fn main() -> result[int, second_error] { ok(value: step()?) }
+```
+
+```error
+'?' cannot turn 'first_error' into 'second_error': add a case with one 'first_error' field to 'second_error'
+```
+
+When `?` passes on a different error type, the enclosing function's error union must have a single case whose only field has that inner error's type.
+
+### '?' on 'maybe[...]' cannot be used in a function returning 'result[...]'
+
+```qdx
+fn main() -> result[int, bytes] {
+  let m: maybe[int] = missing();
+  ok(value: m?)
+}
+```
+
+```error
+'?' on 'maybe[int]' cannot be used in a function returning 'result[int, bytes]': turn it into a result with '.ok_or(...)' first
+```
+
+Call `.ok_or(error)` to attach an error before applying `?`.
 
 ## Records and unions
 
@@ -1498,7 +1554,7 @@ trait read {
   fn read_from(input: bytes) -> part[self, bytes] derived {
     build self from rest = input {
       let t = field.type;
-      part(value: decode[int](rest).value, state: rest)
+      part(value: decode[int](rest).unwrap().value, state: rest)
     }
   }
 }
@@ -2228,26 +2284,17 @@ A library function that cannot do what it was asked calls `panic`. These message
 
 | Message | From |
 | --- | --- |
-| `text_to_int: not a decimal number: ...` | `text_to_int` |
-| `decode: ...` | `decode` and `decoded_value`, when encoded input ends early, has an invalid bool or case, or has bytes left over |
-| `cannot open ...` | `read_file` |
-| `cannot measure ...` | `read_file`, on something that is not an ordinary file |
-| `cannot create ...` | `write_file` |
-| `cannot list ...` | `file_names` |
-| `cannot read a directory` | `file_names`, when reading directory entries fails |
-| `cannot start a new process` | `run_program`, `run_program_measured`, `run_image` |
-| `cannot enter ...` | `run_image`, when changing to the child's directory fails |
-| `cannot run ...` | `run_program`, written by the new process when the program cannot be started |
-| `cannot run the program held in memory` | `run_image` |
-| `cannot watch signals`, `cannot wait ...` | `run_image`, `run_program`, `run_program_measured` |
+| `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
+| `unwrap on missing` | `maybe.unwrap` |
+| `error: ...` | `main` returning `result[int, E]` with `err`, showing the error |
 | `write failed`, `read failed` | Any output or input |
 
 ```qdx
-fn main() -> int { "12a".text_to_int() }
+fn main() -> int { "12a".parse().unwrap() }
 ```
 
 ```stops
-text_to_int: not a decimal number: 12a
+unwrap on err: invalid_digit(at: 2)
 ```
 
 ### Stopping with no message

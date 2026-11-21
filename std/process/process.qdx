@@ -1,5 +1,25 @@
 const mode_output = 420
 
+const child_target_program = 0
+
+const child_target_stdout = 1
+
+const child_target_stderr = 2
+
+const child_target_directory = 3
+
+const pipe_fd_pair_size = 8
+
+const second_pipe_fd_offset = 4
+
+const child_packet_size = 16
+
+const child_exec_exit = 127
+
+record pipe_fds { read_fd: int, write_fd: int }
+
+record child_failure { target: int, code: int }
+
 pub fn pointer_array(self: list[bytes]) -> bytes {
   let end_marker = 1;
   let out = raw_alloc(word_size@core/sys * (self.len() + end_marker));
@@ -25,42 +45,105 @@ fn fill_pointers(to: int, items: list[bytes]) -> int {
   }
 }
 
+fn int32_at(self: bytes, offset: int) -> int {
+  self.byte_at(offset)
+    | (self.byte_at(offset + 1) << 8)
+    | (self.byte_at(offset + 2) << 16)
+    | (self.byte_at(offset + 3) << 24)
+}
+
+fn close_fd(fd: int) -> int { kernel_call@core/sys(sys_close@core/sys, fd, 0, 0) }
+
+fn open_error_pipe() -> result[pipe_fds, io_error@std/io] {
+  let buf = raw_alloc(pipe_fd_pair_size);
+  let r = kernel_call@core/sys(sys_pipe2@core/sys, raw_addr(buf), open_close_on_exec@core/sys, 0);
+  if r < 0 { err(error: io_error_of@std/io("", r)) }
+  else {
+    ok(value: pipe_fds(read_fd: buf.int32_at(0), write_fd: buf.int32_at(second_pipe_fd_offset)))
+  }
+}
+
+fn report_child_error(write_fd: int, target: int, kernel_result: int) -> never {
+  let packet = little_endian(word_size@core/sys, target) ++ little_endian(word_size@core/sys, kernel_result);
+  kernel_call@core/sys(sys_write@core/sys, write_fd, raw_addr(packet), packet.len());
+  close_fd(write_fd);
+  halt(child_exec_exit)
+}
+
+fn read_child_packet(read_fd: int, addr: int, offset: int) -> int {
+  if offset == child_packet_size { offset } else {
+    let n = kernel_call@core/sys(sys_read@core/sys, read_fd, addr + offset, child_packet_size - offset);
+    if n <= 0 { offset } else { read_child_packet(read_fd, addr, offset + n) }
+  }
+}
+
+fn read_child_error(read_fd: int) -> maybe[child_failure] {
+  let buf = raw_alloc(child_packet_size);
+  let got = read_child_packet(read_fd, raw_addr(buf), 0);
+  close_fd(read_fd);
+  if got == child_packet_size {
+    found(value: child_failure(target: raw_word(raw_addr(buf)), code: raw_word(raw_addr(buf) + word_size@core/sys)))
+  } else { missing() }
+}
+
+fn target_path(target: int, program: bytes, output_path: bytes, error_path: bytes, directory: bytes) -> bytes {
+  if target == child_target_stdout { output_path }
+  else if target == child_target_stderr { error_path }
+  else if target == child_target_directory { directory }
+  else { program }
+}
+
 fn spawned_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
-  -> int {
+  -> result[int, io_error@std/io] {
   region {
+    let p = open_error_pipe()?;
     let argv = cons(head: path, tail: arguments).pointer_array();
     let pid = kernel_call@core/sys(sys_fork@core/sys, 0, 0, 0);
-    if pid < 0 { panic("cannot start a new process") }
-    else if pid == 0 { run_as_child(path, argv, output_path, error_path) }
-    else { pid }
+    if pid < 0 {
+      close_fd(p.read_fd);
+      close_fd(p.write_fd);
+      err(error: io_error_of@std/io(path, pid))
+    } else if pid == 0 {
+      close_fd(p.read_fd);
+      run_as_child(p.write_fd, path, argv, output_path, error_path)
+    } else {
+      close_fd(p.write_fd);
+      match read_child_error(p.read_fd) {
+        found(failure) => {
+          reap_child(pid);
+          err(error: io_error_of@std/io(
+            target_path(failure.target, path, output_path, error_path, ""), failure.code))
+        },
+        missing() => ok(value: pid)
+      }
+    }
   }
 }
 
 pub fn run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
-  -> int {
-  exit_status_of(spawned_program(path, arguments, output_path, error_path))
+  -> result[int, io_error@std/io] {
+  let pid = spawned_program(path, arguments, output_path, error_path)?;
+  exit_status_of(path, pid)
 }
 
-fn run_as_child(path: bytes, argv: bytes, output_path: bytes, error_path: bytes) -> never {
-  redirect(fd_stdout@core/sys, output_path);
-  redirect(fd_stderr@core/sys, error_path);
-  kernel_call@core/sys(sys_execve@core/sys, raw_addr(path), raw_addr(argv),
+fn run_as_child(write_fd: int, path: bytes, argv: bytes, output_path: bytes, error_path: bytes) -> never {
+  redirect(write_fd, fd_stdout@core/sys, output_path, child_target_stdout);
+  redirect(write_fd, fd_stderr@core/sys, error_path, child_target_stderr);
+  let r = kernel_call@core/sys(sys_execve@core/sys, raw_addr(path), raw_addr(argv),
     environment_addr@core/sys());
-  panic("cannot run " ++ path)
+  report_child_error(write_fd, child_target_program, r)
 }
 
-fn create_output_file(path: bytes) -> int {
-  kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
-  let flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys;
-  let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, mode_output);
-  if fd < 0 { panic("cannot create " ++ path) } else { fd }
-}
-
-fn redirect(fd: int, path: bytes) -> int {
+fn redirect(write_fd: int, fd: int, path: bytes, target: int) -> int {
   if path.len() == 0 { 0 } else {
-    let file = create_output_file(path);
-    kernel_call@core/sys(sys_dup2@core/sys, file, fd, 0);
-    kernel_call@core/sys(sys_close@core/sys, file, 0, 0)
+    kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
+    let flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys;
+    let file = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, mode_output);
+    if file < 0 { report_child_error(write_fd, target, file) } else {
+      let duped = kernel_call@core/sys(sys_dup2@core/sys, file, fd, 0);
+      close_fd(file);
+      if duped < 0 { report_child_error(write_fd, target, duped) } else { 0 }
+    }
   }
 }
 
@@ -105,76 +188,115 @@ fn became_readable(self: bytes, index: int) -> bool {
   raw_peek(raw_addr(self) + index * poll_entry_size + poll_returned_offset) != 0
 }
 
+fn wait_for_image(path: bytes, pid: int, signals: int, mask: bytes)
+  -> result[run_outcome, io_error@std/io] {
+  let process = kernel_call@core/sys(sys_pidfd_open@core/sys, pid, 0, 0);
+  if process < 0 {
+    kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
+    reap_child(pid);
+    close_fd(signals);
+    signal_mask_changed(signal_unblock@core/sys, mask);
+    if process == -error_no_such_call@core/sys { panic(x1_needed@core/sys) }
+    else { err(error: io_error_of@std/io(path, process)) }
+  } else {
+    let entries = poll_entries(process, signals);
+    let polled = raw_kernel_call(sys_poll@core/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0);
+    if polled < 0 {
+      kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
+      reap_child(pid);
+      close_fd(process);
+      close_fd(signals);
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      err(error: io_error_of@std/io(path, polled))
+    } else {
+      let stopped_early = entries.became_readable(1);
+      if stopped_early { kernel_call@core/sys(sys_kill@core/sys, pid, signal_terminate@core/sys, 0) } else { 0 };
+      let status = exit_status_of(path, pid);
+      close_fd(process);
+      close_fd(signals);
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      if stopped_early { ok(value: interrupted()) } else { ok(value: exited(status: status?)) }
+    }
+  }
+}
+
 pub fn run_image(image: int, arguments: list[bytes], directory: bytes, output_path: bytes,
-  error_path: bytes) -> run_outcome {
+  error_path: bytes) -> result[run_outcome, io_error@std/io] {
   region {
     let mask = watched_signals();
     signal_mask_changed(signal_block@core/sys, mask);
     let signals = raw_kernel_call(sys_signalfd4@core/sys, -1, raw_addr(mask), signal_set_size, 0, 0, 0);
     if signals < 0 {
       signal_mask_changed(signal_unblock@core/sys, mask);
-      panic("cannot watch signals")
-    } else { 0 };
-    let argv = cons(head: directory, tail: arguments).pointer_array();
-    let pid = kernel_call@core/sys(sys_fork@core/sys, 0, 0, 0);
-    if pid < 0 {
-      kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
-      signal_mask_changed(signal_unblock@core/sys, mask);
-      panic("cannot start a new process")
-    }
-    else if pid == 0 {
-      signal_mask_changed(signal_unblock@core/sys, mask);
-      image_as_child(image, argv, directory, output_path, error_path)
-    }
-    else {
-      let process = kernel_call@core/sys(sys_pidfd_open@core/sys, pid, 0, 0);
-      if process < 0 {
-        kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
-        exit_status_of(pid);
-        kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
-        signal_mask_changed(signal_unblock@core/sys, mask);
-        if process == -error_no_such_call@core/sys { panic(x1_needed@core/sys) }
-        else { panic("cannot wait on the running process") }
-      } else { 0 };
-      let entries = poll_entries(process, signals);
-      if raw_kernel_call(sys_poll@core/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0) < 0 {
-        kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
-        exit_status_of(pid);
-        kernel_call@core/sys(sys_close@core/sys, process, 0, 0);
-        kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
-        signal_mask_changed(signal_unblock@core/sys, mask);
-        panic("cannot wait for a signal or process")
-      } else { 0 };
-      let stopped_early = entries.became_readable(1);
-      if stopped_early { kernel_call@core/sys(sys_kill@core/sys, pid, signal_terminate@core/sys, 0) } else { 0 };
-      let status = exit_status_of(pid);
-      kernel_call@core/sys(sys_close@core/sys, process, 0, 0);
-      kernel_call@core/sys(sys_close@core/sys, signals, 0, 0);
-      signal_mask_changed(signal_unblock@core/sys, mask);
-      if stopped_early { interrupted() } else { exited(status: status) }
+      err(error: io_error_of@std/io(directory, signals))
+    } else {
+      match open_error_pipe() {
+        err(e) => {
+          close_fd(signals);
+          signal_mask_changed(signal_unblock@core/sys, mask);
+          err(error: e)
+        },
+        ok(p) => {
+          let argv = cons(head: directory, tail: arguments).pointer_array();
+          let pid = kernel_call@core/sys(sys_fork@core/sys, 0, 0, 0);
+          if pid < 0 {
+            close_fd(p.read_fd);
+            close_fd(p.write_fd);
+            close_fd(signals);
+            signal_mask_changed(signal_unblock@core/sys, mask);
+            err(error: io_error_of@std/io(directory, pid))
+          } else if pid == 0 {
+            close_fd(p.read_fd);
+            close_fd(signals);
+            signal_mask_changed(signal_unblock@core/sys, mask);
+            image_as_child(p.write_fd, image, argv, directory, output_path, error_path)
+          } else {
+            close_fd(p.write_fd);
+            match read_child_error(p.read_fd) {
+              found(failure) => {
+                reap_child(pid);
+                close_fd(signals);
+                signal_mask_changed(signal_unblock@core/sys, mask);
+                err(error: io_error_of@std/io(
+                  target_path(failure.target, directory, output_path, error_path, directory), failure.code))
+              },
+              missing() => wait_for_image(directory, pid, signals, mask)
+            }
+          }
+        }
+      }
     }
   }
 }
 
-fn image_as_child(image: int, argv: bytes, directory: bytes, output_path: bytes, error_path: bytes)
-  -> never {
-  redirect(fd_stdout@core/sys, output_path);
-  redirect(fd_stderr@core/sys, error_path);
-  if kernel_call@core/sys(sys_chdir@core/sys, raw_addr(directory), 0, 0) < 0 {
-    panic("cannot enter " ++ directory)
-  } else { 0 };
-  let no_environment = [].pointer_array();
-  raw_kernel_call(sys_execveat@core/sys, image, raw_addr(""), raw_addr(argv),
-    raw_addr(no_environment), at_empty_path@core/sys, 0);
-  panic("cannot run the program held in memory")
+fn image_as_child(write_fd: int, image: int, argv: bytes, directory: bytes, output_path: bytes,
+  error_path: bytes) -> never {
+  redirect(write_fd, fd_stdout@core/sys, output_path, child_target_stdout);
+  redirect(write_fd, fd_stderr@core/sys, error_path, child_target_stderr);
+  let changed = kernel_call@core/sys(sys_chdir@core/sys, raw_addr(directory), 0, 0);
+  if changed < 0 {
+    report_child_error(write_fd, child_target_directory, changed)
+  } else {
+    let no_environment = [].pointer_array();
+    let r = raw_kernel_call(sys_execveat@core/sys, image, raw_addr(""), raw_addr(argv),
+      raw_addr(no_environment), at_empty_path@core/sys, 0);
+    report_child_error(write_fd, child_target_program, r)
+  }
 }
 
-fn exit_status_of(pid: int) -> int {
+fn reap_child(pid: int) -> int {
   region {
     let status = raw_alloc(word_size@core/sys);
-    if kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0) < 0 {
-      panic("cannot wait for child process")
-    } else { status.status_in() }
+    kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0)
+  }
+}
+
+fn exit_status_of(path: bytes, pid: int) -> result[int, io_error@std/io] {
+  region {
+    let status = raw_alloc(word_size@core/sys);
+    let r = kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0);
+    if r < 0 { err(error: io_error_of@std/io(path, r)) }
+    else { ok(value: status.status_in()) }
   }
 }
 
@@ -187,8 +309,9 @@ fn status_in(self: bytes) -> int {
 pub record program_usage { status: int, cpu_microseconds: int, minor_faults: int }
 
 pub fn run_program_measured(path: bytes, arguments: list[bytes], output_path: bytes,
-  error_path: bytes) -> program_usage {
-  usage_of(spawned_program(path, arguments, output_path, error_path))
+  error_path: bytes) -> result[program_usage, io_error@std/io] {
+  let pid = spawned_program(path, arguments, output_path, error_path)?;
+  usage_of(path, pid)
 }
 
 fn status_word(self: int, signal: int) -> bytes {
@@ -201,17 +324,16 @@ test status_in_decodes_exit_codes_and_signals {
   42.status_word(0).status_in() == 42 and 0.status_word(15).status_in() == 143
 }
 
-fn usage_of(pid: int) -> program_usage {
+fn usage_of(path: bytes, pid: int) -> result[program_usage, io_error@std/io] {
   region {
     let status = raw_alloc(word_size@core/sys);
     let usage = raw_alloc(usage_size@core/sys);
-    if raw_kernel_call(sys_wait4@core/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0) < 0 {
-      panic("cannot wait for measured process")
-    } else {
-      program_usage(status: status.status_in(),
+    let r = raw_kernel_call(sys_wait4@core/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0);
+    if r < 0 { err(error: io_error_of@std/io(path, r)) } else {
+      ok(value: program_usage(status: status.status_in(),
         cpu_microseconds: usage.microseconds_at(usage_user_time_offset@core/sys)
           + usage.microseconds_at(usage_system_time_offset@core/sys),
-        minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@core/sys))
+        minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@core/sys)))
     }
   }
 }

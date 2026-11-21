@@ -1,3 +1,11 @@
+pub union decode_error {
+  unexpected_end(),
+  invalid_bool(byte: int),
+  unknown_case(type_name: bytes, index: int),
+  negative_length(length: int),
+  trailing_bytes(count: int)
+}
+
 pub trait encoded {
   fn encode(self, out: bytes) -> bytes derived {
     fold field in self from out = self.case_index().encode(out) { field.value.encode(out) }
@@ -5,10 +13,10 @@ pub trait encoded {
 }
 
 pub trait decoded {
-  fn decode(input: bytes) -> part[self, bytes] derived {
-    let tag = decode[int](input);
-    build self case tag.value from rest = tag.state { decode[field.type](rest) }
-    else { panic("decode: " ++ type_name[self]() ++ " has no case " ++ tag.value.int_to_text()) }
+  fn decode(input: bytes) -> result[part[self, bytes], decode_error] derived {
+    let tag = decode[int](input)?;
+    ok(value: build self case tag.value from rest = tag.state { decode[field.type](rest)? }
+      else { err(error: unknown_case(type_name: type_name[self](), index: tag.value))? })
   }
 }
 
@@ -17,11 +25,11 @@ impl encoded for int {
 }
 
 impl decoded for int {
-  fn decode(input: bytes) -> part[int, bytes] {
-    if input.len() < word_size@core/sys { panic("decode: the input ends inside a number") }
+  fn decode(input: bytes) -> result[part[int, bytes], decode_error] {
+    if input.len() < word_size@core/sys { err(error: unexpected_end()) }
     else {
-      part(value: input.low_first_value(word_size@core/sys - 1, 0),
-        state: input.slice(word_size@core/sys, input.len()))
+      ok(value: part(value: input.low_first_value(word_size@core/sys - 1, 0),
+        state: input.slice(word_size@core/sys, input.len())))
     }
   }
 }
@@ -36,10 +44,10 @@ impl encoded for bool {
 }
 
 impl decoded for bool {
-  fn decode(input: bytes) -> part[bool, bytes] {
-    if input.len() == 0 { panic("decode: the input ends before a bool") }
-    else if input.byte_at(0) > 1 { panic("decode: a bool is 0 or 1, not " ++ input.byte_at(0).int_to_text()) }
-    else { part(value: input.byte_at(0) == 1, state: input.slice(1, input.len())) }
+  fn decode(input: bytes) -> result[part[bool, bytes], decode_error] {
+    if input.len() == 0 { err(error: unexpected_end()) }
+    else if input.byte_at(0) > 1 { err(error: invalid_bool(byte: input.byte_at(0))) }
+    else { ok(value: part(value: input.byte_at(0) == 1, state: input.slice(1, input.len()))) }
   }
 }
 
@@ -48,10 +56,14 @@ impl encoded for bytes {
 }
 
 impl decoded for bytes {
-  fn decode(input: bytes) -> part[bytes, bytes] {
-    let length = decode[int](input);
-    if length.value < 0 or length.value > length.state.len() { panic("decode: the input ends inside bytes") }
-    else { part(value: length.state.slice(0, length.value), state: length.state.slice(length.value, length.state.len())) }
+  fn decode(input: bytes) -> result[part[bytes, bytes], decode_error] {
+    let length = decode[int](input)?;
+    if length.value < 0 { err(error: negative_length(length: length.value)) }
+    else if length.value > length.state.len() { err(error: unexpected_end()) }
+    else {
+      ok(value: part(value: length.state.slice(0, length.value),
+        state: length.state.slice(length.value, length.state.len())))
+    }
   }
 }
 
@@ -67,24 +79,25 @@ fn items_encoded[T: encoded](self: list[T], out: bytes) -> bytes {
 }
 
 impl[T: decoded] decoded for list[T] {
-  fn decode(input: bytes) -> part[list[T], bytes] {
-    let count = decode[int](input);
-    count.value.items_decoded[T](count.state)
+  fn decode(input: bytes) -> result[part[list[T], bytes], decode_error] {
+    let count = decode[int](input)?;
+    if count.value < 0 { err(error: negative_length(length: count.value)) }
+    else { count.value.items_decoded[T](count.state) }
   }
 }
 
-fn items_decoded[T: decoded](self: int, input: bytes) -> part[list[T], bytes] {
-  if self <= 0 { part(value: [], state: input) } else {
-    let head = decode[T](input);
-    let tail = (self - 1).items_decoded[T](head.state);
-    part(value: cons(head: head.value, tail: tail.value), state: tail.state)
+fn items_decoded[T: decoded](self: int, input: bytes) -> result[part[list[T], bytes], decode_error] {
+  if self == 0 { ok(value: part(value: [], state: input)) } else {
+    let head = decode[T](input)?;
+    let tail = (self - 1).items_decoded[T](head.state)?;
+    ok(value: part(value: cons(head: head.value, tail: tail.value), state: tail.state))
   }
 }
 
 impl[K: decoded + ordered, V: decoded] decoded for map[K, V] {
-  fn decode(input: bytes) -> part[map[K, V], bytes] {
-    let entries = decode[list[map_entry[K, V]]](input);
-    part(value: entries.value.entries_mapped(empty_map()), state: entries.state)
+  fn decode(input: bytes) -> result[part[map[K, V], bytes], decode_error] {
+    let entries = decode[list[map_entry[K, V]]](input)?;
+    ok(value: part(value: entries.value.entries_mapped(empty_map()), state: entries.state))
   }
 }
 
@@ -98,13 +111,18 @@ fn entries_mapped[K: ordered, V](self: list[map_entry[K, V]], done: map[K, V]) -
 pub fn encoded_value[T: encoded](self: T) -> bytes { self.encode("") }
 test int_is_one_word_lowest_byte_first { 258.encoded_value() == little_endian(word_size@core/sys, 258) }
 
-pub fn decoded_value[T: decoded](self: bytes) -> T {
-  let read = decode[T](self);
-  if read.state.len() == 0 { read.value } else { panic("decode: " ++ read.state.len().int_to_text() ++ " bytes left over") }
+pub fn decoded_value[T: decoded](self: bytes) -> result[T, decode_error] {
+  let read = decode[T](self)?;
+  if read.state.len() == 0 { ok(value: read.value) }
+  else { err(error: trailing_bytes(count: read.state.len())) }
 }
 test decoding_gives_back_what_was_encoded {
   let scores = empty_map[bytes, list[int]]().with_entry("mira", [17, -3]).with_entry("ines", []);
-  scores.encoded_value().decoded_value[map[bytes, list[int]]]() == scores
-    and found(value: true).encoded_value().decoded_value[maybe[bool]]() == found(value: true)
+  scores.encoded_value().decoded_value[map[bytes, list[int]]]() == ok(value: scores)
+    and found(value: true).encoded_value().decoded_value[maybe[bool]]() == ok(value: found(value: true))
 }
-test decoding_refuses_bytes_left_over stops "decode: 1 bytes left over" { (5.encoded_value() ++ "x").decoded_value[int]() }
+test decoding_reports_errors {
+  (5.encoded_value() ++ "x").decoded_value[int]() == err(error: trailing_bytes(count: 1))
+    and "123".decoded_value[int]() == err(error: unexpected_end())
+    and "\x02".decoded_value[bool]() == err(error: invalid_bool(byte: 2))
+}

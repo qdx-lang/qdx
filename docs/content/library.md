@@ -56,7 +56,7 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 | `text.index_of_byte(wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
 | `text.with_byte_replaced(old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
 | `value.int_to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
-| `text.text_to_int()` | `int` | The number written in `text` as decimal digits. Stops the program on any other byte, including `-`. | |
+| `text.parse()` | `result[int, parse_error]` | The signed number written in `text` as decimal digits, with optional `-` in front. Gives `parse_error`: `empty()`, `invalid_digit(at: int)`, `too_large()` or `too_small()`. | |
 | `little_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, lowest first. | |
 | `big_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, highest first, as network formats and SHA-256 write numbers. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
@@ -75,7 +75,7 @@ fn main() -> int {
   print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
   print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).int_to_text() ++ "\n");
   print("int_to_text: " ++ (-45).int_to_text() ++ "\n");
-  print("text_to_int: " ++ ("120".text_to_int() + 3).int_to_text() ++ "\n");
+  print("parse: " ++ ("120".parse().unwrap() + 3).int_to_text() ++ "\n");
   print("with_byte_replaced: " ++ "a-b-c".with_byte_replaced('-', '+') ++ "\n")
 }
 ```
@@ -90,7 +90,7 @@ contains: true
 ends_with: true
 index_of_byte: 1
 int_to_text: -45
-text_to_int: 123
+parse: 123
 with_byte_replaced: a+b+c
 ```
 
@@ -194,21 +194,21 @@ pub trait encoded {
 }
 
 pub trait decoded {
-  fn decode(input: bytes) -> part[self, bytes] derived { ... }
+  fn decode(input: bytes) -> result[part[self, bytes], decode_error] derived { ... }
 }
 ```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
-| `data.decoded_value[T]()` | `T` | The value `data` encodes, for any `T: decoded`. Stops the program if `data` ends early, holds a case or bool that does not exist, or has bytes left over. |
+| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: int)`, `unknown_case(type_name: bytes, index: int)`, `negative_length(length: int)` or `trailing_bytes(count: int)`. |
 
 ```qdx
 union move { step(dx: int, dy: int), wait() }
 
 fn main() -> int {
   let moves = [step(dx: 1, dy: -1), wait()];
-  if moves.encoded_value().decoded_value[list[move]]() == moves { 0 } else { 1 }
+  if moves.encoded_value().decoded_value[list[move]]() == ok(value: moves) { 0 } else { 1 }
 }
 ```
 
@@ -351,14 +351,23 @@ Standard output and stopping a program are in `core/io.qdx` and written bare. `s
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
 | `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
-Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program.
+Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program. Functions that fail return a `result` with `io_error@std/io`:
+
+```text
+pub union io_error {
+  not_found(path: bytes), permission_denied(path: bytes), already_exists(path: bytes),
+  not_a_directory(path: bytes), is_a_directory(path: bytes), no_space(path: bytes),
+  other(path: bytes, code: int)
+}
+```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `read_file@std/io(path: bytes)` | `bytes` | The whole content of a file. Stops the program if it cannot be opened. |
-| `write_file@std/io(path: bytes, content: bytes, mode: int)` | `int` | Replaces the file at `path` with `content`, with the given permissions. Stops the program if it cannot be created. |
-| `make_directory@std/io(path: bytes)` | `int` | Creates a directory. Returns the kernel's answer, which is negative if it already exists. |
-| `file_names@std/io(directory: bytes)` | `list[bytes]` | The names in a directory, sorted, without `.` and `..`. Stops the program if it cannot be listed. |
+| `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
+| `write_file@std/io(path: bytes, content: bytes, mode: int)` | `result[unit, io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
+| `make_directory@std/io(path: bytes)` | `result[unit, io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
+| `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
+| `io_error_of@std/io(path: bytes, kernel_result: int)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. |
 | `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
@@ -369,8 +378,8 @@ fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
   let path = "build/tests/library_page_note.txt";
-  write_file@std/io(path, "kept\n", mode_plain@std/io);
-  print(read_file@std/io(path));
+  write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
+  print(read_file@std/io(path).unwrap());
   put("!".byte_at(0));
   print("\n");
   print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
@@ -403,9 +412,9 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `int` | Runs another program and waits for it. Returns its exit status, or 128 plus the signal number if a signal ended it. |
-| `run_image@std/process(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `run_outcome@std/process` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
-| `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `program_usage@std/process` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
+| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[int, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
+| `run_image@std/process(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
+| `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
 | `items.pointer_array@std/process()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 
 `run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
@@ -419,7 +428,7 @@ This program runs itself once more with an argument, and the second run stops wi
 
 ```qdx
 fn main() -> int {
-  if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "") }
+  if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "").unwrap() }
 }
 ```
 
@@ -481,13 +490,13 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`.
-- **Errors:** `error_no_such_call`, the error a kernel gives for a system call it does not have, which `kernel_call` returns negated, and `x1_needed`, the message a program stops with when the machine is older than x1.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `x1_needed`, the message a program stops with when the machine is older than x1.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4`:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
-- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `at_empty_path`.
+- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `open_close_on_exec`, `at_empty_path`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
 - **Permissions:** `mode_directory`.
