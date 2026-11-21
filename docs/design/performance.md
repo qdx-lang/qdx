@@ -26,15 +26,17 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling and matching in place, `tasks -- bench` counts these.
+After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixed values and written shapes, and matching in place, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 76,648,656 |
-| `sha256_records` | 5,355,884 |
+| `sha256_lists` | 40,168,858 |
+| `sha256_records` | 5,353,834 |
 | `sha256_parameters` | 5,572,768 |
 | `allocation` | 7,001,456 |
-| `compiler_builds_tasks` | 136,851,863 |
+| `compiler_builds_tasks` | 137,793,263 |
+
+**Unrolling over written shapes** lets a field of a fixed value be a name bound once in the function that makes the value, so a list written in the source is taken apart by the copies and never made. `sha256_lists` ran 0.524 of the instructions and, by `tasks -- compare`, 0.288 (0.282 to 0.295) of the time, with 946 page faults instead of 7,050, because every round had made its short lists such as `[first, second]` to sum them. The others were unchanged. The compiler ran 0.990 of the instructions building `tasks` and 0.996 (0.989 to 1.007) of the time, and grew by 1.8%. Its own pass cost went up by about 1.6% of its instructions, because a function now becomes a candidate wherever a made value meets a call that could unroll, which its own unrolled code paid back.
 
 `sha256_records` runs 0.96 of the instructions of `sha256_parameters` in this count, and 0.91 of the instructions and 0.81 of the cycles on hashing 16 MiB alone, so requirement 1 is met.
 
@@ -88,7 +90,7 @@ Each step is its own set of commits, measured on every benchmark, with the full 
 5. **An IR.** Built.
 6. **Inlining with no constant.** Built.
 7. **Unboxing records.** Records that are only read, record parameters (worker/wrapper) and record results that come back as their fields are built. Left are union results that come back as their case number and fields, step 8 of `backend.md`, which `errors.md` needs so that a `result` costs a correct run nothing. A record is unboxed only where doing so never adds an allocation or a read. Because qdx is strict and records have no identity, none of the safety analyses other compilers need for this apply.
-8. **Reuse and loops.** Filling cells in place and unrolling are built, and reusing a dead record in place was dropped, as Matching in place above sets out. Left are, in this order, unrolling over a value whose shape is written in the source while its fields are worked out, such as `[first, second]` passed to `sha256_sum`, so that such a list is never made, and a loop of regions that keeps only its newest state.
+8. **Reuse and loops.** Filling cells in place and unrolling over fixed values and written shapes are built, and reusing a dead record in place was dropped, as Matching in place above sets out. Left is a loop of regions that keeps only its newest state.
 9. **Registers.** Partly built, as `backend.md` sets out.
 10. **Checks.** A check that an enclosing condition already proves is removed, but only if the counts show that checks matter.
 11. **Parallelism.** Deterministic fork-join gives each worker its own heap chunk and joins results in a fixed order, and a parallel reduction only accepts a combiner whose result does not depend on that order.

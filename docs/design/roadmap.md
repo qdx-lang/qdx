@@ -12,7 +12,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | --- | --- | --- | --- | --- |
 | `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P7` to `P10`) without layout noise |
 | `P7` | Record unboxing, with read-only records, worker/wrapper and records returned as fields built and union results in registers left | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
-| `P8` | Unrolling over values of a written shape and loop regions, after unrolling over fixed values (built) | `performance.md` | `P7`, `P9` | No allocation for a list written in the source and consumed at once; fewer heap allocations in loops |
+| `P8` | Loop regions, after unrolling over fixed values and written shapes (built) | `performance.md` | `P7`, `P9` | Fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
 | `P9` | The register backend, built, with all eleven value registers and one frame, CPR, live ranges by branch, direct self tail calls, 32-bit masks, masked sums in 32-bit instructions, fewer register moves, matching in place and x1 | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
 | `D1` | A stack that grows on a fault with no check per call, and general tail calls (callee-removes-arguments is built with `P9`) | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
@@ -53,7 +53,7 @@ The compiler steps of Track A come first, through item 5, toward the SHA-256 tar
 2. `P9` has closed the three gaps in the first allocator and added x1 (steps 1 and 2 of `backend.md`), and adds all eleven registers next (step 3), measuring each against the SHA-256 target in `performance.md`.
 3. `P7` has finished record unboxing with records returned as fields, step 4 of `backend.md`, and `sha256_records` now runs fewer instructions than `sha256_parameters`.
 4. `P9` has worked masked sums out in 32-bit instructions (step 5 of `backend.md`), and the third inlining rule and `P8` unrolling are built, which brought `sha256_records` to 95 instructions a byte, and `P9` has cut register moves (step 6 of `backend.md`), which brought it to 82.
-5. `P8` adds unrolling over values of a written shape and loop-carried regions, dead record reuse having been dropped for matching in place (step 7 of `backend.md`), and `P7` ends with union results in registers, step 8 of `backend.md`. That closes the compiler steps that come before Track G.
+5. `P8` has added unrolling over written shapes and adds loop-carried regions, dead record reuse having been dropped for matching in place (step 7 of `backend.md`), and `P7` ends with union results in registers, step 8 of `backend.md`. That closes the compiler steps that come before Track G.
 6. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
 7. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
