@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 21 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md`, `errors.md`, `integers.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 21 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md`, `errors.md`, `integers.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -34,12 +34,14 @@ As of the direct IR backend with steps 1 to 6 of `backend.md`, unrolling, matchi
 | `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none (`stdin` after `G1`) | Removes $O(n^2)$ library paths; better compiler errors |
 | `U1` | Record updates (`value with { field: expr }`), built, desugared in the checker to `k_make` and used across `compiler/` | `status.md` | none | Concise field updates on records without copying unchanged fields or repeating module addresses |
+| `U2` | Or-patterns in `match` arms (`a() \| b() => expr`), with shared arm bodies in IR and codegen | `patterns.md` | none | Collapses 111 large repetitive `match` blocks across the codebase while keeping full exhaustiveness and shrinking generated code |
+| `U3` | Nested union patterns (`found(d_record(decl))`), compiled to `k_switch` decision trees in the checker | `patterns.md` | `U2`; re-evaluated after `G1` and `F1b` | Collapses nested `match` blocks on `maybe`, `result` and `list` if remaining counts after `G1` and `F1b` justify a pattern-matrix compiler |
 | `G1` | Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
 | `G2` | Fixed-width integers, `u8` to `u64` and `i8` to `i64`, with literals typed by unification | `integers.md` | `G1` | Width in the type; `u32` SHA-256 with no masks; byte readers for every width |
 
 ### Dependencies between tracks
 
-1. Package pinning (`M1`), test caching (`T1`), mutation runs (`T2`), fast hashing (`H2`), record updates (`U1`), reflection (`R1`) and the pure-library parts of `L1` do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them. By contrast, `K1` and `M2` depend on `G1` and `G2`, `stdin` in `L1` waits for `G1`, and `E1` waits for the Proposal 4 decision once `R1` settles what reflection can express.
+1. Package pinning (`M1`), test caching (`T1`), mutation runs (`T2`), fast hashing (`H2`), or-patterns (`U2`), reflection (`R1`) and the pure-library parts of `L1` do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them (`U2` touches only `v_switch` arm emission in `compiler/codegen/emit.qdx`, independent of `P7` step 8). By contrast, `K1` and `M2` depend on `G1` and `G2`, `stdin` in `L1` waits for `G1`, `U3` waits for `U2` and is re-evaluated after `G1` and `F1b` settle, and `E1` waits for the Proposal 4 decision once `R1` settles what reflection can express.
 2. CPR (`P7`) finishes on top of `P9`'s direct emitter, and `P8` is built. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected. `U1` desugars in the checker, so `P7` and `P9` optimise the records it builds without IR changes.
 3. Region exit zeroes the whole region allocation with `rep stosb`, and `moves_blocks` reserves 3x scratch (`compiler/codegen/regions.qdx`). Now that `P8` and the record parts of `P7` have removed most temporary records (`performance.md`, Step 3), `P3b` is ready to run once the remaining backend items (`P7` step 8 and `D1`) settle.
 4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/crypto/sha256`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
@@ -49,7 +51,7 @@ As of the direct IR backend with steps 1 to 6 of `backend.md`, unrolling, matchi
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
 1. **Backend core.** Finish `P7` step 8 (union results in registers), then `D1` (the growing stack and general tail calls) while function frames and `compiler/codegen/emit.qdx` are fresh and before indirect calls land in `F1a`, and then `P3b` (re-measuring region exit zeroing and the 3x scratch).
-2. **Language core.** Now that `U1` (record updates) is built, add `G1` (errors as values) before `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), and then `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures).
+2. **Language core.** With `U1` (record updates) built, `U2` (or-patterns) can land ahead of `G1` with no dependency blockers, followed by `G1` (errors as values), `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures), with `U3` (nested union patterns) re-evaluated once `G1` and `F1b` settle.
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1`, `H2` (if taken), and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
@@ -96,9 +98,11 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as `std/crypto/<algorithm>` with an `impl hasher`, beside `std/crypto/sha256`, leaving `tasks/benchmarks/sha256_*` untouched.
 3. `M2` adds what GitHub sources need on top of `G1` and `G2`, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `core/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
 
-### Track D: library, engine and language (`status.md`)
+### Track D: library, engine and language (`status.md`, `patterns.md`)
 
 - `U1` is built, adding `value with { field: expr }` in the parser and checker and replacing hand-written record copies across `compiler/`.
+- `U2` (`patterns.md`) adds or-patterns (`a() | b() => expr`) with shared arm bodies across IR and code generation, collapsing repetitive `match` arms without losing exhaustiveness or duplicating code.
+- `U3` (`patterns.md`) is conditional on `U2` and re-measuring nested `match` counts after `G1` and `F1b` settle; when justified, it adds nested union patterns compiled to `k_switch` decision trees in `compiler/check/`.
 - `L1` can be done whenever needed (`stdin` after `G1`). It replaces the insertion sort in `core/list.qdx:sorted` with merge sort, makes `core/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io/io.qdx`, and lets the compiler report more than one error.
 - The engine work runs from `E1` to `E2` after Proposal 4 settles whether worlds stay in the compiler or move to `engine/` on top of `R1`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
 
