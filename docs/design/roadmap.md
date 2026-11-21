@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 20 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 20 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md`, `errors.md`, `integers.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -12,7 +12,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | --- | --- | --- | --- | --- |
 | `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P7` to `P10`) without layout noise |
 | `P6` | The third inlining rule, for a function whose body is no larger than the call | `performance.md` | none | `P8` unrolling, which gains almost nothing without it |
-| `P7` | Record unboxing, built: read-only records, worker/wrapper and records returned as fields | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap |
+| `P7` | Record unboxing: read-only records, worker/wrapper and records returned as fields are built, union results in registers are left | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
 | `P8` | Unrolling a self tail call whose cases the compiler knows, then dead record reuse and loop regions | `performance.md` | `P6`, `P7`, `P9` | `sha256_records` near OpenSSL's integer code; fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
 | `P9` | The rest of the register backend, which is masked sums in 32-bit instructions, fewer register moves and in-place reuse, after all eleven value registers with one frame, CPR, live ranges by branch, direct self tail calls, 32-bit masks and x1 | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
@@ -34,6 +34,8 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
 | `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none | Removes $O(n^2)$ library paths; better compiler errors |
+| `G1` | Errors as values: `result`, `?`, error unions passed on by their cases, `main` giving a `result`, and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
+| `G2` | Fixed-width integers, `u8` to `u64` and `i8` to `i64`, with literals typed by unification | `integers.md` | `G1` | Width in the type; `u32` SHA-256 with no masks; byte readers for every width |
 
 ### Dependencies between tracks
 
@@ -44,7 +46,7 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 
 ## Development order
 
-The backend steps of `P9` and then `P7` come first, toward the SHA-256 target in `performance.md`. Track F follows them, because `F1a` changes `compiler/codegen/emit.qdx` as they do, and `S1` waits on `F1a` and `T1` on `S1`. Track E follows, because reflection is what `K1`, `E2` and `show` build on, and `P1a` waits for `K1`. `R2` comes last of all, since nothing waits on it. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
+The compiler steps of Track A come first, through item 5, toward the SHA-256 target in `performance.md`, ending with union results in registers. Track G follows, errors (`G1`) before integers (`G2`), since `G1` needs union results in registers and `G2` builds `parse` on `G1`'s `result`. Track F follows them, because `F1a` changes `compiler/codegen/emit.qdx` as they do, and `S1` waits on `F1a` and `T1` on `S1`. Track E follows, because reflection is what `K1`, `E2` and `show` build on, and `P1a` waits for `K1`. `R2` comes last of all, since nothing waits on it. The other tracks can move in parallel wherever dependencies allow, while the steps inside each track follow their numbered order.
 
 ### Track A: compiler and performance (`performance.md`)
 
@@ -52,7 +54,7 @@ The backend steps of `P9` and then `P7` come first, toward the SHA-256 target in
 2. `P9` has closed the three gaps in the first allocator and added x1 (steps 1 and 2 of `backend.md`), and adds all eleven registers next (step 3), measuring each against the SHA-256 target in `performance.md`.
 3. `P7` has finished record unboxing with records returned as fields, step 4 of `backend.md`, and `sha256_records` now runs fewer instructions than `sha256_parameters`.
 4. `P9` works masked sums out in 32-bit instructions (step 5 of `backend.md`), which needs nothing before it. Then `P6` adds the third inlining rule, `P8` unrolling and `P9` fewer register moves (step 6 of `backend.md`), in that order, since each pays only once the one before it is built, as target 4 of `performance.md` measures.
-5. `P8` adds dead record reuse, which is step 7 of `backend.md`, and loop-carried regions.
+5. `P8` adds dead record reuse, which is step 7 of `backend.md`, and loop-carried regions, and `P7` ends with union results in registers, step 8 of `backend.md`. That closes the compiler steps that come before Track G.
 6. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
 7. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
@@ -80,6 +82,11 @@ The backend steps of `P9` and then `P7` come first, toward the SHA-256 target in
 1. `R1` adds notes and refusals, in the order of work in `reflection.md`.
 2. `K1` then writes `command_line` in `std` over an ordinary union and its notes, and moves the compiler and `tasks/` onto it. It lands before `P1a` so that `--layout-seed` is declared the new way.
 3. `R2` adds reflection over declarations, last in the whole order.
+
+### Track G: errors and integers (`errors.md`, `integers.md`)
+
+1. `G1` adds `result`, `?` and the error unions of `core` and `std`, in the order of work in `errors.md`, once union results come back in registers.
+2. `G2` adds the fixed-width integers, in the order of work in `integers.md`, starting with literals typed by unification.
 
 ### Track F: function values (`functions.md`)
 
