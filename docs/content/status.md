@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 20 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 21 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -110,6 +110,17 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**21 November 2026**
+
+- A function whose body neither branches nor calls is inlined at every call, so the values around such a call keep their registers. SHA-256 written with lists runs 0.948 of the instructions and about 0.94 of the time, and a SHA-256 block written out round by round, calling small helpers from each round, runs 0.62 of the instructions and 0.61 of the cycles.
+- A sum, difference, product, `&`, `|` or `^` that is only masked with `0xffffffff` is worked out in 32-bit instructions, so the mask costs nothing and a number in it fits the instruction whatever its size. SHA-256 runs about 0.97 of the instructions.
+- A `let` whose value is another name costs nothing, which removes most of what inlining and unboxing leave behind. SHA-256 written with records runs 0.872 of the instructions and about 0.96 of the time, and allocating a million records 0.888 of the instructions and about 0.93 of the time.
+- A function calling itself last copies the arguments it keeps on the stack through a free register instead of with `push` and `pop` on memory, and frees a register for this where none is left. SHA-256 written with records runs about 0.77 of the time, and written with parameters about 0.88.
+- A function whose every result is a record it makes, a parameter it gives back whole, or a call to such a function, gives back the record's fields in registers and no longer makes it. SHA-256 written with records runs 0.847 of the instructions and about 0.93 of the cycles. The compiler runs about 2% more instructions building `tasks`.
+- Each function reserves its whole frame with one instruction at entry, so a loop's tail call and the end of a block have nothing to undo. Allocating a million records runs 0.90 of the instructions and 12 to 23% fewer cycles.
+- The code starts on a cache line, and a function that calls itself last is placed so that the point its loop jumps back to starts one, after padding that never runs. A frame offset within 128 bytes of `rbp` takes one byte instead of four, which made the compiler 9% smaller. Added `cache_line_size` to `core/sys`.
+- Every branch of an `if` or `match` ends with its value in the register that value is kept in, the fields a `match` arm binds take registers, and a function calling itself last whose argument moves form a circle breaks it through a free register instead of memory. SHA-256 written with lists runs about 0.97 of the time, and written with records about 0.96.
 
 **20 November 2026**
 
