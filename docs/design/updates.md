@@ -1,6 +1,6 @@
 # Record updates
 
-Status: decided 21 November 2026, not built.
+Status: Step 1 built and seeded 21 November 2026; Step 2 (replacing compiler record-update boilerplate) remains.
 
 Values in qdx never change after they are made, so producing a new record with one or two fields changed means building the whole record again. Across `compiler/`, `core/` and `std/`, 132 record constructions copy 468 unchanged fields one by one (`field: self.field`), such as the 10-field `live` record in `compiler/codegen/emit.qdx` and the 9-field `program` record in `compiler/ast/ast.qdx` and `compiler/parse/items.qdx`, alongside dozens of single-purpose `with_*` helper functions. Adding a field to a large state record breaks every helper that copies it, even when the helper does not touch the new field. This design adds `value with { field: expr, ... }` to update chosen fields of an existing record without repeating the type name or copying unchanged fields by hand, while keeping full construction strict whenever a record is made from scratch.
 
