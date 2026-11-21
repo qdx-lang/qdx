@@ -11,10 +11,11 @@ As of the direct IR backend with registers and register arguments, `tasks -- ben
 | ID | Item | Source | Depends on | Enables |
 | --- | --- | --- | --- | --- |
 | `P1a` | Instruction-class counts and seeded layout mode | `performance.md` | Current emitter (Step 4) | Judging changes under 5% (`P7` to `P10`) without layout noise |
-| `P7` | Record unboxing: read-only records and worker/wrapper are built, CPR is left | `performance.md` | ANF IR (Step 5), `P9` | Closes the `sha256_records` vs `sha256_parameters` gap; fewer short-lived allocations |
-| `P8` | Dead record reuse and loop regions | `performance.md` | `P7`, `P9` | Fewer heap allocations in loops |
+| `P6` | The third inlining rule, for a function whose body is no larger than the call | `performance.md` | none | `P8` unrolling, which gains almost nothing without it |
+| `P7` | Record unboxing, built: read-only records, worker/wrapper and records returned as fields | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap |
+| `P8` | Unrolling a self tail call whose cases the compiler knows, then dead record reuse and loop regions | `performance.md` | `P6`, `P7`, `P9` | `sha256_records` near OpenSSL's integer code; fewer heap allocations in loops |
 | `P3b` | Re-measure region exit zeroing and 3x scratch | `performance.md`, `status.md` | `P7`, `P8` | Decides whether zeroing moves to `raw_alloc`/`new_bytes` or uses `rep stosq`; makes large or frequent regions usable |
-| `P9` | The rest of the register backend, which is all eleven value registers with one frame, CPR and in-place reuse, after live ranges by branch, direct self tail calls, 32-bit masks and x1 | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
+| `P9` | The rest of the register backend, which is fewer register moves and in-place reuse, after all eleven value registers with one frame, CPR, live ranges by branch, direct self tail calls, 32-bit masks and x1 | `backend.md` | none | The SHA-256 target of `performance.md`, 40 instructions a byte; closes the `sha256_records` gap with CPR |
 | `D1` | A stack that grows on a fault with no check per call, and general tail calls (callee-removes-arguments is built with `P9`) | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
@@ -49,10 +50,11 @@ The backend steps of `P9` and then `P7` come first, toward the SHA-256 target in
 
 1. `P1a` adds an instruction-class breakdown to `--count-instructions` and a seeded code layout mode, so that timing changes under 5% can be judged.
 2. `P9` has closed the three gaps in the first allocator and added x1 (steps 1 and 2 of `backend.md`), and adds all eleven registers next (step 3), measuring each against the SHA-256 target in `performance.md`.
-3. `P7` finishes record unboxing with CPR, which is step 4 of `backend.md`, and measures `sha256_records` against `sha256_parameters`.
-4. `P8` adds dead record reuse, which is step 5 of `backend.md`, and loop-carried regions.
-5. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
-6. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
+3. `P7` has finished record unboxing with records returned as fields, step 4 of `backend.md`, and `sha256_records` now runs fewer instructions than `sha256_parameters`.
+4. `P6` adds the third inlining rule, then `P8` unrolling, then `P9` fewer register moves (step 5 of `backend.md`), in that order, since each pays only once the one before it is built, as target 4 of `performance.md` measures.
+5. `P8` adds dead record reuse, which is step 6 of `backend.md`, and loop-carried regions.
+6. `P3b` re-measures `region` exit zeroing and the 3x scratch once `P7` and `P8` have removed the temporary records, comparing `rep stosb` with zeroing at allocation.
+7. `P10` removes checks that an enclosing condition already proves, but only if the `P1a` numbers justify it, and `P11` then adds deterministic fork-join parallelism.
 
 ### Track B: modules, cryptography and packages (`modules.md`)
 
