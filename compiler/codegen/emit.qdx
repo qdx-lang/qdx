@@ -1393,8 +1393,28 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: int, tail: bool, l
           .seq(c_jump_to_body_start())
       }
     } else { env.args_in_registers(args).seq(c_jump_to_body_start()) }
+  } else if tail {
+    let own_stack = (self.self_param_disps.len() - register_count()).larger(0);
+    let passed_stack = (count - register_count()).larger(0);
+    env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), frame_handed_over(own_stack, passed_stack))
+      .seq(c_branch(condition: jump_opcode, to: to_function(name: label)))
   } else {
     env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), c_call(to: to_function(name: label)))
+  }
+}
+
+fn frame_handed_over(own: int, passed: int) -> code {
+  if own == 0 and passed == 0 { mov_rsp_rbp().seq(pop_rbp()) } else {
+    let return_offset = word * (1 + own - passed);
+    push_from_rbp(word).seq3(push_from_rbp(0), stack_args_moved(own, passed, passed - 1))
+      .seq6(push_from_rsp(word), pop_to_rbp(return_offset), xchg_rbp_top(), mov_rsp_top(), lea_rsp_plus(return_offset))
+  }
+}
+
+fn stack_args_moved(own: int, passed: int, index: int) -> code {
+  if index < 0 { c_empty() } else {
+    push_from_rsp(word * (saved_words_above_frame_base + index))
+      .seq3(pop_to_rbp(word * (saved_words_above_frame_base + own - passed + index)), stack_args_moved(own, passed, index - 1))
   }
 }
 
@@ -1805,7 +1825,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: int, tail: bool, 
     v_not(operand) => env.load_rax(operand).seq(xor_rax_1()),
     v_binary(op, left, right) => self.emitted_binary(env, p, v.at, op, left, right),
     v_short(op, left, right) => {
-      let right_code = self.emitted_term(env, depth, false, right);
+      let right_code = self.emitted_term(env, depth, tail, right);
       let is_or = op == arith_or@compiler/checked();
       if p.is_deferred_condition(left) {
         let decided = mov_register_number(register_rax, if is_or { 1 } else { 0 });
