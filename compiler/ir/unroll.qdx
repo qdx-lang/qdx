@@ -213,7 +213,7 @@ fn binds_in_steps(self: list[step], b: binds_seen) -> binds_seen {
 fn binds_in_arms(self: list[ir_arm], b: binds_seen) -> binds_seen {
   match self {
     nil() => b,
-    cons(head, tail) => tail.binds_in_arms(head.body.binds_in_term(b.all_bound_once_more(head.binders)))
+    cons(head, tail) => tail.binds_in_arms(head.body.binds_in_term(b.all_bound_once_more(head.bound_names())))
   }
 }
 
@@ -309,7 +309,7 @@ fn switches_in_arms(self: list[ir_arm], scrutinee: maybe[bytes], seen: list[swit
   match self {
     nil() => seen,
     cons(head, tail) => tail.switches_in_arms(scrutinee, head.body.switches_in_term(match scrutinee {
-      found(name) => cons(head: switch_seen(scrutinee: name, binders: head.binders), tail: seen),
+      found(name) => cons(head: switch_seen(scrutinee: name, binders: head.bound_names()), tail: seen),
       missing() => seen
     }))
   }
@@ -880,7 +880,7 @@ fn sites_in_arms(self: list[ir_arm], walk: site_walk, sc: scope, sites: map[byte
   match self {
     nil() => sites,
     cons(head, tail) => tail.sites_in_arms(walk, sc,
-      head.body.sites_in_term(walk, sc.shadowed_by(head.binders), sites))
+      head.body.sites_in_term(walk, sc.shadowed_by(head.bound_names()), sites))
   }
 }
 
@@ -1036,10 +1036,22 @@ fn with_scalars(self: value, env: map[bytes, maybe[fixed]]) -> value {
   })
 }
 
-fn arm_for(self: list[ir_arm], case_index: int) -> maybe[ir_arm] {
+record matched_arm { binders: list[bytes], body: term }
+
+fn case_binders_for(self: list[ir_case], case_index: int) -> maybe[list[bytes]] {
   match self {
     nil() => missing(),
-    cons(head, tail) => if head.case_index == case_index { found(value: head) } else { tail.arm_for(case_index) }
+    cons(head, tail) => if head.case_index == case_index { found(value: head.binders) } else { tail.case_binders_for(case_index) }
+  }
+}
+
+fn arm_for(self: list[ir_arm], case_index: int) -> maybe[matched_arm] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.cases.case_binders_for(case_index) {
+      found(binders) => found(value: matched_arm(binders: binders, body: head.body)),
+      missing() => tail.arm_for(case_index)
+    }
   }
 }
 
@@ -1085,7 +1097,8 @@ fn materialized(self: fixed, name: bytes, at: pos@compiler/ast) -> list[step] {
 fn binders_fixed(self: list[bytes], fields: list[placed_fixed], slot: int, sc: scope) -> scope {
   match self {
     nil() => sc,
-    cons(head, tail) => tail.binders_fixed(fields, slot + 1, sc.with_fixed(head, fields.field_in_slot(slot)))
+    cons(head, tail) => tail.binders_fixed(fields, slot + 1,
+      if head == ignored_field@compiler/ast { sc } else { sc.with_fixed(head, fields.field_in_slot(slot)) })
   }
 }
 
@@ -1095,7 +1108,7 @@ fn binders_made(self: list[bytes], fields: list[placed_fixed], slot: int, read: 
     nil() => [],
     cons(head, tail) => {
       let rest = tail.binders_made(fields, slot + 1, read, at);
-      if not read.contains(head) { rest } else {
+      if head == ignored_field@compiler/ast or not read.contains(head) { rest } else {
         match fields.field_in_slot(slot) {
           found(value) => value.materialized(head, at) ++ rest,
           missing() => panic("a fixed case has fewer fields than its arm binds")
@@ -1118,12 +1131,12 @@ fn kept_value(self: value, next: int, sc: scope) -> got_simple_value {
   got_simple_value(next: next, unfolded: false, scope: sc, before: [], value: self)
 }
 
-fn chosen_arm(self: unrolling, sc: scope, active: list[active_unroll], next: int, arm: ir_arm,
+fn chosen_arm(self: unrolling, sc: scope, active: list[active_unroll], next: int, matched: matched_arm,
   fields: list[placed_fixed]) -> got_simple_value {
-  let body = self.simplified_term(arm.binders.binders_fixed(fields, 0, sc), active, next, true, arm.body);
+  let body = self.simplified_term(matched.binders.binders_fixed(fields, 0, sc), active, next, true, matched.body);
   let read = term(steps: body.steps, result: body.result).term_named(empty_map());
   got_simple_value(next: body.next, unfolded: body.unfolded, scope: body.scope,
-    before: arm.binders.binders_made(fields, 0, read, arm.body.result.at) ++ body.steps, value: body.result)
+    before: matched.binders.binders_made(fields, 0, read, matched.body.result.at) ++ body.steps, value: body.result)
 }
 
 fn unfolded_call(self: unrolling, sc: scope, active: list[active_unroll], next: int, v: value, label: bytes,
@@ -1163,9 +1176,9 @@ fn simplified_arms(self: unrolling, sc: scope, active: list[active_unroll], next
   match arms {
     nil() => got_simple_arms(next: next, unfolded: unfolded, arms: done.reversed()),
     cons(head, tail) => {
-      let body = self.simplified_term(sc.shadowed_by(head.binders), active, next, in_copy, head.body);
+      let body = self.simplified_term(sc.shadowed_by(head.bound_names()), active, next, in_copy, head.body);
       self.simplified_arms(sc, active, body.next, in_copy, tail,
-        cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+        cons(head: ir_arm(cases: head.cases,
           body: term(steps: body.steps, result: body.result)), tail: done), unfolded or body.unfolded)
     }
   }
@@ -1313,7 +1326,7 @@ fn fixed_call_in_steps(self: unrolling, sc: scope, own: bytes, steps: list[step]
 fn fixed_call_in_arms(self: unrolling, sc: scope, own: bytes, arms: list[ir_arm]) -> bool {
   match arms {
     nil() => false,
-    cons(head, tail) => self.fixed_call_in_term(sc.shadowed_by(head.binders), own, head.body)
+    cons(head, tail) => self.fixed_call_in_term(sc.shadowed_by(head.bound_names()), own, head.body)
       or self.fixed_call_in_arms(sc, own, tail)
   }
 }
@@ -1448,7 +1461,7 @@ fn live_steps_kept(self: list[step], used: map[bytes, bool], kept: list[step]) -
 fn arms_dead_dropped(self: list[ir_arm]) -> list[ir_arm] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: ir_arm(case_index: head.case_index, binders: head.binders, body: head.body.dead_dropped()),
+    cons(head, tail) => cons(head: ir_arm(cases: head.cases, body: head.body.dead_dropped()),
       tail: tail.arms_dead_dropped())
   }
 }
@@ -1496,7 +1509,7 @@ fn steps_unmade(self: list[step], counts: map[bytes, int]) -> list[step] {
 fn arms_unmade(self: list[ir_arm], counts: map[bytes, int]) -> list[ir_arm] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+    cons(head, tail) => cons(head: ir_arm(cases: head.cases,
       body: head.body.shared_unmade(counts)), tail: tail.arms_unmade(counts))
   }
 }

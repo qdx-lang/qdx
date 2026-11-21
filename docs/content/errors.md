@@ -894,6 +894,66 @@ fn main() -> int {
 pattern names 'a' more than once
 ```
 
+### pattern for ... must bind the same names as ...
+
+```qdx
+union pair { left(val: int), right() }
+
+fn main() -> int {
+  match left(val: 1) {
+    left(x) | right() => x
+  }
+}
+```
+
+```error
+pattern for 'right' must bind the same names as 'left': missing 'x'
+```
+
+Every alternative joined by `|` in an arm must bind the same names (outside `_`) so the arm's body can read every bound variable regardless of which case matched.
+
+### binder ... has type ... in ..., but type ... in ...
+
+```qdx
+union item { number(val: int), truth(val: bool) }
+
+fn main() -> int {
+  match number(val: 1) {
+    number(x) | truth(x) => 0
+  }
+}
+```
+
+```error
+binder 'x' has type bool in 'truth', but type int in 'number'
+```
+
+Each variable bound across an arm's `|` alternatives must have the same concrete type in every alternative.
+
+### 'others' cannot be combined with '|'
+
+```qdx
+trait bumped {
+  fn bump(self) -> self derived { self }
+}
+
+union light { red(), green() }
+
+impl bumped for light {
+  fn bump(self: light) -> light {
+    match self {
+      red() | others => self
+    }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'others' cannot be combined with '|'; write it as its own arm at the end of the match
+```
+
 ### arm must be ...
 
 ```qdx

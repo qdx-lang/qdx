@@ -930,6 +930,17 @@ fn missing_cases(self: list[case_decl@compiler/ast], seen: list[bytes]) -> list[
   }
 }
 
+fn pattern_names(self: list[pattern@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.case_name, tail: tail.pattern_names())
+  }
+}
+
+fn arm_label(self: arm@compiler/ast) -> bytes {
+  self.patterns.pattern_names().joined(" | ")
+}
+
 fn typed_match(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/ast,
   scrutinee: expr@compiler/ast, arms: list[arm@compiler/ast], expected: maybe[ty@compiler/ast])
   -> typed {
@@ -938,8 +949,8 @@ fn typed_match(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler
   match arms {
     nil() => panic("a match has no arms"),
     cons(head, tail) => {
-      let first = self.arm_typed(env, m, head, expected);
-      let later = self.typed_later_arms(env, m, tail, [head.case_name], first.type, expected);
+      let first = self.arm_typed(env, m, head, [], expected);
+      let later = self.typed_later_arms(env, m, tail, first.seen, first.type, expected);
       let missing = m.cases.missing_cases(later.seen);
       if missing.len() != 0 {
         fail@compiler/report(e.at, "match on '" ++ m.name ++ "' is missing: " ++ missing.joined(", "))
@@ -955,55 +966,136 @@ fn typed_later_arms(self: context, env: map[bytes, ty@compiler/ast], m: matched,
   expected: maybe[ty@compiler/ast]) -> typed_arms {
   match arms {
     nil() => typed_arms(seen: seen, result: result, value: []),
+    cons(head, tail) => {
+      let checked = self.arm_typed(env, m, head, seen, expected);
+      let result_now = if result.is_never() { checked.type } else {
+        expect_type(head.body.at, "'" ++ head.arm_label() ++ "' arm", result, checked.type);
+        result
+      };
+      let rest = self.typed_later_arms(env, m, tail, checked.seen, result_now, expected);
+      typed_arms(seen: rest.seen, result: rest.result,
+        value: cons(head: checked.value, tail: rest.value))
+    }
+  }
+}
+
+record bound_pattern { names: list[bytes], types: map[bytes, ty@compiler/ast] }
+
+record checked_patterns {
+  cases: list[case_match@compiler/checked], seen: list[bytes],
+  first_case: bytes, bindings: bound_pattern
+}
+
+fn bind_pattern_types(self: pattern@compiler/ast, binders: list[bytes],
+  fields: list[param@compiler/ast], names: list[bytes], types: map[bytes, ty@compiler/ast])
+  -> bound_pattern {
+  match binders {
+    nil() => bound_pattern(names: names, types: types),
+    cons(head, tail) => match fields {
+      nil() => bound_pattern(names: names, types: types),
+      cons(field, later) =>
+        if head == ignored_field@compiler/ast { self.bind_pattern_types(tail, later, names, types) }
+        else if types.contains(head) {
+          fail@compiler/report(self.at, "pattern names '" ++ head ++ "' more than once")
+        } else {
+          self.bind_pattern_types(tail, later, cons(head: head, tail: names),
+            types.with_entry(head, field.type))
+        }
+    }
+  }
+}
+
+fn check_names_present(at: pos@compiler/ast, cur_case: bytes, first_case: bytes,
+  wanted: list[bytes], have: list[bytes], kind: bytes) -> int {
+  match wanted {
+    nil() => 0,
     cons(head, tail) =>
-      if seen.contains(head.case_name) {
-        fail@compiler/report(head.at, "case '" ++ head.case_name ++ "' is matched more than once")
-      } else {
-        let checked = self.arm_typed(env, m, head, expected);
-        let result_now = if result.is_never() { checked.type } else {
-          expect_type(head.body.at, "'" ++ head.case_name ++ "' arm", result, checked.type);
-          result
-        };
-        let rest = self.typed_later_arms(env, m, tail, cons(head: head.case_name, tail: seen),
-          result_now, expected);
-        typed_arms(seen: rest.seen, result: rest.result,
-          value: cons(head: checked.value, tail: rest.value))
+      if have.contains(head) { check_names_present(at, cur_case, first_case, tail, have, kind) }
+      else {
+        fail@compiler/report(at, "pattern for '" ++ cur_case ++ "' must bind the same names as '"
+          ++ first_case ++ "': " ++ kind ++ " '" ++ head ++ "'")
       }
   }
 }
 
-fn arm_env(self: map[bytes, ty@compiler/ast], a: arm@compiler/ast, found: found_case)
-  -> map[bytes, ty@compiler/ast] {
-  if a.binders.len() != found.fields.len() {
-    fail@compiler/report(a.at, "'" ++ a.case_name ++ "' has " ++ found.fields.len().int_to_text()
-      ++ " field(s) but the pattern names " ++ a.binders.len().int_to_text())
+fn check_same_binder_types(at: pos@compiler/ast, first_case: bytes, first_types: map[bytes, ty@compiler/ast],
+  cur_case: bytes, cur_types: map[bytes, ty@compiler/ast], names: list[bytes]) -> int {
+  match names {
+    nil() => 0,
+    cons(head, tail) => {
+      let want = match first_types.value_of(head) {
+        found(t) => t,
+        missing() => panic("missing binder type in first pattern")
+      };
+      let got = match cur_types.value_of(head) {
+        found(t) => t,
+        missing() => panic("missing binder type in alternative pattern")
+      };
+      if want != got {
+        fail@compiler/report(at, "binder '" ++ head ++ "' has type " ++ got.type_name()
+          ++ " in '" ++ cur_case ++ "', but type " ++ want.type_name() ++ " in '" ++ first_case ++ "'")
+      } else {
+        check_same_binder_types(at, first_case, first_types, cur_case, cur_types, tail)
+      }
+    }
+  }
+}
+
+fn check_same_binders(at: pos@compiler/ast, first_case: bytes, first: bound_pattern,
+  cur_case: bytes, cur: bound_pattern) -> int {
+  check_names_present(at, cur_case, first_case, first.names, cur.names, "missing");
+  check_names_present(at, cur_case, first_case, cur.names, first.names, "extra");
+  check_same_binder_types(at, first_case, first.types, cur_case, cur.types, first.names)
+}
+
+fn pattern_bindings(m: matched, p: pattern@compiler/ast, found: found_case) -> bound_pattern {
+  if p.binders.len() != found.fields.len() {
+    fail@compiler/report(p.at, "'" ++ p.case_name ++ "' has " ++ found.fields.len().int_to_text()
+      ++ " field(s) but the pattern names " ++ p.binders.len().int_to_text())
   } else {
-    a.bind_pattern(self, a.binders, found.fields, [])
+    p.bind_pattern_types(p.binders, found.fields, [], empty_map())
+  }
+}
+
+fn checked_arm_patterns(m: matched, patterns: list[pattern@compiler/ast], seen: list[bytes],
+  first_case: bytes, first_bindings: bound_pattern, is_first: bool) -> checked_patterns {
+  match patterns {
+    nil() => checked_patterns(cases: [], seen: seen, first_case: first_case, bindings: first_bindings),
+    cons(head, tail) =>
+      if seen.contains(head.case_name) {
+        fail@compiler/report(head.at, "case '" ++ head.case_name ++ "' is matched more than once")
+      } else {
+        let found = m.name.arm_case(m.cases, head);
+        let bp = pattern_bindings(m, head, found);
+        let head_case = if is_first { head.case_name } else { first_case };
+        let head_bp = if is_first { bp } else { first_bindings };
+        if is_first { 0 } else { check_same_binders(head.at, first_case, first_bindings, head.case_name, bp) };
+        let rest = checked_arm_patterns(m, tail, cons(head: head.case_name, tail: seen),
+          head_case, head_bp, false);
+        checked_patterns(
+          cases: cons(head: case_match@compiler/checked(case_index: found.index, binders: head.binders), tail: rest.cases),
+          seen: rest.seen, first_case: head_case, bindings: head_bp)
+      }
+  }
+}
+
+fn with_bound_pattern(self: map[bytes, ty@compiler/ast], names: list[bytes],
+  types: map[bytes, ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+  match names {
+    nil() => self,
+    cons(head, tail) => match types.value_of(head) {
+      found(t) => self.with_entry(head, t).with_bound_pattern(tail, types),
+      missing() => self.with_bound_pattern(tail, types)
+    }
   }
 }
 
 fn arm_typed(self: context, env: map[bytes, ty@compiler/ast], m: matched, a: arm@compiler/ast,
-  expected: maybe[ty@compiler/ast]) -> typed_arm {
-  let found = m.name.arm_case(m.cases, a);
-  let body = self.typed_expr(env.arm_env(a, found), a.body, expected);
-  typed_arm(type: body.type,
-    value: arm(case_index: found.index, binders: a.binders, body: body.value))
-}
-
-fn bind_pattern(self: arm@compiler/ast, env: map[bytes, ty@compiler/ast], binders: list[bytes],
-  fields: list[param@compiler/ast], seen: list[bytes]) -> map[bytes, ty@compiler/ast] {
-  match binders {
-    nil() => env,
-    cons(head, tail) => match fields {
-      nil() => env,
-      cons(field, later) =>
-        if head == ignored_field@compiler/ast { self.bind_pattern(env, tail, later, seen) }
-        else if seen.contains(head) {
-          fail@compiler/report(self.at, "pattern names '" ++ head ++ "' more than once")
-        } else {
-          self.bind_pattern(env.with_entry(head, field.type), tail, later,
-            cons(head: head, tail: seen))
-        }
-    }
-  }
+  seen: list[bytes], expected: maybe[ty@compiler/ast]) -> typed_arm {
+  let empty = bound_pattern(names: [], types: empty_map());
+  let checked = checked_arm_patterns(m, a.patterns, seen, "", empty, true);
+  let arm_env = env.with_bound_pattern(checked.bindings.names, checked.bindings.types);
+  let body = self.typed_expr(arm_env, a.body, expected);
+  typed_arm(type: body.type, seen: checked.seen,
+    value: arm(cases: checked.cases, body: body.value))
 }

@@ -1442,17 +1442,168 @@ fn emitted_if(self: fn_info, env: map[bytes, place], depth: int, tail: bool, p: 
   }
 }
 
+record binder_slot { name: bytes, slot: int }
+
+fn named_slots(self: list[bytes], index: int) -> list[binder_slot] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head == ignored_field@compiler/ast { tail.named_slots(index + 1) }
+      else { cons(head: binder_slot(name: head, slot: index), tail: tail.named_slots(index + 1)) }
+  }
+}
+
+fn same_binder_slots(left: list[binder_slot], right: list[binder_slot]) -> bool {
+  match left {
+    nil() => match right {
+      nil() => true,
+      cons(_, _) => false
+    },
+    cons(lh, lt) => match right {
+      nil() => false,
+      cons(rh, rt) => lh.name == rh.name and lh.slot == rh.slot and same_binder_slots(lt, rt)
+    }
+  }
+}
+
+fn same_slots_as(self: list[ir_case@compiler/ir], want: list[binder_slot]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => same_binder_slots(want, head.binders.named_slots(0)) and tail.same_slots_as(want)
+  }
+}
+
+fn same_layout(self: list[ir_case@compiler/ir]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => tail.same_slots_as(head.binders.named_slots(0))
+  }
+}
+
+fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: int) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => match tail {
+      nil() => cmp_rax_imm32(head.case_index).seq(jump_over(if_not_zero, arm_size)),
+      cons(_, _) => {
+        let rest = tail.tag_dispatch(arm_size);
+        cmp_rax_imm32(head.case_index).seq3(jump_over(if_zero, rest.size()), rest)
+      }
+    }
+  }
+}
+
+record bound_targets { env: map[bytes, place], slots: map[bytes, int], pushed: int }
+
+fn arm_targets(self: fn_info, names: list[bytes], env: map[bytes, place], depth: int,
+  slots: map[bytes, int], pushed: int) -> bound_targets {
+  match names {
+    nil() => bound_targets(env: env, slots: slots, pushed: pushed),
+    cons(head, tail) => match self.registers.value_of(head) {
+      found(number) => self.arm_targets(tail, env.with_entry(head, in_register(number: number)), depth, slots, pushed),
+      missing() => self.arm_targets(tail, env.with_entry(head, in_frame(disp: local_disp(depth + pushed))), depth,
+        slots.with_entry(head, depth + pushed), pushed + 1)
+    }
+  }
+}
+
+fn binder_slot_of(self: list[bytes], wanted: bytes, index: int) -> int {
+  match self {
+    nil() => panic("binder missing from case pattern"),
+    cons(head, tail) => if head == wanted { index } else { tail.binder_slot_of(wanted, index + 1) }
+  }
+}
+
+fn fields_into_targets_pass(self: fn_info, canonical: list[bytes], case_binders: list[bytes], from: subject,
+  slots: map[bytes, int], overwriting: bool) -> code {
+  match canonical {
+    nil() => c_empty(),
+    cons(head, tail) => {
+      let disp = word * (union_tag_words + case_binders.binder_slot_of(head, 0));
+      let piece = match self.registers.value_of(head) {
+        found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+          c_empty()
+        } else {
+          from.word_into(number, disp)
+        },
+        missing() => if overwriting { c_empty() } else {
+          match slots.value_of(head) {
+            found(slot_depth) => from.word_into(register_rax, disp).seq(slot_stored(slot_depth, register_rax)),
+            missing() => panic("missing frame slot for arm binder")
+          }
+        }
+      };
+      piece.seq(self.fields_into_targets_pass(tail, case_binders, from, slots, overwriting))
+    }
+  }
+}
+
+fn fields_into_targets(self: fn_info, canonical: list[bytes], case_binders: list[bytes], from: subject,
+  slots: map[bytes, int]) -> code {
+  self.fields_into_targets_pass(canonical, case_binders, from, slots, false)
+    .seq(self.fields_into_targets_pass(canonical, case_binders, from, slots, true))
+}
+
+record stub_chain { code: code, before_body: int }
+
+fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: list[bytes], from: subject,
+  slots: map[bytes, int], shared_body_size: int, is_last: bool) -> stub_chain {
+  match cases {
+    nil() => stub_chain(code: c_empty(), before_body: 0),
+    cons(head, tail) => {
+      let stub = self.fields_into_targets(canonical, head.binders, from, slots);
+      match tail {
+        nil() => if is_last {
+          stub_chain(code: stub, before_body: stub.size())
+        } else {
+          let check = cmp_rax_imm32(head.case_index)
+            .seq3(jump_over(if_not_zero, stub.size() + shared_body_size), stub);
+          stub_chain(code: check, before_body: check.size())
+        },
+        cons(_, _) => {
+          let rest = self.general_stubs(tail, canonical, from, slots, shared_body_size, is_last);
+          let hit = stub.seq(jmp_over(rest.before_body));
+          let whole = cmp_rax_imm32(head.case_index).seq4(jump_over(if_not_zero, hit.size()), hit, rest.code);
+          stub_chain(code: whole, before_body: whole.size())
+        }
+      }
+    }
+  }
+}
+
 fn emitted_arms(self: fn_info, env: map[bytes, place], depth: int, tail: bool, from: subject,
   arms: list[ir_arm@compiler/ir], into: maybe[int]) -> code {
   match arms {
     nil() => c_empty(),
-    cons(head, later) => match later {
-      nil() => self.emitted_arm(env, depth, tail, from, head, into),
-      cons(_, _) => {
-        let later_code = self.emitted_arms(env, depth, tail, from, later, into);
-        let arm_code = self.emitted_arm(env, depth, tail, from, head, into).seq(jmp_over(later_code.size()));
-        from.word_into(register_rax, 0)
-          .seq5(cmp_rax_imm32(head.case_index), jump_over(if_not_zero, arm_code.size()), arm_code, later_code)
+    cons(head, later) => if head.cases.same_layout() {
+      let first_binders: list[bytes] = match head.cases {
+        nil() => [],
+        cons(c, _) => c.binders
+      };
+      let arm_body = self.emitted_common_arm(env, depth, tail, from, first_binders, head.body, into);
+      match later {
+        nil() => arm_body,
+        cons(_, _) => {
+          let later_code = self.emitted_arms(env, depth, tail, from, later, into);
+          let arm_code = arm_body.seq(jmp_over(later_code.size()));
+          from.word_into(register_rax, 0).seq4(head.cases.tag_dispatch(arm_code.size()), arm_code, later_code)
+        }
+      }
+    } else {
+      let canonical = head.bound_names();
+      let targets = self.arm_targets(canonical, env, depth, empty_map(), 0);
+      let body_code = self.emitted_term_to(targets.env, depth + targets.pushed, tail, head.body, into);
+      match later {
+        nil() => {
+          let chain = self.general_stubs(head.cases, canonical, from, targets.slots, body_code.size(), true);
+          from.word_into(register_rax, 0).seq3(chain.code, body_code)
+        },
+        cons(_, _) => {
+          let later_code = self.emitted_arms(env, depth, tail, from, later, into);
+          let shared_body = body_code.seq(jmp_over(later_code.size()));
+          let chain = self.general_stubs(head.cases, canonical, from, targets.slots, shared_body.size(), false);
+          from.word_into(register_rax, 0).seq4(chain.code, shared_body, later_code)
+        }
       }
     }
   }
@@ -1558,9 +1709,11 @@ fn overwrites(self: subject, number: int) -> bool {
 fn any_overwriting(self: fn_info, binders: list[bytes], from: subject) -> bool {
   match binders {
     nil() => false,
-    cons(head, tail) => match self.registers.value_of(head) {
-      found(number) => from.overwrites(number) or self.any_overwriting(tail, from),
-      missing() => self.any_overwriting(tail, from)
+    cons(head, tail) => if head == ignored_field@compiler/ast { self.any_overwriting(tail, from) } else {
+      match self.registers.value_of(head) {
+        found(number) => from.overwrites(number) or self.any_overwriting(tail, from),
+        missing() => self.any_overwriting(tail, from)
+      }
     }
   }
 }
@@ -1571,16 +1724,18 @@ fn fields_bound(self: fn_info, binders: list[bytes], from: subject, index: int, 
     nil() => done,
     cons(head, tail) => {
       let disp = word * (union_tag_words + index);
-      let next = match self.registers.value_of(head) {
-        found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
-          done
-        } else {
-          bound_fields(code: done.code.seq(from.word_into(number, disp)),
-            env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
-        },
-        missing() => if overwriting { done } else {
-          bound_fields(code: done.code.seq(from.word_into(register_rax, disp)).seq(slot_stored(depth + done.pushed, register_rax)),
-            env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1)
+      let next = if head == ignored_field@compiler/ast { done } else {
+        match self.registers.value_of(head) {
+          found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+            done
+          } else {
+            bound_fields(code: done.code.seq(from.word_into(number, disp)),
+              env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
+          },
+          missing() => if overwriting { done } else {
+            bound_fields(code: done.code.seq(from.word_into(register_rax, disp)).seq(slot_stored(depth + done.pushed, register_rax)),
+              env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1)
+          }
         }
       };
       self.fields_bound(tail, from, index + 1, depth, next, overwriting)
@@ -1588,11 +1743,11 @@ fn fields_bound(self: fn_info, binders: list[bytes], from: subject, index: int, 
   }
 }
 
-fn emitted_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, from: subject, a: ir_arm@compiler/ir,
-  into: maybe[int]) -> code {
-  let kept = self.fields_bound(a.binders, from, 0, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
-  let bound = self.fields_bound(a.binders, from, 0, depth, kept, true);
-  bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, a.body, into))
+fn emitted_common_arm(self: fn_info, env: map[bytes, place], depth: int, tail: bool, from: subject,
+  binders: list[bytes], body: term@compiler/ir, into: maybe[int]) -> code {
+  let kept = self.fields_bound(binders, from, 0, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
+  let bound = self.fields_bound(binders, from, 0, depth, kept, true);
+  bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, body, into))
 }
 
 fn switched(self: fn_info, env: map[bytes, place], depth: int, tail: bool, scrutinee: atom@compiler/ir,
@@ -1871,7 +2026,7 @@ fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts)
 fn loop_facts_arms(self: list[ir_arm@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
   match self {
     nil() => facts,
-    cons(head, tail) => tail.loop_facts_arms(own, head.body.loop_facts_term(own, facts.all_bound_by(head.binders)))
+    cons(head, tail) => tail.loop_facts_arms(own, head.body.loop_facts_term(own, facts.all_bound_by(head.bound_names())))
   }
 }
 
@@ -2322,7 +2477,7 @@ fn binders_defined(self: live, binders: list[bytes]) -> live {
 fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], switch: int, index: int) -> live {
   match arms {
     nil() => self.within(outer),
-    cons(head, tail) => self.in_arm(outer, switch, index).binders_defined(head.binders).live_term(head.body)
+    cons(head, tail) => self.in_arm(outer, switch, index).binders_defined(head.bound_names()).live_term(head.body)
       .live_arms(tail, outer, switch, index + 1)
   }
 }

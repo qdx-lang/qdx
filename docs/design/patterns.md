@@ -1,6 +1,6 @@
 # Match patterns
 
-Status: `U2` (or-patterns) decided 21 November 2026, not built; `U3` (nested union patterns) conditional on `U2` and re-measuring after `G1` and `F1b`.
+Status: `U2` (or-patterns) Step 1 built and seeded 21 November 2026, Step 2 (`compiler/` cleanup) remains; `U3` (nested union patterns) conditional on re-measuring after `G1` and `F1b`.
 
 Every `match` in qdx today names one case per arm, so cases that share an answer must repeat its expression in every arm. Across `compiler/`, `core/`, `std/`, `engine/` and `tasks/`, 111 `match` blocks repeat an identical arm body five or more times across separate union cases (such as `expr_kind`, `value_kind`, `ty` and `declared`), and 106 `match` arms immediately open a second `match` on one of their bound names (54 on `cons`, 33 on `found` and 19 on other union cases). This design adds two compatible extensions while keeping the rule that `match` covers closed unions with no catch-all `_ =>` arm: or-patterns across flat union cases (`U2`), and nested union patterns (`U3`, conditional on `U2` and on how many nested `match` blocks remain once `G1` and `F1b` land).
 

@@ -427,32 +427,34 @@ fn main() -> int {
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
 
-`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives the case, one new name for each of its fields in declared order, then `=>` and an expression. All arms produce the same type. Write `_` in place of a field the arm does not use: it binds nothing and may appear more than once. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it has an arm for the new case. The one exception is [`others`](#derived-functions), which hands the remaining cases to a derived function inside an `impl`.
+`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives one or more case patterns joined with `|`, then `=>` and an expression. Each pattern names a case and one new name for each of its fields in declared order; `_` ignores a field, binds nothing and may appear more than once. When an arm joins cases with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it is handled. The one exception is [`others`](#derived-functions), which hands the remaining cases to a derived function inside an `impl` (and cannot be combined with `|`).
 
 ```qdx
-union shape { circle(radius: int), rectangle(width: int, height: int), nothing() }
+union shape { circle(radius: int), rectangle(width: int, height: int), square(side: int), nothing() }
 
 fn area(self: shape) -> int {
   match self {
     circle(radius) => radius * radius * 3,
     rectangle(width, height) => width * height,
+    square(side) => side * side,
     nothing() => 0
   }
 }
 
-fn width_of(self: shape) -> int {
+fn kind_code(self: shape) -> int {
   match self {
-    circle(radius) => 2 * radius,
-    rectangle(width, _) => width,
-    nothing() => 0
+    circle(_) | nothing() => 0,
+    rectangle(x, _) | square(x) => x
   }
 }
 
-fn main() -> int { rectangle(width: 6, height: 7).area() + nothing().area() + nothing().width_of() }
+fn main() -> int {
+  rectangle(width: 6, height: 7).area() + nothing().kind_code() + square(side: 5).kind_code()
+}
 ```
 
 ```status
-42
+47
 ```
 
 A union may refer to itself, which is how a list is built.
@@ -912,8 +914,9 @@ call           = reference [ type-args ] "(" [ expression { "," expression } ] "
 make           = reference [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
 if             = "if" expression block "else" ( if | block ) ;
 match          = "match" expression "{" arm { "," arm } "}" ;
-arm            = name "(" [ name { "," name } ] ")" "=>" expression
+arm            = pattern { "|" pattern } "=>" expression
                | "others" "=>" "derived" expression ;
+pattern        = name "(" [ name { "," name } ] ")" ;
 region         = "region" block ;
 ```
 
