@@ -69,6 +69,36 @@ fn is_register(self: maybe[source], number: int) -> bool {
   }
 }
 
+const rex_extends_index = 2
+
+const modrm_with_sib = 0x04
+
+const modrm_with_sib_disp32 = 0x84
+
+const sib_no_index = 0x20
+
+const sib_index_shift = 3
+
+fn lea_rex(wide: bool, target: int, index: int, base: int) -> bytes {
+  let rex = (if wide { rex_wide } else { rex_base }) | (if target.is_extended() { rex_extends_reg } else { 0 })
+    | (if index.is_extended() { rex_extends_index } else { 0 }) | (if base.is_extended() { rex_extends_rm } else { 0 });
+  if rex == rex_base { "" } else { rex.byte() }
+}
+
+fn summed_into(target: int, base: int, s: source, wide: bool) -> maybe[code] {
+  match s {
+    from_register(index) => found(value: (lea_rex(wide, target, index, base) ++ lea_rm
+      ++ (modrm_with_sib | reg_bits(target)).byte()
+      ++ (((index & register_low_bits) << sib_index_shift) | (base & register_low_bits)).byte()).raw()),
+    from_immediate(value) => found(value: (lea_rex(wide, target, 0, base) ++ lea_rm
+      ++ (modrm_with_sib_disp32 | reg_bits(target)).byte() ++ (sib_no_index | (base & register_low_bits)).byte()
+      ++ value.imm32()).raw()),
+    from_frame(_) => missing()
+  }
+}
+
+fn is_adding(self: operation) -> bool { self.from_rm == adding().from_rm }
+
 fn applied_into(self: operation, target: int, s: source) -> code {
   match s {
     from_register(number) => (rex_bytes(self.wide, target, number) ++ self.from_rm
@@ -105,7 +135,22 @@ fn operated_into(self: map[bytes, place], op: operation, target: int, left: atom
     }
   } else {
     match from_right {
-      found(s) => if left.is_text() { missing() } else { found(value: self.moved_into(target, left).seq(op.applied_into(target, s))) },
+      found(s) => if left.is_text() { missing() } else {
+        let summed: maybe[code] = if not op.is_adding() { missing() } else {
+          match from_left {
+            found(l) => match l {
+              from_register(base) => summed_into(target, base, s, op.wide),
+              from_frame(_) => missing(),
+              from_immediate(_) => missing()
+            },
+            missing() => missing()
+          }
+        };
+        match summed {
+          found(c) => found(value: c),
+          missing() => found(value: self.moved_into(target, left).seq(op.applied_into(target, s)))
+        }
+      },
       missing() => missing()
     }
   }
