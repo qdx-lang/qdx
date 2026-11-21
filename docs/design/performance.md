@@ -31,10 +31,12 @@ After steps 1 to 6 of `backend.md`, the third inlining rule, unrolling over fixe
 | Benchmark | Instructions |
 | --- | --- |
 | `sha256_lists` | 40,166,609 |
-| `sha256_records` | 5,353,630 |
-| `sha256_parameters` | 5,572,564 |
+| `sha256_records` | 5,550,048 |
+| `sha256_parameters` | 5,572,550 |
 | `allocation` | 7,001,382 |
-| `compiler_builds_tasks` | 137,841,485 |
+| `compiler_builds_tasks` | 137,668,885 |
+
+**Loop regions** let a region whose value goes straight into a function's call to itself give back what every earlier round left, so `sha256_records`, which hashes each block in a region and passes the state it keeps to the next round, peaked at 32.8 MB instead of 48.9 MB on 16 MiB, the rest being the input it builds. Hashing 16 MiB alone it ran 0.957 of the instructions in 0.904 of the cycles, and `tasks -- compare` showed 0.921 (0.909 to 0.927) for `sha256_parameters`, whose library code does the same, with 43 page faults instead of 91. `tasks -- bench` showed 1.036 for `sha256_records`, because each region now zeroes back to the loop's mark and the count charges zeroing once per byte. The compiler did not move outside noise. A first version walked every function for the facts it needs, which cost 1.3% of the compiler's instructions, and now walks only a function that has a region and calls itself.
 
 **Comparing bytes a word at a time, and `len` keeping registers,** came from profiling the compiler building `tasks`, where three functions took 42% of its instructions. The `bytes` comparison routine, which every map lookup with a name for its key calls, took 20.5% with `repe cmpsb`, and now compares eight bytes at a time. A search for a byte took 8.9%, with every name in a frame slot, because `len` counted as a built-in that loses every register although it is one load. The compiler took 0.883 (0.878 to 0.891) of the time and ran 0.967 of the instructions, `len` giving the instructions and the comparison the time, since the count had charged `repe cmpsb` once per byte as it now charges the loop's instructions. The benchmarks did not move outside noise.
 
@@ -92,7 +94,7 @@ Each step is its own set of commits, measured on every benchmark, with the full 
 5. **An IR.** Built.
 6. **Inlining with no constant.** Built.
 7. **Unboxing records.** Records that are only read, record parameters (worker/wrapper) and record results that come back as their fields are built. Left are union results that come back as their case number and fields, step 8 of `backend.md`, which `errors.md` needs so that a `result` costs a correct run nothing. A record is unboxed only where doing so never adds an allocation or a read. Because qdx is strict and records have no identity, none of the safety analyses other compilers need for this apply.
-8. **Reuse and loops.** Filling cells in place and unrolling over fixed values and written shapes are built, and reusing a dead record in place was dropped, as Matching in place above sets out. Left is a loop of regions that keeps only its newest state.
+8. **Reuse and loops.** Built. Filling cells in place, unrolling over fixed values and written shapes, and loop regions are documented in `docs/content/internals.md`, and reusing a dead record in place was dropped, as Matching in place above sets out.
 9. **Registers.** Partly built, as `backend.md` sets out.
 10. **Checks.** A check that an enclosing condition already proves is removed, but only if the counts show that checks matter.
 11. **Parallelism.** Deterministic fork-join gives each worker its own heap chunk and joins results in a fixed order, and a parallel reduction only accepts a combiner whose result does not depend on that order.
