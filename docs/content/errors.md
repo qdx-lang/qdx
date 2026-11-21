@@ -184,7 +184,7 @@ Common forms and their causes:
 | `expected ')' but found ...` | A missing comma or closing parenthesis. |
 | `expected '->' but found '{'` | A function without a result type. |
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
-| `expected 'fn', 'record', 'union', 'component', 'world' or 'const' but found ...` | Something other than a declaration at the top level of a file. |
+| `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file. |
 
 ### 'if' needs an 'else' branch
 
@@ -579,6 +579,37 @@ fields of 'point' must be named, as in point(field: value)
 ```
 
 Write `point(x: 3, y: 4)`.
+
+### ... is made with its fields named, so it takes no value before a dot
+
+```qdx
+record point { x: int, y: int }
+
+fn main() -> int { 1.point(x: 1, y: 2).x }
+```
+
+```error
+'point' is made with its fields named, as point(field: value), so it takes no value before a dot
+```
+
+A record or union case is constructed directly as `point(x: 1, y: 2)`, never after a dot.
+
+### a list is made with a case that has the field ...
+
+```qdx
+union list[T] { nil(), cons(first: T, rest: list[T]) }
+
+fn main() -> int {
+  let xs = [1];
+  0
+}
+```
+
+```error
+a list is made with a case that has the field 'head', but 'list[T]' has none
+```
+
+List literals stand for the bare names `nil` and `cons`. When a directory declares its own `cons` case, it must have fields named `head` and `tail`.
 
 ### ... has no field ...
 
@@ -1322,6 +1353,45 @@ fn main() -> int { 0 }
 
 A one-value `fold` and a `build like` give `name`, `index` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name` and `index`. `field.type` is a type, written where a type goes.
 
+### ... needs an 'else' block, takes no 'else' block here
+
+```qdx
+trait same {
+  fn matches(self, other: self) -> bool derived {
+    fold field in self, other from ok = true { ok }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'fold' needs an 'else' block for the case it cannot follow
+```
+
+A two-value `fold` and a `build self case` need an `else` block for when two values hold different cases or no case has that index. A one-value `fold`, `build self` and `build like` always have the fields they walk, so adding `else` there says `'fold' takes no 'else' block here` or `'build' takes no 'else' block here`.
+
+### 'field.type' is a type, so it is written where a type goes
+
+```qdx
+trait read {
+  fn read_from(input: bytes) -> part[self, bytes] derived {
+    build self from rest = input {
+      let t = field.type;
+      part(value: decode[int](rest).value, state: rest)
+    }
+  }
+}
+
+fn main() -> int { 0 }
+```
+
+```error
+'field.type' is a type, so it is written where a type goes, as in decode[field.type](input)
+```
+
+`field.type` names the type of the field a `build` is making, so it goes only in type brackets or annotations, not as a value.
+
 ### 'others' is only the last arm of a match in an impl
 
 ```qdx
@@ -1454,6 +1524,14 @@ no directory 'nowhere' in std
 ```
 
 The root exists, but the rest of the path does not lead to a directory.
+
+### ... is neither a directory nor a .qdx file
+
+```text
+'game.txt' is neither a directory nor a .qdx file
+```
+
+`qdx build`, `qdx run` and `qdx test` take a directory or one source file ending in `.qdx`.
 
 ### an address is a directory path of lowercase names
 
@@ -2016,6 +2094,14 @@ error: out of memory
 
 Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Keep less: wrap work in a [region]({{< relref "language#regions" >}}) so its memory is given back.
 
+### this program needs an x1 machine
+
+```text
+error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later
+```
+
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@core/sys`).
+
 ### Messages from the library
 
 A library function that cannot do what it was asked calls `panic`. These messages have no position.
@@ -2023,12 +2109,17 @@ A library function that cannot do what it was asked calls `panic`. These message
 | Message | From |
 | --- | --- |
 | `text_to_int: not a decimal number: ...` | `text_to_int` |
+| `decode: ...` | `decode` and `decoded_value`, when encoded input ends early, has an invalid bool or case, or has bytes left over |
 | `cannot open ...` | `read_file` |
 | `cannot measure ...` | `read_file`, on something that is not an ordinary file |
 | `cannot create ...` | `write_file` |
 | `cannot list ...` | `file_names` |
-| `cannot start a new process` | `run_program` |
+| `cannot read a directory` | `file_names`, when reading directory entries fails |
+| `cannot start a new process` | `run_program`, `run_program_measured`, `run_image` |
+| `cannot enter ...` | `run_image`, when changing to the child's directory fails |
 | `cannot run ...` | `run_program`, written by the new process when the program cannot be started |
+| `cannot run the program held in memory` | `run_image` |
+| `cannot watch signals`, `cannot wait ...` | `run_image`, `run_program`, `run_program_measured` |
 | `write failed`, `read failed` | Any output or input |
 
 ```qdx

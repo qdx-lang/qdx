@@ -47,7 +47,8 @@ A function that succeeds with nothing to give gives `result[unit, E]`, where `un
 | `r.unwrap_or(fallback)`, `m.unwrap_or(fallback)` | the value | The value, or `fallback`. |
 | `r.is_ok()`, `r.is_err()` | `bool` | Which case `r` holds. |
 | `m.ok_or(error)` | `result` | `ok` with the value of `m`, or `err` with `error` when `m` is missing. |
- Rust's `expect(message)` is left out, since `expect` is a built-in that a library function cannot share a name with. `map`, `and_then` and the rest that take a function come with function values, as `functions.md` sets out.
+
+Rust's `expect(message)` is left out, since `expect` is a built-in that a library function cannot share a name with. `map`, `and_then` and the rest that take a function come with function values, as `functions.md` sets out.
 
 ### `?`
 

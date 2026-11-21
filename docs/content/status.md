@@ -61,6 +61,11 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
+- Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error`.
+- Fixed-width integers (`u8` to `u64` and `i8` to `i64`), with number literals and empty lists typed by local unification.
+- Function values and closures.
+- Record updates (`value with { field: expr }`).
+- A growing stack and general tail calls, including mutual recursion and the right side of `and` and `or`.
 
 **The toolchain**
 
@@ -89,19 +94,19 @@ These are intended, and nothing below works today.
 
 ## Undecided
 
-- **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.- **Function values.** Whether functions can be passed as values, and in what form, is open.
+- **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.
 - **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
-- **State threaded through calls.** A function that works out a value and changes some state hands both back in a record made for it, as the 15 `got_*` records of `compiler/ir/lower.qdx` do, and the caller takes them apart. How the language could carry that state is open.
-- **Context passed down unchanged.** A table or a setting that every call in a pass needs is passed by hand, as `table` and `counting` are in `reached_from`, and 136 functions in the repository take five or more parameters. How the language could carry it is open.
+- **State threaded through calls.** A function that works out a value and changes some state hands both back in a record made for it, as the 6 `got_*` records of `compiler/ir/lower.qdx` do (and 30 across `compiler/ir/`), and the caller takes them apart. How the language could carry that state is open.
+- **Context passed down unchanged.** A table or a setting that every call in a pass needs is passed by hand, as `seen` and `counting` are in `reached_from`, and 179 functions in the repository take five or more parameters. How the language could carry it is open.
 
 ## Known problems
 
 - A function that calls itself other than in last position, deeply enough, ends the program with no message. Since comparison became derived functions, this includes comparing two values deep through a field that is not their last, such as the `init` of `snoc(init: seq, last: int)` 300,000 levels down. A stack that grows with the memory the program has is planned, after register allocation.
 - Only a call a function makes to itself runs in constant stack, and not when it is the right side of `and` or `or`, apart from a function that makes a record or union case around the value of its call to itself, as a list built front to back does. Two functions that call each other last, or a walk written as `found or tail.searched()`, use stack for every step. General tail calls are planned with the growing stack.
 - A `raw_` function given a wrong address does the same, or corrupts the program.
-- Joining many small pieces of text, or sorting a long list, takes time that grows with the square of the size.
+- Joining many small pieces of text one at a time with `++` (as `encode` and `show` on lists do today), or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
 - Leaving a region reserves scratch memory of three times what the region used, and zeroes two of those three parts in full, even where it wrote little.
