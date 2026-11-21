@@ -26,17 +26,19 @@ Status: started 17 November 2026, revised 20 November. `--count-instructions` is
 
 ## Where it stands
 
-After steps 1 and 2 of `backend.md` and most of step 3, `tasks -- bench` counts these.
+After steps 1 to 4 of `backend.md`, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 121,394,473 |
-| `sha256_records` | 28,029,319 |
-| `sha256_parameters` | 10,920,517 |
-| `allocation` | 10,001,520 |
-| `compiler_builds_tasks` | 145,074,837 |
+| `sha256_lists` | 114,440,665 |
+| `sha256_records` | 12,519,836 |
+| `sha256_parameters` | 10,484,683 |
+| `allocation` | 9,001,503 |
+| `compiler_builds_tasks` | 149,874,840 |
 
-`sha256_records` runs 2.57 times the instructions of `sha256_parameters`, so requirement 1 is not met. `sha256_rounds` still gives back its state as a record when the rounds end, so the state stays a record that every round makes. Constructed product results (step 7, and step 4 of `backend.md`) are what remove it. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+`sha256_records` runs 1.19 times the instructions of `sha256_parameters` in this count and 1.16 times on hashing 16 MiB alone, so requirement 1 is still not met, although it now takes fewer cycles than `sha256_parameters`. The direct backend made the compiler building `tasks` take 1.030 (1.011 to 1.048) of its CPU time, with 5,557 page faults against 5,259, because of the allocator's analysis of each function, while every other benchmark got faster.
+
+**Records returned as fields (step 4 of `backend.md`)** stopped `sha256_rounds` making a state record each round, because it now gives back the state's eight fields in registers. Hashing 16 MiB alone, `sha256_records` ran 0.847 of the instructions, 194 a byte instead of 230, and 0.928 of the cycles, which puts it at 0.963 of the cycles of `sha256_parameters` while it still runs 1.16 times the instructions. `tasks -- bench` showed 0.456, because the old code ran about 186 bytes of repeated string instructions for each byte hashed, and the count charges each of those bytes as an instruction. `sha256_parameters` ran 0.996 of the instructions in the same cycles, and `sha256_lists` and `allocation` did not change. The first version of the pass made the compiler run 1.081 of the instructions building `tasks` and take 1.077 (1.060 to 1.086) of the time. It judged every function again on each round of its fixed point, started that fixed point over whenever it dropped a function, and repeated its pruning until nothing changed. Judging only functions whose every result could be a record, keeping the counts already found, and making a caller's record only where something needs it whole brought the compiler to 1.023 of the instructions and 1.019 (0.993 to 1.031) of the time, with no more page faults.
 
 **Values computed straight into their register, and making a record or joining bytes losing only five registers (second part of step 3 of `backend.md`),** brought instructions to 0.862 for `sha256_records`, 0.887 for `sha256_parameters`, 0.833 for `allocation`, 0.959 for `sha256_lists` and 0.991 for the compiler building `tasks`. Hashing 1 MiB alone, `sha256_records` fell from 12.12 ms to 10.25 ms (0.846, about 98 MiB/s) and `sha256_parameters` from 9.19 ms to 8.66 ms (0.942, about 116 MiB/s). `tasks -- compare` showed 0.850 (0.815 to 0.945) for `sha256_records`, 0.924 (0.898 to 0.970) for `sha256_parameters`, 0.755 (0.662 to 0.884) for `allocation` and 0.984 (0.968 to 0.996) for `sha256_lists`. The narrow clobber set alone made `sha256_records` run 1.010 of the instructions, because values it kept in registers moved between them, and computing values straight into their register removed those moves with the rest.
 
@@ -54,7 +56,7 @@ Measured on hashing alone, with the input made before the clock starts, `sha256_
 
 1. **The three gaps in the first allocator** (step 1 of `backend.md`) are built. `sha256_parameters` runs 202 instructions a byte at an unchanged 95 MiB/s, and `sha256_records` 504 at about 78 MiB/s, as the result above sets out.
 2. **x1** (step 2 of `backend.md`) is built, and brought `sha256_parameters` to 190 instructions a byte and `sha256_records` to 493 at about 82 MiB/s. **All eleven registers** (step 3), most of it built, kept a round's temporaries out of the stack and computes values straight into their registers, bringing `sha256_parameters` to 165 instructions a byte at about 116 MiB/s and `sha256_records` to 426 at about 98 MiB/s.
-3. **Records cost what parameters cost,** requirement 1, once constructed product results (step 4 of `backend.md`) stop `sha256_rounds` making a state record each round.
+3. **Records cost what parameters cost,** requirement 1. Records returned as fields (step 4 of `backend.md`) stopped `sha256_rounds` making a state record each round, which brought `sha256_records` to 194 instructions a byte and below the cycles of `sha256_parameters`, which runs 167. The instructions still between them have not been traced yet.
 4. **Scalar C.** What remains is in how the hash is written and in primitives it lacks. The 64 round constants are walked as a list, each input word is read a byte at a time with a bounds check each, where one big-endian 32-bit load (`movbe`) would do as a machine primitive in the form of the rotations, and the 16-word window travels through parameters, copying 14 stack words each round. Each is measured as its own step when the backend milestones are done.
 
 **Reusing a dead record in place (step 8)** was built and dropped. A loop that passes itself a record made from its old one, as `sha256_rounds` does with its state, got a twin with one more parameter saying whether the record it holds was made by the loop and so held by nothing else; when it was, the new fields were written over the old ones, after every value that reads the old fields had been worked out into a `let`. `sha256_records` ran 0.839 of the instructions, because its block region used 128 bytes at most instead of 4,160 and so had less to zero, but 1.209 (1.150 to 1.243) of the CPU time; `sha256_lists` ran 1.055 of the instructions and 0.965 (0.949 to 0.974) of the time, with a seventh fewer page faults. The count charges the zeroing once per byte, which overstates it, while the values that must be worked out before the first write each cost a push and a load in the old stack emitter. It returns as step 5 of `backend.md`, now that those values live in registers.
@@ -71,7 +73,7 @@ Each step is its own set of commits, measured on every benchmark, with the full 
 4. **The first emitter.** Built, and replaced by step 9.
 5. **An IR.** Built.
 6. **Inlining with two rules and no constant.** Built.
-7. **Unboxing records.** Records that are only read and record parameters (worker/wrapper) are built. Left is record results that come back as their fields (constructed product results), which is step 4 of `backend.md`. A record is unboxed only where doing so never adds an allocation or a read. Because qdx is strict and records have no identity, none of the safety analyses other compilers need for this apply.
+7. **Unboxing records.** Records that are only read, record parameters (worker/wrapper) and record results that come back as their fields are built. A record is unboxed only where doing so never adds an allocation or a read. Because qdx is strict and records have no identity, none of the safety analyses other compilers need for this apply.
 8. **Reuse and loops.** Filling cells in place is built. Left are a dead record overwritten in place wherever the compiler can prove no other name holds it, which is step 5 of `backend.md`, and a loop of regions that keeps only its newest state.
 9. **Registers.** Partly built, as `backend.md` sets out.
 10. **Checks.** A check that an enclosing condition already proves is removed, but only if the counts show that checks matter.

@@ -1,0 +1,928 @@
+const result_field_mark = "%r"
+
+const rebuilt_mark = "%rebuilt"
+
+const return_registers_count = 11
+
+union leaf_kind { l_make(count: int), l_param(name: bytes), l_call(label: bytes), l_other() }
+
+record field_plan { counts: map[bytes, int], forced: map[bytes, list[bytes]] }
+
+fn slot_count(self: list[placed_atom], slot: int) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.slot == slot or tail.slot_count(slot)
+  }
+}
+
+fn every_slot(self: list[placed_atom], slot: int) -> bool {
+  slot == self.len() or (self.slot_count(slot) and self.every_slot(slot + 1))
+}
+
+fn complete_make(self: value) -> maybe[int] {
+  match self.kind {
+    v_make(tagged, _, fields) => if not tagged and fields.len() > 0 and fields.every_slot(0) { found(value: fields.len()) }
+      else { missing() },
+    v_atom(_) => missing(),
+    v_neg(_) => missing(),
+    v_not(_) => missing(),
+    v_binary(_, _, _) => missing(),
+    v_short(_, _, _) => missing(),
+    v_compare(_, _, _, _) => missing(),
+    v_if(_, _, _) => missing(),
+    v_call(_, _, _) => missing(),
+    v_builtin(_, _) => missing(),
+    v_world(_, _, _, _, _) => missing(),
+    v_block(_) => missing(),
+    v_get(_, _) => missing(),
+    v_region(_, _) => missing(),
+    v_switch(_, _) => missing()
+  }
+}
+
+fn make_bound_last(self: list[step], name: bytes, found_make: maybe[value]) -> maybe[value] {
+  match self {
+    nil() => found_make,
+    cons(head, tail) => tail.make_bound_last(name, match head {
+      st_let(bound_name, _, bound) => if bound_name == name {
+        match bound.complete_make() {
+          found(_) => found(value: bound),
+          missing() => missing()
+        }
+      } else { found_make },
+      st_run(_) => found_make,
+      st_fields(names, _) => if names.contains(name) { missing() } else { found_make }
+    })
+  }
+}
+
+fn binds(self: list[step], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      st_let(bound_name, _, _) => bound_name == name or tail.binds(name),
+      st_run(_) => tail.binds(name),
+      st_fields(names, _) => names.contains(name) or tail.binds(name)
+    }
+  }
+}
+
+fn leaf_of(self: term, params: list[bytes]) -> leaf_kind {
+  match self.result.kind {
+    v_make(_, _, _) => match self.result.complete_make() {
+      found(count) => l_make(count: count),
+      missing() => l_other()
+    },
+    v_atom(a) => match a.kind {
+      a_var(name) => match self.steps.make_bound_last(name, missing()) {
+        found(made) => match made.complete_make() {
+          found(count) => l_make(count: count),
+          missing() => l_other()
+        },
+        missing() => if params.contains(name) and not self.steps.binds(name) { l_param(name: name) } else { l_other() }
+      },
+      a_int(_) => l_other(),
+      a_bool(_) => l_other(),
+      a_bytes(_) => l_other()
+    },
+    v_call(name, type_args, _) => l_call(label: name.call_label(type_args)),
+    v_neg(_) => l_other(),
+    v_not(_) => l_other(),
+    v_binary(_, _, _) => l_other(),
+    v_short(_, _, _) => l_other(),
+    v_compare(_, _, _, _) => l_other(),
+    v_if(_, _, _) => l_other(),
+    v_builtin(_, _) => l_other(),
+    v_world(_, _, _, _, _) => l_other(),
+    v_block(_) => l_other(),
+    v_get(_, _) => l_other(),
+    v_region(_, _) => l_other(),
+    v_switch(_, _) => l_other()
+  }
+}
+
+fn arm_leaves(self: list[ir_arm], params: list[bytes], done: list[leaf_kind]) -> list[leaf_kind] {
+  match self {
+    nil() => done,
+    cons(head, tail) => tail.arm_leaves(params, head.body.leaves(params, done))
+  }
+}
+
+fn leaves(self: term, params: list[bytes], done: list[leaf_kind]) -> list[leaf_kind] {
+  match self.result.kind {
+    v_if(_, then_term, else_term) => else_term.leaves(params, then_term.leaves(params, done)),
+    v_switch(_, arms) => arms.arm_leaves(params, done),
+    v_block(body) => body.leaves(params, done),
+    v_atom(_) => cons(head: self.leaf_of(params), tail: done),
+    v_neg(_) => cons(head: self.leaf_of(params), tail: done),
+    v_not(_) => cons(head: self.leaf_of(params), tail: done),
+    v_binary(_, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_short(_, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_compare(_, _, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_call(_, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_builtin(_, _) => cons(head: self.leaf_of(params), tail: done),
+    v_world(_, _, _, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_make(_, _, _) => cons(head: self.leaf_of(params), tail: done),
+    v_get(_, _) => cons(head: self.leaf_of(params), tail: done),
+    v_region(_, _) => cons(head: self.leaf_of(params), tail: done)
+  }
+}
+
+fn is_set(self: map[bytes, bool], key: bytes) -> bool { self.value_of(key) == found(value: true) }
+
+fn set_size(self: list[map_entry[bytes, bool]]) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) => (if head.value { 1 } else { 0 }) + tail.set_size()
+  }
+}
+
+fn size(self: map[bytes, bool]) -> int { self.map_entries().set_size() }
+
+fn count_of(self: map[bytes, int], key: bytes) -> int {
+  match self.value_of(key) {
+    found(count) => count,
+    missing() => 0
+  }
+}
+
+fn is_bound(self: map[bytes, int], key: bytes) -> bool {
+  match self.value_of(key) {
+    found(count) => count > 0,
+    missing() => false
+  }
+}
+
+record judged { possible: bool, count: maybe[int] }
+
+fn with_count(self: judged, count: int) -> judged {
+  match self.count {
+    missing() => judged(possible: self.possible, count: found(value: count)),
+    found(known) => if known == count { self } else { judged(possible: false, count: self.count) }
+  }
+}
+
+fn judged_leaves(self: list[leaf_kind], counts: map[bytes, int], possible: map[bytes, bool], j: judged) -> judged {
+  match self {
+    nil() => j,
+    cons(head, tail) => tail.judged_leaves(counts, possible, match head {
+      l_make(count) => j.with_count(count),
+      l_param(_) => j,
+      l_call(label) => if not possible.is_set(label) { judged(possible: false, count: j.count) }
+        else { match counts.value_of(label) {
+          found(count) => j.with_count(count),
+          missing() => j
+        } },
+      l_other() => judged(possible: false, count: j.count)
+    })
+  }
+}
+
+fn leaf_params(self: list[leaf_kind], done: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => done,
+    cons(head, tail) => tail.leaf_params(match head {
+      l_param(name) => if done.contains(name) { done } else { cons(head: name, tail: done) },
+      l_make(_) => done,
+      l_call(_) => done,
+      l_other() => done
+    })
+  }
+}
+
+fn has_other(self: list[leaf_kind]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      l_other() => true,
+      l_make(_) => tail.has_other(),
+      l_param(_) => tail.has_other(),
+      l_call(_) => tail.has_other()
+    }
+  }
+}
+
+record candidate { func: ir_func, leaves: list[leaf_kind], params: list[bytes] }
+
+fn candidates(self: list[ir_func], fixed: map[bytes, bool]) -> list[candidate] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if fixed.contains(head.name) { tail.candidates(fixed) } else {
+      let leaves = head.body.leaves(head.params, []);
+      if leaves.has_other() { tail.candidates(fixed) }
+      else { cons(head: candidate(func: head, leaves: leaves, params: leaves.leaf_params([])), tail: tail.candidates(fixed)) }
+    }
+  }
+}
+
+fn field_reads(self: bytes, at: pos@compiler/ast, slot: int, count: int) -> list[step] {
+  if slot == count { [] } else {
+    cons(head: st_let(name: self ++ result_field_mark ++ slot.int_to_text(), made: true,
+      value: value(at: at, kind: v_get(target: atom(at: at, kind: a_var(name: self)), index: slot))),
+      tail: self.field_reads(at, slot + 1, count))
+  }
+}
+
+fn read_fields(self: bytes, at: pos@compiler/ast, slot: int, count: int) -> list[placed_atom] {
+  if slot == count { [] } else {
+    cons(head: placed_atom(slot: slot, value: atom(at: at, kind: a_var(name: self ++ result_field_mark ++ slot.int_to_text()))),
+      tail: self.read_fields(at, slot + 1, count))
+  }
+}
+
+fn returned_as_fields(self: term, params: list[bytes], count: int) -> term {
+  match self.result.kind {
+    v_if(cond, then_term, else_term) => term(steps: self.steps, result: value(at: self.result.at,
+      kind: v_if(cond: cond, then_term: then_term.returned_as_fields(params, count),
+        else_term: else_term.returned_as_fields(params, count)))),
+    v_switch(scrutinee, arms) => term(steps: self.steps, result: value(at: self.result.at,
+      kind: v_switch(scrutinee: scrutinee, arms: arms.arms_returned_as_fields(params, count)))),
+    v_block(body) => term(steps: self.steps, result: value(at: self.result.at,
+      kind: v_block(body: body.returned_as_fields(params, count)))),
+    v_atom(a) => match a.kind {
+      a_var(name) => match self.steps.make_bound_last(name, missing()) {
+        found(made) => term(steps: self.steps, result: made),
+        missing() => if params.contains(name) and not self.steps.binds(name) {
+          term(steps: self.steps, result: value(at: self.result.at, kind: v_block(body: term(
+            steps: name.field_reads(a.at, 0, count),
+            result: value(at: self.result.at, kind: v_make(tagged: false, case_index: 0,
+              fields: name.read_fields(a.at, 0, count)))))))
+        } else { self }
+      },
+      a_int(_) => self,
+      a_bool(_) => self,
+      a_bytes(_) => self
+    },
+    v_neg(_) => self,
+    v_not(_) => self,
+    v_binary(_, _, _) => self,
+    v_short(_, _, _) => self,
+    v_compare(_, _, _, _) => self,
+    v_call(_, _, _) => self,
+    v_builtin(_, _) => self,
+    v_world(_, _, _, _, _) => self,
+    v_make(_, _, _) => self,
+    v_get(_, _) => self,
+    v_region(_, _) => self
+  }
+}
+
+fn arms_returned_as_fields(self: list[ir_arm], params: list[bytes], count: int) -> list[ir_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: ir_arm(case_index: head.case_index, binders: head.binders,
+      body: head.body.returned_as_fields(params, count)), tail: tail.arms_returned_as_fields(params, count))
+  }
+}
+
+fn splittable(self: list[bytes], body: term) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => not body.term_use(head, param_use(whole: false, fields: [])).whole
+      and not body.names_bound_in_term([]).contains(head) and tail.splittable(body)
+  }
+}
+
+fn whole_result_labels(self: term, fields: map[bytes, bool], tail_of_fields: bool, used_whole: map[bytes, bool])
+  -> map[bytes, bool] {
+  let after_steps = self.steps.whole_in_steps(self, fields, used_whole);
+  match self.result.kind {
+    v_call(name, type_args, _) => {
+      let label = name.call_label(type_args);
+      if tail_of_fields or not fields.is_set(label) { after_steps } else { after_steps.with_entry(label, true) }
+    },
+    v_if(_, then_term, else_term) => else_term.whole_result_labels(fields, tail_of_fields,
+      then_term.whole_result_labels(fields, tail_of_fields, after_steps)),
+    v_switch(_, arms) => arms.whole_in_arms(fields, tail_of_fields, after_steps),
+    v_block(body) => body.whole_result_labels(fields, tail_of_fields, after_steps),
+    v_atom(_) => after_steps,
+    v_neg(_) => after_steps,
+    v_not(_) => after_steps,
+    v_binary(_, _, _) => after_steps,
+    v_short(_, _, right) => right.whole_result_labels(fields, false, after_steps),
+    v_compare(_, _, _, _) => after_steps,
+    v_builtin(_, _) => after_steps,
+    v_world(_, _, _, _, _) => after_steps,
+    v_make(_, _, _) => after_steps,
+    v_get(_, _) => after_steps,
+    v_region(body, _) => body.whole_result_labels(fields, false, after_steps)
+  }
+}
+
+fn whole_in_arms(self: list[ir_arm], fields: map[bytes, bool], tail_of_fields: bool, used_whole: map[bytes, bool])
+  -> map[bytes, bool] {
+  match self {
+    nil() => used_whole,
+    cons(head, tail) => tail.whole_in_arms(fields, tail_of_fields,
+      head.body.whole_result_labels(fields, tail_of_fields, used_whole))
+  }
+}
+
+fn whole_in_bound(self: value, fields: map[bytes, bool], used_whole: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_if(_, then_term, else_term) => else_term.whole_result_labels(fields, false,
+      then_term.whole_result_labels(fields, false, used_whole)),
+    v_switch(_, arms) => arms.whole_in_arms(fields, false, used_whole),
+    v_block(body) => body.whole_result_labels(fields, false, used_whole),
+    v_short(_, _, right) => right.whole_result_labels(fields, false, used_whole),
+    v_region(body, _) => body.whole_result_labels(fields, false, used_whole),
+    v_atom(_) => used_whole,
+    v_neg(_) => used_whole,
+    v_not(_) => used_whole,
+    v_binary(_, _, _) => used_whole,
+    v_compare(_, _, _, _) => used_whole,
+    v_call(_, _, _) => used_whole,
+    v_builtin(_, _) => used_whole,
+    v_world(_, _, _, _, _) => used_whole,
+    v_make(_, _, _) => used_whole,
+    v_get(_, _) => used_whole
+  }
+}
+
+fn watched(self: atom, names: list[bytes]) -> bool {
+  match self.kind {
+    a_var(name) => names.contains(name),
+    a_int(_) => false,
+    a_bool(_) => false,
+    a_bytes(_) => false
+  }
+}
+
+fn any_watched(self: list[atom], names: list[bytes]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.watched(names) or tail.any_watched(names)
+  }
+}
+
+fn placed_watched(self: list[placed_atom], names: list[bytes]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.watched(names) or tail.placed_watched(names)
+  }
+}
+
+fn whole_in_value(self: value, names: list[bytes]) -> bool {
+  match self.kind {
+    v_get(_, _) => false,
+    v_atom(a) => a.watched(names),
+    v_neg(operand) => operand.watched(names),
+    v_not(operand) => operand.watched(names),
+    v_binary(_, left, right) => left.watched(names) or right.watched(names),
+    v_short(_, left, right) => left.watched(names) or right.whole_through(names),
+    v_compare(_, _, left, right) => left.watched(names) or right.watched(names),
+    v_if(cond, then_term, else_term) => cond.watched(names) or then_term.whole_through(names) or else_term.whole_through(names),
+    v_call(_, _, args) => args.any_watched(names),
+    v_builtin(_, args) => args.any_watched(names),
+    v_world(_, _, _, _, args) => args.any_watched(names),
+    v_make(_, _, fields) => fields.placed_watched(names),
+    v_block(body) => body.whole_through(names),
+    v_region(body, _) => body.whole_through(names),
+    v_switch(scrutinee, arms) => scrutinee.watched(names) or arms.whole_in_arms_through(names)
+  }
+}
+
+fn whole_in_arms_through(self: list[ir_arm], names: list[bytes]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.whole_through(names.without_names(head.binders)) or tail.whole_in_arms_through(names)
+  }
+}
+
+fn without_names(self: list[bytes], gone: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if gone.contains(head) { tail.without_names(gone) } else { cons(head: head, tail: tail.without_names(gone)) }
+  }
+}
+
+fn alias_source(self: value, names: list[bytes]) -> bool {
+  match self.kind {
+    v_atom(a) => a.watched(names),
+    v_neg(_) => false,
+    v_not(_) => false,
+    v_binary(_, _, _) => false,
+    v_short(_, _, _) => false,
+    v_compare(_, _, _, _) => false,
+    v_if(_, _, _) => false,
+    v_call(_, _, _) => false,
+    v_builtin(_, _) => false,
+    v_world(_, _, _, _, _) => false,
+    v_make(_, _, _) => false,
+    v_block(_) => false,
+    v_get(_, _) => false,
+    v_region(_, _) => false,
+    v_switch(_, _) => false
+  }
+}
+
+fn whole_through(self: term, names: list[bytes]) -> bool {
+  self.steps.whole_in_steps_through(names, self.result)
+}
+
+fn whole_in_steps_through(self: list[step], names: list[bytes], result: value) -> bool {
+  match self {
+    nil() => result.whole_in_value(names),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => if bound.alias_source(names) { tail.whole_in_steps_through(cons(head: name, tail: names), result) }
+        else if names.contains(name) { true }
+        else { bound.whole_in_value(names) or tail.whole_in_steps_through(names, result) },
+      st_run(ran) => ran.whole_in_value(names) or tail.whole_in_steps_through(names, result),
+      st_fields(bound_names, bound) => bound.whole_in_value(names) or tail.whole_in_steps_through(names.without_names(bound_names), result)
+    }
+  }
+}
+
+fn whole_in_steps(self: list[step], within: term, fields: map[bytes, bool], used_whole: map[bytes, bool])
+  -> map[bytes, bool] {
+  match self {
+    nil() => used_whole,
+    cons(head, tail) => tail.whole_in_steps(within, fields, match head {
+      st_let(name, _, bound) => {
+        let inner = bound.whole_in_bound(fields, used_whole);
+        match bound.kind {
+          v_call(callee, type_args, _) => {
+            let label = callee.call_label(type_args);
+            if fields.is_set(label) and term(steps: tail, result: within.result).whole_through([name]) {
+              inner.with_entry(label, true)
+            } else { inner }
+          },
+          v_atom(_) => inner,
+          v_neg(_) => inner,
+          v_not(_) => inner,
+          v_binary(_, _, _) => inner,
+          v_short(_, _, _) => inner,
+          v_compare(_, _, _, _) => inner,
+          v_if(_, _, _) => inner,
+          v_builtin(_, _) => inner,
+          v_world(_, _, _, _, _) => inner,
+          v_make(_, _, _) => inner,
+          v_block(_) => inner,
+          v_get(_, _) => inner,
+          v_region(_, _) => inner,
+          v_switch(_, _) => inner
+        }
+      },
+      st_run(ran) => ran.whole_in_bound(fields, used_whole),
+      st_fields(_, bound) => bound.whole_in_bound(fields, used_whole)
+    })
+  }
+}
+
+fn funcs_whole(self: list[ir_func], fields: map[bytes, bool], used_whole: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => used_whole,
+    cons(head, tail) => tail.funcs_whole(fields, head.body.whole_result_labels(fields, fields.is_set(head.name), used_whole))
+  }
+}
+
+fn param_key(self: bytes, position: int) -> bytes { self ++ result_field_mark ++ position.int_to_text() }
+
+fn args_counted(self: list[atom], label: bytes, position: int, made: map[bytes, int], counts: map[bytes, int])
+  -> map[bytes, int] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.args_counted(label, position + 1, made, match head.kind {
+      a_var(name) => match made.value_of(name) {
+        found(count) => if count > 0 { counts.with_entry(label.param_key(position), count) } else { counts },
+        missing() => counts
+      },
+      a_int(_) => counts,
+      a_bool(_) => counts,
+      a_bytes(_) => counts
+    })
+  }
+}
+
+fn value_counted(self: value, wanted: map[bytes, bool], made: map[bytes, int], counts: map[bytes, int]) -> map[bytes, int] {
+  match self.kind {
+    v_call(name, type_args, args) => {
+      let label = name.call_label(type_args);
+      if wanted.contains(label) { args.args_counted(label, 0, made, counts) } else { counts }
+    },
+    v_if(_, then_term, else_term) => else_term.term_counted(wanted, made, then_term.term_counted(wanted, made, counts)),
+    v_switch(_, arms) => arms.arms_counted(wanted, made, counts),
+    v_block(body) => body.term_counted(wanted, made, counts),
+    v_region(body, _) => body.term_counted(wanted, made, counts),
+    v_short(_, _, right) => right.term_counted(wanted, made, counts),
+    v_atom(_) => counts,
+    v_neg(_) => counts,
+    v_not(_) => counts,
+    v_binary(_, _, _) => counts,
+    v_compare(_, _, _, _) => counts,
+    v_builtin(_, _) => counts,
+    v_world(_, _, _, _, _) => counts,
+    v_make(_, _, _) => counts,
+    v_get(_, _) => counts
+  }
+}
+
+fn arms_counted(self: list[ir_arm], wanted: map[bytes, bool], made: map[bytes, int], counts: map[bytes, int])
+  -> map[bytes, int] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.arms_counted(wanted, made, head.body.term_counted(wanted, made.without_keys(head.binders), counts))
+  }
+}
+
+fn steps_counted(self: list[step], wanted: map[bytes, bool], made: map[bytes, int], counts: map[bytes, int], result: value)
+  -> map[bytes, int] {
+  match self {
+    nil() => result.value_counted(wanted, made, counts),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => tail.steps_counted(wanted, match bound.complete_make() {
+        found(count) => made.with_entry(name, count),
+        missing() => made.without_bound(name)
+      }, bound.value_counted(wanted, made, counts), result),
+      st_run(ran) => tail.steps_counted(wanted, made, ran.value_counted(wanted, made, counts), result),
+      st_fields(names, bound) => tail.steps_counted(wanted, made.without_keys(names), bound.value_counted(wanted, made, counts), result)
+    }
+  }
+}
+
+fn term_counted(self: term, wanted: map[bytes, bool], made: map[bytes, int], counts: map[bytes, int]) -> map[bytes, int] {
+  self.steps.steps_counted(wanted, made, counts, self.result)
+}
+
+fn param_counts(self: list[ir_func], wanted: map[bytes, bool], counts: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.param_counts(wanted, head.body.term_counted(wanted, empty_map(), counts))
+  }
+}
+
+fn returning_params(self: list[candidate], wanted: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => wanted,
+    cons(head, tail) => tail.returning_params(if head.params == [] { wanted } else { wanted.with_entry(head.func.name, true) })
+  }
+}
+
+fn position_of(self: list[bytes], name: bytes, at: int) -> int {
+  match self {
+    nil() => -1,
+    cons(head, tail) => if head == name { at } else { tail.position_of(name, at + 1) }
+  }
+}
+
+fn params_judged(self: list[bytes], label: bytes, params: list[bytes], known: map[bytes, int], j: judged) -> judged {
+  match self {
+    nil() => j,
+    cons(head, tail) => tail.params_judged(label, params, known,
+      match known.value_of(label.param_key(params.position_of(head, 0))) {
+        found(count) => j.with_count(count),
+        missing() => j
+      })
+  }
+}
+
+record judging { counts: map[bytes, int], possible: map[bytes, bool], changed: bool, params: map[bytes, int] }
+
+fn judged_funcs(self: list[candidate], j: judging) -> judging {
+  match self {
+    nil() => j,
+    cons(head, tail) => if not j.possible.is_set(head.func.name) { tail.judged_funcs(j) } else {
+      let known = j.counts.value_of(head.func.name);
+      let verdict = head.params.params_judged(head.func.name, head.func.params, j.params,
+        head.leaves.judged_leaves(j.counts, j.possible, judged(possible: true, count: known)));
+      let fits = verdict.possible and match verdict.count {
+        found(count) => known == found(value: count) or (count <= return_registers_count
+          and (head.params == [] or head.params.splittable(head.func.body.returned_as_fields(head.params, count)))),
+        missing() => true
+      };
+      if not fits {
+        tail.judged_funcs(judging(counts: j.counts, possible: j.possible.with_entry(head.func.name, false), changed: true,
+          params: j.params))
+      } else {
+        match verdict.count {
+          found(count) => if known == found(value: count) { tail.judged_funcs(j) }
+            else { tail.judged_funcs(judging(counts: j.counts.with_entry(head.func.name, count), possible: j.possible, changed: true,
+              params: j.params)) },
+          missing() => tail.judged_funcs(j)
+        }
+      }
+    }
+  }
+}
+
+record settling { candidates: list[candidate], j: judging }
+
+fn settled(self: list[candidate], j: judging) -> settling {
+  let next = self.judged_funcs(judging(counts: j.counts, possible: j.possible, changed: false, params: j.params));
+  let left = self.still_possible(next.possible);  if next.changed { left.settled(next) } else { settling(candidates: left, j: next) }
+}
+
+fn still_possible(self: list[candidate], possible: map[bytes, bool]) -> list[candidate] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if possible.is_set(head.func.name) { cons(head: head, tail: tail.still_possible(possible)) }
+      else { tail.still_possible(possible) }
+  }
+}
+
+fn without_unknown(self: list[candidate], j: judging) -> map[bytes, bool] {
+  match self {
+    nil() => j.possible,
+    cons(head, tail) => tail.without_unknown(if j.counts.contains(head.func.name) { j }
+      else { judging(counts: j.counts, possible: j.possible.with_entry(head.func.name, false), changed: true, params: j.params) })
+  }
+}
+
+fn possible_set(self: list[candidate], set: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => set,
+    cons(head, tail) => tail.possible_set(set.with_entry(head.func.name, true))
+  }
+}
+
+fn counts_within(self: map[bytes, int], possible: map[bytes, bool]) -> map[bytes, int] {
+  self.map_entries().kept_counts(possible, empty_map())
+}
+
+fn kept_counts(self: list[map_entry[bytes, int]], possible: map[bytes, bool], kept: map[bytes, int]) -> map[bytes, int] {
+  match self {
+    nil() => kept,
+    cons(head, tail) => tail.kept_counts(possible, if possible.is_set(head.key) { kept.with_entry(head.key, head.value) } else { kept })
+  }
+}
+
+fn without_whole_params(self: list[candidate], possible: map[bytes, bool], whole: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => possible,
+    cons(head, tail) => tail.without_whole_params(
+      if possible.is_set(head.func.name) and whole.is_set(head.func.name) and head.params != [] {
+        possible.with_entry(head.func.name, false)
+      } else { possible },
+      whole)
+  }
+}
+
+fn chosen(self: list[candidate], funcs: list[ir_func], j: judging) -> map[bytes, int] {
+  let s = self.settled(j);
+  let settled_j = s.j;
+  let known = s.candidates.without_unknown(settled_j);
+  let restarted = judging(counts: settled_j.counts, possible: known, changed: false, params: j.params);
+  if known.size() != settled_j.possible.size() { s.candidates.still_possible(known).chosen(funcs, restarted) } else {
+    let whole = funcs.funcs_whole(known, empty_map());
+    let kept = s.candidates.without_whole_params(known, whole);
+    if kept.size() != known.size() {
+      s.candidates.still_possible(kept).chosen(funcs, judging(counts: settled_j.counts, possible: kept, changed: false, params: j.params))
+    } else { settled_j.counts.counts_within(known) }
+  }
+}
+
+fn forced_params(self: list[candidate], counts: map[bytes, int], forced: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match self {
+    nil() => forced,
+    cons(head, tail) => tail.forced_params(counts,
+      if counts.contains(head.func.name) and head.params != [] { forced.with_entry(head.func.name, head.params) } else { forced })
+  }
+}
+
+fn fields_returned_funcs(self: list[ir_func], plan: field_plan) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match plan.counts.value_of(head.name) {
+      found(count) => {
+        let params: list[bytes] = match plan.forced.value_of(head.name) {
+          found(names) => names,
+          missing() => []
+        };
+        ir_func(name: head.name, params: head.params, body: head.body.returned_as_fields(params, count))
+      },
+      missing() => head
+    }, tail: tail.fields_returned_funcs(plan))
+  }
+}
+
+fn field_plan_of(self: list[ir_func], fixed: map[bytes, bool]) -> field_plan {
+  let found_candidates = self.candidates(fixed);
+  let wanted = found_candidates.returning_params(empty_map());
+  let param_counted: map[bytes, int] = if wanted.size() == 0 { empty_map() } else { self.param_counts(wanted, empty_map()) };
+  let counts = found_candidates.chosen(self, judging(counts: empty_map(), possible: found_candidates.possible_set(empty_map()),
+    changed: false, params: param_counted));
+  field_plan(counts: counts, forced: found_candidates.forced_params(counts, empty_map()))
+}
+
+fn result_names(self: bytes, slot: int, count: int) -> list[bytes] {
+  if slot == count { [] } else { cons(head: self ++ result_field_mark ++ slot.int_to_text(), tail: self.result_names(slot + 1, count)) }
+}
+
+fn result_atoms(self: bytes, at: pos@compiler/ast, slot: int, count: int) -> list[placed_atom] {
+  self.read_fields(at, slot, count)
+}
+
+record taking { counts: map[bytes, int], next: int, origins: map[bytes, bytes], whole: map[bytes, bool] }
+
+fn at_next(self: taking, next: int) -> taking {
+  taking(counts: self.counts, next: next, origins: self.origins, whole: self.whole)
+}
+
+fn without_whole(self: map[bytes, bool], name: bytes) -> map[bytes, bool] {
+  if self.contains(name) { self.with_entry(name, false) } else { self }
+}
+
+fn origin_of(self: taking, name: bytes) -> bytes {
+  match self.origins.value_of(name) {
+    found(first) => first,
+    missing() => name
+  }
+}
+
+fn without_bound(self: map[bytes, int], name: bytes) -> map[bytes, int] {
+  if self.contains(name) { self.with_entry(name, 0) } else { self }
+}
+
+record got_taken { next: int, term: term }
+
+fn taken_term(self: taking, t: term, bound: map[bytes, int], tail_of_fields: bool) -> got_taken {
+  self.taken_steps(t.steps, bound, [], t.result, tail_of_fields)
+}
+
+fn taken_steps(self: taking, steps: list[step], bound: map[bytes, int], done: list[step], result: value, tail_of_fields: bool)
+  -> got_taken {
+  match steps {
+    nil() => {
+      let r = self.taken_result(result, bound, tail_of_fields);
+      got_taken(next: r.next, term: term(steps: done.reversed() ++ r.term.steps, result: r.term.result))
+    },
+    cons(head, tail) => match head {
+      st_let(name, made, v) => match v.kind {
+        v_call(callee, type_args, _) => match self.counts.value_of(callee.call_label(type_args)) {
+          found(count) => {
+            let fields = st_fields(names: name.result_names(0, count), value: v);
+            if term(steps: tail, result: result).whole_through([name]) {
+              let rebuilt = st_let(name: name, made: made, value: value(at: v.at,
+                kind: v_make(tagged: false, case_index: 0, fields: name.result_atoms(v.at, 0, count))));
+              taking(counts: self.counts, next: self.next, origins: self.origins, whole: self.whole.with_entry(name, true))
+                .taken_steps(tail, bound.with_entry(name, count), cons(head: rebuilt, tail: cons(head: fields, tail: done)),
+                  result, tail_of_fields)
+            } else {
+              taking(counts: self.counts, next: self.next, origins: self.origins, whole: self.whole.without_whole(name))
+                .taken_steps(tail, bound.with_entry(name, count), cons(head: fields, tail: done), result, tail_of_fields)
+            }
+          },
+          missing() => self.taken_steps(tail, bound.without_bound(name), cons(head: head, tail: done), result, tail_of_fields)
+        },
+        v_atom(a) => match a.kind {
+          a_var(source) => if bound.is_bound(source) {
+            let origin = self.origin_of(source);
+            taking(counts: self.counts, next: self.next, origins: self.origins.with_entry(name, origin), whole: self.whole)
+              .taken_steps(tail, bound.with_entry(name, bound.count_of(source)),
+                if self.whole.is_set(origin) { cons(head: head, tail: done) } else { done }, result, tail_of_fields)
+          } else { self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields) },
+          a_int(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+          a_bool(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+          a_bytes(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
+        },
+        v_neg(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_not(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_binary(_, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_short(_, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_compare(_, _, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_if(_, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_builtin(_, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_world(_, _, _, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_make(_, _, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_block(_) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_get(_, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_region(_, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields),
+        v_switch(_, _) => self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
+      },
+      st_run(ran) => {
+        let r = self.taken_value(ran, bound);
+        self.at_next(r.next).taken_steps(tail, bound, cons(head: st_run(value: r.value), tail: done),
+          result, tail_of_fields)
+      },
+      st_fields(_, _) => self.taken_steps(tail, bound, cons(head: head, tail: done), result, tail_of_fields)
+    }
+  }
+}
+
+fn taken_plain(self: taking, name: bytes, made: bool, v: value, later: list[step], bound: map[bytes, int], done: list[step],
+  result: value, tail_of_fields: bool) -> got_taken {
+  let r = self.taken_value(v, bound);
+  self.at_next(r.next).taken_steps(later, bound.without_bound(name),
+    cons(head: st_let(name: name, made: made, value: r.value), tail: done), result, tail_of_fields)
+}
+
+record got_taken_value { next: int, value: value }
+
+fn taken_value(self: taking, v: value, bound: map[bytes, int]) -> got_taken_value {
+  match v.kind {
+    v_get(target, index) => match target.kind {
+      a_var(name) => if bound.is_bound(name) {
+        got_taken_value(next: self.next, value: value(at: v.at,
+          kind: v_atom(a: atom(at: target.at, kind: a_var(name: self.origin_of(name) ++ result_field_mark ++ index.int_to_text())))))
+      } else { got_taken_value(next: self.next, value: v) },
+      a_int(_) => got_taken_value(next: self.next, value: v),
+      a_bool(_) => got_taken_value(next: self.next, value: v),
+      a_bytes(_) => got_taken_value(next: self.next, value: v)
+    },
+    v_if(cond, then_term, else_term) => {
+      let t = self.taken_term(then_term, bound, false);
+      let e = self.at_next(t.next).taken_term(else_term, bound, false);
+      got_taken_value(next: e.next, value: value(at: v.at, kind: v_if(cond: cond, then_term: t.term, else_term: e.term)))
+    },
+    v_switch(scrutinee, arms) => {
+      let a = self.taken_arms(arms, bound, false, []);
+      got_taken_value(next: a.next, value: value(at: v.at, kind: v_switch(scrutinee: scrutinee, arms: a.arms)))
+    },
+    v_block(body) => {
+      let b = self.taken_term(body, bound, false);
+      got_taken_value(next: b.next, value: value(at: v.at, kind: v_block(body: b.term)))
+    },
+    v_short(op, left, right) => {
+      let r = self.taken_term(right, bound, false);
+      got_taken_value(next: r.next, value: value(at: v.at, kind: v_short(op: op, left: left, right: r.term)))
+    },
+    v_region(body, kept) => {
+      let b = self.taken_term(body, bound, false);
+      got_taken_value(next: b.next, value: value(at: v.at, kind: v_region(body: b.term, kept: kept)))
+    },
+    v_atom(_) => got_taken_value(next: self.next, value: v),
+    v_neg(_) => got_taken_value(next: self.next, value: v),
+    v_not(_) => got_taken_value(next: self.next, value: v),
+    v_binary(_, _, _) => got_taken_value(next: self.next, value: v),
+    v_compare(_, _, _, _) => got_taken_value(next: self.next, value: v),
+    v_call(_, _, _) => got_taken_value(next: self.next, value: v),
+    v_builtin(_, _) => got_taken_value(next: self.next, value: v),
+    v_world(_, _, _, _, _) => got_taken_value(next: self.next, value: v),
+    v_make(_, _, _) => got_taken_value(next: self.next, value: v)
+  }
+}
+
+record got_taken_arms { next: int, arms: list[ir_arm] }
+
+fn taken_arms(self: taking, arms: list[ir_arm], bound: map[bytes, int], tail_of_fields: bool, done: list[ir_arm])
+  -> got_taken_arms {
+  match arms {
+    nil() => got_taken_arms(next: self.next, arms: done.reversed()),
+    cons(head, tail) => {
+      let b = self.taken_term(head.body, bound.without_keys(head.binders), tail_of_fields);
+      self.at_next(b.next).taken_arms(tail, bound, tail_of_fields,
+        cons(head: ir_arm(case_index: head.case_index, binders: head.binders, body: b.term), tail: done))
+    }
+  }
+}
+
+fn taken_result(self: taking, v: value, bound: map[bytes, int], tail_of_fields: bool) -> got_taken {
+  match v.kind {
+    v_call(callee, type_args, _) => match self.counts.value_of(callee.call_label(type_args)) {
+      found(count) => if tail_of_fields { got_taken(next: self.next, term: term(steps: [], result: v)) } else {
+        let name = rebuilt_mark ++ self.next.int_to_text();
+        got_taken(next: self.next + 1, term: term(steps: [st_fields(names: name.result_names(0, count), value: v)],
+          result: value(at: v.at, kind: v_make(tagged: false, case_index: 0, fields: name.result_atoms(v.at, 0, count)))))
+      },
+      missing() => got_taken(next: self.next, term: term(steps: [], result: v))
+    },
+    v_if(cond, then_term, else_term) => {
+      let t = self.taken_term(then_term, bound, tail_of_fields);
+      let e = self.at_next(t.next).taken_term(else_term, bound, tail_of_fields);
+      got_taken(next: e.next, term: term(steps: [], result: value(at: v.at,
+        kind: v_if(cond: cond, then_term: t.term, else_term: e.term))))
+    },
+    v_switch(scrutinee, arms) => {
+      let a = self.taken_arms(arms, bound, tail_of_fields, []);
+      got_taken(next: a.next, term: term(steps: [], result: value(at: v.at, kind: v_switch(scrutinee: scrutinee, arms: a.arms))))
+    },
+    v_block(body) => {
+      let b = self.taken_term(body, bound, tail_of_fields);
+      got_taken(next: b.next, term: term(steps: [], result: value(at: v.at, kind: v_block(body: b.term))))
+    },
+    v_atom(_) => self.taken_plain_result(v, bound),
+    v_neg(_) => self.taken_plain_result(v, bound),
+    v_not(_) => self.taken_plain_result(v, bound),
+    v_binary(_, _, _) => self.taken_plain_result(v, bound),
+    v_short(_, _, _) => self.taken_plain_result(v, bound),
+    v_compare(_, _, _, _) => self.taken_plain_result(v, bound),
+    v_builtin(_, _) => self.taken_plain_result(v, bound),
+    v_world(_, _, _, _, _) => self.taken_plain_result(v, bound),
+    v_make(_, _, _) => self.taken_plain_result(v, bound),
+    v_get(_, _) => self.taken_plain_result(v, bound),
+    v_region(_, _) => self.taken_plain_result(v, bound)
+  }
+}
+
+fn taken_plain_result(self: taking, v: value, bound: map[bytes, int]) -> got_taken {
+  let r = self.taken_value(v, bound);
+  got_taken(next: r.next, term: term(steps: [], result: r.value))
+}
+
+fn without_keys(self: map[bytes, int], names: list[bytes]) -> map[bytes, int] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.without_bound(head).without_keys(tail)
+  }
+}
+
+
+fn fields_taken_funcs(self: list[ir_func], counts: map[bytes, int]) -> list[ir_func] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if not head.body.calls_any_of(counts) { head } else {
+      ir_func(name: head.name, params: head.params, body: taking(counts: counts, next: 0, origins: empty_map(), whole: empty_map())
+        .taken_term(head.body, empty_map(), counts.contains(head.name)).term)
+    }, tail: tail.fields_taken_funcs(counts))
+  }
+}
