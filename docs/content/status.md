@@ -11,7 +11,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The language**
 
-- Functions, `let`, blocks, `if`, and self tail calls that run in constant stack.
+- Functions, `let`, blocks, `if`, and calls in last position, to the function itself or any other, that run in constant stack.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
@@ -64,7 +64,6 @@ These are intended, and nothing below works today.
 - Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error`.
 - Fixed-width integers (`u8` to `u64` and `i8` to `i64`), with number literals and empty lists typed by local unification.
 - Function values and closures.
-- General tail calls, including mutual recursion and the right side of `and` and `or`.
 
 **The toolchain**
 
@@ -102,7 +101,6 @@ These are intended, and nothing below works today.
 
 ## Known problems
 
-- Only a call a function makes to itself runs in constant stack, and not when it is the right side of `and` or `or`, apart from a function that makes a record or union case around the value of its call to itself, as a list built front to back does. Two functions that call each other last, or a walk written as `found or tail.searched()`, use stack for every step, which grows with memory but is not constant. General tail calls are planned.
 - A `raw_` function given a wrong address does the same, or corrupts the program.
 - Joining many small pieces of text one at a time with `++` (as `encode` and `show` on lists do today), or sorting a long list, takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
@@ -116,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Every call in last position runs in constant stack, including functions that call each other and the right side of `and` and `or`. The compiler takes about 0.975 of the time it did.
 - The stack grows as calls need it, limited only by the memory the system gives, instead of ending the program with no message past 8 MB. Comparing two values 1,000,000 levels deep through a first field now succeeds, and a recursion 50,000,000 calls deep takes 0.63 s.
 - An arm or branch that stops the program, as one calling `panic` does, is placed after the ones that go on, so a loop runs straight through on its usual path, and small numbers and compares with 0 take shorter instructions. SHA-256 written with lists or records takes about 0.96 of the time, and the compiler about 0.975.
 

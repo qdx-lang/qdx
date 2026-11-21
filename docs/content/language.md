@@ -735,7 +735,7 @@ fn main() -> int { (-1).checked() }
 
 There are no loops. Repetition is a function that calls itself, with whatever changes passed as a parameter.
 
-A function that calls itself as the last thing it does reuses its stack frame, so it can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm or the final line of a block in that position. A function that makes a record or union case directly around the value of its call to itself, such as `cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
+A call that is the last thing a function does reuses the caller's stack frame, whichever function it calls, so a function calling itself, or functions calling each other, can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm, the final line of a block or the right side of `and` or `or` in that position, since `a or b` is `if a { true } else { b }`. A call inside a `region` is not last, because the region still has the value to copy when the call returns. A function that makes a record or union case directly around the value of its call to itself, such as `cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
 
 ```qdx
 fn count_down(remaining: int) -> int {
