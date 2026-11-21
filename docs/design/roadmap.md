@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 21 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md`, `errors.md`, `integers.md`, `updates.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 21 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `backend.md`, `errors.md`, `integers.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -33,7 +33,7 @@ As of the direct IR backend with steps 1 to 6 of `backend.md`, unrolling, matchi
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
 | `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
 | `L1` | Proposal: library and compiler fixes (`sorted` merge sort, `contains` jump, `stdin`, multiple compiler errors) | `status.md`, new proposal | none (`stdin` after `G1`) | Removes $O(n^2)$ library paths; better compiler errors |
-| `U1` | Record updates (`value with { field: expr }`), desugared in the checker to `k_make` | `updates.md` | none | Concise field updates on records across `compiler/`, `core/`, `std/` and `engine/` without copying unchanged fields or repeating module addresses |
+| `U1` | Record updates (`value with { field: expr }`), built, desugared in the checker to `k_make` and used across `compiler/` | `status.md` | none | Concise field updates on records without copying unchanged fields or repeating module addresses |
 | `G1` | Errors as values, with `result`, `?`, error unions passed on by their cases, `main` giving a `result` and `std` failures as `io_error` | `errors.md` | Union results in registers (`P7`) | Programs that handle a missing file or bad input; `parse` for `G2` |
 | `G2` | Fixed-width integers, `u8` to `u64` and `i8` to `i64`, with literals typed by unification | `integers.md` | `G1` | Width in the type; `u32` SHA-256 with no masks; byte readers for every width |
 
@@ -49,7 +49,7 @@ As of the direct IR backend with steps 1 to 6 of `backend.md`, unrolling, matchi
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
 1. **Backend core.** Finish `P7` step 8 (union results in registers), then `D1` (the growing stack and general tail calls) while function frames and `compiler/codegen/emit.qdx` are fresh and before indirect calls land in `F1a`, and then `P3b` (re-measuring region exit zeroing and the 3x scratch).
-2. **Language core.** Add `U1` (record updates), which changes only the front end and can land ahead of `G1` without touching `compiler/codegen/emit.qdx`, then `G1` (errors as values) before `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), and then `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures).
+2. **Language core.** Now that `U1` (record updates) is built, add `G1` (errors as values) before `G2` (fixed-width integers and unification, since `G2` builds `parse` on `G1`'s `result`), and then `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures).
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1`, `H2` (if taken), and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
@@ -96,9 +96,9 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as `std/crypto/<algorithm>` with an `impl hasher`, beside `std/crypto/sha256`, leaving `tasks/benchmarks/sha256_*` untouched.
 3. `M2` adds what GitHub sources need on top of `G1` and `G2`, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `core/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
 
-### Track D: library, engine and language (`status.md`, `updates.md`)
+### Track D: library, engine and language (`status.md`)
 
-- `U1` (`updates.md`) Step 1 is built (`value with { field: expr }` in the parser and checker), and Step 2 (compiler boilerplate cleanup) remains before deleting `updates.md`.
+- `U1` is built, adding `value with { field: expr }` in the parser and checker and replacing hand-written record copies across `compiler/`.
 - `L1` can be done whenever needed (`stdin` after `G1`). It replaces the insertion sort in `core/list.qdx:sorted` with merge sort, makes `core/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io/io.qdx`, and lets the compiler report more than one error.
 - The engine work runs from `E1` to `E2` after Proposal 4 settles whether worlds stay in the compiler or move to `engine/` on top of `R1`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
 

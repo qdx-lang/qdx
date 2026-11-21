@@ -11,23 +11,21 @@ fn no_pending() -> pending {
 }
 
 fn with_widths(self: pending, widths: width_state) -> pending {
-  pending(appends: self.appends, compares: self.compares, complements: self.complements, append_pieces: self.append_pieces,
-    conditions: self.conditions, masked: self.masked, widths: widths)
+  self with { widths: widths }
 }
 
 fn with_narrow(self: pending, n: narrowing) -> pending {
-  self.with_widths(width_state(narrow: n.narrow, now: false, fed: n.fed, sums: self.widths.sums))
+  self.with_widths(self.widths with { narrow: n.narrow, now: false, fed: n.fed })
 }
 
 fn narrowed_now(self: pending, now: bool) -> pending {
   if now == self.widths.now { self } else {
-    self.with_widths(width_state(narrow: self.widths.narrow, now: now, fed: self.widths.fed, sums: self.widths.sums))
+    self.with_widths(self.widths with { now: now })
   }
 }
 
 fn with_sum(self: pending, name: bytes, sum: value@compiler/ir) -> pending {
-  self.with_widths(width_state(narrow: self.widths.narrow, now: self.widths.now, fed: self.widths.fed,
-    sums: self.widths.sums.with_entry(name, sum)))
+  self.with_widths(self.widths with { sums: self.widths.sums.with_entry(name, sum) })
 }
 
 fn for_let(self: pending, name: bytes) -> pending { self.narrowed_now(self.widths.narrow.contains(name)) }
@@ -382,7 +380,7 @@ fn loaded_operands(self: map[bytes, place], left: atom@compiler/ir, right: atom@
 record operation { from_rm: bytes, immediate: bytes, commutes: bool, wide: bool }
 
 fn sized(self: operation, wide: bool) -> operation {
-  if wide == self.wide { self } else { operation(from_rm: self.from_rm, immediate: self.immediate, commutes: self.commutes, wide: wide) }
+  if wide == self.wide { self } else { self with { wide: wide } }
 }
 
 fn rex_bytes(wide: bool, reg: int, rm: int) -> bytes {
@@ -515,16 +513,11 @@ fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, boo
 fn noted_value(self: pending, v: value@compiler/ir) -> pending {
   match v.kind {
     v_binary(op, left, right) => if op == arith_append@compiler/checked() {
-      pending(appends: self.appends, compares: self.compares, complements: self.complements,
-        append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right), conditions: self.conditions,
-        masked: self.masked, widths: self.widths)
+      self with { append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right) }
     } else if op == arith_bit_and@compiler/checked() {
-      pending(appends: self.appends, compares: self.compares, complements: self.complements,
-        append_pieces: self.append_pieces, conditions: self.conditions,
-        masked: self.masked.with_atom_name(left).with_atom_name(right), widths: self.widths)
+      self with { masked: self.masked.with_atom_name(left).with_atom_name(right) }
     } else { self },
-    v_if(cond, _, _) => pending(appends: self.appends, compares: self.compares, complements: self.complements,
-      append_pieces: self.append_pieces, conditions: self.conditions.with_atom_name(cond), masked: self.masked, widths: self.widths),
+    v_if(cond, _, _) => self with { conditions: self.conditions.with_atom_name(cond) },
     v_atom(_) => self,
     v_neg(_) => self,
     v_not(_) => self,
@@ -586,23 +579,24 @@ fn masked_operand(self: value@compiler/ir) -> maybe[atom@compiler/ir] {
 record narrowing { demanded: map[bytes, bool], narrow: map[bytes, bool], masked_reads: map[bytes, bool], fed: map[bytes, bool] }
 
 fn demanding(self: narrowing, a: atom@compiler/ir) -> narrowing {
-  narrowing(demanded: self.demanded.with_atom_name(a), narrow: self.narrow, masked_reads: self.masked_reads, fed: self.fed)
+  self with { demanded: self.demanded.with_atom_name(a) }
 }
 
 fn demanded_by(self: narrowing, v: value@compiler/ir) -> narrowing {
   match v.masked_operand() {
-    found(operand) => {
-      let asked = self.demanding(operand);
-      narrowing(demanded: asked.demanded, narrow: asked.narrow, masked_reads: asked.masked_reads.with_atom_name(operand),
-        fed: asked.fed)
+    found(operand) => self with {
+      demanded: self.demanded.with_atom_name(operand),
+      masked_reads: self.masked_reads.with_atom_name(operand)
     },
     missing() => self
   }
 }
 
 fn narrowed(self: narrowing, name: bytes) -> narrowing {
-  narrowing(demanded: self.demanded, narrow: self.narrow.with_entry(name, true), masked_reads: self.masked_reads,
-    fed: if self.masked_reads.contains(name) { self.fed.with_entry(name, true) } else { self.fed })
+  self with {
+    narrow: self.narrow.with_entry(name, true),
+    fed: if self.masked_reads.contains(name) { self.fed.with_entry(name, true) } else { self.fed }
+  }
 }
 
 fn narrowed_steps(self: list[step@compiler/ir], n: narrowing) -> narrowing {
@@ -663,19 +657,13 @@ fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> may
     match v.kind {
       v_binary(op, left, right) => if self.widths.fed.contains(name) { found(value: self.with_sum(name, v)) }
       else if op == arith_append@compiler/checked() and self.append_pieces.contains(name) {
-        found(value: pending(appends: self.appends.with_entry(name, v), compares: self.compares,
-          complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
-          masked: self.masked, widths: self.widths))
+        found(value: self with { appends: self.appends.with_entry(name, v) })
       } else if op == arith_bit_xor@compiler/checked() and right.written_int() == found(value: all_ones)
         and self.masked.contains(name) and left.written_int() == missing() {
-        found(value: pending(appends: self.appends, compares: self.compares,
-          complements: self.complements.with_entry(name, left), append_pieces: self.append_pieces,
-          conditions: self.conditions, masked: self.masked, widths: self.widths))
+        found(value: self with { complements: self.complements.with_entry(name, left) })
       } else { missing() },
       v_compare(_, _, _, _) => if self.conditions.contains(name) {
-        found(value: pending(appends: self.appends, compares: self.compares.with_entry(name, v),
-          complements: self.complements, append_pieces: self.append_pieces, conditions: self.conditions,
-          masked: self.masked, widths: self.widths))
+        found(value: self with { compares: self.compares.with_entry(name, v) })
       } else { missing() },
       v_atom(_) => missing(),
       v_neg(_) => missing(),
@@ -1486,12 +1474,15 @@ fn fields_taken(self: fn_info, names: list[bytes], sources: list[int], depth: in
       nil() => panic("a function returned more fields than there are registers"),
       cons(source, later) => self.fields_taken(tail, later, depth, if self.unread.contains(head) { done } else {
         match self.registers.value_of(head) {
-        found(number) => taken_fields(code: done.code, env: done.env.with_entry(head, in_register(number: number)),
-          pushed: done.pushed,
-          moves: if number == source { done.moves } else { cons(head: reg_move(target: number, source: source), tail: done.moves) }),
-        missing() => taken_fields(code: done.code.seq(slot_stored(depth + done.pushed, source)),
-          env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))), pushed: done.pushed + 1,
-          moves: done.moves)
+        found(number) => done with {
+          env: done.env.with_entry(head, in_register(number: number)),
+          moves: if number == source { done.moves } else { cons(head: reg_move(target: number, source: source), tail: done.moves) }
+        },
+        missing() => done with {
+          code: done.code.seq(slot_stored(depth + done.pushed, source)),
+          env: done.env.with_entry(head, in_frame(disp: local_disp(depth + done.pushed))),
+          pushed: done.pushed + 1
+        }
       } })
     }
   }
@@ -1821,8 +1812,10 @@ record loop_facts {
 }
 
 fn bound_by(self: loop_facts, name: bytes) -> loop_facts {
-  loop_facts(regions: self.regions, self_args: self.self_args, arith: self.arith, seen: self.seen.with_entry(name, true),
-    twice: if self.seen.contains(name) { self.twice.with_entry(name, true) } else { self.twice })
+  self with {
+    seen: self.seen.with_entry(name, true),
+    twice: if self.seen.contains(name) { self.twice.with_entry(name, true) } else { self.twice }
+  }
 }
 
 fn all_bound_by(self: loop_facts, names: list[bytes]) -> loop_facts {
@@ -1865,8 +1858,7 @@ fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts)
       st_let(name, _, bound) => {
         let inner = bound.loop_facts_value(own, facts).bound_by(name);
         match bound.arith_operands() {
-          found(operands) => loop_facts(regions: inner.regions, self_args: inner.self_args,
-            arith: inner.arith.with_entry(name, operands), seen: inner.seen, twice: inner.twice),
+          found(operands) => inner with { arith: inner.arith.with_entry(name, operands) },
           missing() => inner
         }
       },
@@ -1886,13 +1878,9 @@ fn loop_facts_arms(self: list[ir_arm@compiler/ir], own: bytes, facts: loop_facts
 fn loop_facts_value(self: value@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
   match self.kind {
     v_call(name, type_args, args) => if name.instance_label@compiler/ast(type_args) != own { facts } else {
-      loop_facts(regions: facts.regions, self_args: cons(head: args, tail: facts.self_args), arith: facts.arith,
-        seen: facts.seen, twice: facts.twice)
+      facts with { self_args: cons(head: args, tail: facts.self_args) }
     },
-    v_region(body, _) => {
-      let inner = body.loop_facts_term(own, facts);
-      loop_facts(regions: true, self_args: inner.self_args, arith: inner.arith, seen: inner.seen, twice: inner.twice)
-    },
+    v_region(body, _) => body.loop_facts_term(own, facts) with { regions: true },
     v_short(_, _, right) => right.loop_facts_term(own, facts),
     v_if(_, then_term, else_term) => else_term.loop_facts_term(own, then_term.loop_facts_term(own, facts)),
     v_block(body) => body.loop_facts_term(own, facts),
@@ -2051,9 +2039,7 @@ fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bo
 
 fn with_loop_now(self: fn_info, now: bool) -> fn_info {
   if self.looping.now == now { self } else {
-    fn_info(shapes: self.shapes, self_name: self.self_name, self_param_disps: self.self_param_disps, profile: self.profile,
-      registers: self.registers, unread: self.unread, returns_fields: self.returns_fields,
-      looping: looping(mark: self.looping.mark, facts: self.looping.facts, free: self.looping.free, now: now))
+    self with { looping: self.looping with { now: now } }
   }
 }
 
@@ -2157,16 +2143,19 @@ fn entered(self: list[bytes], registers: map[bytes, int], disps: list[int], inde
     cons(head, tail) => match disps {
       nil() => e,
       cons(disp, later) => if index >= register_count() {
-        tail.entered(registers, later, index + 1,
-          entry(code: e.code, env: e.env.with_entry(head, in_frame(disp: disp)), pushed: e.pushed, moves: e.moves))
+        tail.entered(registers, later, index + 1, e with { env: e.env.with_entry(head, in_frame(disp: disp)) })
       } else {
         let arrival = argument_registers().int_at(index);
         match registers.value_of(head) {
-          found(number) => tail.entered(registers, later, index + 1, entry(code: e.code,
-            env: e.env.with_entry(head, in_register(number: number)), pushed: e.pushed,
-            moves: if number == arrival { e.moves } else { cons(head: reg_move(target: number, source: arrival), tail: e.moves) })),
-          missing() => tail.entered(registers, later, index + 1, entry(code: e.code.seq(slot_stored(e.pushed, arrival)),
-            env: e.env.with_entry(head, in_frame(disp: local_disp(e.pushed))), pushed: e.pushed + 1, moves: e.moves))
+          found(number) => tail.entered(registers, later, index + 1, e with {
+            env: e.env.with_entry(head, in_register(number: number)),
+            moves: if number == arrival { e.moves } else { cons(head: reg_move(target: number, source: arrival), tail: e.moves) }
+          }),
+          missing() => tail.entered(registers, later, index + 1, e with {
+            code: e.code.seq(slot_stored(e.pushed, arrival)),
+            env: e.env.with_entry(head, in_frame(disp: local_disp(e.pushed))),
+            pushed: e.pushed + 1
+          })
         }
       }
     }
@@ -2187,9 +2176,10 @@ fn allocation_clobbers() -> list[int] { [register_rax, register_rcx, register_rs
 
 fn partly_lost_at(self: live, registers: list[int], after_reads: bool, at: int) -> live {
   if registers == [] { self } else {
-    self.with_clobbers(lost(all: self.clobbers.all,
+    self.with_clobbers(self.clobbers with {
       partial: cons(head: partial_loss(at: point(at: at, arms: self.arms), registers: registers, after_reads: after_reads),
-        tail: self.clobbers.partial)))
+        tail: self.clobbers.partial)
+    })
   }
 }
 
@@ -2197,8 +2187,7 @@ record live { next: int, defs: list[defined], ends: map[bytes, int], reads: map[
   in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
 
 fn with_clobbers(self: live, clobbers: lost) -> live {
-  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: clobbers, in_rax: self.in_rax,
-    arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+  self with { clobbers: clobbers }
 }
 
 fn scratch_at(self: live, rcx: bool, rdx: bool, at: int) -> live {
@@ -2254,10 +2243,13 @@ fn divides(self: arith_op@compiler/checked) -> bool { self == arith_div@compiler
 
 fn defining(self: live, name: bytes, made: bool, at: int) -> live {
   let again = self.seen.contains(name);
-  live(next: at + 1, defs: cons(head: defined(name: name, at: at, made: made), tail: self.defs), ends: self.ends,
-    reads: self.reads, clobbers: self.clobbers, in_rax: "", arms: self.arms, shapes: self.shapes,
+  self with {
+    next: at + 1,
+    defs: cons(head: defined(name: name, at: at, made: made), tail: self.defs),
+    in_rax: "",
     seen: if again { self.seen } else { self.seen.with_entry(name, true) },
-    twice: if again { self.twice.with_entry(name, true) } else { self.twice })
+    twice: if again { self.twice.with_entry(name, true) } else { self.twice }
+  }
 }
 
 fn reads_of(self: map[bytes, list[point]], name: bytes) -> list[point] {
@@ -2270,22 +2262,21 @@ fn reads_of(self: map[bytes, list[point]], name: bytes) -> list[point] {
 fn used_at(self: live, a: atom@compiler/ir, at: int) -> live {
   match a.atom_name() {
     found(name) => if name == self.in_rax { self } else {
-      live(next: self.next, defs: self.defs, ends: self.ends.with_entry(name, at),
-        reads: self.reads.with_entry(name, cons(head: point(at: at, arms: self.arms), tail: self.reads.reads_of(name))),
-        clobbers: self.clobbers, in_rax: self.in_rax, arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+      self with {
+        ends: self.ends.with_entry(name, at),
+        reads: self.reads.with_entry(name, cons(head: point(at: at, arms: self.arms), tail: self.reads.reads_of(name)))
+      }
     },
     missing() => self
   }
 }
 
 fn holding(self: live, name: bytes) -> live {
-  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers, in_rax: name,
-    arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+  self with { in_rax: name }
 }
 
 fn within(self: live, arms: list[arm_mark]) -> live {
-  live(next: self.next, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers, in_rax: self.in_rax,
-    arms: arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+  self with { arms: arms }
 }
 
 fn in_arm(self: live, outer: list[arm_mark], switch: int, arm: int) -> live {
@@ -2300,13 +2291,11 @@ fn all_used_at(self: live, atoms: list[atom@compiler/ir], at: int) -> live {
 }
 
 fn clobbered_at(self: live, at: int) -> live {
-  self.with_clobbers(lost(all: cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all),
-    partial: self.clobbers.partial))
+  self.with_clobbers(self.clobbers with { all: cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all) })
 }
 
 fn advanced(self: live) -> live {
-  live(next: self.next + 1, defs: self.defs, ends: self.ends, reads: self.reads, clobbers: self.clobbers,
-    in_rax: self.in_rax, arms: self.arms, shapes: self.shapes, seen: self.seen, twice: self.twice)
+  self with { next: self.next + 1 }
 }
 
 fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
