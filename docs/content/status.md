@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- **Breaking:** functions that take or give one byte use `u8`: `put`, `index_of_byte`, `with_byte_replaced` and the `byte` of `invalid_bool` in `decode_error`.
 - **Breaking:** `int` is no longer a type. It is written `i64`, and the compiler says so wherever `int` is written as a type or a conversion.
 - `core`, `std`, the engine, the compiler, the examples and the docs write `i64` where they wrote `int`.
 - A number or a name whose integer type nothing has decided yet takes, before a dot, the only integer type that has the function, so `65.byte()` is a `u8`. **Breaking:** `byte` takes only a `u8`, so it can no longer stop the program, and a value worked out as an `i64` is converted first, as in `u8(code).byte()`.
