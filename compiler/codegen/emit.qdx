@@ -1066,33 +1066,54 @@ fn rorx_into_rax(self: rm_operand, wide: bool, count: int) -> code {
 }
 
 fn right_count(r: rotation, count: int) -> int {
-  let width = if r.wide { wide_width } else { narrow_width };
+  let width = r.width.int_bits();
   let within = count & (width - 1);
   if r.kind == rotate_right_kind { within } else { (width - within) & (width - 1) }
+}
+
+fn within_width(r: rotation, count: int) -> int { count & (r.width.int_bits() - 1) }
+
+fn emitted_rotation(self: map[bytes, place], r: rotation, args: list[atom@compiler/ir]) -> code {
+  match args.atom_at(1).written_int() {
+    found(count) => match self.rm_of(args.atom_at(0)) {
+      found(source) => if r.has_rorx() {
+        source.rorx_into_rax(r.wide(), right_count(r, count)).seq(rax_canonical_after_narrow_op(r.width))
+      } else {
+        self.load_rax(args.atom_at(0))
+          .seq3(rotate_rax_by(r.width, r.kind, within_width(r, count)), rax_canonical_after_narrow_op(r.width))
+      },
+      missing() => self.load_rax(args.atom_at(0))
+        .seq3(rotate_rax_by(r.width, r.kind, within_width(r, count)), rax_canonical_after_narrow_op(r.width))
+    },
+    missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1))
+      .seq3(rotate_rax_by_cl(r.width, r.kind), rax_canonical_after_narrow_op(r.width))
+  }
 }
 
 fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine_op@compiler/builtins,
   args: list[atom@compiler/ir]) -> code {
   match which.rotation_of() {
-    found(r) => match args.atom_at(1).written_int() {
-      found(count) => match self.rm_of(args.atom_at(0)) {
-        found(source) => source.rorx_into_rax(r.wide, right_count(r, count)),
-        missing() => self.load_rax(args.atom_at(0)).seq(rotate_rax_by(r.wide, r.kind, count))
-      },
-      missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(rotate_rax_by_cl(r.wide, r.kind))
-    },
-    missing() => if which == m_byte_at@compiler/builtins() {
-      self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(byte_at_body(at))
-    } else if which == m_len@compiler/builtins() {
-      match self.source_of(args.atom_at(0)) {
+    found(r) => self.emitted_rotation(r, args),
+    missing() => match which {
+      m_byte_at() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(byte_at_body(at)),
+      m_load_le(width) => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(load_le_body(at, width)),
+      m_swap_bytes(width) =>
+        self.load_rax(args.atom_at(0)).seq3(swap_rax_bytes(width), rax_canonical_after_narrow_op(width)),
+      m_len() => match self.source_of(args.atom_at(0)) {
         found(s) => match s {
           from_register(number) => field_into(register_rax, number, 0),
           from_frame(_) | from_immediate(_) =>
             self.load_rax(args.atom_at(0)).seq(mov_rax_from_rax_plus(0))
         },
         missing() => self.load_rax(args.atom_at(0)).seq(mov_rax_from_rax_plus(0))
-      }
-    } else { self.pushed_atoms(args).seq(gen_builtin_body(at, which)) }
+      },
+      m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+        | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+        | m_byte_in_range() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_rotate_right_32() | m_rotate_left_32() | m_rotate_right_64() | m_rotate_left_64()
+        | m_rotate_right(_) | m_rotate_left(_) | m_compared_int() | m_compared_bytes() =>
+        self.pushed_atoms(args).seq(gen_builtin_body(at, which))
+    }
   }
 }
 
@@ -2496,9 +2517,25 @@ fn advanced(self: live) -> live {
 }
 
 fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
-  match self.rotation_of() {
-    found(_) => true,
-    missing() => self == m_byte_at@compiler/builtins() or self == m_len@compiler/builtins()
+  match self {
+    m_byte_at() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_rotate_right_32() | m_rotate_left_32()
+      | m_rotate_right_64() | m_rotate_left_64() | m_rotate_right(_) | m_rotate_left(_) => true,
+    m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_in_range() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_compared_int() | m_compared_bytes() => false
+  }
+}
+
+fn needs_rcx(self: machine_op@compiler/builtins, args: list[atom@compiler/ir]) -> bool {
+  match self {
+    m_len() | m_swap_bytes(_) => false,
+    m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_in_range() | m_byte_at() | m_load_le(_) | m_slice() | m_arg_count() | m_arg()
+      | m_no_entity() | m_expect() | m_compared_int() | m_compared_bytes() => true,
+    m_rotate_right_32() | m_rotate_left_32() | m_rotate_right_64() | m_rotate_left_64()
+      | m_rotate_right(_) | m_rotate_left(_) => args.atom_at(1).written_int() == missing()
   }
 }
 
@@ -2586,9 +2623,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
         .within(s.arms),
     v_call(_, _, args) | v_world(_, _, _, _, args) => s.all_used_at(args, at).clobbered_at(at),
     v_builtin(which, args) => if which.keeps_registers() {
-      let no_scratch = which == m_len@compiler/builtins()
-        or (which.rotation_of() != missing() and args.atom_at(1).written_int() != missing());
-      s.all_used_at(args, at).scratch_at(not no_scratch, false, at)
+      s.all_used_at(args, at).scratch_at(which.needs_rcx(args), false, at)
     } else { s.all_used_at(args, at).clobbered_at(at) },
     v_make(_, _, fields) => s.all_used_at(fields.placed_atoms(), at).partly_lost_at(allocation_clobbers(), true, at),
     v_block(body) => s.live_term(body),
