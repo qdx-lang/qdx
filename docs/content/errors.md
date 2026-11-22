@@ -1474,6 +1474,24 @@ fn main() -> i64 { 0 }
 
 A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
 
+### this closure captures ..., a ... with no ..., and ... is used on ...
+
+```qdx
+pub opaque record secret { value: i64 }
+
+fn hider(s: secret) -> fn(i64) -> i64 { |x| x + s.value }
+
+fn main() -> i64 {
+  if hider(secret(value: 2)) == hider(secret(value: 2)) { 0 } else { 1 }
+}
+```
+
+```error
+this closure captures 's', a 'secret' with no 'equatable', and 'equatable' is used on 'fn(i64) -> i64' at
+```
+
+A trait used on a function type goes through every value each closure of that type captures, since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Give the captured type the trait, or capture a value that has it, as `let v = s.value;` before the closure lets it use `v` instead of `s`, or keep such closures out of comparisons, since calling, passing and keeping one needs nothing of what it captures.
+
 ### ... takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
 
 ```qdx

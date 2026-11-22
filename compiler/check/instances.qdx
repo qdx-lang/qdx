@@ -1,6 +1,6 @@
 record instance { at: pos@compiler/ast, name: bytes, args: list[ty@compiler/ast] }
 
-record generic { type_params: list[bytes], value: func@compiler/checked, result: ty@compiler/ast }
+record generic { type_params: list[bytes], value: func@compiler/checked, result: ty@compiler/ast, captures: bool }
 
 fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: list[instance]) -> list[instance] {
   match e.kind {
@@ -12,9 +12,9 @@ fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: l
     k_call(name, type_args, args) => self.calls_in_exprs(args,
       if type_args.len() == 0 { acc }
       else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
-    k_fn(name, type_args, _) =>
+    k_fn(name, type_args, _, captures) => self.calls_in_exprs(captures.capture_values@compiler/checked(),
       if type_args.len() == 0 { acc }
-      else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) },
+      else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
     k_call_indirect(callee, args) => self.calls_in_exprs(args, self.calls_in_expr(callee, acc)),
     k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       self.calls_in_exprs(args, acc),
@@ -77,6 +77,20 @@ fn shape_case_names(self: substitution, t: ty@compiler/ast) -> list[bytes] {
   }
 }
 
+fn written_label(self: list[expr@compiler/checked]) -> bytes {
+  match self {
+    cons(head, _) => match head.kind {
+      k_bytes(text) => text,
+      k_int(_) | k_bool(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+        | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _)
+        | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_)
+        | k_get(_, _) | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _)
+        | k_try(_, _) => panic("a closure's case number lost its label")
+    },
+    nil() => panic("a closure's case number lost its label")
+  }
+}
+
 fn bare_type_name(self: ty@compiler/ast) -> bytes {
   self.without_type_args().type_name().bare_name@compiler/names()
 }
@@ -92,12 +106,16 @@ fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: 
   raw_args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
   let t = of.substituted(self.types);
   let args = raw_args.exprs_substituted(self);
-  if t.is_type_param() { k_shape(name: name, of: t, args: args) }
-  else if name == fn_hash_shape or name == fn_at_shape {
+  if name == closure_case_shape { k_builtin(which: m_fn_case_of@compiler/builtins(label: args.written_label()), args: []) }
+  else if t.is_type_param() { k_shape(name: name, of: t, args: args) }
+  else if name == fn_hash_shape or name == fn_at_shape or name == fn_hash_at_shape {
     if not t.is_fn_type() {
       fail@compiler/report(at, "'" ++ name ++ "' needs a function type, not '" ++ t.type_name() ++ "'")
     }
     else if name == fn_hash_shape { k_builtin(which: m_function_hash@compiler/builtins(), args: args) }
+    else if name == fn_hash_at_shape {
+      k_builtin(which: m_function_hash_at@compiler/builtins(table: t.type_name(), entries: []), args: args)
+    }
     else { k_builtin(which: m_function_at@compiler/builtins(table: t.type_name(), entries: []), args: args) }
   }
   else if t.is_fn_type() {
@@ -216,9 +234,10 @@ fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler
 }
 
 fn fn_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
-  fn_type: ty@compiler/ast) -> expr_kind@compiler/checked {
+  fn_type: ty@compiler/ast, captures: list[captured@compiler/checked]) -> expr_kind@compiler/checked {
   let target = self.resolved_call_target(name, type_args);
-  k_fn(name: target.name, type_args: target.type_args, fn_type: fn_type.substituted(self.types))
+  k_fn(name: target.name, type_args: target.type_args, fn_type: fn_type.substituted(self.types),
+    captures: captures.captures_substituted(self))
 }
 
 fn has_type_param(self: list[ty@compiler/ast]) -> bool {
@@ -243,7 +262,7 @@ fn expr_substituted(self: expr@compiler/checked, b: substitution)
     k_if(cond, then_block, else_block) => k_if(cond: cond.expr_substituted(b),
       then_block: then_block.block_substituted(b), else_block: else_block.block_substituted(b)),
     k_call(name, type_args, args) => b.call_substituted(name, type_args, args),
-    k_fn(name, type_args, fn_type) => b.fn_substituted(name, type_args, fn_type),
+    k_fn(name, type_args, fn_type, captures) => b.fn_substituted(name, type_args, fn_type, captures),
     k_call_indirect(callee, args) =>
       k_call_indirect(callee: callee.expr_substituted(b), args: args.exprs_substituted(b)),
     k_builtin(which, args) => k_builtin(which: which, args: args.exprs_substituted(b)),
@@ -278,6 +297,15 @@ fn exprs_substituted(self: list[expr@compiler/checked], b: substitution)
     nil() => [],
     cons(head, tail) =>
       cons(head: head.expr_substituted(b), tail: tail.exprs_substituted(b))
+  }
+}
+
+fn captures_substituted(self: list[captured@compiler/checked], b: substitution) -> list[captured@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: captured(name: head.name, type: head.type.substituted(b.types), value: head.value.expr_substituted(b)),
+      tail: tail.captures_substituted(b))
   }
 }
 
@@ -338,7 +366,7 @@ fn label(self: instance) -> bytes { self.name.instance_label@compiler/ast(self.a
 fn variant_site(self: instance) -> instance { self with { args: [self.args.first_type()] } }
 
 fn target_of(self: instancing, site: instance) -> maybe[instance_target] {
-  if self.templates.contains(site.name) {
+  if site.args.first_type().is_fn_type() and self.templates.contains(site.name) {
     match self.variants.value_of(site.variant_site().label()) {
       missing() => missing(),
       found(made) => found(value: instance_target(made: made, args: site.args.after_first()))
@@ -358,9 +386,18 @@ fn instance_of(self: instancing, site: instance) -> func@compiler/checked {
   }
 }
 
-record instances_seen { labels: map[bytes, bool], order: list[instance], waiting: list[instance], wanted: map[bytes, instance] }
+record instances_seen {
+  labels: map[bytes, bool], order: list[instance], waiting: list[instance], wanted: map[bytes, instance],
+  closures: map[bytes, map[bytes, closure_site]], collecting: bool
+}
 
-fn none_seen() -> instances_seen { instances_seen(labels: empty_map(), order: [], waiting: [], wanted: empty_map()) }
+fn none_seen() -> instances_seen {
+  instances_seen(labels: empty_map(), order: [], waiting: [], wanted: empty_map(), closures: empty_map(), collecting: false)
+}
+
+fn with_closures_of(self: instances_seen, body: block@compiler/checked) -> instances_seen {
+  if self.collecting { self with { closures: body.closures_in_block(self.closures) } } else { self }
+}
 
 fn with_instance(self: instances_seen, site: instance) -> instances_seen {
   self with { labels: self.labels.with_entry(site.label(), true), order: cons(head: site, tail: self.order) }
@@ -386,7 +423,7 @@ fn with_trait_calls_resolved(self: list[generic], calls: call_rules, shapes: sha
     nil() => [],
     cons(head, tail) => cons(
       head: if head.is_generic() { head } else {
-        generic(type_params: [], value: head.instance_func([], head.value.name, calls, shapes), result: head.result)
+        head with { value: head.instance_func([], head.value.name, calls, shapes) }
       },
       tail: tail.with_trait_calls_resolved(calls, shapes))
   }
@@ -433,15 +470,17 @@ fn one_instance(self: shapes@compiler/checked, generics: instancing, site: insta
   else {
     match generics.target_of(site) {
       missing() => done.with_waiting(site),
-      found(t) =>
-        if path.has_instance_not_larger(site) {
+      found(t) => {
+        let copied = instance(at: site.at, name: t.made.value.name, args: t.args);
+        if path.has_instance_not_larger(copied) {
           fail@compiler/report(site.at, "'" ++ site.name
             ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
         } else {
           let body = t.made.instance_func(t.args, site.label(), generics.calls, generics.shapes).body;
           self.instances_needed(generics, self.calls_in_block(body, []),
-            cons(head: site, tail: path), done.with_instance(site))
+            cons(head: copied, tail: path), done.with_instance(site).with_closures_of(body))
         }
+      }
     }
   }
 }

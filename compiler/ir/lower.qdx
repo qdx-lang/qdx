@@ -53,7 +53,7 @@ fn find_try(self: expr@compiler/checked) -> maybe[try_shape@compiler/checked] {
       found(sh) => found(value: sh),
       missing() => arms.find_try_arms()
     },
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) => missing()
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) => missing()
   }
 }
 
@@ -143,9 +143,12 @@ fn plain_atom(self: expr@compiler/checked, hashes: function_hashes@compiler/hash
     k_bool(value) => found(value: a_bool(value: value)),
     k_bytes(text) => found(value: a_bytes(text: text)),
     k_var(name) => found(value: a_var(name: name)),
-    k_fn(name, type_args, _) => found(value: a_fn(name: canonical_fn_label(hashes, name, type_args))),
-    k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _)
-      | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
+    k_fn(name, type_args, _, captures) => match captures {
+      nil() => found(value: a_fn(name: canonical_fn_label(hashes, name, type_args))),
+      cons(_, _) => missing()
+    },
+    k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _)
+      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
       | k_block(_) | k_get(_, _) | k_region(_, _) | k_switch(_, _)
       | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => missing()
   }
@@ -243,8 +246,15 @@ fn lower_value(self: expr@compiler/checked, hashes: function_hashes@compiler/has
     k_bool(value) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_bool(value: value)))),
     k_bytes(text) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_bytes(text: text)))),
     k_var(name) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_var(name: name)))),
-    k_fn(name, type_args, _) =>
-      self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_fn(name: canonical_fn_label(hashes, name, type_args))))),
+    k_fn(name, type_args, _, captures) => match captures {
+      nil() =>
+        self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_fn(name: canonical_fn_label(hashes, name, type_args))))),
+      cons(_, _) => {
+        let a = captures.capture_values@compiler/checked().lower_atoms(hashes, done, next);
+        self.valued(a.done, a.next,
+          v_builtin(which: m_closure(label: canonical_fn_label(hashes, name, type_args)), args: a.atoms))
+      }
+    },
     k_neg(kind, operand) => {
       let a = operand.lower_atom(hashes, done, next);
       self.valued(a.done, a.next, v_neg(kind: kind, operand: a.atom))
@@ -328,11 +338,21 @@ fn lower_value(self: expr@compiler/checked, hashes: function_hashes@compiler/has
     k_builtin(which, args) => match which {
       m_function_count(table) =>
         self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_int(value: hashes.table_entries(table).len())))),
+      m_fn_case_of(label) => match hashes.by_func.value_of(label) {
+        found(entry) => self.valued(done, next, v_atom(a: atom(at: self.at, kind: a_int(value: entry.case_index)))),
+        missing() => panic("a closure's case number was asked for a function with no hash: " ++ label)
+      },
       m_function_at(table, _) => {
         let a = args.lower_atoms(hashes, done, next);
         self.valued(a.done, a.next,
           v_builtin(which: m_function_at(table: table, entries: hashes.table_entries(table)), args: a.atoms))
       },
+      m_function_hash_at(table, _) => {
+        let a = args.lower_atoms(hashes, done, next);
+        self.valued(a.done, a.next,
+          v_builtin(which: m_function_hash_at(table: table, entries: hashes.table_entries(table)), args: a.atoms))
+      },
+      m_closure(_) => panic("a closure reached lowering as a machine operation"),
       m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
         | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
         | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)

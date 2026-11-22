@@ -4,7 +4,176 @@ union fn_template {
 }
 
 record last_round {
-  ctx: context, d: demand, state: checking, calls: call_rules, templates: map[bytes, fn_template], part: bytes
+  ctx: context, d: demand, state: checking, calls: call_rules, templates: map[bytes, fn_template], part: bytes,
+  known: map[bytes, map[bytes, closure_site]]
+}
+
+record closure_site { at: pos@compiler/ast, label: bytes, names: list[bytes], types: list[ty@compiler/ast] }
+
+fn closure_names(self: list[captured@compiler/checked]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name, tail: tail.closure_names())
+  }
+}
+
+fn with_closure(self: map[bytes, map[bytes, closure_site]], fn_type: ty@compiler/ast, site: closure_site)
+  -> map[bytes, map[bytes, closure_site]] {
+  let key = fn_type.type_name();
+  self.with_entry(key, self.value_of(key).unwrap_or(empty_map()).with_entry(site.label, site))
+}
+
+fn closures_in_expr(self: expr@compiler/checked, acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self.kind {
+    k_fn(name, type_args, fn_type, captures) => match captures {
+      nil() => acc,
+      cons(_, _) => captures.capture_values@compiler/checked().closures_in_exprs(
+        acc.with_closure(fn_type, closure_site(at: self.at, label: name.instance_label@compiler/ast(type_args),
+          names: captures.closure_names(), types: captures.capture_types@compiler/checked())))
+    },
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) =>
+      operand.closures_in_expr(acc),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) => right.closures_in_expr(left.closures_in_expr(acc)),
+    k_if(cond, then_block, else_block) =>
+      else_block.closures_in_block(then_block.closures_in_block(cond.closures_in_expr(acc))),
+    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) => args.closures_in_exprs(acc),
+    k_call_indirect(callee, args) => args.closures_in_exprs(callee.closures_in_expr(acc)),
+    k_make(_, _, fields) => fields.closures_in_placed(acc),
+    k_block(body) | k_region(body, _) => body.closures_in_block(acc),
+    k_switch(scrutinee, arms) => arms.closures_in_arms(scrutinee.closures_in_expr(acc)),
+    k_by_type(_, machine, other) => other.closures_in_expr(machine.closures_in_expr(acc)),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc
+  }
+}
+
+fn closures_in_exprs(self: list[expr@compiler/checked], acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.closures_in_exprs(head.closures_in_expr(acc))
+  }
+}
+
+fn closures_in_placed(self: list[placed@compiler/checked], acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.closures_in_placed(head.value.closures_in_expr(acc))
+  }
+}
+
+fn closures_in_arms(self: list[arm@compiler/checked], acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.closures_in_arms(head.body.closures_in_expr(acc))
+  }
+}
+
+fn closures_in_block(self: block@compiler/checked, acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  self.result.closures_in_expr(self.stmts.closures_in_stmts(acc))
+}
+
+fn closures_in_stmts(self: list[stmt@compiler/checked], acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.closures_in_stmts(match head {
+      s_bind(_, value) | s_run(value) => value.closures_in_expr(acc)
+    })
+  }
+}
+
+fn closures_in_funcs(self: list[func@compiler/checked], acc: map[bytes, map[bytes, closure_site]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.closures_in_funcs(head.body.closures_in_block(acc))
+  }
+}
+
+fn merged_closures(self: map[bytes, map[bytes, closure_site]], other: list[map_entry[bytes, map[bytes, closure_site]]])
+  -> map[bytes, map[bytes, closure_site]] {
+  match other {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.key,
+      self.value_of(head.key).unwrap_or(empty_map()).merged_sites(head.value.map_entries())).merged_closures(tail)
+  }
+}
+
+fn merged_sites(self: map[bytes, closure_site], other: list[map_entry[bytes, closure_site]]) -> map[bytes, closure_site] {
+  match other {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.key, head.value).merged_sites(tail)
+  }
+}
+
+fn sites_of(self: map[bytes, map[bytes, closure_site]], own: ty@compiler/ast) -> list[closure_site] {
+  match self.value_of(own.type_name()) {
+    missing() => [],
+    found(sites) => sites.map_entries().site_values()
+  }
+}
+
+fn site_values(self: list[map_entry[bytes, closure_site]]) -> list[closure_site] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value, tail: tail.site_values())
+  }
+}
+
+fn capture_params(self: list[ty@compiler/ast], index: i64) -> list[param@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: param@compiler/ast(name: index.to_text(), type: head),
+      tail: tail.capture_params(index + 1))
+  }
+}
+
+fn fn_cases(self: list[closure_site]) -> list[fn_case] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: fn_case(label: head.label, fields: head.types.capture_params(0)), tail: tail.fn_cases())
+  }
+}
+
+fn template_trait(self: fn_template) -> bytes {
+  match self {
+    ft_written(_, i) => i.trait,
+    ft_derived(t, _) => t.name
+  }
+}
+
+fn captures_have(self: context, sites: list[closure_site], trait: bytes, own: ty@compiler/ast, used: pos@compiler/ast) -> i64 {
+  match sites {
+    nil() => 0,
+    cons(head, tail) => {
+      self.capture_has(head.names, head.types, head.at, trait, own, used);
+      self.captures_have(tail, trait, own, used)
+    }
+  }
+}
+
+fn capture_has(self: context, names: list[bytes], types: list[ty@compiler/ast], at: pos@compiler/ast, trait: bytes,
+  own: ty@compiler/ast, used: pos@compiler/ast) -> i64 {
+  match names {
+    nil() => 0,
+    cons(name, later) => match types {
+      nil() => 0,
+      cons(t, rest) => {
+        let bare = trait.bare_name@compiler/names();
+        match self.trait_missing(trait, t) {
+          missing() => 0,
+          found(_) => fail@compiler/report(at, "this closure captures '" ++ name ++ "', a '" ++ t.type_name()
+            ++ "' with no '" ++ bare ++ "', and '" ++ bare ++ "' is used on '" ++ own.type_name() ++ "' at "
+            ++ position_text@compiler/report(used) ++ ", which needs it of every closure of that type")
+        };
+        self.capture_has(later, rest, at, trait, own, used)
+      }
+    }
+  }
 }
 
 fn derived_templates(self: list[trait_decl@compiler/ast], fn_type: ty@compiler/ast, table: map[bytes, fn_template])
@@ -45,8 +214,8 @@ fn fn_closing(self: ty@compiler/ast, f: func@compiler/ast, fn_id: bytes) -> clos
 }
 
 fn derived_variant(self: context, t: trait_decl@compiler/ast, f: trait_func@compiler/ast, own: ty@compiler/ast,
-  label: bytes) -> func@compiler/ast {
-  match self.fn_shape(own) {
+  cases: list[fn_case], label: bytes) -> func@compiler/ast {
+  match self.fn_shape(own, cases) {
     missing() => panic("a function type's derived impl was wanted without core's function record"),
     found(decl) => match self.derived_funcs(t, decl, [f], [], "").funcs {
       nil() => panic("a derived trait function made no function"),
@@ -55,22 +224,55 @@ fn derived_variant(self: context, t: trait_decl@compiler/ast, f: trait_func@comp
   }
 }
 
-fn variant_func(self: last_round, label: bytes, site: instance) -> func@compiler/ast {
+fn variant_func(self: last_round, label: bytes, site: instance, closures: map[bytes, map[bytes, closure_site]])
+  -> func@compiler/ast {
   let own = site.args.first_type();
+  let sites = closures.sites_of(own);
+  let cases = sites.fn_cases();
   match self.templates.value_of(site.name) {
     missing() => panic("a function type's impl has no template: " ++ site.name),
-    found(template) => match template {
-      ft_written(f, i) =>
-        self.ctx.impl_unfolded(f.func_closed(own.fn_closing(f, self.calls.fn_type_name), label), i, own, self.part),
-      ft_derived(t, f) => self.ctx.derived_variant(t, f, own, label)
+    found(template) => {
+      self.ctx.captures_have(sites, template.template_trait(), own, site.at);
+      match template {
+        ft_written(f, i) => self.ctx.impl_unfolded(f.func_closed(own.fn_closing(f, self.calls.fn_type_name), label),
+          i, own, cases, self.part),
+        ft_derived(t, f) => self.ctx.derived_variant(t, f, own, cases, label)
+      }
     }
   }
 }
 
-fn variant_funcs(self: last_round, wanted: list[map_entry[bytes, instance]]) -> list[func@compiler/ast] {
+fn variant_funcs(self: last_round, wanted: list[map_entry[bytes, instance]], closures: map[bytes, map[bytes, closure_site]])
+  -> list[func@compiler/ast] {
   match wanted {
     nil() => [],
-    cons(head, tail) => cons(head: self.variant_func(head.key, head.value), tail: self.variant_funcs(tail))
+    cons(head, tail) => cons(head: self.variant_func(head.key, head.value, closures),
+      tail: self.variant_funcs(tail, closures))
+  }
+}
+
+fn case_counts(self: list[map_entry[bytes, instance]], closures: map[bytes, map[bytes, closure_site]],
+  made: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => made,
+    cons(head, tail) => {
+      let own = head.value.args.first_type();
+      let count = closures.sites_of(own).len();
+      tail.case_counts(closures, match made.value_of(own.type_name()) {
+        found(earlier) => if earlier <= count { made } else { made.with_entry(own.type_name(), count) },
+        missing() => made.with_entry(own.type_name(), count)
+      })
+    }
+  }
+}
+
+fn cases_grew(self: list[map_entry[bytes, i64]], closures: map[bytes, map[bytes, closure_site]]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match closures.value_of(head.key) {
+      missing() => tail.cases_grew(closures),
+      found(sites) => sites.map_entries().len() != head.value or tail.cases_grew(closures)
+    }
   }
 }
 
@@ -99,32 +301,58 @@ fn only_variants(self: list[generic], wanted: map[bytes, instance]) -> list[gene
   }
 }
 
+fn captures_any(self: list[generic]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.captures or tail.captures_any()
+  }
+}
+
+fn collecting_from(self: instances_seen, generics: instancing, concrete: list[func@compiler/checked]) -> instances_seen {
+  self with { collecting: true,
+    closures: generics.instance_funcs(self.order, concrete).closures_in_funcs(self.closures) }
+}
+
 fn funcs_with_instances(self: last_round, written: list[generic]) -> list[func@compiler/checked] {
   let shapes = self.d.shapes;
   let funcs = written.with_trait_calls_resolved(self.calls, shapes);
   let generics = instancing(generics: funcs.generic_table(empty_map()), variants: empty_map(),
     templates: self.templates, calls: self.calls, shapes: shapes);
-  self.variant_rounds(generics, self.state,
-    shapes.instances_needed(generics, shapes.calls_in_funcs(funcs, []), [], none_seen()), funcs.concrete_funcs())
+  let concrete = funcs.concrete_funcs();
+  let start = if not written.captures_any() { none_seen() } else {
+    none_seen() with { collecting: true, closures: concrete.closures_in_funcs(empty_map()) }
+  };
+  self.variant_rounds(written, generics, self.state,
+    shapes.instances_needed(generics, shapes.calls_in_funcs(funcs, []), [], start), concrete, empty_map())
 }
 
-fn variant_rounds(self: last_round, generics: instancing, state: checking, seen: instances_seen,
-  concrete: list[func@compiler/checked]) -> list[func@compiler/checked] {
+fn variant_rounds(self: last_round, written: list[generic], generics: instancing, state: checking, seen: instances_seen,
+  concrete: list[func@compiler/checked], made: map[bytes, i64]) -> list[func@compiler/checked] {
   match seen.waiting {
-    nil() => generics.instance_funcs(seen.order, concrete),
+    nil() => {
+      let closures = self.known.merged_closures(seen.closures.map_entries());
+      if made.map_entries().cases_grew(closures) { (self with { known: closures }).funcs_with_instances(written) }
+      else { generics.instance_funcs(seen.order, concrete) }
+    },
     cons(_, _) => {
       let shapes = self.d.shapes;
-      let next = self.ctx.checked_rounds(self.d, self.ctx.checked_funcs(self.variant_funcs(seen.wanted.map_entries())),
+      let wanted = seen.wanted.map_entries();
+      let closures = self.known.merged_closures(seen.closures.map_entries());
+      let next = self.ctx.checked_rounds(self.d, self.ctx.checked_funcs(self.variant_funcs(wanted, closures)),
         state with { checked: [] });
       let more = next.checked.without_variants(seen.wanted).with_trait_calls_resolved(self.calls, shapes);
       let now = generics with {
         generics: more.generic_table(generics.generics),
         variants: next.checked.only_variants(seen.wanted).variant_table(generics.variants)
       };
-      self.variant_rounds(now, next with { checked: [] },
-        shapes.instances_needed(now, shapes.calls_in_funcs(more, seen.waiting), [],
-          seen with { waiting: [], wanted: empty_map() }),
-        more.concrete_funcs() ++ concrete)
+      let fresh = more.concrete_funcs();
+      let after = seen with { waiting: [], wanted: empty_map() };
+      let gathered = if after.collecting { after with { closures: fresh.closures_in_funcs(after.closures) } }
+        else if more.captures_any() { after.collecting_from(now, fresh ++ concrete) }
+        else { after };
+      self.variant_rounds(written, now, next with { checked: [] },
+        shapes.instances_needed(now, shapes.calls_in_funcs(more, seen.waiting), [], gathered),
+        fresh ++ concrete, wanted.case_counts(closures, made))
     }
   }
 }

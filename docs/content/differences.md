@@ -198,23 +198,19 @@ There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< 
 
 ## Passing a function
 
-Functions are not values, so there are no lambdas, closures or function pointers. Name the choices with a union and decide between them with a `match`.
+A named function or a closure written as `|a, b| a + b` is a value that can be passed, kept and called. There is one function type, `fn(A) -> B`, with no separate kinds for closures, and a closure captures the values it uses rather than references to them. See [function values]({{< relref "language#function-values" >}}).
 
 ```qdx
-union operation { adding(), multiplying() }
+fn applied(f: fn(i64, i64) -> i64, a: i64, b: i64) -> i64 { f(a, b) }
 
-fn applied(self: operation, a: i64, b: i64) -> i64 {
-  match self {
-    adding() => a + b,
-    multiplying() => a * b
-  }
+fn main() -> i64 {
+  let offset = 1;
+  applied(|a, b| a + b, 6, 7) + applied(|a, b| a * b + offset, 6, 7)
 }
-
-fn main() -> i64 { adding().applied(6, 7) + multiplying().applied(6, 7) }
 ```
 
 ```status
-55
+56
 ```
 
 ## A method

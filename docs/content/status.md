@@ -64,7 +64,8 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Closures that capture values from the function around them, and copying a function for such a closure its caller passes, so a closure written at a call is never made.
+- Copying a function for a closure its caller passes, so a closure written at a call is never made.
+- Asking a closure's captured values for a trait only when the closure can reach a value the trait is used on. Today a trait used anywhere on a function type is needed of every closure of that type.
 
 **The toolchain**
 
@@ -114,6 +115,8 @@ These are intended, and nothing below works today.
 Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
+
+- Closures capture the values of the names they use from the function around them, which a closure was refused for until now. A closure is made on the heap with its captured values, compared, ordered, hashed, shown, encoded and decoded through them after its code, copied out of a region with them, and refused where it is written when a captured value lacks a trait used on its function type, naming both. `function_at` now stops at a closure, which cannot be made without its captured values, and the new `function_hash_at[F](index)` gives the hash at any place. Programs that make no closure run the same code as before. The compiler builds `tasks` in 1.0038 of the instructions, 0.0013 of it from the compiler and the rest from reading the larger `core/function.qdx`, which every program pays at about 550 instructions a byte, and in 1.007 of the time (95%: 0.998 to 1.023).
 
 - An `impl` for `function`, and a derived impl a function type needs, are now made for each function type in a last round of checking, after copying has followed every other call, instead of being copied from one generic body. Programs run the same instructions, and only the order of some functions in the image moves. The compiler builds `tasks` in the same number of instructions, in 1.005 of the time (95%: 0.993 to 1.020) with 13 fewer page faults.
 

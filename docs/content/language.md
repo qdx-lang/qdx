@@ -219,8 +219,8 @@ rule(name: "a", apply: fn#332ae74088cee6e2) true 42
 - **Naming one.** A generic function takes its type arguments, written as `first[i64]` or worked out from the type expected where it is used. A `self` function is named the same way, and when its name belongs to several types the expected type's first parameter chooses, so `let size_of: fn(box) -> i64 = size` picks the `size` for `box`. A name that still matches more than one function is refused. A test cannot be taken as a value.
 - **Calling one.** `f(a, b)` calls the value `f`. A field holding a function is called through brackets, as in `(self.apply)(value)`, because `self.apply(value)` is a dot call, and a dot call finds its function by the type of the value before the dot. A parameter or `let` of a function type hides a function of the same name, as any later name hides an earlier one.
 - **What a value is.** A function value is its code. Two functions with the same parameter types, result and body are the same value whatever they and their parameters are called, which is why `first == second` above, and renaming a function never changes its value while editing its body does. The code is known by its BLAKE3 hash, worked out from the checked body, so the hash is the same in every build and on every machine.
-- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code.
-- **Shape functions.** The functions of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_at[F](index)` gives the function at a place and stops the program outside them, and `f.function_hash()` gives the 32-byte hash. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` finds no fields in a function value and `build self case` makes the function at that place.
+- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code. A closure that captures values goes through them as well, after its code, as described below.
+- **Shape functions.** The functions and closures of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_hash_at[F](index)` gives the 32-byte hash at a place, and `f.function_hash()` gives a value's own. `function_at[F](index)` gives the function at a place, and stops the program outside them or at a closure, which cannot be made without its captured values. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` walks a closure's captured values in order, with no names, and finds none in a plain function, and `build self case` makes the function at that place, or the closure there from the values its body builds.
 - **Where they cannot go.** A world's component holds only `i64`, `bool` and `entity`, so it cannot hold a function.
 
 A closure writes a function where its value is used, as in `|a, b| a * 10 + b`, or `|| 7` for one with no parameters. Its parameter and result types come from the function type expected where it is written, so they are never written on the closure, and a closure with no expected type, as in `let f = |x| x + 1`, is refused with the form that gives it one. The body is an expression, so a longer one is a block, as in `|x| { let y = x * 2; y + 1 }`.
@@ -240,7 +240,22 @@ fn main() -> i64 {
 hi!! true
 ```
 
-A closure is a function whose code is its body, so `|x| x + 1` is the same value as `add_one` above, with the same hash. For now a closure may use only its own parameters and names declared outside every function. One that uses a name of the function around it, such as a `let` or a parameter, is refused with that name, until closures that capture values are built.
+A closure is a function whose code is its body, so `|x| x + 1` is the same value as `add_one` above, with the same hash. A closure may also use the names of the function around it, such as a `let` or a parameter, and it captures their values when it is made. Values never change, so there is nothing more to choose about how a name is captured.
+
+```qdx
+fn adder(k: i64) -> fn(i64) -> i64 { |x| x + k }
+
+fn main() -> i64 {
+  let five = adder(5);
+  print(five(10).to_text() ++ " " ++ (five == adder(5)).show() ++ " " ++ (five == adder(6)).show() ++ " " ++ five.show() ++ "\n")
+}
+```
+
+```output
+15 true false closure#e3a69cfa5d4a341e(5)
+```
+
+A closure's contents are its code and its captured values, so two closures made apart are equal when both are, and `show` gives `closure#`, the first 16 hex digits of the code's hash, and the captured values in the order the body first uses them, never their names. Ordering, hashing and encoding go through the captured values after the code, and decoding makes the closure again from them. A trait used on a function type is needed of every value a closure of that type captures. When one lacks it, the closure is refused where it is written, naming the captured name, its type and the place the trait is used, so a closure that captures a value with no `==` can still be called, passed and kept, but not compared with others of its type.
 
 A trait is the form for behaviour that belongs to a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
 

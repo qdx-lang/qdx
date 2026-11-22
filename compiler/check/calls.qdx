@@ -595,33 +595,52 @@ fn closure_env(self: list[bytes], types: list[itype], env: map[bytes, itype]) ->
   }
 }
 
-fn typed_closure(self: context, e: expr@compiler/ast, params: list[bytes], body: expr@compiler/ast,
+fn capture_types(self: list[bytes], env: map[bytes, itype]) -> list[itype] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match env.value_of(head) {
+      missing() => panic("a closure captures a name its function does not bind: " ++ head),
+      found(t) => cons(head: t, tail: tail.capture_types(env))
+    }
+  }
+}
+
+fn p_captures(self: list[bytes], types: list[itype], e: expr@compiler/ast) -> list[p_capture] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match types {
+      nil() => [],
+      cons(first, later) => cons(head: p_capture(name: head, type: first, value: e.p_rebuilt(pe_var(name: head))),
+        tail: tail.p_captures(later, e))
+    }
+  }
+}
+
+fn typed_closure(self: context, env: map[bytes, itype], e: expr@compiler/ast, params: list[bytes], body: expr@compiler/ast,
   captures: list[bytes], expected: maybe[itype], st: solver) -> typed {
-  match captures {
-    cons(first, _) => fail@compiler/report(e.at, "this closure uses '" ++ first ++ "' from the function around it, "
-      ++ "and closures that capture values are not built yet, so pass '" ++ first ++ "' as a parameter instead"),
-    nil() => match expected {
-      missing() => closure_needs_type(e.at),
-      found(want) => match st.resolve(want) {
-        iv_fn(param_types, ret) =>
-          if param_types.len() != params.len() {
-            fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), and '"
-              ++ st.itype_name(want) ++ "' expected here takes " ++ param_types.len().to_text())
-          } else {
-            let inside = self with { returning: missing() };
-            let typed_body = inside.typed_expr(params.closure_env(param_types, empty_map()), body,
-              ret.i_expecting(), st);
-            let unified = typed_body.state.unify_assign(body.at, "result of the closure", ret, typed_body.type);
-            let name = self.owner.name ++ closure_mark ++ unified.closures.len().to_text();
-            let fn_type = iv_fn(params: param_types, ret: ret);
-            typed(type: fn_type,
-              value: e.p_rebuilt(pe_closure(name: name, type_args: self.owner.type_params.params_as_types(),
-                fn_type: fn_type)),
-              state: unified with { closures: cons(head: closure_found(name: name, params: params,
-                param_types: param_types, ret: ret, body: typed_body.value), tail: unified.closures) })
-          },
-        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => closure_needs_type(e.at)
-      }
+  match expected {
+    missing() => closure_needs_type(e.at),
+    found(want) => match st.resolve(want) {
+      iv_fn(param_types, ret) =>
+        if param_types.len() != params.len() {
+          fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), and '"
+            ++ st.itype_name(want) ++ "' expected here takes " ++ param_types.len().to_text())
+        } else {
+          let inside = self with { returning: missing() };
+          let held = captures.capture_types(env);
+          let typed_body = inside.typed_expr(params.closure_env(param_types, captures.closure_env(held, empty_map())), body,
+            ret.i_expecting(), st);
+          let unified = typed_body.state.unify_assign(body.at, "result of the closure", ret, typed_body.type);
+          let name = self.owner.name ++ closure_mark ++ unified.closures.len().to_text();
+          let fn_type = iv_fn(params: param_types, ret: ret);
+          typed(type: fn_type,
+            value: e.p_rebuilt(pe_closure(name: name, type_args: self.owner.type_params.params_as_types(),
+              fn_type: fn_type, captures: captures.p_captures(held, e))),
+            state: unified with { closures: cons(head: closure_found(name: name, params: params ++ captures,
+              param_types: param_types ++ held, ret: ret, body: typed_body.value, captures: held.len() > 0),
+              tail: unified.closures) })
+        },
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => closure_needs_type(e.at)
     }
   }
 }
@@ -1047,7 +1066,7 @@ fn is_checked_p_var(self: p_expr) -> bool {
     pe_int(_, _, _, _) | pe_bool(_) | pe_bytes(_) | pe_neg(_, _) | pe_complement(_, _)
       | pe_not(_) | pe_binary(_, _, _, _, _) | pe_cast(_, _, _)
       | pe_compare(_, _, _, _, _, _, _, _) | pe_if(_, _, _) | pe_call(_, _, _, _, _, _)
-      | pe_fn(_, _, _, _, _, _) | pe_closure(_, _, _) | pe_call_indirect(_, _)
+      | pe_fn(_, _, _, _, _, _) | pe_closure(_, _, _, _) | pe_call_indirect(_, _)
       | pe_make(_, _, _) | pe_block(_) | pe_get(_, _) | pe_region(_, _)
       | pe_switch(_, _) | pe_shape(_, _, _) | pe_try(_, _, _, _, _, _, _, _)
       | pe_keep(_, _, _) | pe_hole(_) => false
