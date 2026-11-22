@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- A build skips the tests of every directory other than the one it compiles, such as those of `core` and `std`, without reading them past their braces. Compiling a program that uses nothing takes 0.84 of the instructions it did.
 - Added the built-ins `add_overflows`, `sub_overflows` and `mul_overflows` on every integer type, each the operation in the type's width and a read of the processor's flag, and `compare_with` on every integer type, which orders an unsigned type by its unsigned value.
 - Added closed traits, written `trait whole = u8 | i16 | i64`. A function whose type parameter has one is checked once for each listed type, so its body can use operators, conversions, literals and dotted calls that every member allows, and an `impl` for that parameter is an `impl` for each member. A type parameter whose closed trait lists only integer types becomes `i64` when nothing decides it.
 - Added the built-ins `rotate_right` and `rotate_left` on every integer type, which take their width from the type, `swap_bytes` on every integer type from 16 bits up, and `u16_le_at`, `u32_le_at` and `u64_le_at`, which read a number from bytes with one load and one bounds check. `byte` takes a `u8` with no range check. **Breaking:** `byte_at` gives a `u8`, so a byte used in `i64` arithmetic is converted with `i64(...)`.
