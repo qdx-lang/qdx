@@ -24,7 +24,8 @@ fn main() -> i64 { 42 }
 
 | Type | Values |
 | --- | --- |
-| `i64` | Whole numbers of 64 bits, from -9223372036854775808 to 9223372036854775807. |
+| `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
+| `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. `int` is a second spelling of `i64`. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
 | `never` | No values. The type of an expression that does not finish. |
@@ -37,9 +38,30 @@ fn main() -> i64 { 42 }
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
 
+### Integer types
+
+Arithmetic on every integer type wraps around past either end, in every build, as `i64` always has. Code that needs to know asks with `checked_add`, `saturating_add` and the rest on [the library page]({{< relref "library#integers" >}}), which cost a check only where they are called. Two integer types never mix: `+`, `==` and every other operator take two values of one type, and an error names both.
+
+A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `missing()` instead when the value does not fit the type its result goes to.
+
+```qdx
+fn main() -> i64 {
+  let small: u8 = 200;
+  let wrapped: u8 = small + 100;
+  let fitted: maybe[i8] = small.try_into();
+  if wrapped == 44 and i8(small) == -56 and fitted == missing() { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+A number with no written type takes its type from how it is used, worked out across the function, so `let x = 5` followed by a use that needs a `u32` makes `x` a `u32`. A number nothing decides is an `i64`, and before a dot it takes the only integer type that has the function called, so `65.byte()` is a `u8`. Counts and positions, such as `len()`, `slice` and `arg_count()`, stay `i64`.
+
 ## Literals
 
-An `i64` literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0x8000000000000000` is the smallest `i64`. A decimal literal must fit as it is written. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
+A number literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, and its type comes from how it is used, as [integer types](#integer-types) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
 
 ```qdx
 fn main() -> i64 { "a\tb\n\\\"\x41".len() }
@@ -49,7 +71,7 @@ fn main() -> i64 { "a\tb\n\\\"\x41".len() }
 7
 ```
 
-A character literal is one byte between single quotes, and its value is that byte as an `i64`: `'a'` is 97. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
+A character literal is one byte between single quotes, and it is a number literal with the value of that byte: `'a'` is 97, so `b.byte_at(i) == 'a'` compares two `u8`s. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
 
 ```qdx
 fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
@@ -208,7 +230,7 @@ Tests are checked every time a program is compiled, and never run as part of it:
 
 ## Constants
 
-A constant names a value that the compiler works out once. It is made of literals, other constants and operators, and its type is the type of that value: `i64`, `bool` or `bytes`. It is used by its name, without parentheses.
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, and a number constant has none of its own: it is worked out exactly, with no wrapping, and each use gives it a type as a literal written there would, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. It is used by its name, without parentheses.
 
 ```qdx
 const page = 4096
@@ -262,16 +284,18 @@ From loosest to tightest:
 | `not` | `bool` | `bool` |
 | `==` `!=` | two values of one type that can be [compared](#comparing-values) | `bool` |
 | `<` `<=` `>` `>=` | two values of one type that has an [order](#comparing-values) | `bool` |
-| `&` `\|` `^` `<<` `>>` `>>>` | `i64` | `i64` |
-| `+` `-` | `i64` | `i64` |
+| `&` `\|` `^` `<<` `>>` `>>>` | two integers of one type, or for a shift any integer count | the type of the left side |
+| `+` `-` | two integers of one type | that type |
 | `++` | two `bytes`, or two lists of one type | the same |
-| `*` `/` `%` | `i64` | `i64` |
-| `-` `~` before a value | `i64` | `i64` |
+| `*` `/` `%` | two integers of one type | that type |
+| `-` `~` before a value | an integer | its type |
 | `.field`, `?` | a record; a `result` or `maybe` | the field's type; its unwrapped value |
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
-The bit operators work on the 64 bits of an `i64`:
+`/` rounds toward zero and `%` has the sign of its left side. Dividing by zero stops the program, and the smallest value of a signed type divided by -1 gives itself. An unsigned type compares by its unsigned value.
+
+The bit operators work on the bits of their type's width:
 
 | Operator | Result |
 | --- | --- |
@@ -283,7 +307,7 @@ The bit operators work on the 64 bits of an `i64`:
 | `a >> n` | the bits moved right by `n`, with copies of the sign bit coming in: `a` divided by 2 to the `n`, rounded down |
 | `a >>> n` | the bits moved right by `n`, with zeros coming in |
 
-A shift by `n` is `n` shifts by one, so a count of 64 or more gives 0, or -1 for a negative `a` under `>>`. A negative count stops the program with an error.
+A shift by `n` is `n` shifts by one, so a count of the width or more gives 0, or -1 for a negative `a` under `>>`. `>>` brings in zeros for an unsigned type. A negative count stops the program with an error.
 
 A bit operator has no order with arithmetic or with a different bit operator, so mixing them needs parentheses: `(x >> 4) & 15`, not `x >> 4 & 15`. `&`, `|` and `^` chain with themselves, as in `a | b | c`, and group from the left. Shifts do not chain. Comparisons come after all of them, so `x & 1 == 0` is `(x & 1) == 0`.
 
