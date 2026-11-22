@@ -622,6 +622,32 @@ fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
+### Closed traits
+
+A closed trait lists its types after `=` and has no functions, as Go's type sets do. Every listed type has it with nothing more written, and no `impl` can give it to another type.
+
+```qdx
+trait whole = u8 | i16 | i64
+
+fn doubled[T: whole](self: T) -> T { self + self }
+
+fn narrowed[T: whole](value: i64) -> T { T(value) }
+
+fn main() -> int {
+  let small: u8 = 200;
+  let wrapped: i16 = narrowed(65530);
+  i64(small.doubled()) + i64(wrapped)
+}
+```
+
+```status
+138
+```
+
+- **Checked for every member.** A function whose type parameter has a closed trait is checked once for each listed type, with the parameter replaced by that type. Its body may use whatever every member allows, such as operators, comparisons, conversions written `T(x)` or `i64(x)`, number literals and functions called with a dot, so a literal that one member cannot hold is an error even when no call uses that member. A function that compiles therefore works for every member.
+- **Copies.** A call uses the checked copy for its type, so `self + self` for a `u8` is one 8-bit addition, with no call in between.
+- **Impls.** An `impl` for the parameter of a closed trait, as in `impl[T: whole] shown for T`, is an `impl` for each member, checked as that member's own.
+
 ### Derived functions
 
 A trait function can have a `derived` body, written once over a type's fields. Every record and union without its own `impl` of the trait then has the trait, provided every field type has it too, so adding a field or a case needs no edit anywhere else.
@@ -893,7 +919,7 @@ hex     = digit | "a" ... "f" | "A" ... "F" ;
 
 program     = { [ "pub" ] ( function | constant | record | union | component | world | trait )
               | "pub" "opaque" ( record | union ) | impl } ;
-trait       = "trait" name "{" { trait-function } "}" ;
+trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
 trait-function = "fn" name "(" [ trait-params ] ")" "->" type [ "derived" [ "needs" reference { "+" reference } ] block ] ;
 trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
 impl        = "impl" [ fn-type-params ] reference "for" type "{" { function } "}" ;
