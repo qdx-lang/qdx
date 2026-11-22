@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- The lexer makes a position only for a token, finds a keyword by its first byte, and matches a symbol without copying the text. Compiling a program that uses nothing takes 0.83 of the instructions it did, and the compiler builds `tasks` in about 0.94 of the time.
 - A build skips the tests of every directory other than the one it compiles, such as those of `core` and `std`, without reading them past their braces. Compiling a program that uses nothing takes 0.84 of the instructions it did.
 - Added the built-ins `add_overflows`, `sub_overflows` and `mul_overflows` on every integer type, each the operation in the type's width and a read of the processor's flag, and `compare_with` on every integer type, which orders an unsigned type by its unsigned value.
 - Added closed traits, written `trait whole = u8 | i16 | i64`. A function whose type parameter has one is checked once for each listed type, so its body can use operators, conversions, literals and dotted calls that every member allows, and an `impl` for that parameter is an `impl` for each member. A type parameter whose closed trait lists only integer types becomes `i64` when nothing decides it.
