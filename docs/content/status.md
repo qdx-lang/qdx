@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Added `qdx build --symbols`, which writes a symbol table naming every function, so `objdump` and callgrind show where a program spends its instructions.
 - **Breaking:** functions that take or give one byte use `u8`: `put`, `index_of_byte`, `with_byte_replaced` and the `byte` of `invalid_bool` in `decode_error`.
 - **Breaking:** `int` is no longer a type. It is written `i64`, and the compiler says so wherever `int` is written as a type or a conversion.
 - `core`, `std`, the engine, the compiler, the examples and the docs write `i64` where they wrote `int`.
