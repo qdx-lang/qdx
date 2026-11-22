@@ -21,7 +21,7 @@ A closure that captures nothing has the same code hash, representation and value
 
 ### Traits
 
-`core/function.qdx` extends its impls to closures by folding the captured values in position order. `hashed` mixes the hash and then each capture, `shown` gives `closure#<16 hex digits>(v0, v1)` with no source names, and `encoded` writes the hash and then each capture. `fold` over a closure walks its captures, and `build self case` makes a closure from decoded captures.
+`fold` and `build` were allowed in a trait's derived body only, so `core/function.qdx` could not have folded captures in its impls. The owner chose on 22 November 2026 the rule that keeps the compiler's rules general and the work in the compiler: both forms now work in any `impl`, unrolled for its type, and for an `impl` for `function` they are unrolled over each function type's closures. `core/function.qdx` extends its impls to closures by folding the captured values in position order. `hashed` mixes the hash and then each capture, `shown` gives `closure#<16 hex digits>(v0, v1)` with no source names, and `encoded` writes the hash and then each capture. `fold` over a closure walks its captures, and `build self case` makes a closure from decoded captures.
 
 Trait requirements on a closure's captures are checked only for the traits demanded on its function type at values the closure can reach, worked out by a deterministic whole-program flow analysis during checking that never depends on the optimiser. So `entities.sorted_by(|e| w.get_pos(e).x)` captures a `world` freely when it is only called, while putting a `world`-capturing closure into a `list[fn(...)]` that is shown, compared or encoded is refused, naming the captured variable and the place the trait is demanded.
 

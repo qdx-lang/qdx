@@ -1,0 +1,90 @@
+fn reflects(self: expr@compiler/ast) -> bool {
+  match self.kind {
+    e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) => true,
+    e_neg(operand) | e_complement(operand) | e_not(operand) | e_field(operand, _) | e_try(operand, _) =>
+      operand.reflects(),
+    e_binary(_, left, right) => left.reflects() or right.reflects(),
+    e_if(cond, then_block, else_block) => cond.reflects() or then_block.block_reflects() or else_block.block_reflects(),
+    e_call(_, _, args, _, _) | e_list(args, _, _) => args.any_reflects(),
+    e_call_expr(callee, args) => callee.reflects() or args.any_reflects(),
+    e_closure(_, body, _) => body.reflects(),
+    e_make(_, _, inits) => inits.inits_reflect(),
+    e_update(base, inits) => base.reflects() or inits.inits_reflect(),
+    e_match(scrutinee, arms) => scrutinee.reflects() or arms.arms_reflect(),
+    e_block(body) | e_region(body) => body.block_reflects(),
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) => false
+  }
+}
+
+fn any_reflects(self: list[expr@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.reflects() or tail.any_reflects()
+  }
+}
+
+fn inits_reflect(self: list[init@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.reflects() or tail.inits_reflect()
+  }
+}
+
+fn arms_reflect(self: list[arm@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.reflects() or tail.arms_reflect()
+  }
+}
+
+fn block_reflects(self: block@compiler/ast) -> bool {
+  match self.stmts {
+    nil() => self.result.reflects(),
+    cons(head, tail) => match head {
+      s_let(_, _, _, value) | s_expr(value) => value.reflects() or (self with { stmts: tail }).block_reflects()
+    }
+  }
+}
+
+fn impl_shape(self: context, i: impl_decl@compiler/ast) -> maybe[shape_decl] {
+  if self.is_function_sentinel(i.for_type) { self.shape_decl_of(t_fn(params: [], ret: t_never())) }
+  else { self.shape_decl_named(i.for_type.base_name()) }
+}
+
+fn is_record_shape(self: shape_decl) -> bool {
+  match self {
+    sd_record(_) => true,
+    sd_union(_) | sd_fn(_, _) => false
+  }
+}
+
+fn impl_unfolded(self: context, f: func@compiler/ast, i: impl_decl@compiler/ast, part: bytes) -> func@compiler/ast {
+  match self.impl_shape(i) {
+    missing() => fail@compiler/report(f.at, "'fold' and 'build' take apart a record, a union or a function value, and '"
+      ++ i.for_type.type_name() ++ "' is none of them"),
+    found(decl) =>
+      if f.body.block_builds_a_record() and not decl.is_record_shape() {
+        fail@compiler/report(f.at, "'build self' makes a record, but '" ++ i.for_type.type_name() ++ "' is not one")
+      } else {
+        let sw = swap(ctx: self, decl: decl, types: decl.decl_params().bindings_of@compiler/ast(i.for_type.type_args_of()),
+          fields: empty_map(), reflect: true, others: missing(), part: part);
+        f.with_body(sw.expanded_block(f.body))
+      }
+  }
+}
+
+fn funcs_unfolded(self: context, funcs: list[func@compiler/ast], impls: list[impl_decl@compiler/ast], part: bytes)
+  -> list[func@compiler/ast] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => cons(head: match head.impl_of {
+      missing() => head,
+      found(_) => if not head.body.block_reflects() { head } else {
+        match impls.impl_holding(head.name) {
+          found(i) => self.impl_unfolded(head, i, part),
+          missing() => head
+        }
+      }
+    }, tail: self.funcs_unfolded(tail, impls, part))
+  }
+}
