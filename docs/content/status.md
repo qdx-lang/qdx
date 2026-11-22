@@ -15,9 +15,10 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
-- The types `int`, `bool`, `bytes`, `never` and `entity`.
+- The types `bool`, `bytes`, `never` and `entity`, and integers of every common width, `u8` to `u64` and `i8` to `i64`, with `int` a second spelling of `i64`, wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
+- Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
-- Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[int, E]`.
+- Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
@@ -62,7 +63,6 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Fixed-width integers (`u8` to `u64` and `i8` to `i64`), with number literals and empty lists typed by local unification.
 - Function values and closures.
 
 **The toolchain**
