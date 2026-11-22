@@ -91,11 +91,11 @@ A case is a `.case` file. It is not qdx source, so it is never part of a program
 qdx run main.qdx
 exit 1
 -- main.qdx --
-fn main() -> int {
+fn main() -> i64 {
   1 + true
 }
 -- stderr --
-main.qdx:2:7: error: right operand must be int but is bool
+main.qdx:2:7: error: right operand must be i64 but is bool
 ```
 
 - **The first line** is the `qdx` command to run, written as a person would type it, with words separated by single spaces.

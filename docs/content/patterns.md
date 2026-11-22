@@ -10,35 +10,35 @@ The usual way to write the things qdx asks you to build yourself. Every program 
 A function over a [list]({{< relref "language#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
 
 ```qdx
-fn sum(self: list[int], total: int) -> int {
+fn sum(self: list[i64], total: i64) -> i64 {
   match self {
     nil() => total,
     cons(head, tail) => tail.sum(total + head)
   }
 }
 
-fn doubled(self: list[int]) -> list[int] {
+fn doubled(self: list[i64]) -> list[i64] {
   match self {
     nil() => [],
     cons(head, tail) => cons(head: head * 2, tail: tail.doubled())
   }
 }
 
-fn reversed_ints(self: list[int], done: list[int]) -> list[int] {
+fn reversed_ints(self: list[i64], done: list[i64]) -> list[i64] {
   match self {
     nil() => done,
     cons(head, tail) => tail.reversed_ints(cons(head: head, tail: done))
   }
 }
 
-fn text_of(self: list[int], done: bytes) -> bytes {
+fn text_of(self: list[i64], done: bytes) -> bytes {
   match self {
     nil() => done,
     cons(head, tail) => tail.text_of(done ++ " " ++ head.to_text())
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let rolls = [3, 5, 6];
   print(rolls.sum(0).to_text() ++ " /" ++ rolls.doubled().text_of("") ++ " /"
     ++ rolls.reversed_ints([]).text_of(""));
@@ -63,9 +63,9 @@ The library's `reversed` flips any list in constant stack.
 A function that may have nothing to return says so in its type, with the library's `maybe[T]`: `missing()`, or `found(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
 
 ```qdx
-record result { player: bytes, points: int }
+record result { player: bytes, points: i64 }
 
-fn points_of(self: bytes, all: list[result]) -> maybe[int] {
+fn points_of(self: bytes, all: list[result]) -> maybe[i64] {
   match all {
     nil() => missing(),
     cons(head, tail) =>
@@ -81,7 +81,7 @@ fn standing(self: bytes, all: list[result]) -> bytes {
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let sheet = [result(player: "mira", points: 17)];
   print("mira".standing(sheet) ++ "\n" ++ "ines".standing(sheet) ++ "\n")
 }
@@ -103,13 +103,13 @@ A function returns one value. When it has two results, declare a record that hol
 ```qdx
 record halves { before: bytes, after: bytes }
 
-fn split_at_first(self: bytes, separator: int) -> halves {
+fn split_at_first(self: bytes, separator: i64) -> halves {
   let at = self.index_of_byte(separator, 0);
   if at == self.len() { halves(before: self, after: "") }
   else { halves(before: self.slice(0, at), after: self.slice(at + 1, self.len())) }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let parts = "mira=17".split_at_first('=');
   print(parts.before ++ " and " ++ parts.after ++ "\n")
 }
@@ -126,7 +126,7 @@ The same shape serves any function that uses up part of its input: return what i
 Text is built by joining pieces into new bytes, using `++` for pieces written in the code and `joined` for a list of pieces.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let names = ["mira", "tomas", "ines"];
   print("players: " ++ names.sorted().joined(", ") ++ "\n");
   print("rounds: " ++ 4.to_text() ++ ", best: " ++ 24.to_text() ++ "\n")
@@ -145,13 +145,13 @@ One chain of `++` copies each piece once. Growing a text one piece at a time in 
 There is nothing to store a running value in, so it is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
 
 ```qdx
-fn highest(self: bytes, index: int, best: u8) -> u8 {
+fn highest(self: bytes, index: i64, best: u8) -> u8 {
   if index == self.len() { best }
   else if self.byte_at(index) > best { self.highest(index + 1, self.byte_at(index)) }
   else { self.highest(index + 1, best) }
 }
 
-fn main() -> int { i64("\x03\x09\x04".highest(0, 0)) }
+fn main() -> i64 { i64("\x03\x09\x04".highest(0, 0)) }
 ```
 
 ```status
@@ -164,7 +164,7 @@ When two running values are passed together through several functions, pass one 
 
 A program is a directory, and every `.qdx` file in it is part of the program. A function in one file can call a function in any other file of the directory, with no import.
 
-Say the directory `game` holds `dice.qdx`, which declares `fn round_score(first_die: int, second_die: int) -> int`, and `main.qdx`, whose `main` calls it. Then:
+Say the directory `game` holds `dice.qdx`, which declares `fn round_score(first_die: i64, second_die: i64) -> i64`, and `main.qdx`, whose `main` calls it. Then:
 
 ```sh
 bootstrap/qdx run game
@@ -180,19 +180,19 @@ bootstrap/qdx run game
 For checks that belong next to a function, write a [`test` declaration]({{< relref "language#tests" >}}) and run it with [`qdx test`]({{< relref "commands#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
 
 ```qdx
-fn round_score(first_die: int, second_die: int) -> int {
+fn round_score(first_die: i64, second_die: i64) -> i64 {
   let sum = first_die + second_die;
   if first_die == second_die { sum * 2 } else { sum }
 }
 
-fn failure_of(rule: bytes, holds: bool) -> int {
+fn failure_of(rule: bytes, holds: bool) -> i64 {
   if holds { 0 } else {
     print("FAIL " ++ rule ++ "\n");
     1
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   failure_of("a double scores twice the sum", round_score(6, 6) == 24)
     + failure_of("any other roll scores the sum", round_score(2, 5) == 7)
 }
@@ -207,12 +207,12 @@ A rule that does not hold is printed, and the exit status is the number of failu
 When stopping at the first broken rule is enough, `expect` does it in one line per check. A failing `expect` stops the program with status 1 and writes the file, line and column of the check, so the line itself says which rule broke.
 
 ```qdx
-fn round_score(first_die: int, second_die: int) -> int {
+fn round_score(first_die: i64, second_die: i64) -> i64 {
   let sum = first_die + second_die;
   if first_die == second_die { sum * 2 } else { sum }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   expect(round_score(6, 6) == 24);
   expect(round_score(2, 5) == 7)
 }

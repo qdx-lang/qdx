@@ -10,7 +10,7 @@ This page lists the functions and types qdx comes with: the ones the compiler pr
 
 What a library's files declare without `pub` is private to its directory.
 
-A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: bytes, at: int)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: bytes, at: i64)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
 
 ## Built in
 
@@ -18,27 +18,27 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `halt(status: int)` | `never` | Ends the program with that exit status. | |
-| `expect(holds: bool)` | `int` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
-| `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
-| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
+| `halt(status: i64)` | `never` | Ends the program with that exit status. | |
+| `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
+| `b.len()` | `i64` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
+| `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
-| `b.byte_at(index: int)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
-| `b.u16_le_at(index: int)`, `b.u32_le_at(index: int)`, `b.u64_le_at(index: int)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
-| `b.slice(start: int, end: int)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
-| `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
+| `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
+| `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
+| `b.slice(start: i64, end: i64)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
+| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
-| `x.rotate_right(count: int)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
-| `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
+| `x.rotate_right(count: i64)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
+| `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
 | `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether `a + b`, `a - b` or `a * b` would wrap in the type of `a` and `b`, which must be the same integer type. | The operation in that width and a read of the processor's flag. |
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
-| `x.compare_with(y)` | `int` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
-| `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
-| `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
+| `x.compare_with(y)` | `i64` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
+| `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
+| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 
 ```qdx
-fn main() -> int { i64("abc".byte_at(3)) }
+fn main() -> i64 { i64("abc".byte_at(3)) }
 ```
 
 ```stops
@@ -51,19 +51,19 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `text.starts_at(part: bytes, at: int)` | `bool` | Whether `part` appears in `text` at position `at`. | |
+| `text.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `text` at position `at`. | |
 | `text.ends_with(ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
 | `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
-| `text.index_of_byte(wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
-| `text.with_byte_replaced(old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
-| `value.to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
+| `text.index_of_byte(wanted: i64, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
+| `text.with_byte_replaced(old: i64, new: i64)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
+| `value.to_text()` | `bytes` | The `i64` `value` in decimal, with `-` in front if negative. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 | `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
 
 ```qdx
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
-fn main() -> int {
+fn main() -> i64 {
   print("hex_of: " ++ "\x01\x02".hex_of() ++ "\n");
   print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
   print("slice: " ++ "hello".slice(1, 4) ++ "\n");
@@ -103,13 +103,13 @@ In `core/integer.qdx`. `integer` is the [closed trait]({{< relref "language#clos
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
 | `x.try_into()` | `maybe[U]` | `found` with `x` as the integer type `U` its result goes to, or `missing()` when the value does not fit `U`. | Two conversions and two comparisons. |
 | `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
-| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: int)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
+| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
-| `b.u16_be_at(index: int)`, `b.u32_be_at(index: int)`, `b.u64_be_at(index: int)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
-| `b.i16_le_at(index: int)`, `b.i32_le_at(index: int)`, `b.i64_le_at(index: int)`, `b.i16_be_at(index: int)`, `b.i32_be_at(index: int)`, `b.i64_be_at(index: int)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
+| `b.u16_be_at(index: i64)`, `b.u32_be_at(index: i64)`, `b.u64_be_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
+| `b.i16_le_at(index: i64)`, `b.i32_le_at(index: i64)`, `b.i64_le_at(index: i64)`, `b.i16_be_at(index: i64)`, `b.i32_be_at(index: i64)`, `b.i64_be_at(index: i64)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let small: u8 = 250;
   let wide: i64 = 300;
   let fitted: maybe[u8] = wide.try_into();
@@ -138,7 +138,7 @@ u32_be_at: 16909060
 
 ## Comparison
 
-In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. `int`, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. `i64`, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -146,7 +146,7 @@ pub trait equatable {
 }
 
 pub trait ordered {
-  fn order(self, other: self) -> int derived { ... }
+  fn order(self, other: self) -> i64 derived { ... }
 }
 ```
 
@@ -156,7 +156,7 @@ In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without c
 
 ```text
 pub trait hasher {
-  fn mixed(self, value: int) -> self
+  fn mixed(self, value: i64) -> self
   fn mixed_bytes(self, data: bytes) -> self
 }
 
@@ -165,7 +165,7 @@ pub trait hashed {
 }
 ```
 
-`int`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+`i64`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 
@@ -173,14 +173,14 @@ In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `dige
 | --- | --- | --- | --- |
 | `data.sha256@std/crypto/sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
 | `sha256_start@std/crypto/sha256()` | `digest@std/crypto/sha256` | A SHA-256 hash state that has taken nothing yet. | |
-| `d.mixed(value: int)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
-| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `int`, then `data`. | Proportional to the length of `data`. |
+| `d.mixed(value: i64)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
 | `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
 
 A digest is compared with a published one as hexadecimal text:
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
 }
 ```
@@ -192,7 +192,7 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 Any `hashed` value feeds into a chosen algorithm the same way:
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finished();
   let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finished();
   if a != b and found(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
@@ -206,7 +206,7 @@ fn main() -> int {
 
 ## Showing
 
-In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `int`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `i64`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -215,9 +215,9 @@ pub trait shown {
 ```
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int {
+fn main() -> i64 {
   print([found(value: point(x: 1, y: -2)), missing()].show() ++ " " ++ "tab\t".show() ++ "\n")
 }
 ```
@@ -228,7 +228,7 @@ fn main() -> int {
 
 ## Encoding
 
-In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `int` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `i64` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
 
 ```text
 pub trait encoded {
@@ -243,12 +243,12 @@ pub trait decoded {
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
-| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: int)`, `unknown_case(type_name: bytes, index: int)`, `negative_length(length: int)` or `trailing_bytes(count: int)`. |
+| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: i64)`, `unknown_case(type_name: bytes, index: i64)`, `negative_length(length: i64)` or `trailing_bytes(count: i64)`. |
 
 ```qdx
-union move { step(dx: int, dy: int), wait() }
+union move { step(dx: i64, dy: i64), wait() }
 
-fn main() -> int {
+fn main() -> i64 {
   let moves = [step(dx: 1, dy: -1), wait()];
   if moves.encoded_value().decoded_value[list[move]]() == ok(value: moves) { 0 } else { 1 }
 }
@@ -264,7 +264,7 @@ In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `items.len()` | `int` | The number of items. | Grows with the length. |
+| `items.len()` | `i64` | The number of items. | Grows with the length. |
 | `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
@@ -273,7 +273,7 @@ In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`
 | `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let fruit = ["pear", "apple", "fig"];
   print("joined: " ++ fruit.joined(", ") ++ "\n");
   print("sorted: " ++ fruit.sorted().joined(", ") ++ "\n");
@@ -329,7 +329,7 @@ In `core/cases.qdx`, written over the [shape functions]({{< relref "language#der
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `case_named[T](name: bytes)` | `maybe[int]` | The number of the case of `T` called `name`, counted from 0, or `missing()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
+| `case_named[T](name: bytes)` | `maybe[i64]` | The number of the case of `T` called `name`, counted from 0, or `missing()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
 
 ## Maps
 
@@ -343,24 +343,24 @@ pub record map_entry[K, V] { key: K, value: V }
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, int] = empty_map();`. | |
+| `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, i64] = empty_map();`. | |
 | `m.map_entries()` | `list[map_entry[K, V]]` | Every entry, in key order. Maps compare as this list does. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
 | `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
-| `m.map_height()` | `int` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
+| `m.map_height()` | `i64` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
 
 ```qdx
-fn shown(self: maybe[int]) -> bytes {
+fn shown(self: maybe[i64]) -> bytes {
   match self {
     missing() => "none",
     found(value) => value.to_text()
   }
 }
 
-fn main() -> int {
-  let empty: map[bytes, int] = empty_map();
+fn main() -> i64 {
+  let empty: map[bytes, i64] = empty_map();
   let scores = empty.with_entry("mira", 17).with_entry("ines", 9).with_entry("mira", 20);
   let first_kept = scores.with_first_entry("ines", 1).with_first_entry("tomas", 4);
   print("mira: " ++ scores.value_of("mira").shown() ++ "\n");
@@ -388,10 +388,10 @@ Standard output and stopping a program are in `core/io.qdx` and written bare. `s
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `print(b: bytes)` | `int` | Writes `b` to standard output. Returns 0. Adds no line end. |
-| `put(value: int)` | `int` | Writes one byte to standard output. Returns `value`. |
+| `print(b: bytes)` | `i64` | Writes `b` to standard output. Returns 0. Adds no line end. |
+| `put(value: i64)` | `i64` | Writes one byte to standard output. Returns `value`. |
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
-| `write_fully(fd: int, from: int, remaining: int)` | `int` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
+| `write_fully(fd: i64, from: i64, remaining: i64)` | `i64` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
 Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program. Functions that fail return a `result` with `io_error@std/io`:
 
@@ -399,26 +399,26 @@ Files, directories and paths are in `std/io/io.qdx` and take the address `@std/i
 pub union io_error {
   not_found(path: bytes), permission_denied(path: bytes), already_exists(path: bytes),
   not_a_directory(path: bytes), is_a_directory(path: bytes), no_space(path: bytes),
-  other(path: bytes, code: int)
+  other(path: bytes, code: i64)
 }
 ```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
-| `write_file@std/io(path: bytes, content: bytes, mode: int)` | `result[unit, io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
+| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[unit, io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
 | `make_directory@std/io(path: bytes)` | `result[unit, io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
 | `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
-| `io_error_of@std/io(path: bytes, kernel_result: int)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. |
+| `io_error_of@std/io(path: bytes, kernel_result: i64)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. |
 | `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
-| `path.after_last_slash@std/io(index: int)` | `int` | The position after the last `/` before `index`. 0 if there is none. |
+| `path.after_last_slash@std/io(index: i64)` | `i64` | The position after the last `/` before `index`. 0 if there is none. |
 
 ```qdx
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
-fn main() -> int {
+fn main() -> i64 {
   let path = "build/tests/library_page_note.txt";
   write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
   print(read_file@std/io(path).unwrap());
@@ -441,7 +441,7 @@ after_last_slash: library_page_note.txt
 ```
 
 ```qdx
-fn main() -> int { panic("the sheet is empty") }
+fn main() -> i64 { panic("the sheet is empty") }
 ```
 
 ```stops
@@ -454,22 +454,22 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[int, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
-| `run_image@std/process(image: int, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
+| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[i64, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
+| `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
 | `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
 | `items.pointer_array@std/process()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 
 `run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
 
 ```text
-union run_outcome { exited(status: int), interrupted() }
-record program_usage { status: int, cpu_microseconds: int, minor_faults: int }
+union run_outcome { exited(status: i64), interrupted() }
+record program_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
 ```
 
 This program runs itself once more with an argument, and the second run stops with status 7.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "").unwrap() }
 }
 ```
@@ -486,27 +486,27 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `raw_alloc(length: int)` | `bytes` | New bytes of that length, all zero. A zero byte follows the last one, so the address can be given to the kernel as a C string. |
-| `raw_addr(b: bytes)` | `int` | The address of the first byte of `b`. |
-| `raw_peek(address: int)` | `int` | The byte at that address, 0 to 255. |
-| `raw_poke(address: int, value: int)` | `int` | Writes the lowest eight bits of `value` at that address. Returns `value`. |
-| `raw_word(address: int)` | `int` | The 64-bit value at that address. |
-| `raw_store(address: int, value: int)` | `int` | Writes `value` as 64 bits at that address. Returns `value`. |
-| `raw_copy(from: int, to: int, count: int)` | `int` | Copies `count` bytes from one address to another. Returns 0. |
-| `raw_kernel_call(number: int, a: int, b: int, c: int, d: int, e: int, f: int)` | `int` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. |
-| `raw_args()` | `int` | The address of the argument count the kernel left on the stack. The argument pointers follow it. |
+| `raw_alloc(length: i64)` | `bytes` | New bytes of that length, all zero. A zero byte follows the last one, so the address can be given to the kernel as a C string. |
+| `raw_addr(b: bytes)` | `i64` | The address of the first byte of `b`. |
+| `raw_peek(address: i64)` | `i64` | The byte at that address, 0 to 255. |
+| `raw_poke(address: i64, value: i64)` | `i64` | Writes the lowest eight bits of `value` at that address. Returns `value`. |
+| `raw_word(address: i64)` | `i64` | The 64-bit value at that address. |
+| `raw_store(address: i64, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
+| `raw_copy(from: i64, to: i64, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
+| `raw_kernel_call(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. |
+| `raw_args()` | `i64` | The address of the argument count the kernel left on the stack. The argument pointers follow it. |
 Memory is given back only by a [region]({{< relref "language#regions" >}}). To see how much is in use, call `heap_size()`.
 
 This is how the library makes one byte:
 
 ```qdx
-fn one_byte(self: int) -> bytes {
+fn one_byte(self: i64) -> bytes {
   let out = raw_alloc(1);
   raw_poke(raw_addr(out), self);
   out
 }
 
-fn main() -> int { print(65.one_byte() ++ "\n") }
+fn main() -> i64 { print(65.one_byte() ++ "\n") }
 ```
 
 ```output
@@ -518,7 +518,7 @@ A
 In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `core` or `std`.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let message = "written by the kernel\n";
   kernel_call@core/sys(sys_write@core/sys, fd_stdout@core/sys, raw_addr(message), message.len());
   0
@@ -549,4 +549,4 @@ One helper passes this program's environment to a program it starts.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `environment_addr@core/sys()` | `int` | The address of this program's environment, to hand on to a program it starts. |
+| `environment_addr@core/sys()` | `i64` | The address of this program's environment, to hand on to a program it starts. |

@@ -10,11 +10,11 @@ qdx leaves out many features that other languages have. This page lists them, ea
 There is no `for` or `while`. Write a function that calls itself, with everything that would change in the loop as a parameter and one branch that stops.
 
 ```qdx
-fn sum_to(limit: int, next: int, total: int) -> int {
+fn sum_to(limit: i64, next: i64, total: i64) -> i64 {
   if next > limit { total } else { sum_to(limit, next + 1, total + next) }
 }
 
-fn main() -> int { sum_to(10, 1, 0) }
+fn main() -> i64 { sum_to(10, 1, 0) }
 ```
 
 ```status
@@ -28,7 +28,7 @@ A function that calls itself last, as this one does, runs in constant stack. See
 There is no assignment, so `x = x + 1`, `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let total = 10;
   let total = total + 5;
   total
@@ -44,13 +44,13 @@ fn main() -> int {
 A record cannot be modified. Make a new record from the old one with `with` to change chosen fields while keeping the rest, or construct the record by name when every field changes.
 
 ```qdx
-record player { name: bytes, points: int, rounds: int }
+record player { name: bytes, points: i64, rounds: i64 }
 
-fn after_round(self: player, scored: int) -> player {
+fn after_round(self: player, scored: i64) -> player {
   self with { points: self.points + scored, rounds: self.rounds + 1 }
 }
 
-fn main() -> int { player(name: "mira", points: 10, rounds: 1).after_round(7).points }
+fn main() -> i64 { player(name: "mira", points: 10, rounds: 1).after_round(7).points }
 ```
 
 ```status
@@ -64,7 +64,7 @@ There are none: no `//`, no `#`, no `/* */`. Use a name instead. A number that n
 ```qdx
 const points_for_a_double = 2
 
-fn main() -> int { 6 * points_for_a_double }
+fn main() -> i64 { 6 * points_for_a_double }
 ```
 
 ```status
@@ -76,9 +76,9 @@ fn main() -> int { 6 * points_for_a_double }
 `==` never asks whether two values are the same object in memory. It compares contents: two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
 
 ```qdx
-record player { name: bytes, points: int }
+record player { name: bytes, points: i64 }
 
-fn main() -> int {
+fn main() -> i64 {
   if player(name: "mira", points: 3) == player(name: "mi" ++ "ra", points: 3) { 1 } else { 0 }
 }
 ```
@@ -92,7 +92,7 @@ fn main() -> int {
 `+` is for numbers. Join bytes with `++`, as in Haskell, and a list of them with `joined`. A number never turns into text by itself: use `to_text`. There is no string formatting or interpolation.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   print("round " ++ 3.to_text() ++ " is over\n")
 }
 ```
@@ -106,7 +106,7 @@ round 3 is over
 `print` takes bytes.
 
 ```qdx
-fn main() -> int { print(5) }
+fn main() -> i64 { print(5) }
 ```
 
 ```error
@@ -120,11 +120,11 @@ Write `print(5.to_text())`.
 Every `if` produces a value, so it needs both branches. When there is nothing to do in one of them, produce a value that says so.
 
 ```qdx
-fn warned(self: int) -> int {
+fn warned(self: i64) -> i64 {
   if self < 0 { print("negative points\n") } else { 0 }
 }
 
-fn main() -> int { (-1).warned() }
+fn main() -> i64 { (-1).warned() }
 ```
 
 ```output
@@ -136,14 +136,14 @@ negative points
 There is no `return`. The result of a function is the value of its body, so the early case becomes the first branch and the rest goes in the `else`.
 
 ```qdx
-fn share(total: int, players: int) -> int {
+fn share(total: i64, players: i64) -> i64 {
   if players == 0 { 0 } else {
     let each = total / players;
     each
   }
 }
 
-fn main() -> int { share(12, 0) + share(12, 4) }
+fn main() -> i64 { share(12, 0) + share(12, 4) }
 ```
 
 ```status
@@ -165,7 +165,7 @@ fn may_go(self: light) -> bool {
   }
 }
 
-fn main() -> int { if green().may_go() { 1 } else { 0 } }
+fn main() -> i64 { if green().may_go() { 1 } else { 0 } }
 ```
 
 ```status
@@ -185,7 +185,7 @@ There is no value that means "nothing". A function that may have nothing to retu
 There is no `try`, `catch` or `throw`. For a failure the caller should handle, return a union. For one that means the program cannot go on, call `panic`, which writes a message and stops.
 
 ```qdx
-fn main() -> int { panic("the score sheet is empty") }
+fn main() -> i64 { panic("the score sheet is empty") }
 ```
 
 ```stops
@@ -203,14 +203,14 @@ Functions are not values, so there are no lambdas, closures or function pointers
 ```qdx
 union operation { adding(), multiplying() }
 
-fn applied(self: operation, a: int, b: int) -> int {
+fn applied(self: operation, a: i64, b: i64) -> i64 {
   match self {
     adding() => a + b,
     multiplying() => a * b
   }
 }
 
-fn main() -> int { adding().applied(6, 7) + multiplying().applied(6, 7) }
+fn main() -> i64 { adding().applied(6, 7) + multiplying().applied(6, 7) }
 ```
 
 ```status
@@ -222,9 +222,9 @@ fn main() -> int { adding().applied(6, 7) + multiplying().applied(6, 7) }
 There are no classes and no methods inside a type. A function whose first parameter is named `self` is called with a dot, as a method is in Rust, Python or JavaScript, and it is still an ordinary `fn` found by searching for `fn name(`. Only such a function takes the dot. D, Nim and Koka let `x.f(y)` stand for `f(x, y)` for any function, but then every call has two spellings, and qdx keeps one form for each. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
 
 ```qdx
-fn plus(self: int, n: int) -> int { self + n }
+fn plus(self: i64, n: i64) -> i64 { self + n }
 
-fn main() -> int { 40.plus(1).plus(1) }
+fn main() -> i64 { 40.plus(1).plus(1) }
 ```
 
 ```status
@@ -246,7 +246,7 @@ There are no global variables. A fixed value known when the program is compiled 
 ```qdx
 const dice_sides = 6
 
-fn main() -> int { dice_sides * 2 }
+fn main() -> i64 { dice_sides * 2 }
 ```
 
 ```status
@@ -258,7 +258,7 @@ fn main() -> int { dice_sides * 2 }
 A character literal such as `'a'` is a number literal with the value of its byte, so it takes its type from where it is used, as any number does. There is no `char` type, no `text[i]`, and no `.length`. Use `byte_at`, which gives a `u8`, and `len`.
 
 ```qdx
-fn main() -> int { i64("abc".byte_at(1) - 'a') + "abc".len() }
+fn main() -> i64 { i64("abc".byte_at(1) - 'a') + "abc".len() }
 ```
 
 ```status
@@ -271,7 +271,7 @@ The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `
 
 ## Bit operators and their order
 
-`&`, `|`, `^`, `~`, `<<` and `>>` are the usual bit operators on `int`, and `>>>` moves bits right with zeros coming in, as in Java. Languages disagree on where these go among the other operators: `a + b << c` is `(a + b) << c` in C and Rust but `a + (b << c)` in Go. qdx gives them no order with arithmetic or with each other, so `x >> 4 & 15` is refused and written `(x >> 4) & 15`. Unlike C, `x & 1 == 0` means `(x & 1) == 0`. A shift by 64 or more gives 0 instead of being undefined or using only the low bits.
+`&`, `|`, `^`, `~`, `<<` and `>>` are the usual bit operators on `i64`, and `>>>` moves bits right with zeros coming in, as in Java. Languages disagree on where these go among the other operators: `a + b << c` is `(a + b) << c` in C and Rust but `a + (b << c)` in Go. qdx gives them no order with arithmetic or with each other, so `x >> 4 & 15` is refused and written `(x >> 4) & 15`. Unlike C, `x & 1 == 0` means `(x & 1) == 0`. A shift by 64 or more gives 0 instead of being undefined or using only the low bits.
 
 ## Hexadecimal, fractions and digit separators
 
@@ -286,9 +286,9 @@ There is no `import`. A directory is a module, and its files share their names. 
 A record or union case is made with every field named once, in any order.
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(3, 4).x }
+fn main() -> i64 { point(3, 4).x }
 ```
 
 ```error
@@ -302,9 +302,9 @@ Write `point(x: 3, y: 4)`.
 A trailing comma is not accepted anywhere, whether in parameters, arguments, fields, cases or arms.
 
 ```qdx
-fn add(a: int, b: int,) -> int { a + b }
+fn add(a: i64, b: i64,) -> i64 { a + b }
 
-fn main() -> int { add(1, 2) }
+fn main() -> i64 { add(1, 2) }
 ```
 
 ```error
@@ -316,7 +316,7 @@ expected a name but found ')'
 The last line of a block is its value and takes no semicolon. With one, the block has no value.
 
 ```qdx
-fn main() -> int { 42; }
+fn main() -> i64 { 42; }
 ```
 
 ```error
@@ -325,8 +325,8 @@ a block must end with a result expression
 
 ## A function that returns nothing
 
-Every function returns a value. There is no `void`. A function called only for what it does usually returns `int`, with 0 for "done", as `print` does.
+Every function returns a value. There is no `void`. A function called only for what it does usually returns `i64`, with 0 for "done", as `print` does.
 
 ## main with parameters
 
-`main` is always `fn main() -> int`. Command-line arguments come from `arg_count()` and `arg(index)`.
+`main` is always `fn main() -> i64`. Command-line arguments come from `arg_count()` and `arg(index)`.
