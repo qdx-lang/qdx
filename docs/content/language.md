@@ -223,6 +223,25 @@ rule(name: "a", apply: fn#332ae74088cee6e2) true 42
 - **Shape functions.** The functions of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_at[F](index)` gives the function at a place and stops the program outside them, and `f.function_hash()` gives the 32-byte hash. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` finds no fields in a function value and `build self case` makes the function at that place.
 - **Where they cannot go.** A world's component holds only `i64`, `bool` and `entity`, so it cannot hold a function.
 
+A closure writes a function where its value is used, as in `|a, b| a * 10 + b`, or `|| 7` for one with no parameters. Its parameter and result types come from the function type expected where it is written, so they are never written on the closure, and a closure with no expected type, as in `let f = |x| x + 1`, is refused with the form that gives it one. The body is an expression, so a longer one is a block, as in `|x| { let y = x * 2; y + 1 }`.
+
+```qdx
+fn twice[T](f: fn(T) -> T, x: T) -> T { f(f(x)) }
+
+fn add_one(n: i64) -> i64 { n + 1 }
+
+fn main() -> i64 {
+  let inc: fn(i64) -> i64 = |x| x + 1;
+  print(twice(|s| s ++ "!", "hi") ++ " " ++ (inc == add_one).show() ++ "\n")
+}
+```
+
+```output
+hi!! true
+```
+
+A closure is a function whose code is its body, so `|x| x + 1` is the same value as `add_one` above, with the same hash. For now a closure may use only its own parameters and names declared outside every function. One that uses a name of the function around it, such as a `let` or a parameter, is refused with that name, until closures that capture values are built.
+
 A trait is the form for behaviour that belongs to a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
 
 ## Tests
