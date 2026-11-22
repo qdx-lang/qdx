@@ -204,6 +204,26 @@ fn main() -> i64 {
 0
 ```
 
+In `std/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `hasher` interface with a 32-byte digest and a `digest@std/crypto/blake3` state:
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `data.blake3@std/crypto/blake3()` | `bytes` | The 32-byte BLAKE3 digest of the bytes `data`. | Proportional to the length of `data`. |
+| `blake3_start@std/crypto/blake3()` | `digest@std/crypto/blake3` | A BLAKE3 hash state that has taken nothing yet. | |
+| `d.mixed(value: i64)` | `digest@std/crypto/blake3` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
+| `d.finished()` | `bytes` | The 32-byte BLAKE3 of everything `d` took. | |
+
+```qdx
+fn main() -> i64 {
+  print("abc".blake3@std/crypto/blake3().hex_of() ++ "\n")
+}
+```
+
+```output
+6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+```
+
 ## Showing
 
 In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `i64`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
