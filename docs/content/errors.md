@@ -253,10 +253,22 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, i64, bool, bytes, never, entity and the records, unions and worlds a program declares
+unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, bool, bytes, never, entity and the records, unions and worlds a program declares
 ```
 
-Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
+Use one of the built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
+
+### int is written i64
+
+```qdx
+fn main() -> int { 0 }
+```
+
+```error
+'int' is written 'i64', which says its width
+```
+
+`int` means 32 bits in C, Java and C# and 64 in Go and Swift, so qdx writes the width. The same message answers `int(x)` when nothing named `int` is declared.
 
 ## Names
 
