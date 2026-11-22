@@ -1,6 +1,6 @@
 # Fixed-width integers
 
-Status: decided 21 November 2026, not built. It comes after `errors.md`, whose `result` and `parse_error` it uses.
+Status: decided 21 November 2026, with closed traits and the overflow built-ins decided 22 November. Steps 1 to 3 of the order of work are built. It comes after `errors.md`, whose `result` and `parse_error` it uses.
 
 qdx has one integer type, `int`, a signed 64-bit number that wraps around past either end. Code that works in other widths, such as SHA-256 with its 32-bit words, file formats and wire protocols, keeps its values in `int` and masks them by hand, so the width is a convention the reader has to know and the compiler cannot check. This design adds the integer types of every common width, types number literals from how they are used, and gives the rotations, byte readers and conversions names that take their width from the type.
 
@@ -79,7 +79,7 @@ A conversion is a call with the type's name, such as `u32(x)` or `i64(x)`, and `
 
 ### Checked and saturating operations
 
-`core` gives every integer type `checked_add`, `checked_sub` and `checked_mul`, which give `missing()` where the plain operator would wrap, and `saturating_add`, `saturating_sub` and `saturating_mul`, which stop at the type's largest or smallest value. They are ordinary library code written with the operators, so a program pays for a check only where it asks for one.
+`core` gives every integer type `checked_add`, `checked_sub` and `checked_mul`, which give `missing()` where the plain operator would wrap, and `saturating_add`, `saturating_sub` and `saturating_mul`, which stop at the type's largest or smallest value. They are written once over `integer` on the overflow built-ins under Overflow below, so a program pays for a check only where it asks for one, and the check is one flag read.
 
 ### Bytes and text
 
@@ -105,7 +105,27 @@ Every integer type has `rotate_left(count)` and `rotate_right(count)`, which rot
 
 `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded` hold for every integer type. `encode` writes the width's bytes, lowest first, so a `u32` takes 4 bytes where it would take 8 as an `i64`. A world component field may have any integer type, as it may be an `i64` today.
 
-An operator on a value whose type is a type parameter is a call by name, looked up as `equals` and `order` are for a comparison today, so `a + b` is `a.add(b)` and `a & b` is `a.bit_and(b)`, with one name for each operator. `core` declares a trait `integer` with those functions and implements it for the eight types with the built-in operators, so the compiler knows the operators of its primitive types and nothing of the trait. In a function copied for `u32`, `a.add(b)` is the `u32` sum, so the generic code costs what the plain code does. That lets `core` write `try_into`, `parse` and the checked and saturating operations once each, and lets a program write a sum over a list of any integer type.
+### Closed traits
+
+Code written once for every integer type uses a closed trait, the type sets of Go. `core` declares
+
+```qdx
+pub trait integer = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64
+```
+
+A closed trait lists its member types and has no functions, and every member has it with nothing else written, while no other type can be given it. The compiler knows one general rule about closed traits and nothing about `integer` itself. A function with a type parameter bounded by a closed trait is checked once for each member, with the parameter replaced by that member, so its body may do whatever every member allows: operators, comparisons, conversions such as `T(x)` and `i64(x)`, literals that fit every member, built-ins such as `rotate_right`, and calls needing traits every member has. An error shows the member it failed for, since the member stands where the parameter was written, as in "number 300 does not fit in u8 (0 to 255)". Each copy is the checked code of one member, so a generic `a + b` is the one instruction of that width, with no call.
+
+An impl for a closed trait's parameter, as in `impl[T: integer] shown for T`, is an impl for each member, checked as each member's own.
+
+This is stronger than the other ways languages write generic integer code. Zig and C++ check a generic body only for the types it is used with, so an error appears at a distant call or not at all. Swift turns a literal into `T` when the program runs and stops it there if the literal does not fit, Haskell's `fromInteger` lets it wrap, and Rust's standard library writes each function once per type with macros. Here a generic function that compiles is correct for every member, and a caller can never reach an error inside it.
+
+### Overflow
+
+Every integer type has the built-ins `a.add_overflows(b)`, `a.sub_overflows(b)` and `a.mul_overflows(b)`, which tell whether the plain operator would wrap. Each is the operation in its operand's width followed by a read of the processor's carry or overflow flag, as Rust's `overflowing_add`, Swift's `addingReportingOverflow`, Zig's `@addWithOverflow` and C23's `ckd_add` are. `core` writes the checked and saturating operations, `try_into`, `parse` and `to_text` once each over `integer` on top of them.
+
+### Bounds
+
+`largest[T]()` and `smallest[T]()` give the bounds of an integer type, as `T.max` and `T.min` do in Swift. They are `core` code over `integer`: `T(0) - T(1)` has every bit set, which is the largest value of an unsigned type and -1 of a signed one, so the largest signed value is that shifted right by one with `>>>`, and the smallest value is `~largest[T]()`.
 
 ### Constants
 
@@ -130,11 +150,12 @@ The readers are one load of their width with one bounds check, and a big-endian 
 Each step is its own set of commits, with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed at the end, and a case for each rule it adds, named after the rule.
 
 1. **Unification and defaulting** with `i64` as the only integer type. Number literals, `[]`, cases with no field to show their type arguments and untyped `let`s get unknown types solved inside each function, so `let items = []` followed by a use works today. The compile time of the compiler building `tasks` is measured before and after.
-2. **The types.** `ty` gains the integer types in place of `int`, the parser reads the eight names and `int`, literals and constants fit by use, a constant is worked out exactly, the operators and the conversions work on every width, an operator on a type parameter becomes a call by name, and the code generator keeps the canonical form, with 32-bit instructions for `u32` and `i32`.
-3. **Built-ins.** `byte_at` gives `u8`, `byte` takes `u8`, the rotations take their width from the type, and the loads of 2, 4 and 8 bytes and `swap_bytes` are added. The old rotations go.
-4. **`core`.** The trait `integer`, the impls for every trait above, the checked and saturating operations, `try_into`, the readers, `to_le_bytes` and `to_be_bytes`, `to_text`, and `parse` made generic. The old helpers go.
-5. **Moving existing code.** `int` becomes `i64` across the tree, SHA-256 and its benchmarks move to `u32`, and every byte read used in `i64` arithmetic gains its conversion. The SHA-256 numbers in `performance.md` are measured again.
-6. **The docs** of the language, the library and the internals, after which this file is deleted.
+2. **The types.** Built.
+3. **Built-ins.** Built, except that `byte` still takes an `i64` beside a `u8` and the rotations with a width in their name remain, until step 5 moves their callers.
+4. **Closed traits and overflow.** The parser reads `trait name = A | B`, every member has the trait, an impl of it is refused, a function bounded by it is checked once per member and copied from that member's checked code, and an impl for its parameter becomes one impl per member. Then the built-ins `add_overflows`, `sub_overflows` and `mul_overflows`.
+5. **`core`.** The trait `integer`, the impls for every trait above, `largest` and `smallest`, the checked and saturating operations, `try_into`, the readers, `to_le_bytes` and `to_be_bytes`, `to_text`, and `parse` made generic.
+6. **Moving existing code.** `int` becomes `i64` across the tree, SHA-256 and its benchmarks move to `u32`, every `byte` takes a `u8`, and `int_to_text`, `little_endian`, `big_endian` and the old rotations go. The SHA-256 numbers in `performance.md` are measured again.
+7. **The docs** of the language, the library and the internals, after which this file is deleted.
 
 ## Rejected
 
@@ -148,7 +169,10 @@ Each step is its own set of commits, with the full suite, `tasks -- bench`, `tas
 - **A literal suffix such as `5u32`.** Unification types every literal that a use decides, and a `let` with a type covers the rest.
 - **Constants with a written type,** `const mask: u32 = ...`, as in Rust. A constant would then need new syntax, and one written for `u32` could not serve as an `i64`, where a constant with no type of its own fits every use it fits, as Go's do.
 - **A conversion or parser for each type,** such as `x.try_u32()` and `text.to_u32()`. Eight names for each job, where one generic `try_into` and one `parse` take their type from where their result goes.
-- **A trait the compiler knows for operators on type parameters.** It would make the compiler know a library trait, where operators as calls by name keep it to its primitives, as comparisons already are.
+- **A trait the compiler knows for operators on type parameters.** It would make the compiler know a library trait, where a closed trait is a general rule that `integer` is one use of.
+- **Operators on a type parameter as calls by name to an `integer` trait with functions,** which the first version of this design chose. Literals and conversions in generic code would then need more named functions, such as `from_i64` beside `T(x)`, a literal that does not fit a type could only wrap or stop the program, and each operator would be a call until inlining removed it. A closed trait checks every member where the function is written and needs none of those names.
+- **Checked operations written with comparisons,** as in `if (b >= 0 and a + b < a) ...`. Each width and sign needs its own reasoning, which is where such code goes wrong, where the processor's flag is exact for every width.
+- **Checking a generic function only for the types it is used with,** as Zig and C++ templates do. An error would show at a distant call, and a member nobody has used yet would never be checked.
 - **A minus sign that is part of the literal as it is read.** `x -1` would read as `x` followed by a literal, where folding a minus into the literal it applies to keeps the operator and fixes the fit.
 - **`to_le_bytes` and `to_be_bytes` on `u8`.** They would do what `byte()` does, since one byte has no order.
 

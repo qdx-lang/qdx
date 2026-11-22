@@ -58,7 +58,9 @@ fn calls_in_block(self: shapes@compiler/checked, b: block@compiler/checked, acc:
   self.calls_in_expr(b.result, self.calls_in_stmts(b.stmts, acc))
 }
 
-record substitution { types: map[bytes, ty@compiler/ast], traits: map[bytes, bool], shapes: shapes@compiler/checked }
+record call_rules { traits: map[bytes, bool], closed: map[bytes, list[bool]] }
+
+record substitution { types: map[bytes, ty@compiler/ast], calls: call_rules, shapes: shapes@compiler/checked }
 
 const shape_index_local = "<shape index>"
 
@@ -163,12 +165,31 @@ fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler
   args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
   let now = type_args.all_substituted@compiler/ast(self.types);
   let called = args.exprs_substituted(self);
-  if not self.traits.contains(name) { k_call(name: name, type_args: now, args: called) }
+  if not self.calls.traits.contains(name) { self.calls.closed_call(name, now, called) }
   else {
     match now {
       nil() => panic("a trait function is called without its type"),
-      cons(own, later) => k_call(name: name.impl_label@compiler/ast(own), type_args: own.type_args_of() ++ later, args: called)
+      cons(own, later) => self.calls.closed_call(name.impl_label@compiler/ast(own), own.type_args_of() ++ later, called)
     }
+  }
+}
+
+fn closed_call(self: call_rules, name: bytes, type_args: list[ty@compiler/ast], args: list[expr@compiler/checked])
+  -> expr_kind@compiler/checked {
+  match self.closed.value_of(name) {
+    missing() => k_call(name: name, type_args: type_args, args: args),
+    found(flags) => {
+      let split = type_args.split_by(flags);
+      if split.closed.has_type_param() { k_call(name: name, type_args: type_args, args: args) }
+      else { k_call(name: name.instance_label@compiler/ast(split.closed), type_args: split.open, args: args) }
+    }
+  }
+}
+
+fn has_type_param(self: list[ty@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.is_type_param() or tail.has_type_param()
   }
 }
 
@@ -267,7 +288,7 @@ fn generic_table(self: list[generic], table: map[bytes, generic]) -> map[bytes, 
   }
 }
 
-record instancing { generics: map[bytes, generic], traits: map[bytes, bool], shapes: shapes@compiler/checked }
+record instancing { generics: map[bytes, generic], calls: call_rules, shapes: shapes@compiler/checked }
 
 fn func_named(self: instancing, name: bytes) -> generic {
   match self.generics.value_of(name) {
@@ -284,22 +305,22 @@ fn with_instance(self: instances_seen, site: instance) -> instances_seen {
     order: cons(head: site, tail: self.order))
 }
 
-fn instance_func(self: generic, args: list[ty@compiler/ast], traits: map[bytes, bool], shapes: shapes@compiler/checked)
+fn instance_func(self: generic, args: list[ty@compiler/ast], calls: call_rules, shapes: shapes@compiler/checked)
   -> func@compiler/checked {
-  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), traits: traits, shapes: shapes);
+  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), calls: calls, shapes: shapes);
   func(name: self.value.name.instance_label@compiler/ast(args), params: self.value.params,
     body: self.value.body.block_substituted(b))
 }
 
-fn with_trait_calls_resolved(self: list[generic], traits: map[bytes, bool], shapes: shapes@compiler/checked)
+fn with_trait_calls_resolved(self: list[generic], calls: call_rules, shapes: shapes@compiler/checked)
   -> list[generic] {
   match self {
     nil() => [],
     cons(head, tail) => cons(
       head: if head.is_generic() { head } else {
-        generic(type_params: [], value: head.instance_func([], traits, shapes), result: head.result)
+        generic(type_params: [], value: head.instance_func([], calls, shapes), result: head.result)
       },
-      tail: tail.with_trait_calls_resolved(traits, shapes))
+      tail: tail.with_trait_calls_resolved(calls, shapes))
   }
 }
 
@@ -344,7 +365,7 @@ fn one_instance(self: shapes@compiler/checked, generics: instancing, site: insta
     fail@compiler/report(site.at, "'" ++ site.name
       ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
   } else {
-    let body = generics.func_named(site.name).instance_func(site.args, generics.traits, generics.shapes).body;
+    let body = generics.func_named(site.name).instance_func(site.args, generics.calls, generics.shapes).body;
     self.instances_needed(generics, self.calls_in_block(body, []),
       cons(head: site, tail: path), done.with_instance(site))
   }
@@ -372,14 +393,14 @@ fn instance_funcs(self: instancing, instances: list[instance],
   match instances {
     nil() => later,
     cons(head, tail) => self.instance_funcs(tail,
-      cons(head: self.func_named(head.name).instance_func(head.args, self.traits, self.shapes), tail: later))
+      cons(head: self.func_named(head.name).instance_func(head.args, self.calls, self.shapes), tail: later))
   }
 }
 
-fn funcs_with_instances(self: shapes@compiler/checked, written: list[generic], traits: map[bytes, bool])
+fn funcs_with_instances(self: shapes@compiler/checked, written: list[generic], calls: call_rules)
   -> list[func@compiler/checked] {
-  let funcs = written.with_trait_calls_resolved(traits, self);
-  let generics = instancing(generics: funcs.generic_table(empty_map()), traits: traits, shapes: self);
+  let funcs = written.with_trait_calls_resolved(calls, self);
+  let generics = instancing(generics: funcs.generic_table(empty_map()), calls: calls, shapes: self);
   let none_seen = instances_seen(labels: empty_map(), order: []);
   let needed = self.instances_needed(generics, self.calls_in_funcs(funcs, []), [], none_seen);
   generics.instance_funcs(needed.order, funcs.concrete_funcs())
