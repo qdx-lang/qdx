@@ -26,15 +26,17 @@ Status: started 17 November 2026, revised 21 November. `--count-instructions` is
 
 ## Where it stands
 
-After the register backend, the third inlining rule, unrolling over fixed values and written shapes, matching in place, comparing bytes a word at a time, `len` keeping registers, loop regions and union results in registers, `tasks -- bench` counts these.
+After the register backend, the third inlining rule, unrolling over fixed values and written shapes, matching in place, comparing bytes a word at a time, `len` keeping registers, loop regions, union results in registers and SHA-256 in `u32`, `tasks -- bench` counts these.
 
 | Benchmark | Instructions |
 | --- | --- |
-| `sha256_lists` | 40,166,584 |
-| `sha256_records` | 5,550,023 |
-| `sha256_parameters` | 5,572,525 |
-| `allocation` | 7,001,382 |
-| `compiler_builds_tasks` | 127,866,661 |
+| `sha256_lists` | 38,940,128 |
+| `sha256_records` | 4,040,021 |
+| `sha256_parameters` | 4,064,984 |
+| `allocation` | 7,001,555 |
+| `compiler_builds_tasks` | 146,542,968 |
+
+**SHA-256 in `u32`** keeps its words in the type of their width, reads each with `u32_be_at`, rotates with `rotate_right` and drops every mask, as target 4 asked. `tasks -- bench` showed 0.817 of the instructions for `sha256_records`, 0.820 for `sha256_parameters` and 0.973 for `sha256_lists`. Hashing 16 MiB alone, `sha256_records` ran 0.823 of the instructions, 64 a byte instead of 78, in 0.866 of the cycles, with half the branches, because each word is one load where it was four byte reads joined by shifts. The compiler builds `tasks` in more instructions than before the integer types, because `core/integer.qdx` adds functions that every build reads and checks for each integer type it reaches. Skipping the tests of other directories and a lexer that copies nothing per byte paid for that, so the count is about where it was before the integer types.
 
 **Regions that clear nothing on exit (step 3)** came from timing a region that builds a list of 4,000,000 items and keeps a 16-byte record, which took 96 to 106 ms against 40 ms for the same work with no region. The exit cleared every byte the region used, and the evacuation took three times the region as scratch, of which the forwarding table, as large as the region, had to read as zero. Clearing moved to the two places that read memory before writing it, the last word of a new `bytes` value, which holds the zero after the content and the padding, and the whole of what `raw_alloc` gives. The forwarding table became a bitmap of one bit per word, the only scratch cleared, with each forwarding address written over the first word of the block it replaces. The same program then took 36 ms, and `rep stosq` was not needed once nothing large is cleared. `sha256_records` ran 0.896 of the instructions and took 0.971 (0.961 to 0.994) of the time, `sha256_parameters` 0.895 and 0.995 (0.982 to 1.007), and the compiler building `tasks` 0.929 and 0.995 (0.983 to 1.009), the count overstating the gain since it charges cleared bytes one at a time.
 

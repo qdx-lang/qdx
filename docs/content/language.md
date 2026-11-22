@@ -857,19 +857,19 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
 | `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
-| `value.byte()` | `bytes` | One byte with that value, from 0 to 255. |
-| `b.byte_at(index: int)` | `int` | The byte at `index`, counting from 0. |
+| `value.byte()` | `bytes` | One byte holding the `u8` `value`. |
+| `b.byte_at(index: int)` | `u8` | The byte at `index`, counting from 0. |
+| `b.u16_le_at(index: int)`, `b.u32_le_at(index: int)`, `b.u64_le_at(index: int)` | `u16`, `u32`, `u64` | The number in the bytes from `index`, lowest byte first. |
 | `b.slice(start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |
-| `x.rotate_right_32(count: int)` | `int` | The low 32 bits of `x` rotated right by `count` modulo 32. The result is never negative and fits in 32 bits. |
-| `x.rotate_left_32(count: int)` | `int` | The low 32 bits of `x` rotated left by `count` modulo 32. The result is never negative and fits in 32 bits. |
-| `x.rotate_right_64(count: int)` | `int` | All 64 bits of `x` rotated right by `count` modulo 64. |
-| `x.rotate_left_64(count: int)` | `int` | All 64 bits of `x` rotated left by `count` modulo 64. |
-| `x.compare_with(y: int)`, `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for `int` and `bytes`. |
+| `x.rotate_right(count: int)`, `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated by `count` modulo the width of its type, so a `u32` rotates 32 bits. |
+| `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. |
+| `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether the operator would wrap in the type of `a` and `b`. |
+| `x.compare_with(y)`, `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for every integer type and `bytes`. |
 
-A rotation takes any count, negative or large, modulo its width, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `((x >>> n) | (x << (32 - n))) & 0xffffffff`, needs `n` from 1 to 31 and costs several operations.
+A rotation takes any count, negative or large, modulo the width of its type, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `(x >> n) | (x << (32 - n))` on a `u32`, needs `n` from 1 to 31 and costs several operations.
 
 Each world declaration adds its own functions, listed on [the engine]({{< relref "engine#what-a-world-declaration-makes" >}}) page.
 
