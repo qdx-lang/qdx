@@ -54,6 +54,21 @@ instructions 6
 
 The program does the same as without the flag and gives the same output and exit status, only more slowly. The count is the same on every run with the same arguments and input, and on every machine, so a change to the compiler or the program shows exactly what it saved or cost, however small. It is not a time, because it does not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error writes no count.
 
+## Name the functions
+
+```sh
+bootstrap/qdx build --symbols <program> -o <output>
+```
+
+`--symbols` comes right after `qdx build`, and cannot be given with another flag. The program it makes runs exactly as it would without the flag, and its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
+
+```sh
+bootstrap/qdx build --symbols compiler -o build/qdx_named
+valgrind --tool=callgrind build/qdx_named build <program> -o <output>
+```
+
+A build without the flag holds no symbol table, so the committed compiler and every program stay as small as they were.
+
 ## Build the tests
 
 ```sh
