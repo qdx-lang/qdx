@@ -1,4 +1,8 @@
-union const_value { cv_int(value: int), cv_bool(value: bool), cv_bytes(text: bytes) }
+union const_value {
+  cv_int(value: exact_int@compiler/ast, hex: bool, text: bytes),
+  cv_bool(value: bool),
+  cv_bytes(text: bytes)
+}
 
 fn const_table(self: list[const_decl@compiler/ast], table: map[bytes, const_decl@compiler/ast])
   -> map[bytes, const_decl@compiler/ast] {
@@ -14,7 +18,7 @@ fn not_constant_part(self: const_decl@compiler/ast, at: pos@compiler/ast) -> nev
 
 fn located(at: pos@compiler/ast, v: const_value) -> expr@compiler/ast {
   match v {
-    cv_int(value) => expr(at: at, kind: e_int(value: value)),
+    cv_int(value, hex, text) => expr(at: at, kind: e_int(value: value, hex: hex, text: text)),
     cv_bool(value) => expr(at: at, kind: e_bool(value: value)),
     cv_bytes(text) => expr(at: at, kind: e_bytes(text: text))
   }
@@ -22,7 +26,7 @@ fn located(at: pos@compiler/ast, v: const_value) -> expr@compiler/ast {
 
 fn closed_const_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, e: expr@compiler/ast, visiting: list[bytes]) -> expr@compiler/ast {
   match e.kind {
-    e_int(_) | e_bool(_) | e_bytes(_) => e,
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) => e,
     e_var(name) => match self.value_of(name) {
       missing() => e,
       found(found) => located(e.at, self.const_value_of(found, visiting))
@@ -111,9 +115,9 @@ fn const_value_of(self: map[bytes, const_decl@compiler/ast], c: const_decl@compi
   }
 }
 
-fn int_of(self: const_value) -> int {
+fn int_of(self: const_value) -> exact_int@compiler/ast {
   match self {
-    cv_int(value) => value,
+    cv_int(value, _, _) => value,
     cv_bool(_) => panic("a checked constant used a bool as an int"),
     cv_bytes(_) => panic("a checked constant used bytes as an int")
   }
@@ -121,7 +125,7 @@ fn int_of(self: const_value) -> int {
 
 fn bool_of(self: const_value) -> bool {
   match self {
-    cv_int(_) => panic("a checked constant used an int as a bool"),
+    cv_int(_, _, _) => panic("a checked constant used an int as a bool"),
     cv_bool(value) => value,
     cv_bytes(_) => panic("a checked constant used bytes as a bool")
   }
@@ -129,37 +133,86 @@ fn bool_of(self: const_value) -> bool {
 
 fn bytes_of(self: const_value) -> bytes {
   match self {
-    cv_int(_) => panic("a checked constant used an int as bytes"),
+    cv_int(_, _, _) => panic("a checked constant used an int as bytes"),
     cv_bool(_) => panic("a checked constant used a bool as bytes"),
     cv_bytes(text) => text
   }
 }
 
+fn values_equal(a: const_value, b: const_value) -> bool {
+  match a {
+    cv_int(va, _, _) => match b {
+      cv_int(vb, _, _) => va.exact_cmp(vb) == 0,
+      cv_bool(_) | cv_bytes(_) => false
+    },
+    cv_bool(va) => match b {
+      cv_bool(vb) => va == vb,
+      cv_int(_, _, _) | cv_bytes(_) => false
+    },
+    cv_bytes(ta) => match b {
+      cv_bytes(tb) => ta == tb,
+      cv_int(_, _, _) | cv_bool(_) => false
+    }
+  }
+}
+
 fn values_order(self: const_value, b: const_value) -> int {
   match self {
-    cv_int(value) => if value < b.int_of() { -1 } else if value > b.int_of() { 1 } else { 0 },
+    cv_int(value, _, _) => value.exact_cmp(b.int_of()),
     cv_bool(_) => panic("a checked constant ordered a bool"),
     cv_bytes(text) =>
       if text < b.bytes_of() { -1 } else if text > b.bytes_of() { 1 } else { 0 }
   }
 }
 
-fn divisor(self: const_decl@compiler/ast, at: pos@compiler/ast, v: const_value) -> int {
-  if v.int_of() == 0 { fail@compiler/report(at, "constant '" ++ self.name ++ "' divides by zero") }
-  else { v.int_of() }
+fn divisor(self: const_decl@compiler/ast, at: pos@compiler/ast, v: const_value) -> exact_int@compiler/ast {
+  let d = v.int_of();
+  if d.exact_is_zero() { fail@compiler/report(at, "constant '" ++ self.name ++ "' divides by zero") }
+  else { d }
+}
+
+const max_const_shift = 4096
+
+fn shift_count(self: const_decl@compiler/ast, at: pos@compiler/ast, v: const_value) -> int {
+  let count = v.int_of();
+  if count.neg { fail@compiler/report(at, "constant '" ++ self.name ++ "' shifts by a negative count") }
+  else {
+    match count.exact_to_canonical(ik_i64@compiler/ast(), false) {
+      found(n) => n,
+      missing() => max_const_shift + 1
+    }
+  }
+}
+
+fn exact_int_val(value: exact_int@compiler/ast) -> const_value {
+  cv_int(value: value, hex: false, text: "")
+}
+
+fn const_shl(self: const_decl@compiler/ast, at: pos@compiler/ast, a: exact_int@compiler/ast, count: int) -> const_value {
+  if a.exact_is_zero() or count == 0 { exact_int_val(a) }
+  else if count > max_const_shift {
+    fail@compiler/report(at, "constant '" ++ self.name ++ "' shifts by too large a count")
+  } else { exact_int_val(a.exact_shl(count)) }
+}
+
+fn const_shr(a: exact_int@compiler/ast, count: int) -> const_value {
+  let bits = if a.neg { a.exact_bit_not().exact_bit_len() } else { a.exact_bit_len() };
+  if count >= bits {
+    exact_int_val((if a.neg { -1 } else { 0 }).exact_from_int@compiler/ast())
+  } else { exact_int_val(a.exact_shr(count)) }
 }
 
 fn binary_value(self: const_decl@compiler/ast, at: pos@compiler/ast, op: binop@compiler/ast, a: const_value, b: const_value) -> const_value {
   match op {
-    op_add() => cv_int(value: a.int_of() + b.int_of()),
-    op_sub() => cv_int(value: a.int_of() - b.int_of()),
-    op_mul() => cv_int(value: a.int_of() * b.int_of()),
-    op_div() => cv_int(value: a.int_of() / self.divisor(at, b)),
-    op_mod() => cv_int(value: a.int_of() % self.divisor(at, b)),
+    op_add() => exact_int_val(a.int_of().exact_add(b.int_of())),
+    op_sub() => exact_int_val(a.int_of().exact_sub(b.int_of())),
+    op_mul() => exact_int_val(a.int_of().exact_mul(b.int_of())),
+    op_div() => exact_int_val(a.int_of().exact_div(self.divisor(at, b))),
+    op_mod() => exact_int_val(a.int_of().exact_rem(self.divisor(at, b))),
     op_append(_) => cv_bytes(text: a.bytes_of() ++ b.bytes_of()),
     op_compare(kind, _) => match kind {
-      c_eq() => cv_bool(value: a == b),
-      c_ne() => cv_bool(value: a != b),
+      c_eq() => cv_bool(value: values_equal(a, b)),
+      c_ne() => cv_bool(value: not values_equal(a, b)),
       c_lt() => cv_bool(value: a.values_order(b) < 0),
       c_le() => cv_bool(value: a.values_order(b) <= 0),
       c_gt() => cv_bool(value: a.values_order(b) > 0),
@@ -167,77 +220,29 @@ fn binary_value(self: const_decl@compiler/ast, at: pos@compiler/ast, op: binop@c
     },
     op_and() => cv_bool(value: a.bool_of() and b.bool_of()),
     op_or() => cv_bool(value: a.bool_of() or b.bool_of()),
-    op_bit_and() => cv_int(value: a.int_of().bits_of(b.int_of(), both_bits())),
-    op_bit_or() => cv_int(value: a.int_of().bits_of(b.int_of(), either_bit())),
-    op_bit_xor() => cv_int(value: a.int_of().bits_xor(b.int_of())),
-    op_shift_left() => cv_int(value: a.int_of().shifted_left(self.shift_count(at, b))),
-    op_shift_right() => cv_int(value: a.int_of().shifted_right(self.shift_count(at, b))),
-    op_shift_right_zero() => cv_int(value: a.int_of().shifted_right_zero(self.shift_count(at, b)))
+    op_bit_and() => exact_int_val(a.int_of().exact_bit_and(b.int_of())),
+    op_bit_or() => exact_int_val(a.int_of().exact_bit_or(b.int_of())),
+    op_bit_xor() => exact_int_val(a.int_of().exact_bit_xor(b.int_of())),
+    op_shift_left() => self.const_shl(at, a.int_of(), self.shift_count(at, b)),
+    op_shift_right() => const_shr(a.int_of(), self.shift_count(at, b)),
+    op_shift_right_zero() => {
+      let count = self.shift_count(at, b);
+      let left = a.int_of();
+      if left.neg {
+        fail@compiler/report(at, "constant '" ++ self.name ++ "' cannot use '>>>' on a negative number, because a constant has no width")
+      } else { const_shr(left, count) }
+    }
   }
-}
-
-union bit_rule { both_bits(), either_bit(), one_bit() }
-
-const word_bits = word_bits@core/sys
-
-fn low_bit(self: int) -> int { (self % 2 + 2) % 2 }
-
-fn combined_bit(self: int, b: int, rule: bit_rule) -> int {
-  match rule {
-    both_bits() => self * b,
-    either_bit() => if self + b > 0 { 1 } else { 0 },
-    one_bit() => (self + b) % 2
-  }
-}
-
-fn bits_from(self: int, b: int, rule: bit_rule, index: int, place: int, result: int) -> int {
-  if index == word_bits { result } else {
-    let bit_a = self.low_bit();
-    let bit_b = b.low_bit();
-    ((self - bit_a) / 2)
-      .bits_from((b - bit_b) / 2, rule, index + 1, place * 2,
-      result + bit_a.combined_bit(bit_b, rule) * place)
-  }
-}
-
-fn bits_of(self: int, b: int, rule: bit_rule) -> int { self.bits_from(b, rule, 0, 1, 0) }
-
-fn bits_xor(self: int, b: int) -> int { self.bits_of(b, one_bit()) }
-
-fn shift_count(self: const_decl@compiler/ast, at: pos@compiler/ast, v: const_value) -> int {
-  if v.int_of() < 0 { fail@compiler/report(at, "constant '" ++ self.name ++ "' shifts by a negative count") }
-  else { v.int_of() }
-}
-
-fn power_of_two(self: int) -> int { if self == 0 { 1 } else { 2 * (self - 1).power_of_two() } }
-
-fn shifted_left(self: int, count: int) -> int {
-  if count >= word_bits { 0 } else { self * count.power_of_two() }
-}
-
-fn shifted_right(self: int, count: int) -> int {
-  if count >= word_bits - 1 { if self < 0 { -1 } else { 0 } }
-  else {
-    let divisor = count.power_of_two();
-    let quotient = self / divisor;
-    if self < 0 and quotient * divisor != self { quotient - 1 } else { quotient }
-  }
-}
-
-fn shifted_right_zero(self: int, count: int) -> int {
-  if count == 0 or self >= 0 { self.shifted_right(count) }
-  else if count >= word_bits { 0 }
-  else { self.shifted_right(count) + (word_bits - count).power_of_two() }
 }
 
 fn evaluated(self: const_decl@compiler/ast, e: expr@compiler/ast) -> const_value {
   match e.kind {
-    e_int(value) => cv_int(value: value),
+    e_int(value, hex, text) => cv_int(value: value, hex: hex, text: text),
     e_bool(value) => cv_bool(value: value),
     e_bytes(text) => cv_bytes(text: text),
     e_var(name) => panic("a checked constant kept a name"),
-    e_neg(operand) => cv_int(value: -self.evaluated(operand).int_of()),
-    e_complement(operand) => cv_int(value: self.evaluated(operand).int_of().bits_xor(-1)),
+    e_neg(operand) => exact_int_val(self.evaluated(operand).int_of().exact_neg()),
+    e_complement(operand) => exact_int_val(self.evaluated(operand).int_of().exact_bit_not()),
     e_not(operand) => cv_bool(value: not self.evaluated(operand).bool_of()),
     e_binary(op, left, right) =>
       self.binary_value(right.at, op, self.evaluated(left), self.evaluated(right)),
@@ -303,7 +308,7 @@ fn resolved_expr(self: map[bytes, const_value], bound: list[bytes], e: expr@comp
       other: self.resolved_other(bound, other))),
     e_try(operand, names) =>
       expr(at: e.at, kind: e_try(operand: self.resolved_expr(bound, operand), names: names)),
-    e_int(_) | e_bool(_) | e_bytes(_) => e
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) => e
   }
 }
 

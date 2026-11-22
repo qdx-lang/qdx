@@ -173,8 +173,9 @@ fn operated_into(self: map[bytes, place], op: operation, target: int, left: atom
 fn masked_into(self: map[bytes, place], p: pending, target: int, a: atom@compiler/ir) -> maybe[code] {
   match p.sum_of(a) {
     found(sum) => match sum.kind {
-      v_binary(op, left, right) => self.binary_into(p.narrowed_now(true), target, op, left, right),
-      v_atom(_) | v_neg(_) | v_not(_) | v_short(_, _, _) | v_compare(_, _, _, _)
+      v_binary(op, kind, _, left, right) =>
+        self.binary_into(p.narrowed_now(true), target, op, kind, left, right),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
         | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
         | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
         | v_switch(_, _) => missing()
@@ -195,13 +196,86 @@ fn low_half_into(self: map[bytes, place], target: int, a: atom@compiler/ir) -> m
   }
 }
 
-fn shifted_into(target: int, kind: bytes, count: int) -> code {
-  (rex_for(true, 0, target).byte() ++ shift_by_immediate
+fn sized_shifted_into(target: int, kind: bytes, count: int, wide: bool) -> code {
+  (rex_bytes(wide, 0, target) ++ shift_by_immediate
     ++ ((kind.byte_at(0) & modrm_without_rm) | (target & register_low_bits)).byte() ++ count.imm8()).raw()
 }
 
-fn negated_into(target: int) -> code {
-  (rex_for(true, 0, target).byte() ++ negate_group ++ (negate_digit | (target & register_low_bits)).byte()).raw()
+fn shifted_into(target: int, kind: bytes, count: int) -> code {
+  sized_shifted_into(target, kind, count, true)
+}
+
+fn negated_into(target: int, wide: bool) -> code {
+  (rex_bytes(wide, 0, target) ++ negate_group ++ (negate_digit | (target & register_low_bits)).byte()).raw()
+}
+
+fn extend_reg_into(target: int, src: int, kind: int_kind@compiler/ast) -> code {
+  match kind {
+    ik_u8() => {
+      let rex = rex_for(false, target, src);
+      let prefix = if rex != rex_base or src >= 4 { rex.byte() } else { "" };
+      (prefix ++ "\x0F\xB6" ++ direct_modrm(target, src).byte()).raw()
+    },
+    ik_u16() => (narrow_rex(target, src) ++ "\x0F\xB7" ++ direct_modrm(target, src).byte()).raw(),
+    ik_u32() => (narrow_rex(target, src) ++ load_opcode ++ direct_modrm(target, src).byte()).raw(),
+    ik_u64() | ik_i64() => mov_registers(target, src),
+    ik_i8() => (rex_for(true, target, src).byte() ++ "\x0F\xBE" ++ direct_modrm(target, src).byte()).raw(),
+    ik_i16() => (rex_for(true, target, src).byte() ++ "\x0F\xBF" ++ direct_modrm(target, src).byte()).raw(),
+    ik_i32() => (rex_for(true, target, src).byte() ++ "\x63" ++ direct_modrm(target, src).byte()).raw()
+  }
+}
+
+fn canonicalize_into(target: int, kind: int_kind@compiler/ast) -> code {
+  match kind {
+    ik_u64() | ik_i64() => c_empty(),
+    ik_u8() | ik_u16() | ik_u32() | ik_i8() | ik_i16() | ik_i32() => extend_reg_into(target, target, kind)
+  }
+}
+
+fn canonicalize_32_into(target: int, kind: int_kind@compiler/ast) -> code {
+  match kind {
+    ik_u32() | ik_u64() | ik_i64() => c_empty(),
+    ik_u8() | ik_u16() | ik_i8() | ik_i16() | ik_i32() => extend_reg_into(target, target, kind)
+  }
+}
+
+fn cast_is_noop(from: int_kind@compiler/ast, to: int_kind@compiler/ast) -> bool {
+  from == to or to.int_bits() == wide_width
+    or (from.int_signed() and to.int_signed()
+      and to.int_bits() >= from.int_bits())
+    or (not from.int_signed() and to.int_bits() > from.int_bits())
+}
+
+fn cast_into(self: map[bytes, place], target: int, from: int_kind@compiler/ast, to: int_kind@compiler/ast,
+  operand: atom@compiler/ir) -> code {
+  if cast_is_noop(from, to) { self.moved_into(target, operand) }
+  else {
+    match operand.written_int() {
+      found(value) => mov_register_number(target, canonicalize_bits@compiler/ast(value, to)),
+      missing() => match self.source_of(operand) {
+        found(s) => match s {
+          from_register(number) => extend_reg_into(target, number, to),
+          from_frame(_) | from_immediate(_) => self.moved_into(target, operand).seq(canonicalize_into(target, to))
+        },
+        missing() => self.moved_into(target, operand).seq(canonicalize_into(target, to))
+      }
+    }
+  }
+}
+
+fn arith_is_wide(kind: int_kind@compiler/ast, p: pending) -> bool {
+  match kind {
+    ik_u64() | ik_i64() => p.is_wide(),
+    ik_u8() | ik_u16() | ik_u32() | ik_i8() | ik_i16() | ik_i32() => false
+  }
+}
+
+fn bit_is_wide(kind: int_kind@compiler/ast, p: pending) -> bool {
+  match kind {
+    ik_u64() | ik_i64() => p.is_wide(),
+    ik_u8() | ik_u16() | ik_u32() => false,
+    ik_i8() | ik_i16() | ik_i32() => true
+  }
 }
 
 fn flipped_into(target: int) -> code {
@@ -243,42 +317,74 @@ fn not_and_into(self: map[bytes, place], target: int, inverted: atom@compiler/ir
   }
 }
 
-fn bitwise_and_into(self: map[bytes, place], p: pending, target: int, left: atom@compiler/ir, right: atom@compiler/ir)
-  -> maybe[code] {
+fn bitwise_and_into(self: map[bytes, place], p: pending, target: int, kind: int_kind@compiler/ast,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code] {
+  let wide = bit_is_wide(kind, p);
   match p.complemented(left) {
-    found(inverted) => self.not_and_into(target, inverted, right, p.is_wide()),
+    found(inverted) => self.not_and_into(target, inverted, right, wide),
     missing() => match p.complemented(right) {
-      found(inverted) => self.not_and_into(target, inverted, left, p.is_wide()),
+      found(inverted) => self.not_and_into(target, inverted, left, wide),
       missing() =>
-        if right.written_int() == found(value: low_half_mask) { self.masked_into(p, target, left) }
-        else if left.written_int() == found(value: low_half_mask) { self.masked_into(p, target, right) }
-        else { self.operated_into(masking().sized(p.is_wide()), target, left, right) }
+        if kind.int_bits() == wide_width and right.written_int() == found(value: low_half_mask) {
+          self.masked_into(p, target, left)
+        } else if kind.int_bits() == wide_width and left.written_int() == found(value: low_half_mask) {
+          self.masked_into(p, target, right)
+        } else { self.operated_into(masking().sized(wide), target, left, right) }
     }
   }
 }
 
-fn shift_into(self: map[bytes, place], target: int, left: atom@compiler/ir, right: atom@compiler/ir, kind: bytes)
-  -> maybe[code] {
+fn shift_into(self: map[bytes, place], target: int, op: arith_op@compiler/checked, kind: int_kind@compiler/ast,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code] {
+  let bits = kind.int_bits();
+  let max_shift = bits - 1;
+  let signed_value = kind.int_signed();
   match right.written_int() {
-    found(count) => if count >= 0 and count <= sign_bit_index and not left.is_text() {
-      found(value: self.moved_into(target, left).seq(shifted_into(target, kind, count)))
+    found(count) => if count >= 0 and count <= max_shift and not left.is_text() {
+      if count == 0 { found(value: self.moved_into(target, left)) }
+      else { match op {
+        arith_shift_left() => found(value: self.moved_into(target, left)
+          .seq3(sized_shifted_into(target, shift_left_kind, count, bits == wide_width), canonicalize_32_into(target, kind))),
+        arith_shift_right() => found(value: self.moved_into(target, left).seq(sized_shifted_into(target,
+          if signed_value { shift_right_kind } else { shift_right_zero_kind }, count,
+          signed_value or bits == wide_width))),
+        arith_shift_right_zero() =>
+          if kind == ik_i8@compiler/ast() or kind == ik_i16@compiler/ast() {
+            let unsigned_kind = if kind == ik_i8@compiler/ast() { ik_u8@compiler/ast() } else { ik_u16@compiler/ast() };
+            found(value: self.moved_into(target, left).seq3(extend_reg_into(target, target, unsigned_kind),
+              sized_shifted_into(target, shift_right_zero_kind, count, false)))
+          } else {
+            found(value: self.moved_into(target, left)
+              .seq(sized_shifted_into(target, shift_right_zero_kind, count, bits == wide_width)))
+          },
+        arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_bit_and()
+          | arith_bit_or() | arith_bit_xor() | arith_append() | arith_and() | arith_or() => missing()
+      } }
     } else { missing() },
     missing() => missing()
   }
 }
 
-fn binary_into(self: map[bytes, place], p: pending, target: int, op: arith_op@compiler/checked, left: atom@compiler/ir,
-  right: atom@compiler/ir) -> maybe[code] {
+fn binary_into(self: map[bytes, place], p: pending, target: int, op: arith_op@compiler/checked,
+  kind: int_kind@compiler/ast, left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code] {
   match op {
-    arith_add() => self.operated_into(adding().sized(p.is_wide()), target, left, right),
-    arith_sub() => self.operated_into(subtracting().sized(p.is_wide()), target, left, right),
-    arith_mul() => self.operated_into(multiplying().sized(p.is_wide()), target, left, right),
-    arith_bit_or() => self.operated_into(merging().sized(p.is_wide()), target, left, right),
-    arith_bit_xor() => self.operated_into(flipping().sized(p.is_wide()), target, left, right),
-    arith_bit_and() => self.bitwise_and_into(p, target, left, right),
-    arith_shift_left() => self.shift_into(target, left, right, shift_left_kind),
-    arith_shift_right() => self.shift_into(target, left, right, shift_right_kind),
-    arith_shift_right_zero() => self.shift_into(target, left, right, shift_right_zero_kind),
+    arith_add() => match self.operated_into(adding().sized(arith_is_wide(kind, p)), target, left, right) {
+      found(c) => found(value: c.seq(canonicalize_32_into(target, kind))),
+      missing() => missing()
+    },
+    arith_sub() => match self.operated_into(subtracting().sized(arith_is_wide(kind, p)), target, left, right) {
+      found(c) => found(value: c.seq(canonicalize_32_into(target, kind))),
+      missing() => missing()
+    },
+    arith_mul() => match self.operated_into(multiplying().sized(arith_is_wide(kind, p)), target, left, right) {
+      found(c) => found(value: c.seq(canonicalize_32_into(target, kind))),
+      missing() => missing()
+    },
+    arith_bit_or() => self.operated_into(merging().sized(bit_is_wide(kind, p)), target, left, right),
+    arith_bit_xor() => self.operated_into(flipping().sized(bit_is_wide(kind, p)), target, left, right),
+    arith_bit_and() => self.bitwise_and_into(p, target, kind, left, right),
+    arith_shift_left() | arith_shift_right() | arith_shift_right_zero() =>
+      self.shift_into(target, op, kind, left, right),
     arith_append() | arith_div() | arith_mod() | arith_and() | arith_or() => missing()
   }
 }
@@ -286,8 +392,12 @@ fn binary_into(self: map[bytes, place], p: pending, target: int, op: arith_op@co
 fn emitted_into(self: map[bytes, place], p: pending, v: value@compiler/ir, target: int) -> maybe[code] {
   match v.kind {
     v_atom(a) => found(value: self.moved_into(target, a)),
-    v_neg(operand) => if operand.is_text() { missing() } else { found(value: self.moved_into(target, operand).seq(negated_into(target))) },
+    v_neg(kind, operand) => if operand.is_text() { missing() } else {
+      let wide = kind == ik_i64@compiler/ast() or kind == ik_u64@compiler/ast();
+      found(value: self.moved_into(target, operand).seq3(negated_into(target, wide), canonicalize_32_into(target, kind)))
+    },
     v_not(operand) => if operand.is_text() { missing() } else { found(value: self.moved_into(target, operand).seq(flipped_into(target))) },
+    v_cast(from, to, operand) => found(value: self.cast_into(target, from, to, operand)),
     v_get(subject, index) => match self.source_of(subject) {
       found(s) => match s {
         from_register(number) => found(value: field_into(target, number, word * index)),
@@ -295,7 +405,7 @@ fn emitted_into(self: map[bytes, place], p: pending, v: value@compiler/ir, targe
       },
       missing() => missing()
     },
-    v_binary(op, left, right) => self.binary_into(p, target, op, left, right),
+    v_binary(op, kind, _, left, right) => self.binary_into(p, target, op, kind, left, right),
     v_builtin(which, args) => match which.rotation_of() {
       found(r) => match args.atom_at(1).written_int() {
         found(count) => match self.rm_of(args.atom_at(0)) {

@@ -1,0 +1,519 @@
+pub record exact_int { neg: bool, limbs: list[int] }
+
+const limb_bits = 30
+
+const limb_base = 1 << limb_bits
+
+const limb_mask = limb_base - 1
+
+const max_int_value = 9223372036854775807
+
+const min_int_value = 0x8000000000000000
+
+const all_64_bits_sign_shift = 0x10
+
+pub fn exact_zero() -> exact_int { exact_int(neg: false, limbs: []) }
+
+pub fn exact_is_zero(self: exact_int) -> bool { self.limbs.len() == 0 }
+
+fn strip_zero_tails(self: list[int]) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.strip_zero_tails();
+      match rest {
+        nil() => if head == 0 { [] } else { [head] },
+        cons(_, _) => cons(head: head, tail: rest)
+      }
+    }
+  }
+}
+
+fn mag_from_nonneg(self: int) -> list[int] {
+  if self == 0 { [] }
+  else { cons(head: self & limb_mask, tail: (self >>> limb_bits).mag_from_nonneg()) }
+}
+
+fn mag_add_small(self: list[int], addend: int) -> list[int] {
+  if addend == 0 { self }
+  else {
+    match self {
+      nil() => [addend],
+      cons(head, tail) => {
+        let sum = head + addend;
+        cons(head: sum & limb_mask, tail: tail.mag_add_small(sum >> limb_bits))
+      }
+    }
+  }
+}
+
+pub fn exact_from_int(self: int) -> exact_int {
+  if self == 0 { exact_zero() }
+  else if self > 0 { exact_int(neg: false, limbs: self.mag_from_nonneg()) }
+  else {
+    let minus_one = -(self + 1);
+    exact_int(neg: true, limbs: minus_one.mag_from_nonneg().mag_add_small(1))
+  }
+}
+
+pub fn exact_neg(self: exact_int) -> exact_int {
+  if self.exact_is_zero() { self } else { self with { neg: not self.neg } }
+}
+
+fn mag_mul_small_add(self: list[int], factor: int, carry: int) -> list[int] {
+  match self {
+    nil() => if carry == 0 { [] } else { [carry] },
+    cons(head, tail) => {
+      let total = head * factor + carry;
+      cons(head: total & limb_mask, tail: tail.mag_mul_small_add(factor, total >> limb_bits))
+    }
+  }
+}
+
+fn hex_digit_val(self: int) -> int {
+  if self >= '0' and self <= '9' { self - '0' }
+  else if self >= 'A' and self <= 'F' { self - 'A' + 10 }
+  else if self >= 'a' and self <= 'f' { self - 'a' + 10 }
+  else { 0 }
+}
+
+fn decimal_acc(self: bytes, index: int, limbs: list[int]) -> list[int] {
+  if index == self.len() { limbs }
+  else { self.decimal_acc(index + 1, limbs.mag_mul_small_add(10, self.byte_at(index) - '0')) }
+}
+
+pub fn exact_from_decimal(text: bytes) -> exact_int {
+  exact_int(neg: false, limbs: text.decimal_acc(0, []).strip_zero_tails())
+}
+
+fn hex_acc(self: bytes, index: int, limbs: list[int]) -> list[int] {
+  if index == self.len() { limbs }
+  else { self.hex_acc(index + 1, limbs.mag_mul_small_add(16, self.byte_at(index).hex_digit_val())) }
+}
+
+pub fn exact_from_hex(text: bytes) -> exact_int {
+  exact_int(neg: false, limbs: text.hex_acc(0, []).strip_zero_tails())
+}
+
+record div10_res { q: list[int], rem: int }
+
+fn mag_div10(self: list[int]) -> div10_res {
+  match self {
+    nil() => div10_res(q: [], rem: 0),
+    cons(head, tail) => {
+      let upper = tail.mag_div10();
+      let combined = (upper.rem << limb_bits) + head;
+      let digit = combined / 10;
+      let next_rem = combined - digit * 10;
+      let next_q = if digit == 0 and upper.q.len() == 0 { [] } else { cons(head: digit, tail: upper.q) };
+      div10_res(q: next_q, rem: next_rem)
+    }
+  }
+}
+
+fn decimal_digits_rev(limbs: list[int], acc: bytes) -> bytes {
+  if limbs.len() == 0 { acc }
+  else {
+    let step = limbs.mag_div10();
+    decimal_digits_rev(step.q, (('0' + step.rem).byte()) ++ acc)
+  }
+}
+
+pub fn exact_to_text(self: exact_int) -> bytes {
+  if self.exact_is_zero() { "0" }
+  else {
+    let digits = decimal_digits_rev(self.limbs, "");
+    if self.neg { "-" ++ digits } else { digits }
+  }
+}
+test exact_decimal_and_hex_roundtrip {
+  let big = exact_from_decimal("18446744073709551615");
+  let min64 = min_int_value.exact_from_int();
+  big.exact_to_text() == "18446744073709551615"
+    and min64.exact_to_text() == "-9223372036854775808"
+    and exact_from_hex("FFFFFFFFFFFFFFFF").exact_to_text() == "18446744073709551615"
+}
+
+fn mag_cmp(a: list[int], b: list[int]) -> int {
+  match a {
+    nil() => match b {
+      nil() => 0,
+      cons(_, _) => -1
+    },
+    cons(ha, ta) => match b {
+      nil() => 1,
+      cons(hb, tb) => {
+        let higher = mag_cmp(ta, tb);
+        if higher != 0 { higher }
+        else if ha < hb { -1 }
+        else if ha > hb { 1 }
+        else { 0 }
+      }
+    }
+  }
+}
+
+pub fn exact_cmp(self: exact_int, other: exact_int) -> int {
+  if self.neg != other.neg {
+    if self.neg { -1 } else { 1 }
+  } else {
+    let m = mag_cmp(self.limbs, other.limbs);
+    if self.neg { -m } else { m }
+  }
+}
+
+fn mag_add(a: list[int], b: list[int], carry: int) -> list[int] {
+  match a {
+    nil() => b.mag_add_small(carry),
+    cons(ha, ta) => match b {
+      nil() => a.mag_add_small(carry),
+      cons(hb, tb) => {
+        let sum = ha + hb + carry;
+        cons(head: sum & limb_mask, tail: mag_add(ta, tb, sum >> limb_bits))
+      }
+    }
+  }
+}
+
+fn mag_sub_raw(a: list[int], b: list[int], borrow: int) -> list[int] {
+  match a {
+    nil() => [],
+    cons(ha, ta) => {
+      let hb = match b { nil() => 0, cons(v, _) => v };
+      let tb = match b { nil() => [], cons(_, t) => t };
+      let diff = ha - hb - borrow;
+      if diff < 0 {
+        cons(head: diff + limb_base, tail: mag_sub_raw(ta, tb, 1))
+      } else {
+        cons(head: diff, tail: mag_sub_raw(ta, tb, 0))
+      }
+    }
+  }
+}
+
+fn mag_sub(a: list[int], b: list[int]) -> list[int] {
+  mag_sub_raw(a, b, 0).strip_zero_tails()
+}
+
+fn mag_add_signed(neg_a: bool, ma: list[int], neg_b: bool, mb: list[int]) -> exact_int {
+  if neg_a == neg_b {
+    exact_int(neg: neg_a, limbs: mag_add(ma, mb, 0))
+  } else {
+    let cmp = mag_cmp(ma, mb);
+    if cmp == 0 { exact_zero() }
+    else if cmp > 0 { exact_int(neg: neg_a, limbs: mag_sub(ma, mb)) }
+    else { exact_int(neg: neg_b, limbs: mag_sub(mb, ma)) }
+  }
+}
+
+pub fn exact_add(self: exact_int, other: exact_int) -> exact_int {
+  mag_add_signed(self.neg, self.limbs, other.neg, other.limbs)
+}
+
+pub fn exact_sub(self: exact_int, other: exact_int) -> exact_int {
+  mag_add_signed(self.neg, self.limbs, not other.neg, other.limbs)
+}
+
+fn mag_mul(a: list[int], b: list[int]) -> list[int] {
+  match a {
+    nil() => [],
+    cons(ha, ta) => {
+      let lo = if ha == 0 { [] } else { b.mag_mul_small_add(ha, 0) };
+      let hi_raw = mag_mul(ta, b);
+      let hi = match hi_raw {
+        nil() => [],
+        cons(_, _) => cons(head: 0, tail: hi_raw)
+      };
+      mag_add(lo, hi, 0)
+    }
+  }
+}
+
+pub fn exact_mul(self: exact_int, other: exact_int) -> exact_int {
+  let prod = mag_mul(self.limbs, other.limbs).strip_zero_tails();
+  if prod.len() == 0 { exact_zero() } else { exact_int(neg: self.neg != other.neg, limbs: prod) }
+}
+
+fn limb_bits_msb(value: int, bit: int, acc: list[int]) -> list[int] {
+  if bit == 0 { acc }
+  else { limb_bits_msb(value >> 1, bit - 1, cons(head: value & 1, tail: acc)) }
+}
+
+fn top_limb_bits_msb(value: int, acc: list[int]) -> list[int] {
+  if value == 0 { acc }
+  else { top_limb_bits_msb(value >> 1, cons(head: value & 1, tail: acc)) }
+}
+
+fn mag_bits_msb(self: list[int], acc: list[int]) -> list[int] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => match tail {
+      nil() => top_limb_bits_msb(head, acc),
+      cons(_, _) => tail.mag_bits_msb(limb_bits_msb(head, limb_bits, acc))
+    }
+  }
+}
+
+fn mag_shl1_add_bit(self: list[int], bit: int) -> list[int] {
+  match self {
+    nil() => if bit == 0 { [] } else { [bit] },
+    cons(head, tail) => {
+      let shifted = (head << 1) | bit;
+      cons(head: shifted & limb_mask, tail: tail.mag_shl1_add_bit(shifted >> limb_bits))
+    }
+  }
+}
+
+record divmod_res { q: list[int], r: list[int] }
+
+fn divmod_bits(bits: list[int], divisor: list[int], q: list[int], r: list[int]) -> divmod_res {
+  match bits {
+    nil() => divmod_res(q: q, r: r),
+    cons(bit, rest) => {
+      let r_next = r.mag_shl1_add_bit(bit);
+      if mag_cmp(r_next, divisor) >= 0 {
+        divmod_bits(rest, divisor, q.mag_shl1_add_bit(1), mag_sub(r_next, divisor))
+      } else {
+        divmod_bits(rest, divisor, q.mag_shl1_add_bit(0), r_next)
+      }
+    }
+  }
+}
+
+fn mag_divmod(a: list[int], b: list[int]) -> divmod_res {
+  if mag_cmp(a, b) < 0 { divmod_res(q: [], r: a) }
+  else { divmod_bits(a.mag_bits_msb([]), b, [], []) }
+}
+
+pub fn exact_div(self: exact_int, other: exact_int) -> exact_int {
+  let d = mag_divmod(self.limbs, other.limbs);
+  if d.q.len() == 0 { exact_zero() } else { exact_int(neg: self.neg != other.neg, limbs: d.q) }
+}
+
+pub fn exact_rem(self: exact_int, other: exact_int) -> exact_int {
+  let d = mag_divmod(self.limbs, other.limbs);
+  if d.r.len() == 0 { exact_zero() } else { exact_int(neg: self.neg, limbs: d.r) }
+}
+test exact_arithmetic_never_wraps {
+  let a = 1.exact_from_int().exact_shl(64);
+  let b = exact_from_decimal("18446744073709551615");
+  let c = a.exact_sub(1.exact_from_int());
+  let p = b.exact_mul(2.exact_from_int());
+  let d = p.exact_div(2.exact_from_int());
+  let r = (-17).exact_from_int().exact_rem(5.exact_from_int());
+  c.exact_cmp(b) == 0 and d.exact_cmp(b) == 0 and r.exact_to_text() == "-2"
+}
+
+fn zero_limbs(count: int, tail: list[int]) -> list[int] {
+  if count <= 0 { tail } else { zero_limbs(count - 1, cons(head: 0, tail: tail)) }
+}
+
+fn mag_shl_bits(self: list[int], bits: int, carry: int) -> list[int] {
+  match self {
+    nil() => if carry == 0 { [] } else { [carry] },
+    cons(head, tail) => {
+      let val = (head << bits) | carry;
+      cons(head: val & limb_mask, tail: tail.mag_shl_bits(bits, val >> limb_bits))
+    }
+  }
+}
+
+fn mag_shr_bits(self: list[int], bits: int) -> list[int] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let next_low = match tail {
+        nil() => 0,
+        cons(nh, _) => (nh << (limb_bits - bits)) & limb_mask
+      };
+      let shifted = (head >>> bits) | next_low;
+      let rest = tail.mag_shr_bits(bits);
+      if shifted == 0 and rest.len() == 0 { [] } else { cons(head: shifted, tail: rest) }
+    }
+  }
+}
+
+fn mag_drop_limbs(self: list[int], count: int) -> list[int] {
+  if count <= 0 { self }
+  else {
+    match self {
+      nil() => [],
+      cons(_, tail) => tail.mag_drop_limbs(count - 1)
+    }
+  }
+}
+
+pub fn exact_bit_not(self: exact_int) -> exact_int {
+  self.exact_add(1.exact_from_int()).exact_neg()
+}
+
+pub fn exact_shl(self: exact_int, count: int) -> exact_int {
+  if self.exact_is_zero() or count == 0 { self }
+  else {
+    let words = count / limb_bits;
+    let bits = count - words * limb_bits;
+    let shifted = if bits == 0 { self.limbs } else { self.limbs.mag_shl_bits(bits, 0) };
+    exact_int(neg: self.neg, limbs: zero_limbs(words, shifted))
+  }
+}
+
+fn exact_shr_nonneg(self: list[int], count: int) -> list[int] {
+  let words = count / limb_bits;
+  let bits = count - words * limb_bits;
+  let dropped = self.mag_drop_limbs(words);
+  if bits == 0 { dropped } else { dropped.mag_shr_bits(bits) }
+}
+
+pub fn exact_shr(self: exact_int, count: int) -> exact_int {
+  if count == 0 { self }
+  else if not self.neg { exact_int(neg: false, limbs: self.limbs.exact_shr_nonneg(count)) }
+  else { exact_int(neg: false, limbs: self.exact_bit_not().limbs.exact_shr_nonneg(count)).exact_bit_not() }
+}
+
+union exact_bit_op { eb_and(), eb_or(), eb_xor() }
+
+fn apply_bit_op(op: exact_bit_op, a: int, b: int) -> int {
+  match op {
+    eb_and() => a & b,
+    eb_or() => a | b,
+    eb_xor() => a ^ b
+  }
+}
+
+fn apply_sign_op(op: exact_bit_op, a: bool, b: bool) -> bool {
+  match op {
+    eb_and() => a and b,
+    eb_or() => a or b,
+    eb_xor() => a != b
+  }
+}
+
+fn twos_mag(self: exact_int) -> list[int] {
+  if not self.neg { self.limbs } else { self.exact_bit_not().limbs }
+}
+
+fn bit_chunks(op: exact_bit_op, a_inv: bool, a: list[int], b_inv: bool, b: list[int], r_inv: bool) -> list[int] {
+  match a {
+    nil() => match b {
+      nil() => [],
+      cons(_, _) => {
+        let va = if a_inv { limb_mask } else { 0 };
+        let hb = match b { nil() => 0, cons(v, _) => v };
+        let tb = match b { nil() => [], cons(_, t) => t };
+        let vb = if b_inv { limb_mask ^ hb } else { hb };
+        let raw = apply_bit_op(op, va, vb) & limb_mask;
+        let out = if r_inv { limb_mask ^ raw } else { raw };
+        cons(head: out, tail: bit_chunks(op, a_inv, [], b_inv, tb, r_inv))
+      }
+    },
+    cons(ha, ta) => {
+      let va = if a_inv { limb_mask ^ ha } else { ha };
+      let hb = match b { nil() => 0, cons(v, _) => v };
+      let tb = match b { nil() => [], cons(_, t) => t };
+      let vb = if b_inv { limb_mask ^ hb } else { hb };
+      let raw = apply_bit_op(op, va, vb) & limb_mask;
+      let out = if r_inv { limb_mask ^ raw } else { raw };
+      cons(head: out, tail: bit_chunks(op, a_inv, ta, b_inv, tb, r_inv))
+    }
+  }
+}
+
+fn exact_bitwise(op: exact_bit_op, a: exact_int, b: exact_int) -> exact_int {
+  let r_inv = apply_sign_op(op, a.neg, b.neg);
+  let chunks = bit_chunks(op, a.neg, a.twos_mag(), b.neg, b.twos_mag(), r_inv).strip_zero_tails();
+  if not r_inv { exact_int(neg: false, limbs: chunks) }
+  else { exact_int(neg: false, limbs: chunks).exact_bit_not() }
+}
+
+pub fn exact_bit_and(self: exact_int, other: exact_int) -> exact_int { exact_bitwise(eb_and(), self, other) }
+
+pub fn exact_bit_or(self: exact_int, other: exact_int) -> exact_int { exact_bitwise(eb_or(), self, other) }
+
+pub fn exact_bit_xor(self: exact_int, other: exact_int) -> exact_int { exact_bitwise(eb_xor(), self, other) }
+test exact_shifts_and_bitwise_match_twos_complement {
+  let one = 1.exact_from_int();
+  let m1 = (-1).exact_from_int();
+  one.exact_shl(32).exact_sub(one).exact_to_text() == "4294967295"
+    and (-7).exact_from_int().exact_shr(1).exact_to_text() == "-4"
+    and m1.exact_shr(70).exact_to_text() == "-1"
+    and exact_from_hex("0F").exact_bit_not().exact_bit_and(exact_from_hex("FF")).exact_to_text() == "240"
+    and (-16).exact_from_int().exact_bit_and(3.exact_from_int()).exact_to_text() == "0"
+    and 12.exact_from_int().exact_bit_xor(10.exact_from_int()).exact_to_text() == "6"
+}
+
+fn int_bit_len(v: int) -> int {
+  if v == 0 { 0 } else { 1 + int_bit_len(v >>> 1) }
+}
+
+pub fn exact_bit_len(self: exact_int) -> int {
+  match self.limbs {
+    nil() => 0,
+    cons(head, tail) => match tail {
+      nil() => int_bit_len(head),
+      cons(_, _) => limb_bits + tail.mag_bit_len_rest()
+    }
+  }
+}
+
+fn mag_bit_len_rest(self: list[int]) -> int {
+  match self {
+    nil() => 0,
+    cons(head, tail) => match tail {
+      nil() => int_bit_len(head),
+      cons(_, _) => limb_bits + tail.mag_bit_len_rest()
+    }
+  }
+}
+
+fn mag_fits_bits(limbs: list[int], bits: int) -> bool {
+  exact_int(neg: false, limbs: limbs).exact_bit_len() <= bits
+}
+
+fn mag_low64(limbs: list[int], shift: int) -> int {
+  if shift >= word_bits@core/sys { 0 }
+  else {
+    match limbs {
+      nil() => 0,
+      cons(head, tail) => (head << shift) | mag_low64(tail, shift + limb_bits)
+    }
+  }
+}
+
+pub fn canonicalize_bits(raw: int, kind: int_kind) -> int {
+  match kind {
+    ik_u8() => raw & 0xFF,
+    ik_u16() => raw & 0xFFFF,
+    ik_u32() => raw & 0xFFFFFFFF,
+    ik_u64() => raw,
+    ik_i8() => (raw << 56) >> 56,
+    ik_i16() => (raw << 48) >> 48,
+    ik_i32() => (raw << 32) >> 32,
+    ik_i64() => raw
+  }
+}
+
+pub fn exact_to_canonical(self: exact_int, kind: int_kind, hex: bool) -> maybe[int] {
+  let bits = kind.int_bits();
+  if hex or not kind.int_signed() {
+    if self.neg or not mag_fits_bits(self.limbs, bits) { missing() }
+    else { found(value: canonicalize_bits(mag_low64(self.limbs, 0), kind)) }
+  } else if not self.neg {
+    if not mag_fits_bits(self.limbs, bits - 1) { missing() }
+    else { found(value: canonicalize_bits(mag_low64(self.limbs, 0), kind)) }
+  } else {
+    let minus_one = mag_sub(self.limbs, [1]);
+    if not mag_fits_bits(minus_one, bits - 1) { missing() }
+    else { found(value: canonicalize_bits(-mag_low64(self.limbs, 0), kind)) }
+  }
+}
+test exact_fit_checks_signed_unsigned_and_hex_bounds {
+  exact_from_decimal("255").exact_to_canonical(ik_u8(), false) == found(value: 255)
+    and exact_from_decimal("255").exact_to_canonical(ik_i8(), false) == missing()
+    and exact_from_hex("FF").exact_to_canonical(ik_i8(), true) == found(value: -1)
+    and exact_from_hex("1FF").exact_to_canonical(ik_i8(), true) == missing()
+    and exact_from_decimal("128").exact_neg().exact_to_canonical(ik_i8(), false) == found(value: -128)
+    and exact_from_decimal("129").exact_neg().exact_to_canonical(ik_i8(), false) == missing()
+    and exact_from_decimal("9223372036854775808").exact_to_canonical(ik_i64(), false) == missing()
+    and exact_from_decimal("9223372036854775808").exact_neg().exact_to_canonical(ik_i64(), false) == found(value: min_int_value)
+    and exact_from_decimal("18446744073709551615").exact_to_canonical(ik_u64(), false) == found(value: -1)
+}

@@ -1,5 +1,5 @@
 pub union token_kind {
-  tk_int(value: int),
+  tk_int(text: bytes, value: exact_int@compiler/ast, hex: bool),
   tk_bytes(text: bytes),
   tk_ident(name: bytes),
   tk_keyword(word: bytes),
@@ -15,15 +15,13 @@ record lexed { kind: token_kind, next: int }
 pub fn address_path_of(self: token) -> bytes {
   match self.kind {
     tk_address(path) => path,
-    tk_int(_) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
+    tk_int(_, _, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
   }
 }
 
 const first_line = 1
 
 const first_col = 1
-
-const max_int = 9223372036854775807
 
 fn is_digit(self: int) -> bool { self >= '0' and self <= '9' }
 
@@ -55,8 +53,6 @@ fn is_one_char_symbol(self: int) -> bool {
 
 const hex_prefix = "0x"
 
-const decimal_base = 10
-
 const hex_base = 16
 
 const bits_per_hex_digit = 4
@@ -65,11 +61,6 @@ const most_hex_digits = word_bits@core/sys / bits_per_hex_digit
 
 fn hex_digits_end(self: bytes, i: int) -> int {
   if i < self.len() and self.byte_at(i).hex_value() >= 0 { self.hex_digits_end(i + 1) } else { i }
-}
-
-fn hex_digits_value(self: bytes, index: int, value: int) -> int {
-  if index == self.len() { value }
-  else { self.hex_digits_value(index + 1, value * hex_base + self.byte_at(index).hex_value()) }
 }
 
 fn lex_hex(at: pos@compiler/ast, src: bytes, i: int) -> lexed {
@@ -85,7 +76,10 @@ fn lex_hex(at: pos@compiler/ast, src: bytes, i: int) -> lexed {
     fail@compiler/report(at, "number " ++ src.slice(i, j) ++ " has more than " ++ most_hex_digits.int_to_text()
       ++ " hexadecimal digits and does not fit in " ++ word_bits@core/sys.int_to_text() ++ " bits")
   }
-  else { lexed(kind: tk_int(value: src.slice(start, j).hex_digits_value(0, 0)), next: j) }
+  else {
+    lexed(kind: tk_int(text: src.slice(i, j), value: exact_from_hex@compiler/ast(src.slice(start, j)), hex: true),
+      next: j)
+  }
 }
 
 fn digits_end(self: bytes, i: int) -> int {
@@ -96,21 +90,10 @@ fn ident_end(self: bytes, i: int) -> int {
   if i < self.len() and self.byte_at(i).is_ident_char() { self.ident_end(i + 1) } else { i }
 }
 
-fn digits_value(at: pos@compiler/ast, text: bytes, index: int, value: int) -> int {
-  if index == text.len() { value } else {
-    let digit = text.byte_at(index) - '0';
-    if value > (max_int - digit) / decimal_base {
-      fail@compiler/report(at, "number " ++ text ++ " does not fit in 64 bits")
-    } else {
-      digits_value(at, text, index + 1, value * decimal_base + digit)
-    }
-  }
-}
-
 pub fn hex_value(self: int) -> int {
   if self.is_digit() { self - '0' }
-  else if self >= 'A' and self <= 'F' { self - 'A' + decimal_base }
-  else if self >= 'a' and self <= 'f' { self - 'a' + decimal_base }
+  else if self >= 'A' and self <= 'F' { self - 'A' + 10 }
+  else if self >= 'a' and self <= 'f' { self - 'a' + 10 }
   else { -1 }
 }
 
@@ -171,7 +154,10 @@ fn lex_character(at: pos@compiler/ast, src: bytes, i: int) -> lexed {
       else { 1 };
     let close = start + width;
     if close >= src.len() or src.byte_at(close) != '\'' { fail@compiler/report(at, one_byte_message) }
-    else { lexed(kind: tk_int(value: src.character_value(start)), next: close + 1) }
+    else {
+      lexed(kind: tk_int(text: src.slice(i, close + 1), value: src.character_value(start).exact_from_int@compiler/ast(), hex: false),
+        next: close + 1)
+    }
   }
 }
 
@@ -247,7 +233,8 @@ fn lex_token(at: pos@compiler/ast, src: bytes, i: int, c: int) -> lexed {
     if j < src.len() and src.byte_at(j).is_ident_start() {
       fail@compiler/report(at, "a number cannot be followed directly by a letter")
     } else {
-      lexed(kind: tk_int(value: digits_value(at, src.slice(i, j), 0, 0)), next: j)
+      let text = src.slice(i, j);
+      lexed(kind: tk_int(text: text, value: exact_from_decimal@compiler/ast(text), hex: false), next: j)
     }
   }
   else if c == '"' {

@@ -64,7 +64,7 @@ fn main() -> int {
 ```
 
 ```error
-2:7: error: right operand must be int but is bool
+2:7: error: right operand must be an integer type but is bool
 ```
 
 [Errors]({{< relref "errors" >}}) lists every message with a program that causes it and the fix.
