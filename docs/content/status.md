@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Finding the types a file declares looks only at the words that declare one, and an `impl` for a closed trait's parameter finds its functions by name. Compiling a program that uses nothing takes 0.874 of the instructions it did, and the compiler builds `tasks` in 0.956 of the instructions and about 0.965 of the time.
 - Added `qdx build --symbols`, which writes a symbol table naming every function, so `objdump` and callgrind show where a program spends its instructions.
 - **Breaking:** functions that take or give one byte use `u8`: `put`, `index_of_byte`, `with_byte_replaced` and the `byte` of `invalid_bool` in `decode_error`.
 - **Breaking:** `int` is no longer a type. It is written `i64`, and the compiler says so wherever `int` is written as a type or a conversion.
