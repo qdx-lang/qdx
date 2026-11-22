@@ -765,6 +765,30 @@ Inside a derived body, `self` is a value of some record or union whose shape is 
 
 In a `build`, `field.type` is the type of the field being made, written where a type goes, as in `decode[field.type](input)`. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
 
+The same forms work in an `impl`'s functions, where `self` has the `impl`'s type, so a trait without a derived body can still walk a type's fields once. The forms are unrolled for that type before the body is checked, so each field has its own type there, and the body may use anything that type has.
+
+```qdx
+trait summed {
+  fn total(self) -> i64
+}
+
+impl summed for i64 {
+  fn total(self: i64) -> i64 { self }
+}
+
+record point { x: i64, y: i64, z: i64 }
+
+impl summed for point {
+  fn total(self: point) -> i64 { fold field in self from sum = 0 { sum + field.value.total() } }
+}
+
+fn main() -> i64 { point(x: 1, y: 2, z: 3).total() }
+```
+
+```status
+6
+```
+
 The shape functions ask about a type, and work in any function, not only a derived body. `value.case_index()` and `value.case_name()` give the case a value holds. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` gives the name of the case at `index`, or `""` past the last, and `type_name[T]()` gives the type's name without its directory. A type that is not a union has one case, named after the type, so a record gives 0 and its own name. In a generic function each call is worked out for the type it is copied for. On an `opaque` type every shape function but `type_name` is refused, since the cases are hidden. `case_named[T](name)` in `core` finds a case by name as a `maybe[i64]`, written over `case_count` and `case_name_at`.
 
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.

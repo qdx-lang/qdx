@@ -1474,7 +1474,7 @@ fn main() -> i64 { 0 }
 
 A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
 
-### ... takes a value apart by its type, so it is only for a derived body
+### ... takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
 
 ```qdx
 record point { x: i64, y: i64 }
@@ -1485,10 +1485,30 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'fold' takes a value apart by its type, so it is only for a derived body
+'fold' takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
 ```
 
-`fold` and `build` appear only in a trait's derived body, so code that reads a type's fields one by one is written in one place. The shape functions such as `case_index` only ask which case a value holds, so they work in any function.
+`fold` and `build` appear only in a trait's functions, in its derived body or in an `impl`, so code that reads a type's fields one by one stays with the trait that needs it. The shape functions such as `case_index` only ask which case a value holds, so they work in any function.
+
+### 'fold' and 'build' take apart a record, a union or a function value, and ... is none of them
+
+```qdx
+trait counted {
+  fn count(self) -> i64
+}
+
+impl counted for i64 {
+  fn count(self: i64) -> i64 { fold field in self from n = 0 { n + 1 } }
+}
+
+fn main() -> i64 { 5.count() }
+```
+
+```error
+'fold' and 'build' take apart a record, a union or a function value, and 'i64' is none of them
+```
+
+An integer, `bool` or `bytes` has no fields to walk, so its `impl` reads the value itself.
 
 ### ... looks at the cases of ..., which is opaque
 
