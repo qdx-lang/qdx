@@ -647,6 +647,7 @@ fn main() -> int {
 - **Checked for every member.** A function whose type parameter has a closed trait is checked once for each listed type, with the parameter replaced by that type. Its body may use whatever every member allows, such as operators, comparisons, conversions written `T(x)` or `i64(x)`, number literals and functions called with a dot, so a literal that one member cannot hold is an error even when no call uses that member. A function that compiles therefore works for every member.
 - **Copies.** A call uses the checked copy for its type, so `self + self` for a `u8` is one 8-bit addition, with no call in between.
 - **Impls.** An `impl` for the parameter of a closed trait, as in `impl[T: whole] shown for T`, is an `impl` for each member, checked as that member's own.
+- **Defaults.** When nothing at a call decides a type parameter whose closed trait lists only integer types, it becomes `i64`, as a number literal does, so `arg(1).parse().unwrap() + 1` reads an `i64`.
 
 ### Derived functions
 
