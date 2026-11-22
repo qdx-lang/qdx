@@ -61,7 +61,6 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 | `text.index_of_byte(wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
 | `text.with_byte_replaced(old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
 | `value.int_to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
-| `text.parse()` | `result[int, parse_error]` | The signed number written in `text` as decimal digits, with optional `-` in front. Gives `parse_error`: `empty()`, `invalid_digit(at: int)`, `too_large()` or `too_small()`. | |
 | `little_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, lowest first. | |
 | `big_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, highest first, as network formats and SHA-256 write numbers. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
@@ -97,6 +96,50 @@ index_of_byte: 1
 int_to_text: -45
 parse: 123
 with_byte_replaced: a+b+c
+```
+
+## Integers
+
+In `core/integer.qdx`. `integer` is the [closed trait]({{< relref "language#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `largest[T]()`, `smallest[T]()` | `T` | The largest and smallest value of the integer type `T`. | A few instructions. |
+| `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `maybe[T]` | `found` with the result, or `missing()` where the operator would wrap. | One overflow check. |
+| `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
+| `x.try_into()` | `maybe[U]` | `found` with `x` as the integer type `U` its result goes to, or `missing()` when the value does not fit `U`. | Two conversions and two comparisons. |
+| `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
+| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: int)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
+| `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
+| `b.u16_be_at(index: int)`, `b.u32_be_at(index: int)`, `b.u64_be_at(index: int)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
+| `b.i16_le_at(index: int)`, `b.i32_le_at(index: int)`, `b.i64_le_at(index: int)`, `b.i16_be_at(index: int)`, `b.i32_be_at(index: int)`, `b.i64_be_at(index: int)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
+
+```qdx
+fn main() -> int {
+  let small: u8 = 250;
+  let wide: i64 = 300;
+  let fitted: maybe[u8] = wide.try_into();
+  let port: u16 = "8080".parse().unwrap();
+  let word: u32 = 0x01020304;
+  print("largest: " ++ largest[u16]().to_text() ++ "\n");
+  print("checked_add: " ++ small.checked_add(10).show() ++ "\n");
+  print("saturating_add: " ++ small.saturating_add(10).to_text() ++ "\n");
+  print("try_into: " ++ fitted.show() ++ "\n");
+  print("parse: " ++ port.to_text() ++ "\n");
+  print("to_be_bytes: " ++ word.to_be_bytes().hex_of() ++ "\n");
+  print("u32_be_at: " ++ "\x01\x02\x03\x04".u32_be_at(0).to_text() ++ "\n");
+  0
+}
+```
+
+```output
+largest: 65535
+checked_add: missing()
+saturating_add: 255
+try_into: missing()
+parse: 8080
+to_be_bytes: 01020304
+u32_be_at: 16909060
 ```
 
 ## Comparison

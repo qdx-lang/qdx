@@ -1,6 +1,6 @@
 # Fixed-width integers
 
-Status: decided 21 November 2026, with closed traits and the overflow built-ins decided 22 November. Steps 1 to 3 of the order of work are built. It comes after `errors.md`, whose `result` and `parse_error` it uses.
+Status: decided 21 November 2026, with closed traits and the overflow built-ins decided 22 November. Steps 1 to 5 of the order of work are built. It comes after `errors.md`, whose `result` and `parse_error` it uses.
 
 qdx has one integer type, `int`, a signed 64-bit number that wraps around past either end. Code that works in other widths, such as SHA-256 with its 32-bit words, file formats and wire protocols, keeps its values in `int` and masks them by hand, so the width is a convention the reader has to know and the compiler cannot check. This design adds the integer types of every common width, types number literals from how they are used, and gives the rotations, byte readers and conversions names that take their width from the type.
 
@@ -152,8 +152,8 @@ Each step is its own set of commits, with the full suite, `tasks -- bench`, `tas
 1. **Unification and defaulting** with `i64` as the only integer type. Number literals, `[]`, cases with no field to show their type arguments and untyped `let`s get unknown types solved inside each function, so `let items = []` followed by a use works today. The compile time of the compiler building `tasks` is measured before and after.
 2. **The types.** Built.
 3. **Built-ins.** Built, except that `byte` still takes an `i64` beside a `u8` and the rotations with a width in their name remain, until step 5 moves their callers.
-4. **Closed traits and overflow.** The parser reads `trait name = A | B`, every member has the trait, an impl of it is refused, a function bounded by it is checked once per member and copied from that member's checked code, and an impl for its parameter becomes one impl per member. Then the built-ins `add_overflows`, `sub_overflows` and `mul_overflows`.
-5. **`core`.** The trait `integer`, the impls for every trait above, `largest` and `smallest`, the checked and saturating operations, `try_into`, the readers, `to_le_bytes` and `to_be_bytes`, `to_text`, and `parse` made generic.
+4. **Closed traits and overflow.** Built, with `compare_with` on every integer type and the `i64` default for a type parameter whose closed trait lists only integer types.
+5. **`core`.** Built.
 6. **Moving existing code.** `int` becomes `i64` across the tree, SHA-256 and its benchmarks move to `u32`, every `byte` takes a `u8`, and `int_to_text`, `little_endian`, `big_endian` and the old rotations go. The SHA-256 numbers in `performance.md` are measured again.
 7. **The docs** of the language, the library and the internals, after which this file is deleted.
 

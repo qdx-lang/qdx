@@ -40,7 +40,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes, with slicing, joining, comparing and searching, signed decimal parsing (`parse` returning `result[int, parse_error]`), hexadecimal text, and bytes literals.
+- Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
 - SHA-256.
 - Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded` (returning `result[..., decode_error]`).
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Added `core/integer.qdx`, with the closed trait `integer` over every integer type and, written once over it, `largest` and `smallest`, the checked and saturating operations, `try_into`, `to_text`, `to_le_bytes` and `to_be_bytes`, and readers of signed and big-endian numbers from bytes. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide. **Breaking:** `parse` gives the integer type its result goes to, `i64` when nothing says, and refuses a `-` for an unsigned type. Building `tasks` with the new `core` takes about 1.11 of the instructions it did.
 - The lexer makes a position only for a token, finds a keyword by its first byte, and matches a symbol without copying the text. Compiling a program that uses nothing takes 0.83 of the instructions it did, and the compiler builds `tasks` in about 0.94 of the time.
 - A build skips the tests of every directory other than the one it compiles, such as those of `core` and `std`, without reading them past their braces. Compiling a program that uses nothing takes 0.84 of the instructions it did.
 - Added the built-ins `add_overflows`, `sub_overflows` and `mul_overflows` on every integer type, each the operation in the type's width and a read of the processor's flag, and `compare_with` on every integer type, which orders an unsigned type by its unsigned value.

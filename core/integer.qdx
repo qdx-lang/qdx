@@ -1,0 +1,226 @@
+pub trait integer = u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64
+
+trait multibyte = u16 | u32 | u64 | i16 | i32 | i64
+
+pub fn largest[T: integer]() -> T {
+  let zero: T = 0;
+  let all_ones = zero - 1;
+  if all_ones < 0 { all_ones >>> 1 } else { all_ones }
+}
+
+pub fn smallest[T: integer]() -> T { ~largest[T]() }
+test bounds_follow_the_width_and_sign {
+  largest[u8]() == 255 and smallest[u8]() == 0 and largest[i8]() == 127 and smallest[i8]() == -128
+    and largest[u64]() == 0xFFFFFFFFFFFFFFFF and smallest[i64]() == -9223372036854775808
+}
+
+pub fn checked_add[T: integer](self: T, other: T) -> maybe[T] {
+  if self.add_overflows(other) { missing() } else { found(value: self + other) }
+}
+
+pub fn checked_sub[T: integer](self: T, other: T) -> maybe[T] {
+  if self.sub_overflows(other) { missing() } else { found(value: self - other) }
+}
+
+pub fn checked_mul[T: integer](self: T, other: T) -> maybe[T] {
+  if self.mul_overflows(other) { missing() } else { found(value: self * other) }
+}
+test checked_operations_give_missing_where_the_operator_wraps {
+  let small: u8 = 250;
+  let signed: i8 = -100;
+  small.checked_add(5) == found(value: 255) and small.checked_add(6) == missing()
+    and signed.checked_sub(28) == found(value: -128) and signed.checked_sub(29) == missing()
+    and signed.checked_mul(2) == missing()
+}
+
+pub fn saturating_add[T: integer](self: T, other: T) -> T {
+  if not self.add_overflows(other) { self + other }
+  else if other < 0 { smallest[T]() }
+  else { largest[T]() }
+}
+
+pub fn saturating_sub[T: integer](self: T, other: T) -> T {
+  if not self.sub_overflows(other) { self - other }
+  else if other < 0 { largest[T]() }
+  else { smallest[T]() }
+}
+
+pub fn saturating_mul[T: integer](self: T, other: T) -> T {
+  if not self.mul_overflows(other) { self * other }
+  else if (self < 0) != (other < 0) { smallest[T]() }
+  else { largest[T]() }
+}
+test saturating_operations_stop_at_the_bounds {
+  let small: u8 = 250;
+  let signed: i8 = -100;
+  small.saturating_add(10) == 255 and small.saturating_sub(251) == 0
+    and signed.saturating_sub(100) == -128 and signed.saturating_mul(-2) == 127
+    and signed.saturating_mul(2) == -128 and signed.saturating_add(1) == -99
+}
+
+pub fn try_into[T: integer, U: integer](self: T) -> maybe[U] {
+  let converted = U(self);
+  if T(converted) == self and (converted < 0) == (self < 0) { found(value: converted) } else { missing() }
+}
+test try_into_gives_the_value_only_when_it_fits {
+  let wide: i64 = 300;
+  let negative: i64 = -1;
+  let top: u64 = 0xFFFFFFFFFFFFFFFF;
+  let byte: maybe[u8] = wide.try_into();
+  let half: maybe[i16] = wide.try_into();
+  let unsigned: maybe[u32] = negative.try_into();
+  let signed: maybe[i64] = top.try_into();
+  let kept: maybe[u64] = top.try_into();
+  byte == missing() and half == found(value: 300) and unsigned == missing() and signed == missing()
+    and kept == found(value: 0xFFFFFFFFFFFFFFFF)
+}
+
+pub fn to_text[T: integer](self: T) -> bytes {
+  if self == 0 { "0" }
+  else if self < 0 { "-" ++ self.digits_below_zero("") }
+  else { self.digits_above_zero("") }
+}
+test to_text_writes_decimal_digits {
+  let top: u64 = 0xFFFFFFFFFFFFFFFF;
+  let bottom: i8 = -128;
+  1203.to_text() == "1203" and (-45).to_text() == "-45" and 0.to_text() == "0"
+    and top.to_text() == "18446744073709551615" and bottom.to_text() == "-128"
+    and (-9223372036854775808).to_text() == "-9223372036854775808"
+}
+
+fn digits_above_zero[T: integer](self: T, text: bytes) -> bytes {
+  if self == 0 { text } else { (self / 10).digits_above_zero((u8(self % 10) + '0').byte() ++ text) }
+}
+
+fn digits_below_zero[T: integer](self: T, text: bytes) -> bytes {
+  if self == 0 { text } else { (self / 10).digits_below_zero(('0' - u8(self % 10)).byte() ++ text) }
+}
+
+pub union parse_error { empty(), invalid_digit(at: int), too_large(), too_small() }
+
+pub fn parse[T: integer](self: bytes) -> result[T, parse_error] {
+  if self.len() == 0 { err(error: empty()) }
+  else if self.byte_at(0) == '-' {
+    if self.len() == 1 or smallest[T]() == 0 { err(error: invalid_digit(at: 0)) }
+    else { self.digits_negative(1, 0) }
+  }
+  else { self.digits_positive(0, 0) }
+}
+test parse_reads_integers_of_the_type_asked_for_and_reports_errors {
+  let top: result[u64, parse_error] = "18446744073709551615".parse();
+  let past_top: result[u64, parse_error] = "18446744073709551616".parse();
+  let unsigned: result[u8, parse_error] = "-1".parse();
+  let small: result[i8, parse_error] = "-128".parse();
+  let past_small: result[i8, parse_error] = "-129".parse();
+  "1203".parse() == ok(value: 1203)
+    and "-45".parse() == ok(value: -45)
+    and "9223372036854775807".parse() == ok(value: 9223372036854775807)
+    and "-9223372036854775808".parse() == ok(value: -9223372036854775808)
+    and "".parse() == err(error: empty())
+    and "-".parse() == err(error: invalid_digit(at: 0))
+    and "12a".parse() == err(error: invalid_digit(at: 2))
+    and "9223372036854775808".parse() == err(error: too_large())
+    and "-9223372036854775809".parse() == err(error: too_small())
+    and top == ok(value: 0xFFFFFFFFFFFFFFFF) and past_top == err(error: too_large())
+    and unsigned == err(error: invalid_digit(at: 0))
+    and small == ok(value: -128) and past_small == err(error: too_small())
+}
+
+const decimal_radix = 10
+
+fn digits_positive[T: integer](self: bytes, index: int, value: T) -> result[T, parse_error] {
+  if index == self.len() { ok(value: value) } else {
+    let ch = self.byte_at(index);
+    if ch < '0' or ch > '9' { err(error: invalid_digit(at: index)) } else {
+      let digit = T(ch - '0');
+      if value.mul_overflows(decimal_radix) or (value * decimal_radix).add_overflows(digit) { err(error: too_large()) }
+      else { self.digits_positive(index + 1, value * decimal_radix + digit) }
+    }
+  }
+}
+
+fn digits_negative[T: integer](self: bytes, index: int, value: T) -> result[T, parse_error] {
+  if index == self.len() { ok(value: value) } else {
+    let ch = self.byte_at(index);
+    if ch < '0' or ch > '9' { err(error: invalid_digit(at: index)) } else {
+      let digit = T(ch - '0');
+      if value.mul_overflows(decimal_radix) or (value * decimal_radix).sub_overflows(digit) { err(error: too_small()) }
+      else { self.digits_negative(index + 1, value * decimal_radix - digit) }
+    }
+  }
+}
+
+fn byte_count(self: u8) -> int { 1 }
+
+fn byte_count(self: i8) -> int { 1 }
+
+fn byte_count(self: u16) -> int { 2 }
+
+fn byte_count(self: i16) -> int { 2 }
+
+fn byte_count(self: u32) -> int { 4 }
+
+fn byte_count(self: i32) -> int { 4 }
+
+fn byte_count(self: u64) -> int { 8 }
+
+fn byte_count(self: i64) -> int { 8 }
+
+pub fn to_le_bytes[T: multibyte](self: T) -> bytes { u64(self).low_first_bytes(self.byte_count(), "") }
+
+pub fn to_be_bytes[T: multibyte](self: T) -> bytes { u64(self).high_first_bytes(self.byte_count(), "") }
+test byte_order_writes_the_width_of_the_type {
+  let word: u32 = 0x01020304;
+  let half: i16 = -2;
+  word.to_le_bytes() == "\x04\x03\x02\x01" and word.to_be_bytes() == "\x01\x02\x03\x04"
+    and half.to_le_bytes() == "\xFE\xFF" and 1.to_be_bytes() == "\x00\x00\x00\x00\x00\x00\x00\x01"
+}
+
+fn low_first_bytes(self: u64, count: int, done: bytes) -> bytes {
+  if count == 0 { done } else { (self >> bits_per_byte@core/sys).low_first_bytes(count - 1, done ++ u8(self).byte()) }
+}
+
+fn high_first_bytes(self: u64, count: int, done: bytes) -> bytes {
+  if count == 0 { done } else { (self >> bits_per_byte@core/sys).high_first_bytes(count - 1, u8(self).byte() ++ done) }
+}
+
+fn encoded_integer[T: integer](self: T, out: bytes) -> bytes {
+  out ++ u64(self).low_first_bytes(self.byte_count(), "")
+}
+
+fn decoded_integer[T: integer](input: bytes) -> result[part[T, bytes], decode_error] {
+  let zero: T = 0;
+  let size = zero.byte_count();
+  if input.len() < size { err(error: unexpected_end()) }
+  else { ok(value: part(value: T(input.low_first_number(size - 1, 0)), state: input.slice(size, input.len()))) }
+}
+
+fn low_first_number(self: bytes, index: int, value: u64) -> u64 {
+  let now = (value << bits_per_byte@core/sys) | u64(self.byte_at(index));
+  if index == 0 { now } else { self.low_first_number(index - 1, now) }
+}
+
+pub fn u16_be_at(self: bytes, index: int) -> u16 { self.u16_le_at(index).swap_bytes() }
+
+pub fn u32_be_at(self: bytes, index: int) -> u32 { self.u32_le_at(index).swap_bytes() }
+
+pub fn u64_be_at(self: bytes, index: int) -> u64 { self.u64_le_at(index).swap_bytes() }
+
+pub fn i16_le_at(self: bytes, index: int) -> i16 { i16(self.u16_le_at(index)) }
+
+pub fn i16_be_at(self: bytes, index: int) -> i16 { i16(self.u16_be_at(index)) }
+
+pub fn i32_le_at(self: bytes, index: int) -> i32 { i32(self.u32_le_at(index)) }
+
+pub fn i32_be_at(self: bytes, index: int) -> i32 { i32(self.u32_be_at(index)) }
+
+pub fn i64_le_at(self: bytes, index: int) -> i64 { i64(self.u64_le_at(index)) }
+
+pub fn i64_be_at(self: bytes, index: int) -> i64 { i64(self.u64_be_at(index)) }
+test readers_give_the_number_in_either_order {
+  let data = "\xFF\xFE\x01\x02\x03\x04\x05\x06";
+  data.u16_be_at(0) == 0xFFFE and data.i16_le_at(0) == -257 and data.i16_be_at(0) == -2
+    and data.u32_be_at(2) == 0x01020304 and data.i32_le_at(2) == 0x04030201
+    and data.i32_be_at(0) == -130814 and data.u64_be_at(0) == 0xFFFE010203040506
+    and data.i64_le_at(0) == 0x060504030201FEFF and data.i64_be_at(0) == -561841801263866
+}
