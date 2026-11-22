@@ -103,7 +103,7 @@ A function returns one value. When it has two results, declare a record that hol
 ```qdx
 record halves { before: bytes, after: bytes }
 
-fn split_at_first(self: bytes, separator: i64) -> halves {
+fn split_at_first(self: bytes, separator: u8) -> halves {
   let at = self.index_of_byte(separator, 0);
   if at == self.len() { halves(before: self, after: "") }
   else { halves(before: self.slice(0, at), after: self.slice(at + 1, self.len())) }

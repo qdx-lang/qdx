@@ -54,8 +54,8 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 | `text.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `text` at position `at`. | |
 | `text.ends_with(ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
 | `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
-| `text.index_of_byte(wanted: i64, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
-| `text.with_byte_replaced(old: i64, new: i64)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
+| `text.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
+| `text.with_byte_replaced(old: u8, new: u8)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
 | `value.to_text()` | `bytes` | The `i64` `value` in decimal, with `-` in front if negative. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 | `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
@@ -243,7 +243,7 @@ pub trait decoded {
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
-| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: i64)`, `unknown_case(type_name: bytes, index: i64)`, `negative_length(length: i64)` or `trailing_bytes(count: i64)`. |
+| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: u8)`, `unknown_case(type_name: bytes, index: i64)`, `negative_length(length: i64)` or `trailing_bytes(count: i64)`. |
 
 ```qdx
 union move { step(dx: i64, dy: i64), wait() }
@@ -389,7 +389,7 @@ Standard output and stopping a program are in `core/io.qdx` and written bare. `s
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `print(b: bytes)` | `i64` | Writes `b` to standard output. Returns 0. Adds no line end. |
-| `put(value: i64)` | `i64` | Writes one byte to standard output. Returns `value`. |
+| `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
 | `write_fully(fd: i64, from: i64, remaining: i64)` | `i64` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
 
@@ -422,7 +422,7 @@ fn main() -> i64 {
   let path = "build/tests/library_page_note.txt";
   write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
   print(read_file@std/io(path).unwrap());
-  put(i64("!".byte_at(0)));
+  put("!".byte_at(0));
   print("\n");
   print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
   print("is_directory: " ++ shown(is_directory@std/io(path.directory_part@std/io())) ++ "\n");
