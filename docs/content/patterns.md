@@ -34,13 +34,13 @@ fn reversed_ints(self: list[int], done: list[int]) -> list[int] {
 fn text_of(self: list[int], done: bytes) -> bytes {
   match self {
     nil() => done,
-    cons(head, tail) => tail.text_of(done ++ " " ++ head.int_to_text())
+    cons(head, tail) => tail.text_of(done ++ " " ++ head.to_text())
   }
 }
 
 fn main() -> int {
   let rolls = [3, 5, 6];
-  print(rolls.sum(0).int_to_text() ++ " /" ++ rolls.doubled().text_of("") ++ " /"
+  print(rolls.sum(0).to_text() ++ " /" ++ rolls.doubled().text_of("") ++ " /"
     ++ rolls.reversed_ints([]).text_of(""));
   print("\n")
 }
@@ -77,7 +77,7 @@ fn points_of(self: bytes, all: list[result]) -> maybe[int] {
 fn standing(self: bytes, all: list[result]) -> bytes {
   match self.points_of(all) {
     missing() => self ++ " has not played",
-    found(points) => self ++ " has " ++ points.int_to_text()
+    found(points) => self ++ " has " ++ points.to_text()
   }
 }
 
@@ -129,7 +129,7 @@ Text is built by joining pieces into new bytes, using `++` for pieces written in
 fn main() -> int {
   let names = ["mira", "tomas", "ines"];
   print("players: " ++ names.sorted().joined(", ") ++ "\n");
-  print("rounds: " ++ 4.int_to_text() ++ ", best: " ++ 24.int_to_text() ++ "\n")
+  print("rounds: " ++ 4.to_text() ++ ", best: " ++ 24.to_text() ++ "\n")
 }
 ```
 
