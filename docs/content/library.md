@@ -22,7 +22,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
-| `value.byte()` | `bytes` | One byte holding the `u8` `value`. Given an `i64`, stops the program unless `value` is from 0 to 255. | |
+| `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
 | `b.byte_at(index: int)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
 | `b.u16_le_at(index: int)`, `b.u32_le_at(index: int)`, `b.u64_le_at(index: int)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: int, end: int)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
