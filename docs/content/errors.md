@@ -2244,11 +2244,11 @@ Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the
 ### outside the bytes, outside the arguments, outside 0 to 255
 
 ```qdx
-fn main() -> int { "abc".byte_at(3) }
+fn main() -> int { i64("abc".byte_at(3)) }
 ```
 
 ```stops
-1:26: error: byte_at: index is outside the bytes
+1:30: error: byte_at: index is outside the bytes
 ```
 
 Raised by the built-ins that take a position or a byte value. The position is the call in the source.
@@ -2256,8 +2256,9 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | Message | From |
 | --- | --- |
 | `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
+| `u16_le_at: index is outside the bytes`, and the same for `u32_le_at` and `u64_le_at` | the readers, when the index is negative or the bytes it reads run past the length |
 | `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
-| `byte: value is outside 0 to 255` | `byte` |
+| `byte: value is outside 0 to 255` | `byte` given an `i64` |
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
 
 Check the index against `len` or `arg_count()` first.

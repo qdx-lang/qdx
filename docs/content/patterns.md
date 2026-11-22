@@ -145,13 +145,13 @@ One chain of `++` copies each piece once. Growing a text one piece at a time in 
 There is nothing to store a running value in, so it is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
 
 ```qdx
-fn highest(self: bytes, index: int, best: int) -> int {
+fn highest(self: bytes, index: int, best: u8) -> u8 {
   if index == self.len() { best }
   else if self.byte_at(index) > best { self.highest(index + 1, self.byte_at(index)) }
   else { self.highest(index + 1, best) }
 }
 
-fn main() -> int { "\x03\x09\x04".highest(0, 0) }
+fn main() -> int { i64("\x03\x09\x04".highest(0, 0)) }
 ```
 
 ```status

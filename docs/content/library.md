@@ -22,8 +22,9 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `expect(holds: bool)` | `int` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
 | `heap_size()` | `int` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
-| `value.byte()` | `bytes` | One byte with the value of the `int` `value`. Stops the program unless `value` is from 0 to 255. | |
-| `b.byte_at(index: int)` | `int` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
+| `value.byte()` | `bytes` | One byte holding the `u8` `value`. Given an `i64`, stops the program unless `value` is from 0 to 255. | |
+| `b.byte_at(index: int)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
+| `b.u16_le_at(index: int)`, `b.u32_le_at(index: int)`, `b.u64_le_at(index: int)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: int, end: int)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
@@ -31,17 +32,20 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.rotate_left_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated left by `count` modulo 32. | One instruction. |
 | `x.rotate_right_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated right by `count` modulo 64. | One instruction. |
 | `x.rotate_left_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated left by `count` modulo 64. | One instruction. |
+| `x.rotate_right(count: int)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
+| `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
+| `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
 | `x.compare_with(y: int)` | `int` | -1, 0 or 1 as the `int` `x` is less than, equal to or greater than `y`. The `order` of `int` is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
 | `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 
 ```qdx
-fn main() -> int { "abc".byte_at(3) }
+fn main() -> int { i64("abc".byte_at(3)) }
 ```
 
 ```stops
-1:26: error: byte_at: index is outside the bytes
+1:30: error: byte_at: index is outside the bytes
 ```
 
 ## Bytes
@@ -69,7 +73,7 @@ fn main() -> int {
   print("big_endian: " ++ big_endian(2, 258).hex_of() ++ "\n");
   print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
   print("slice: " ++ "hello".slice(1, 4) ++ "\n");
-  print("byte_at: " ++ "A".byte_at(0).int_to_text() ++ "\n");
+  print("byte_at: " ++ i64("A".byte_at(0)).int_to_text() ++ "\n");
   print("byte: " ++ 65.byte() ++ "\n");
   print("contains: " ++ shown("hello".contains("ell")) ++ "\n");
   print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
@@ -380,7 +384,7 @@ fn main() -> int {
   let path = "build/tests/library_page_note.txt";
   write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
   print(read_file@std/io(path).unwrap());
-  put("!".byte_at(0));
+  put(i64("!".byte_at(0)));
   print("\n");
   print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
   print("is_directory: " ++ shown(is_directory@std/io(path.directory_part@std/io())) ++ "\n");
