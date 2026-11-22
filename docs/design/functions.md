@@ -1,6 +1,6 @@
 # Closures and known function arguments
 
-Status: decided 22 November 2026, not built. Function values themselves (`F1a`) and copying a function for a named function its caller passes are built and documented under Function values in `docs/content/language.md` and in `internals.md`. What is left is closures (`F1b`), copying for a closure its caller passes, and the library's higher-order functions.
+Status: decided 22 November 2026, partly built. Function values themselves (`F1a`), copying a function for a named function its caller passes, the representation below, and closures that capture nothing are built and documented under Function values in `docs/content/language.md` and in `internals.md`. What is left is captures, copying for a closure its caller passes, and the library's higher-order functions.
 
 ## Requirements
 
@@ -42,7 +42,10 @@ A function is already copied for each named function a call passes to a paramete
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. Changes to `compiler/codegen/emit.qdx` do not overlap with other backend changes.
 
-1. **Closures (`F1b`).** Add `|a, b| ...` (benchmarked with `docs/bench/`), positional captures with 0-capture closures unified with plain functions, heap closure blocks and descriptor-driven copy and scan in `compiler/codegen/regions.qdx`, captures in `fold` and `build` and `closure#<hex>(...)` in `core/function.qdx`, the flow analysis for capture traits, and copies with captures unboxed.
+1. **Captures (`F1b`).** The written form `|a, b| ...` is built as Rust's, the form agents write most, without the benchmark harness, which the owner judged unneeded on 21 November 2026. Each closure is already lifted into a function named after the function around it. Captures add positional parameters to that function, a heap block made where the closure is written, an entry for each closure that reads its captures from the block in `rax` and goes to the lifted function, and descriptor-driven copy and scan in `compiler/codegen/regions.qdx`, all in one step, since a capture without its block and its traits could not be compared correctly.
+   - **Comparison.** `==` on a function type can no longer be one comparison of words, because two closures made apart with equal captures are equal. It goes through `equatable`, which compares descriptors first, so two plain functions still compare in one step.
+   - **Traits over captures.** Each closure of a type `F` is a case of `F` whose fields are its captures, and a type's cases are known only when every reachable function is checked. So derived impls for function types are made in a last round of checking, after every other function, when the closures of each type are known. That round only calls trait functions on captures, which can ask for derived impls of the capture types but never makes a closure, so it ends. `closure#<hex>(...)` in `core/function.qdx` and the flow analysis for capture traits come with it.
+   - **Copies.** A closure written at a call is copied for with its captures as extra parameters.
 2. **The library.** `sorted_by`, `mapped` and the other higher-order functions taking caller choices, written with plain `fn(A) -> B` parameters.
 
 ## Rejected

@@ -64,7 +64,7 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Closures, and copying a function for a closure its caller passes, so a closure written at a call is never made.
+- Closures that capture values from the function around them, and copying a function for such a closure its caller passes, so a closure written at a call is never made.
 
 **The toolchain**
 
@@ -115,6 +115,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Added closures that use only their own parameters and names declared outside functions, written `|a, b| body` or `|| body`, with their types taken from the function type expected where they are written. A closure is lifted into a function of its own, so `|x| x + 1` is the same value as a named function with that code. A closure that uses a name of the function around it is refused for now, naming it. `||` where an expression starts is a closure with no parameters, and between two operands it still says `'||' is written 'or'`. Checking each function now carries the closures it holds, and the compiler builds `tasks` in 1.0024 of the instructions with 16 more page faults and no change in time that could be measured.
 - A call that passes a named function to a parameter the callee calls through goes to a copy of the callee where those calls are direct, so they can be inlined like any other. A program that sums 100,000 numbers through a function argument twice and recurses 200,000 times through one runs 0.362 of the instructions it did, the same count as the program written with direct calls. A program that takes no function values skips the copying without walking anything.
 - Added function values. A function's name used as a value gives a value of type `fn(A) -> B`, which is called like a function, kept in records, lists and unions, and known by the BLAKE3 hash of its checked code, so two functions with the same code are the same value. `core/function.qdx` gives every function type `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded`, written over the new shape functions `function_hash` and `function_at`, and derived traits reach function types too. A saved function value loads only as the same code, or gives the new `unknown_function` case of `decode_error`. A program that takes no function values runs the same code as before, and checks no `function` impl. The compiler builds `tasks` in 0.981 of the instructions with 1.01 of the page faults, most of them from reading `core/function.qdx`, but in about 1.035 of the time. That gap is within what code layout alone moves, and it stays unexplained until `P1a` can vary the layout or hardware counters can see the compiler.
 - Finding the types a file declares looks only at the words that declare one, and an `impl` for a closed trait's parameter finds its functions by name. Compiling a program that uses nothing takes 0.874 of the instructions it did, and the compiler builds `tasks` in 0.956 of the instructions and about 0.965 of the time.

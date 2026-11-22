@@ -1,0 +1,94 @@
+record capturing { outer: list[bytes], found: list[bytes] }
+
+fn captured_name(self: capturing, inner: list[bytes], name: bytes) -> capturing {
+  if inner.contains(name) or not self.outer.contains(name) or self.found.contains(name) { self }
+  else { self with { found: self.found ++ [name] } }
+}
+
+fn captured_names(self: capturing, inner: list[bytes], names: list[bytes]) -> capturing {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.captured_name(inner, head).captured_names(inner, tail)
+  }
+}
+
+fn captured_in(self: capturing, inner: list[bytes], e: expr@compiler/ast) -> capturing {
+  match e.kind {
+    e_var(name) | e_fn_ref(name, _) => self.captured_name(inner, name),
+    e_call(name, _, args, dotted, lookup) =>
+      (if lookup.calls_local(dotted, name, inner ++ self.outer) { self.captured_name(inner, name) } else { self })
+        .captured_in_all(inner, args),
+    e_closure(_, _, captures) => self.captured_names(inner, captures),
+    e_neg(operand) | e_complement(operand) | e_not(operand) | e_field(operand, _) | e_try(operand, _) =>
+      self.captured_in(inner, operand),
+    e_binary(_, left, right) => self.captured_in(inner, left).captured_in(inner, right),
+    e_if(cond, then_block, else_block) =>
+      self.captured_in(inner, cond).captured_in_block(inner, then_block).captured_in_block(inner, else_block),
+    e_call_expr(callee, args) => self.captured_in(inner, callee).captured_in_all(inner, args),
+    e_make(_, _, inits) => self.captured_in_inits(inner, inits),
+    e_update(base, inits) => self.captured_in(inner, base).captured_in_inits(inner, inits),
+    e_match(scrutinee, arms) => self.captured_in(inner, scrutinee).captured_in_arms(inner, arms),
+    e_block(body) | e_region(body) => self.captured_in_block(inner, body),
+    e_list(items, _, _) => self.captured_in_all(inner, items),
+    e_fold(field, values, state, start, body, other) => self.captured_in_all(inner, values)
+      .captured_in(inner, start)
+      .captured_in_block(cons(head: field, tail: cons(head: state, tail: inner)), body)
+      .captured_in_other(inner, other),
+    e_build(form, state, start, body, other) => self.captured_in_form(inner, form)
+      .captured_in(inner, start)
+      .captured_in_block(cons(head: build_field@compiler/ast, tail: cons(head: state, tail: inner)), body)
+      .captured_in_other(inner, other),
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) => self
+  }
+}
+
+fn captured_in_all(self: capturing, inner: list[bytes], es: list[expr@compiler/ast]) -> capturing {
+  match es {
+    nil() => self,
+    cons(head, tail) => self.captured_in(inner, head).captured_in_all(inner, tail)
+  }
+}
+
+fn captured_in_inits(self: capturing, inner: list[bytes], inits: list[init@compiler/ast]) -> capturing {
+  match inits {
+    nil() => self,
+    cons(head, tail) => self.captured_in(inner, head.value).captured_in_inits(inner, tail)
+  }
+}
+
+fn captured_in_arms(self: capturing, inner: list[bytes], arms: list[arm@compiler/ast]) -> capturing {
+  match arms {
+    nil() => self,
+    cons(head, tail) => self.captured_in(head.arm_binders() ++ inner, head.body).captured_in_arms(inner, tail)
+  }
+}
+
+fn captured_in_block(self: capturing, inner: list[bytes], b: block@compiler/ast) -> capturing {
+  match b.stmts {
+    nil() => self.captured_in(inner, b.result),
+    cons(head, tail) => match head {
+      s_let(_, name, _, value) =>
+        self.captured_in(inner, value).captured_in_block(cons(head: name, tail: inner), b with { stmts: tail }),
+      s_expr(value) => self.captured_in(inner, value).captured_in_block(inner, b with { stmts: tail })
+    }
+  }
+}
+
+fn captured_in_form(self: capturing, inner: list[bytes], form: build_form@compiler/ast) -> capturing {
+  match form {
+    b_record() => self,
+    b_case(index) => self.captured_in(inner, index),
+    b_like(value) => self.captured_in(inner, value)
+  }
+}
+
+fn captured_in_other(self: capturing, inner: list[bytes], other: maybe[block@compiler/ast]) -> capturing {
+  match other {
+    missing() => self,
+    found(value) => self.captured_in_block(inner, value)
+  }
+}
+
+fn captures_of(self: expr@compiler/ast, params: list[bytes], outer: list[bytes]) -> list[bytes] {
+  capturing(outer: outer, found: []).captured_in(params, self).found
+}

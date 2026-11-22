@@ -235,7 +235,7 @@ fn typed_by_use(self: context, e: expr@compiler/ast) -> bool {
     e_call(name, _, _, _, lookup) => lookup != by_type() and self.undeclared(name),
     e_make(name, _, _) => self.undeclared(name),
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
-      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _)
+      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_field(_, _) | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_)
       | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) => false
@@ -354,7 +354,7 @@ fn receiver_name(self: expr@compiler/ast) -> bytes {
   match self.kind {
     e_call(name, _, _, _, _) | e_make(name, _, _) => name,
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
-      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _)
+      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_field(_, _) | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_)
       | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) => ""
@@ -576,6 +576,54 @@ fn typed_fn_sig(self: context, e: expr@compiler/ast, name: bytes, s: signature@c
     value: e.p_rebuilt(pe_fn(ctx: self, name: name, shown: shown, sig: s,
       type_args: type_args, fn_type: inst_fn_ty)),
     state: filled.state)
+}
+
+const closure_mark = "%closure"
+
+fn closure_needs_type(at: pos@compiler/ast) -> never {
+  fail@compiler/report(at, "a closure takes its parameter and result types from the function type expected "
+    ++ "where it is written, so write that type, as in 'let f: fn(i64) -> i64 = |x| x + 1'")
+}
+
+fn closure_env(self: list[bytes], types: list[itype], env: map[bytes, itype]) -> map[bytes, itype] {
+  match self {
+    nil() => env,
+    cons(head, tail) => match types {
+      nil() => env,
+      cons(first, later) => tail.closure_env(later, env.with_entry(head, first))
+    }
+  }
+}
+
+fn typed_closure(self: context, e: expr@compiler/ast, params: list[bytes], body: expr@compiler/ast,
+  captures: list[bytes], expected: maybe[itype], st: solver) -> typed {
+  match captures {
+    cons(first, _) => fail@compiler/report(e.at, "this closure uses '" ++ first ++ "' from the function around it, "
+      ++ "and closures that capture values are not built yet, so pass '" ++ first ++ "' as a parameter instead"),
+    nil() => match expected {
+      missing() => closure_needs_type(e.at),
+      found(want) => match st.resolve(want) {
+        iv_fn(param_types, ret) =>
+          if param_types.len() != params.len() {
+            fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), and '"
+              ++ st.itype_name(want) ++ "' expected here takes " ++ param_types.len().to_text())
+          } else {
+            let inside = self with { returning: missing() };
+            let typed_body = inside.typed_expr(params.closure_env(param_types, empty_map()), body,
+              ret.i_expecting(), st);
+            let unified = typed_body.state.unify_assign(body.at, "result of the closure", ret, typed_body.type);
+            let name = self.owner.name ++ closure_mark ++ unified.closures.len().to_text();
+            let fn_type = iv_fn(params: param_types, ret: ret);
+            typed(type: fn_type,
+              value: e.p_rebuilt(pe_closure(name: name, type_args: self.owner.type_params.params_as_types(),
+                fn_type: fn_type)),
+              state: unified with { closures: cons(head: closure_found(name: name, params: params,
+                param_types: param_types, ret: ret, body: typed_body.value), tail: unified.closures) })
+          },
+        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => closure_needs_type(e.at)
+      }
+    }
+  }
 }
 
 fn typed_fn_value(self: context, e: expr@compiler/ast, name: bytes,
@@ -999,7 +1047,7 @@ fn is_checked_p_var(self: p_expr) -> bool {
     pe_int(_, _, _, _) | pe_bool(_) | pe_bytes(_) | pe_neg(_, _) | pe_complement(_, _)
       | pe_not(_) | pe_binary(_, _, _, _, _) | pe_cast(_, _, _)
       | pe_compare(_, _, _, _, _, _, _, _) | pe_if(_, _, _) | pe_call(_, _, _, _, _, _)
-      | pe_fn(_, _, _, _, _, _) | pe_call_indirect(_, _)
+      | pe_fn(_, _, _, _, _, _) | pe_closure(_, _, _) | pe_call_indirect(_, _)
       | pe_make(_, _, _) | pe_block(_) | pe_get(_, _) | pe_region(_, _)
       | pe_switch(_, _) | pe_shape(_, _, _) | pe_try(_, _, _, _, _, _, _, _)
       | pe_keep(_, _, _) | pe_hole(_) => false
