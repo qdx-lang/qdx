@@ -24,8 +24,49 @@ fn moves_blocks(self: shapes@compiler/checked, t: ty@compiler/ast) -> bool {
   match t {
     t_bytes() | t_union(_, _) => true,
     t_record(_, _) => self.shape_of(t).fields_count() > 0,
+    t_fn(_, _) => true,
     t_param(_) => panic("a type parameter reached a region copy"),
-    t_int(_) | t_bool() | t_never() | t_entity() | t_world(_) | t_fn(_, _) => false
+    t_int(_) | t_bool() | t_never() | t_entity() | t_world(_) => false
+  }
+}
+
+fn is_fn_copy(self: ty@compiler/ast) -> bool {
+  match self {
+    t_fn(_, _) => true,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _) | t_world(_)
+      | t_param(_) => false
+  }
+}
+
+fn descriptor_in(target: i64) -> code { loaded(target, register_rax, 0).seq(plus(target, register_rax)) }
+
+fn closure_fresh() -> code {
+  let copy_block = push_rax()
+    .seq7(push_rcx(), mov_rsi_rax(), mov_rdi_r11(), rep_movsb(),
+    pop_rcx(), pop_rax());
+  let size = descriptor_in(register_rcx).seq(loaded(register_rcx, register_rcx, descriptor_block_size));
+  let scan = descriptor_in(register_rsi)
+    .seq4(plus_number(register_rsi, descriptor_scan), loaded(register_rdi, register_rsi, 0), plus(register_rsi, register_rdi));
+  let distance_moved = moved(register_rdi, register_rax)
+    .seq5(minus(register_rdi, register_rdx), loaded(register_rsi, register_r11, 0), plus(register_rsi, register_rdi),
+    stored(register_r11, 0, register_rsi));
+  size.seq4(copy_block, mov_rdx_r11(), sub_rdx_r10())
+    .seq5(scan, mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), distance_moved)
+    .seq6(mov_at_rax_from_rdx(), mov_rsi_rax(), minus(register_rsi, register_rbx),
+    shifted_into(register_rsi, shift_right_zero_kind, word_shift), bit_set_at_r8_rsi())
+    .seq(add_r11_rcx().seq(mov_rax_rdx()))
+}
+
+fn closure_scan_routine(self: shapes@compiler/checked, captures: list[ty@compiler/ast]) -> code {
+  let fields = captures.capture_fields();
+  push_rdx().seq4(self.scanned_fields(fields, closure_header_words, 0)
+    .seq(mov_eax_imm32(word * (closure_header_words + fields.len()))), pop_rdx(), ret())
+}
+
+fn capture_fields(self: list[ty@compiler/ast]) -> list[param@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: param@compiler/ast(name: "", type: head), tail: tail.capture_fields())
   }
 }
 
@@ -47,9 +88,9 @@ fn copy_routine(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
     mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), mov_at_rax_from_rdx(), mov_rsi_rax())
     .seq4(minus(register_rsi, register_rbx), shifted_into(register_rsi, shift_right_zero_kind, word_shift),
     bit_set_at_r8_rsi());
-  let fresh = self.block_size_in_rcx(t)
-    .seq4(copy_block, record_block,
-    add_r11_rcx().seq(mov_rax_rdx()));
+  let fresh = if t.is_fn_copy() { closure_fresh() } else {
+    self.block_size_in_rcx(t).seq4(copy_block, record_block, add_r11_rcx().seq(mov_rax_rdx()))
+  };
   let found = mov_rax_at_rax().seq(ret());
   let inside = mov_rdx_rax()
     .seq5(minus(register_rdx, register_rbx), shifted_into(register_rdx, shift_right_zero_kind, word_shift), bit_tested_at_r8_rdx(),
@@ -208,7 +249,7 @@ fn with_type_to_copy(self: target, acc: list[ty@compiler/ast]) -> list[ty@compil
   match self {
     to_copy(type) => acc.with_type(type),
     to_entry() | to_alloc() | to_new_bytes() | to_runtime_error() | to_function(_)
-      | to_fn_desc(_) | to_fn_entry(_) | to_fn_table(_, _) | to_scan(_) | to_evacuate() | to_write_text()
+      | to_fn_desc(_) | to_fn_entry(_) | to_closure_scan(_) | to_fn_table(_, _) | to_scan(_) | to_evacuate() | to_write_text()
       | to_write_number() | to_bytes_order() | to_stop(_) => acc
   }
 }
@@ -253,8 +294,10 @@ fn routine_parts(self: shapes@compiler/checked, types: list[ty@compiler/ast], la
   match types {
     nil() => later,
     cons(head, tail) => cons(head: code_part(to: to_copy(type: head), body: self.copy_routine(head)),
-      tail: cons(head: code_part(to: to_scan(type: head), body: self.scan_routine(head)),
-        tail: self.routine_parts(tail, later)))
+      tail: if head.is_fn_copy() { self.routine_parts(tail, later) } else {
+        cons(head: code_part(to: to_scan(type: head), body: self.scan_routine(head)),
+          tail: self.routine_parts(tail, later))
+      })
   }
 }
 

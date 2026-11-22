@@ -2,19 +2,36 @@ pub record fn_entry { hash: bytes, case_index: i64, canonical_name: bytes }
 
 pub record fn_type_table { fn_type: ty@compiler/ast, entries: list[fn_entry] }
 
-pub record function_hashes { by_func: map[bytes, fn_entry], by_type: map[bytes, fn_type_table] }
-
-pub fn empty_function_hashes() -> function_hashes {
-  function_hashes(by_func: empty_map(), by_type: empty_map())
+pub record function_hashes {
+  by_func: map[bytes, fn_entry], by_type: map[bytes, fn_type_table], captures: map[bytes, list[ty@compiler/ast]]
 }
 
-record fn_ref_site { label: bytes, fn_type: ty@compiler/ast }
+pub fn empty_function_hashes() -> function_hashes {
+  function_hashes(by_func: empty_map(), by_type: empty_map(), captures: empty_map())
+}
+
+record fn_ref_site { label: bytes, fn_type: ty@compiler/ast, captures: list[ty@compiler/ast] }
+
+fn captures_by_name(self: list[fn_ref_site], by_func: map[bytes, fn_entry], acc: map[bytes, list[ty@compiler/ast]])
+  -> map[bytes, list[ty@compiler/ast]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.captures_by_name(by_func, match head.captures {
+      nil() => acc,
+      cons(_, _) => match by_func.value_of(head.label) {
+        found(entry) => acc.with_entry(entry.canonical_name, head.captures),
+        missing() => acc
+      }
+    })
+  }
+}
 
 fn refs_in_expr(self: expr@compiler/checked, acc: list[fn_ref_site]) -> list[fn_ref_site] {
   match self.kind {
     k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc,
-    k_fn(name, type_args, fn_type) =>
-      cons(head: fn_ref_site(label: name.instance_label@compiler/ast(type_args), fn_type: fn_type), tail: acc),
+    k_fn(name, type_args, fn_type, captures) => captures.capture_values@compiler/checked().refs_in_exprs(
+      cons(head: fn_ref_site(label: name.instance_label@compiler/ast(type_args), fn_type: fn_type,
+        captures: captures.capture_types@compiler/checked()), tail: acc)),
     k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) =>
       operand.refs_in_expr(acc),
     k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
@@ -206,7 +223,7 @@ fn table_from_sorted_hashes(hashes: list[bytes], buckets: map[bytes, list[bytes]
 fn build_all_tables(groups: list[map_entry[bytes, type_group]], done: map[bytes, bytes],
   by_func: map[bytes, fn_entry], by_type: map[bytes, fn_type_table]) -> function_hashes {
   match groups {
-    nil() => function_hashes(by_func: by_func, by_type: by_type),
+    nil() => function_hashes(by_func: by_func, by_type: by_type, captures: empty_map()),
     cons(head, tail) => {
       let buckets = bucket_by_hash(head.value.labels, done, empty_map());
       let sorted_hashes = map_keys(buckets.map_entries()).sorted();
@@ -264,7 +281,7 @@ fn probe_program(shapes: shapes@compiler/checked, fs: list[func@compiler/checked
 }
 
 fn ref_fn(name: bytes, ps: list[ty@compiler/ast], ret: ty@compiler/ast) -> expr@compiler/checked {
-  ex(k_fn@compiler/checked(name: name, type_args: [], fn_type: tf(ps, ret)))
+  ex(k_fn@compiler/checked(name: name, type_args: [], fn_type: tf(ps, ret), captures: []))
 }
 
 fn head_case_zero(self: list[fn_entry]) -> bool {
@@ -290,7 +307,8 @@ pub fn hash_functions(self: program@compiler/checked) -> function_hashes {
       let adj = build_func_adj(reached, self.shapes, table, empty_map());
       let sccs = tarjan_sccs(reached, adj);
       let done = hash_all_sccs(sccs, self.shapes, table, type_hashes, empty_map());
-      build_all_tables(grouped_by_type(sites, empty_map()).map_entries(), done, empty_map(), empty_map())
+      let built = build_all_tables(grouped_by_type(sites, empty_map()).map_entries(), done, empty_map(), empty_map());
+      built with { captures: sites.captures_by_name(built.by_func, empty_map()) }
     }
   }
 }

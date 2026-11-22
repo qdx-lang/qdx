@@ -188,12 +188,111 @@ const fn_hash_shape = "function_hash"
 
 const fn_at_shape = "function_at"
 
+const fn_hash_at_shape = "function_hash_at"
+
+const closure_case_shape = "#closure_case"
+
+const closure_capture_shape = "#closure_capture"
+
+const closure_made_shape = "#closure_made"
+
+const same_function_shape = "#same_function"
+
+const unwritable_mark = '#'
+
 fn is_shape_function(self: bytes) -> bool {
-  self == case_index_shape or self == case_name_shape or self == case_count_shape or self == case_name_at_shape
-    or self == type_name_shape or self == fn_hash_shape or self == fn_at_shape
+  if self.is_closure_shape() { true }
+  else {
+    self == case_index_shape or self == case_name_shape or self == case_count_shape or self == case_name_at_shape
+      or self == type_name_shape or self == fn_hash_shape or self == fn_at_shape or self == fn_hash_at_shape
+  }
 }
 
-fn takes_index(self: bytes) -> bool { self == case_name_at_shape or self == fn_at_shape }
+fn is_closure_shape(self: bytes) -> bool { self.len() > 0 and self.byte_at(0) == unwritable_mark }
+
+fn written_text(self: list[expr@compiler/ast]) -> bytes {
+  match self {
+    cons(head, _) => match head.kind {
+      e_bytes(text) => text,
+      e_int(_, _, _) | e_bool(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+        | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
+        | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+        | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+        | e_try(_, _) => panic("a closure's shape lost its label")
+    },
+    nil() => panic("a closure's shape lost its label")
+  }
+}
+
+record typed_values { types: list[itype], values: list[p_expr], state: solver }
+
+fn typed_each(self: context, env: map[bytes, itype], es: list[expr@compiler/ast], st: solver) -> typed_values {
+  match es {
+    nil() => typed_values(types: [], values: [], state: st),
+    cons(head, tail) => {
+      let first = self.typed_expr(env, head, missing(), st);
+      let rest = self.typed_each(env, tail, first.state);
+      typed_values(types: cons(head: first.type, tail: rest.types), values: cons(head: first.value, tail: rest.values),
+        state: rest.state)
+    }
+  }
+}
+
+fn positions(self: list[itype], index: i64) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: index.to_text(), tail: tail.positions(index + 1))
+  }
+}
+
+fn typed_closure_shape(self: context, env: map[bytes, itype], e: expr@compiler/ast, name: bytes,
+  type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], st: solver) -> typed {
+  if name == closure_case_shape {
+    typed(type: iv_fixed(t: t_i64@compiler/ast()),
+      value: e.p_rebuilt(pe_shape(name: name, of: iv_fixed(t: t_i64@compiler/ast()),
+        args: [e.p_rebuilt(pe_bytes(text: args.written_text()))])), state: st)
+  } else if name == closure_capture_shape {
+    let value = self.typed_expr(env, args.item_or(e.at), missing(), st);
+    let index = match args.rest_of().item_or(e.at).kind {
+      e_int(v, _, _) => v.exact_to_canonical(ik_i64@compiler/ast(), false).unwrap(),
+      e_bytes(_) | e_bool(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+        | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
+        | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+        | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+        | e_try(_, _) => panic("a closure's capture lost its place")
+    };
+    typed(type: type_args.first_type().to_itype(),
+      value: e.p_rebuilt(pe_get(target: value.value, index: closure_header_words@compiler/checked + index)), state: value.state)
+  } else if name == closure_made_shape {
+    let held = self.typed_each(env, args.rest_of(), st);
+    let fn_type = type_args.first_type().to_itype();
+    typed(type: fn_type,
+      value: e.p_rebuilt(pe_closure(name: args.written_text(), type_args: [], fn_type: fn_type,
+        captures: held.types.positions(0).p_values_captured(held.types, held.values))), state: held.state)
+  } else {
+    let left = self.typed_expr(env, args.item_or(e.at), missing(), st);
+    let right = self.typed_expr(env, args.rest_of().item_or(e.at), missing(), left.state);
+    typed(type: iv_fixed(t: t_bool()),
+      value: e.p_rebuilt(pe_compare(ctx: self, kind: c_eq@compiler/ast(), by: compared_by_syntax@compiler/ast(),
+        left_at: e.at, right_at: e.at, compared: iv_fixed(t: t_i64@compiler/ast()), left: left.value, right: right.value)),
+      state: right.state)
+  }
+}
+
+fn p_values_captured(self: list[bytes], types: list[itype], values: list[p_expr]) -> list[p_capture] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match types {
+      nil() => [],
+      cons(t, later) => match values {
+        nil() => [],
+        cons(v, rest) => cons(head: p_capture(name: head, type: t, value: v), tail: tail.p_values_captured(later, rest))
+      }
+    }
+  }
+}
+
+fn takes_index(self: bytes) -> bool { self == case_name_at_shape or self == fn_at_shape or self == fn_hash_at_shape }
 
 fn is_dotted_shape(self: bytes) -> bool {
   self == case_index_shape or self == case_name_shape or self == fn_hash_shape
@@ -226,7 +325,8 @@ fn typed_shape_with_first(self: context, e: expr@compiler/ast, name: bytes,
 
 fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast, name: bytes,
   type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], dotted: bool, st: solver) -> typed {
-  if name.is_dotted_shape() {
+  if name.is_closure_shape() { self.typed_closure_shape(env, e, name, type_args, args, st) }
+  else if name.is_dotted_shape() {
     check_shape_form(e.at, name, dotted, true, type_args, false, args, 1);
     match args {
       nil() => panic("a shape call lost its value"),
@@ -244,7 +344,7 @@ fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
       nil() => panic("a shape call lost its type"),
       cons(head, _) => head
     };
-    if name == case_name_at_shape {
+    if name == case_name_at_shape or name == fn_hash_at_shape {
       match args {
         nil() => panic("a shape call lost its index"),
         cons(head, _) => {
