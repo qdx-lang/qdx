@@ -25,7 +25,7 @@ fn main() -> i64 { 42 }
 | Type | Values |
 | --- | --- |
 | `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
-| `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. `int` is a second spelling of `i64`. |
+| `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
 | `never` | No values. The type of an expression that does not finish. |
@@ -965,7 +965,7 @@ case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
-type        = "int" | "bool" | "bytes" | "never" | "entity" | reference [ type-args ] ;
+type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | reference [ type-args ] ;
 
 block     = "{" { statement } expression "}" ;
 statement = "let" name [ ":" type ] "=" expression ";"

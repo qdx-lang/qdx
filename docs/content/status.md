@@ -15,7 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, which every record and union without its own `impl` then has.
-- The types `bool`, `bytes`, `never` and `entity`, and integers of every common width, `u8` to `u64` and `i8` to `i64`, with `int` a second spelling of `i64`, wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
+- The types `bool`, `bytes`, `never` and `entity`, and integers of every common width, `u8` to `u64` and `i8` to `i64`, wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
 - Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
@@ -114,7 +114,8 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
-- `core`, `std`, the engine, the compiler, the examples and the docs write `i64` where they wrote `int`. `int` stays a second spelling of `i64` for programs.
+- **Breaking:** `int` is no longer a type. It is written `i64`, and the compiler says so wherever `int` is written as a type or a conversion.
+- `core`, `std`, the engine, the compiler, the examples and the docs write `i64` where they wrote `int`.
 - A number or a name whose integer type nothing has decided yet takes, before a dot, the only integer type that has the function, so `65.byte()` is a `u8`. **Breaking:** `byte` takes only a `u8`, so it can no longer stop the program, and a value worked out as an `i64` is converted first, as in `u8(code).byte()`.
 - **Breaking:** removed `int_to_text`, `little_endian` and `big_endian` from `core`. `x.to_text()` writes any integer in decimal, and `to_le_bytes` and `to_be_bytes` write as many bytes as the type is wide, so `little_endian(4, n)` is `u32(n).to_le_bytes()`.
 - SHA-256 in `std/crypto/sha256` works in `u32`, reading each word with one load. Hashing 16 MiB takes 0.866 of the cycles it did. **Breaking:** removed the built-ins `rotate_right_32`, `rotate_left_32`, `rotate_right_64` and `rotate_left_64`, which `rotate_right` and `rotate_left` on a `u32` or `u64` replace.
