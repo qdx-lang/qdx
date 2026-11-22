@@ -12,13 +12,15 @@ union p_stmt {
 }
 
 union p_expr_kind {
-  pe_int(value: int),
+  pe_int(value: exact_int@compiler/ast, hex: bool, text: bytes, of: itype),
   pe_bool(value: bool),
   pe_bytes(text: bytes),
   pe_var(name: bytes),
-  pe_neg(operand: p_expr),
+  pe_neg(operand: p_expr, of: itype),
+  pe_complement(operand: p_expr, of: itype),
   pe_not(operand: p_expr),
-  pe_binary(op: arith_op@compiler/checked, left: p_expr, right: p_expr),
+  pe_binary(op: arith_op@compiler/checked, of: itype, right_of: itype, left: p_expr, right: p_expr),
+  pe_cast(from: itype, to: int_kind@compiler/ast, operand: p_expr),
   pe_compare(ctx: context, kind: comparison@compiler/ast, by: compared_by@compiler/ast,
     left_at: pos@compiler/ast, right_at: pos@compiler/ast, compared: itype, left: p_expr, right: p_expr),
   pe_if(cond: p_expr, then_block: p_block, else_block: p_block),
@@ -201,7 +203,7 @@ fn finalize_compare(self: solver, at: pos@compiler/ast, ctx: context, kind: comp
     let by_call = expr@compiler/checked(at: at, kind:
       if by_equals {
         if kind == c_eq@compiler/ast() { call.kind } else { k_not(operand: call) }
-      } else { k_compare(op: kind.compare_op(), compared: t_int(), left: call, right: zero) });
+      } else { k_compare(op: kind.compare_op(), compared: t_i64@compiler/ast(), left: call, right: zero) });
     expr@compiler/checked(at: at, kind: k_by_type(of: t,
       machine: expr@compiler/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r)),
       other: by_call))
@@ -225,16 +227,70 @@ fn finalize_try(self: solver, at: pos@compiler/ast, ctx: context, operand: p_exp
   }
 }
 
+fn concrete_int_kind(self: solver, t: itype) -> int_kind@compiler/ast {
+  match self.concrete_ty(t) {
+    t_int(kind) => kind,
+    t_never() => ik_i64@compiler/ast(),
+    t_bool() | t_bytes() | t_entity() | t_record(_, _) | t_union(_, _)
+      | t_world(_) | t_param(_) => panic("expected an integer type in finalize")
+  }
+}
+
+fn finalized_literal(self: solver, at: pos@compiler/ast, value: exact_int@compiler/ast,
+  hex: bool, text: bytes, of: itype) -> expr_kind@compiler/checked {
+  let kind = self.concrete_int_kind(of);
+  match value.exact_to_canonical(kind, hex) {
+    found(word) => k_int(value: word),
+    missing() => {
+      let shown = if text.len() > 0 { text } else { value.exact_to_text() };
+      if hex {
+        fail@compiler/report(at, "number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
+          ++ " (" ++ kind.int_bits().int_to_text() ++ " bits)")
+      } else {
+        fail@compiler/report(at, "number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
+          ++ " (" ++ kind.int_range_text() ++ ")")
+      }
+    }
+  }
+}
+
+fn is_shift_arith(self: arith_op@compiler/checked) -> bool {
+  self == arith_shift_left@compiler/checked()
+    or self == arith_shift_right@compiler/checked()
+    or self == arith_shift_right_zero@compiler/checked()
+}
+
+fn is_bool_or_append_arith(self: arith_op@compiler/checked) -> bool {
+  self == arith_append@compiler/checked()
+    or self == arith_and@compiler/checked()
+    or self == arith_or@compiler/checked()
+}
+
 fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
   expr@compiler/checked(at: e.at, kind: match e.kind {
-    pe_int(value) => k_int(value: value),
+    pe_int(value, hex, text, of) => self.finalized_literal(e.at, value, hex, text, of),
     pe_bool(value) => k_bool(value: value),
     pe_bytes(text) => k_bytes(text: text),
     pe_var(name) => k_var(name: name),
-    pe_neg(operand) => k_neg(operand: self.finalize_expr(operand)),
+    pe_neg(operand, of) => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand)),
+    pe_complement(operand, of) => {
+      let kind = self.concrete_int_kind(of);
+      k_binary(op: arith_bit_xor@compiler/checked(), kind: kind, shift_signed: false,
+        left: self.finalize_expr(operand),
+        right: expr@compiler/checked(at: e.at, kind: k_int(value: kind.complement_mask())))
+    },
     pe_not(operand) => k_not(operand: self.finalize_expr(operand)),
-    pe_binary(op, left, right) => k_binary(op: op,
-      left: self.finalize_expr(left), right: self.finalize_expr(right)),
+    pe_binary(op, of, right_of, left, right) =>
+      if op.is_bool_or_append_arith() {
+        k_binary(op: op, kind: ik_i64@compiler/ast(), shift_signed: false,
+          left: self.finalize_expr(left), right: self.finalize_expr(right))
+      } else {
+        k_binary(op: op, kind: self.concrete_int_kind(of),
+          shift_signed: if op.is_shift_arith() { self.concrete_int_kind(right_of).int_signed() } else { false },
+          left: self.finalize_expr(left), right: self.finalize_expr(right))
+      },
+    pe_cast(from, to, operand) =>
+      k_cast(from: self.concrete_int_kind(from), to: to, operand: self.finalize_expr(operand)),
     pe_compare(ctx, kind, by, left_at, right_at, compared, left, right) =>
       self.finalize_compare(e.at, ctx, kind, by, left_at, right_at, compared, left, right).kind,
     pe_if(cond, then_block, else_block) => k_if(cond: self.finalize_expr(cond),

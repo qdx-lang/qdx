@@ -84,7 +84,7 @@ fn main() -> int { 9223372036854775808 }
 ```
 
 ```error
-number 9223372036854775808 does not fit in 64 bits
+number 9223372036854775808 does not fit in i64 (-9223372036854775808 to 9223372036854775807)
 ```
 
 The largest decimal literal is 9223372036854775807. The smallest `int` is written `0x8000000000000000`.
@@ -253,7 +253,7 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'; the known types are int, bool, bytes, never, entity and the records, unions and worlds a program declares
+unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, int, bool, bytes, never, entity and the records, unions and worlds a program declares
 ```
 
 Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
@@ -386,7 +386,7 @@ fn main() -> int { 1 + true }
 ```
 
 ```error
-right operand must be int but is bool
+right operand must be an integer type but is bool
 ```
 
 An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
@@ -398,7 +398,7 @@ fn main() -> int { if not 1 { 1 } else { 0 } }
 ```
 
 ```error
-operand of 'not' must be bool but is int
+operand of 'not' must be bool but is i64
 ```
 
 `not` takes a `bool`, and `-` before a value takes an `int`. `~` takes an `int` too; on a `bool` it says `'~' works on int, not bool: for truth values write 'not'`.
@@ -454,7 +454,7 @@ fn main() -> int { if 1 { 1 } else { 0 } }
 ```
 
 ```error
-condition of 'if' must be bool but is int
+condition of 'if' must be bool but is i64
 ```
 
 Numbers are not truth values. Write the comparison: `if n != 0`.
@@ -466,7 +466,7 @@ fn main() -> int { if true { 1 } else { false } }
 ```
 
 ```error
-'else' branch must be int but is bool
+'else' branch must be i64 but is bool
 ```
 
 All branches of an `if` produce the same type. The type named first is what the first branch produced.
@@ -481,7 +481,7 @@ fn main() -> int {
 ```
 
 ```error
-value of 'n' must be int but is bool
+value of 'n' must be i64 but is bool
 ```
 
 A `let` with a written type was given a value of another type.
@@ -493,7 +493,7 @@ fn main() -> int { true }
 ```
 
 ```error
-result of 'main' must be int but is bool
+result of 'main' must be i64 but is bool
 ```
 
 The last line of the function body does not have the declared result type.
@@ -519,7 +519,7 @@ fn main() -> int { twice(true) }
 ```
 
 ```error
-argument of 'twice' must be int but is bool
+argument of 'twice' must be i64 but is bool
 ```
 
 ### ... takes self, so it is called with a dot
@@ -619,7 +619,7 @@ fn main() -> int { 1? }
 ```
 
 ```error
-'?' works on a result or maybe, not int
+'?' works on a result or maybe, not i64
 ```
 
 Postfix `?` unwraps `result[T, E]` or `maybe[T]`.
@@ -651,7 +651,7 @@ fn main() -> result[int, bytes] {
 ```
 
 ```error
-'?' on 'maybe[int]' cannot be used in a function returning 'result[int, bytes]': turn it into a result with '.ok_or(...)' first
+'?' on 'maybe[i64]' cannot be used in a function returning 'result[i64, bytes]': turn it into a result with '.ok_or(...)' first
 ```
 
 Call `.ok_or(error)` to attach an error before applying `?`.
@@ -752,7 +752,7 @@ fn main() -> int { point(x: true, y: 1).y }
 ```
 
 ```error
-field 'x' of 'point' must be int but is bool
+field 'x' of 'point' must be i64 but is bool
 ```
 
 ### record ... has no field ...
@@ -777,7 +777,7 @@ fn main() -> int {
 ```
 
 ```error
-only records have fields, but this is int
+only records have fields, but this is i64
 ```
 
 A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of bytes, use `len`.
@@ -789,7 +789,7 @@ fn main() -> int { (1 with { x: 2 }).x }
 ```
 
 ```error
-'with' updates a record, but this is int
+'with' updates a record, but this is i64
 ```
 
 ### all fields of ... are updated
@@ -817,7 +817,7 @@ fn main() -> int {
 ```
 
 ```error
-only unions can be matched, but this is int
+only unions can be matched, but this is i64
 ```
 
 `match` works on union values. To choose by a number or a truth value, use `if`.
@@ -981,7 +981,7 @@ fn main() -> int {
 ```
 
 ```error
-binder 'x' has type bool in 'truth', but type int in 'number'
+binder 'x' has type bool in 'truth', but type i64 in 'number'
 ```
 
 Each variable bound across an arm's `|` alternatives must have the same concrete type in every alternative.
@@ -1024,7 +1024,7 @@ fn main() -> int {
 ```
 
 ```error
-'green' arm must be int but is bool
+'green' arm must be i64 but is bool
 ```
 
 All arms of a `match` produce the same type.
@@ -1115,7 +1115,7 @@ fn main() -> int {
 ```
 
 ```error
-item 2 of the list must be int but is bool
+item 2 of the list must be i64 but is bool
 ```
 
 All items of a list have one type: the type the list's position asks for, or else the type of the first item. The same message comes from `[1] ++ ["a"]`, where the right side must be a list of the left side's type.
@@ -1236,7 +1236,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-the impl of 'shown' for 'int' has no 'width'
+the impl of 'shown' for 'i64' has no 'width'
 ```
 
 An `impl` gives every function of its trait.
@@ -1277,7 +1277,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-'show' in this impl must be written fn show(self: int, width: int) -> bytes
+'show' in this impl must be written fn show(self: i64, width: i64) -> bytes
 ```
 
 Each function of an `impl` has the trait's parameter types and result, with `self` replaced by the type. A trait function with type parameters of its own, such as `fn fed[M: mixer](self, state: M) -> M`, keeps them in the `impl` in the same order and with the same constraints, and the message shows them as the trait names them.
@@ -1301,7 +1301,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-'shown' already has an impl for 'int'
+'shown' already has an impl for 'i64'
 ```
 
 A type has at most one `impl` of each trait, so every call names one function.
@@ -1321,7 +1321,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[int]'
+an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[i64]'
 ```
 
 One `impl` serves every instance of a generic type, so `list[int]` and `list[bytes]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
@@ -1490,7 +1490,7 @@ fn main() -> int {
 ```
 
 ```error
-'case_count' looks at the cases of 'map[int, int]', which is opaque, so its cases are hidden
+'case_count' looks at the cases of 'map[i64, i64]', which is opaque, so its cases are hidden
 ```
 
 A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` is still allowed. Ask the type's directory for what you need, or compare it through its view.
@@ -1508,7 +1508,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-'fold' goes through the fields of a value of the type being derived, but this is int
+'fold' goes through the fields of a value of the type being derived, but this is i64
 ```
 
 ### 'field' here has ...

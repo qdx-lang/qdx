@@ -110,7 +110,7 @@ fn main() -> int { print(5) }
 ```
 
 ```error
-argument of 'print' must be bytes but is int
+argument of 'print' must be bytes but is i64
 ```
 
 Write `print(5.int_to_text())`.
