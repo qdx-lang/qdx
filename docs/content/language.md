@@ -160,10 +160,10 @@ fn main() -> int {
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
 - **Records and union cases** are not functions, so they are always made as `point(x: 1, y: 2)`.
 
-A function takes `self` when its first parameter is the value it works on, which is the value a reader would name as the subject of the call, as in `items.len()`, `text.slice(0, 4)`, `n.int_to_text()` and `m.with_entry(key, value)`. It stays a plain call in four cases.
+A function takes `self` when its first parameter is the value it works on, which is the value a reader would name as the subject of the call, as in `items.len()`, `text.slice(0, 4)`, `n.to_text()` and `m.with_entry(key, value)`. It stays a plain call in four cases.
 
 - Its first argument is a message, or a position an error is reported at, as in `panic("negative score")`.
-- Its first argument is a number or a `bool` that selects something, as in `arg(0)` and `little_endian(4, n)`.
+- Its first argument is a number or a `bool` that selects something, as in `arg(0)` and `largest[u32]()`.
 - It hands its first argument to the system, such as a path, a file descriptor or an address, as in `read_file(path)` and `halt(7)`.
 - Its first arguments are parts of equal standing with no subject among them, as in `area(width, height)` above.
 
@@ -354,12 +354,12 @@ fn main() -> int {
 4
 ```
 
-`++` appends: `a ++ b` is the bytes of `a` followed by the bytes of `b`. It sits on the same level as `+` and `-`, and nothing is converted for it: a number goes through `int_to_text` first. A chain such as `a ++ b ++ c` is made in one piece: its parts are evaluated left to right, then copied once each into one new block.
+`++` appends: `a ++ b` is the bytes of `a` followed by the bytes of `b`. It sits on the same level as `+` and `-`, and nothing is converted for it: a number goes through `to_text` first. A chain such as `a ++ b ++ c` is made in one piece: its parts are evaluated left to right, then copied once each into one new block.
 
 ```qdx
 fn main() -> int {
   let x = 7;
-  print("x is " ++ x.int_to_text() ++ "\n")
+  print("x is " ++ x.to_text() ++ "\n")
 }
 ```
 
@@ -499,7 +499,7 @@ fn check_unit(text: bytes) -> result[unit, port_error] {
 
 fn main() -> result[int, port_error] {
   let port = region { parse_positive("8080")? };
-  check_unit(port.int_to_text())?;
+  check_unit(port.to_text())?;
   ok(value: port - 8080)
 }
 ```
@@ -594,7 +594,7 @@ trait shown {
 record point { x: int, y: int }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 impl shown for point {
@@ -664,7 +664,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 record point { x: int, y: int }
@@ -830,7 +830,7 @@ fn main() -> int {
   let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
   let kept = heap_size() - before;
-  print(small.total(0).int_to_text() ++ " " ++ kept.int_to_text() ++ "\n")
+  print(small.total(0).to_text() ++ " " ++ kept.to_text() ++ "\n")
 }
 ```
 

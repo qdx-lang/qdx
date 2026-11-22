@@ -42,8 +42,8 @@ fn main() -> int {
   let first = arena_new().arena_step([mover(0, 3)]);
   let e = first.arena_spawned(0);
   let second = first.arena_step([first.moved(e)]);
-  print("tick " ++ second.arena_tick().int_to_text() ++ ", x "
-    ++ second.arena_get_position(e).x.int_to_text() ++ "\n")
+  print("tick " ++ second.arena_tick().to_text() ++ ", x "
+    ++ second.arena_get_position(e).x.to_text() ++ "\n")
 }
 ```
 
@@ -146,8 +146,8 @@ fn run(self: arena, remaining: int) -> arena {
 fn main() -> int {
   let w = arena_new().run(60);
   let held = heap_size();
-  print("tick " ++ w.arena_tick().int_to_text() ++ ", entities " ++ w.arena_count().int_to_text()
-    ++ ", heap " ++ held.int_to_text() ++ " bytes\n")
+  print("tick " ++ w.arena_tick().to_text() ++ ", entities " ++ w.arena_count().to_text()
+    ++ ", heap " ++ held.to_text() ++ " bytes\n")
 }
 ```
 

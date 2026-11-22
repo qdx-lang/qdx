@@ -1190,7 +1190,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 fn main() -> int { true.show().len() }
@@ -1229,7 +1229,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 fn main() -> int { 0 }
@@ -1249,7 +1249,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
   fn width(self: int) -> int { 1 }
 }
 
@@ -1270,7 +1270,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int, width: bool) -> bytes { self.int_to_text() }
+  fn show(self: int, width: bool) -> bytes { self.to_text() }
 }
 
 fn main() -> int { 0 }
@@ -1290,7 +1290,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 impl shown for int {
@@ -1380,7 +1380,7 @@ trait shown {
 }
 
 pub impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 fn main() -> int { 0 }
@@ -1426,7 +1426,7 @@ trait shown {
 }
 
 impl shown for int {
-  fn show(self: int) -> bytes { self.int_to_text() }
+  fn show(self: int) -> bytes { self.to_text() }
 }
 
 record tag { label: bool, size: int }

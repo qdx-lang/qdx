@@ -56,9 +56,7 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 | `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
 | `text.index_of_byte(wanted: int, from: int)` | `int` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
 | `text.with_byte_replaced(old: int, new: int)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
-| `value.int_to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
-| `little_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, lowest first. | |
-| `big_endian(count: int, value: int)` | `bytes` | The lowest `count` bytes of `value`, highest first, as network formats and SHA-256 write numbers. | |
+| `value.to_text()` | `bytes` | The `int` `value` in decimal, with `-` in front if negative. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 | `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
 
@@ -66,22 +64,22 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> int {
-  print("big_endian: " ++ big_endian(2, 258).hex_of() ++ "\n");
+  print("hex_of: " ++ "\x01\x02".hex_of() ++ "\n");
   print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
   print("slice: " ++ "hello".slice(1, 4) ++ "\n");
-  print("byte_at: " ++ i64("A".byte_at(0)).int_to_text() ++ "\n");
+  print("byte_at: " ++ i64("A".byte_at(0)).to_text() ++ "\n");
   print("byte: " ++ 65.byte() ++ "\n");
   print("contains: " ++ shown("hello".contains("ell")) ++ "\n");
   print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
-  print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).int_to_text() ++ "\n");
-  print("int_to_text: " ++ (-45).int_to_text() ++ "\n");
-  print("parse: " ++ ("120".parse().unwrap() + 3).int_to_text() ++ "\n");
+  print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).to_text() ++ "\n");
+  print("to_text: " ++ (-45).to_text() ++ "\n");
+  print("parse: " ++ ("120".parse().unwrap() + 3).to_text() ++ "\n");
   print("with_byte_replaced: " ++ "a-b-c".with_byte_replaced('-', '+') ++ "\n")
 }
 ```
 
 ```output
-big_endian: 0102
+hex_of: 0102
 quoted: "a\tb\x01"
 slice: ell
 byte_at: 65
@@ -89,7 +87,7 @@ byte: A
 contains: true
 ends_with: true
 index_of_byte: 1
-int_to_text: -45
+to_text: -45
 parse: 123
 with_byte_replaced: a+b+c
 ```
@@ -357,7 +355,7 @@ pub record map_entry[K, V] { key: K, value: V }
 fn shown(self: maybe[int]) -> bytes {
   match self {
     missing() => "none",
-    found(value) => value.int_to_text()
+    found(value) => value.to_text()
   }
 }
 
