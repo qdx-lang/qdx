@@ -34,6 +34,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.rotate_left_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated left by `count` modulo 64. | One instruction. |
 | `x.rotate_right(count: int)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
+| `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether `a + b`, `a - b` or `a * b` would wrap in the type of `a` and `b`, which must be the same integer type. | The operation in that width and a read of the processor's flag. |
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
 | `x.compare_with(y: int)` | `int` | -1, 0 or 1 as the `int` `x` is less than, equal to or greater than `y`. The `order` of `int` is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
