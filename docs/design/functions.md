@@ -1,6 +1,6 @@
 # Closures and known function arguments
 
-Status: decided 22 November 2026, not built. Function values themselves (`F1a`) are built and documented under Function values in `docs/content/language.md` and `internals.md`. What is left is closures (`F1b`), copying a function for a function value its caller passes, and the library's higher-order functions.
+Status: decided 22 November 2026, not built. Function values themselves (`F1a`) and copying a function for a named function its caller passes are built and documented under Function values in `docs/content/language.md` and in `internals.md`. What is left is closures (`F1b`), copying for a closure its caller passes, and the library's higher-order functions.
 
 ## Requirements
 
@@ -34,15 +34,14 @@ Trait requirements on a closure's captures are checked only for the traits deman
 
 ## The optimiser
 
-qdx compiles the whole program and already copies each generic function for each set of types it is called with. A function whose function-typed parameter receives a known function or closure at a call is copied for that value in the same way, bounded across self recursion, mutual recursion and closure-making recursion, and falling back to indirect calls past the bound. In a copy, calls through the parameter become direct calls, so inlining, unboxing and filling cells in place all apply, and a closure's captures are unboxed into extra parameters, so `items.mapped(|x| x + k)` and `entities.sorted_by(|e| w.get_pos(e).x)` run with no closure allocated. Only values chosen at run time stay indirect calls through their descriptor.
+A function is already copied for each named function a call passes to a parameter it calls through, and that copy needs no limit because a program has a fixed number of named functions. A closure written at a call is copied for in the same way, and its captures become extra parameters of the copy, so `items.mapped(|x| x + k)` and `entities.sorted_by(|e| w.get_pos(e).x)` run with no closure allocated. A function can make a new closure in each call to itself, so these copies need a limit, past which the closure is made and called through its descriptor. The limit should come from a rule rather than a number picked by feel, such as copying only for a closure whose code is written at the call and whose captures the copy can take as parameters. Only values chosen at run time stay indirect calls through their descriptor.
 
 ## Order of work
 
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. Changes to `compiler/codegen/emit.qdx` do not overlap with other backend changes.
 
-1. **Known function arguments.** Copy a function for a known plain function passed to a function-typed parameter, with the recursion bounds above, so `S1`'s test list and the library's higher-order functions cost nothing when their argument is known.
-2. **Closures (`F1b`).** Settle the representation of a plain function, then add `|a, b| ...` (benchmarked with `docs/bench/`), positional captures with 0-capture closures unified with plain functions, heap closure blocks and descriptor-driven copy and scan in `compiler/codegen/regions.qdx`, captures in `fold` and `build` and `closure#<hex>(...)` in `core/function.qdx`, the flow analysis for capture traits, and copies with captures unboxed.
-3. **The library.** `sorted_by`, `mapped` and the other higher-order functions taking caller choices, written with plain `fn(A) -> B` parameters.
+1. **Closures (`F1b`).** Settle the representation of a plain function, then add `|a, b| ...` (benchmarked with `docs/bench/`), positional captures with 0-capture closures unified with plain functions, heap closure blocks and descriptor-driven copy and scan in `compiler/codegen/regions.qdx`, captures in `fold` and `build` and `closure#<hex>(...)` in `core/function.qdx`, the flow analysis for capture traits, and copies with captures unboxed.
+2. **The library.** `sorted_by`, `mapped` and the other higher-order functions taking caller choices, written with plain `fn(A) -> B` parameters.
 
 ## Rejected
 
