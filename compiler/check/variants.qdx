@@ -1,0 +1,130 @@
+union fn_template {
+  ft_written(f: func@compiler/ast, i: impl_decl@compiler/ast),
+  ft_derived(t: trait_decl@compiler/ast, f: trait_func@compiler/ast)
+}
+
+record last_round {
+  ctx: context, d: demand, state: checking, calls: call_rules, templates: map[bytes, fn_template], part: bytes
+}
+
+fn derived_templates(self: list[trait_decl@compiler/ast], fn_type: ty@compiler/ast, table: map[bytes, fn_template])
+  -> map[bytes, fn_template] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.derived_templates(fn_type,
+      if head.is_derived_trait() { head.funcs.derived_templates_of(head, fn_type, table) } else { table })
+  }
+}
+
+fn derived_templates_of(self: list[trait_func@compiler/ast], t: trait_decl@compiler/ast, fn_type: ty@compiler/ast,
+  table: map[bytes, fn_template]) -> map[bytes, fn_template] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.derived_templates_of(t, fn_type,
+      table.with_entry(head.name.impl_label@compiler/ast(fn_type), ft_derived(t: t, f: head)))
+  }
+}
+
+fn written_templates(self: list[func@compiler/ast], names: map[bytes, bool], impls: list[impl_decl@compiler/ast],
+  table: map[bytes, fn_template]) -> map[bytes, fn_template] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.written_templates(names, impls,
+      if not names.contains(head.name) { table } else {
+        match impls.impl_holding(head.name) {
+          found(i) => table.with_entry(head.name, ft_written(f: head, i: i)),
+          missing() => table
+        }
+      })
+  }
+}
+
+fn fn_closing(self: ty@compiler/ast, f: func@compiler/ast, fn_id: bytes) -> closing {
+  closing(types: empty_map(), names: empty_map(), params: [], module: f.at.file.module_of@compiler/names(),
+    records: empty_map().with_entry(fn_id, self))
+}
+
+fn derived_variant(self: context, t: trait_decl@compiler/ast, f: trait_func@compiler/ast, own: ty@compiler/ast,
+  label: bytes) -> func@compiler/ast {
+  match self.fn_shape(own) {
+    missing() => panic("a function type's derived impl was wanted without core's function record"),
+    found(decl) => match self.derived_funcs(t, decl, [f], [], "").funcs {
+      nil() => panic("a derived trait function made no function"),
+      cons(head, _) => head with { name: label }
+    }
+  }
+}
+
+fn variant_func(self: last_round, label: bytes, site: instance) -> func@compiler/ast {
+  let own = site.args.first_type();
+  match self.templates.value_of(site.name) {
+    missing() => panic("a function type's impl has no template: " ++ site.name),
+    found(template) => match template {
+      ft_written(f, i) =>
+        self.ctx.impl_unfolded(f.func_closed(own.fn_closing(f, self.calls.fn_type_name), label), i, own, self.part),
+      ft_derived(t, f) => self.ctx.derived_variant(t, f, own, label)
+    }
+  }
+}
+
+fn variant_funcs(self: last_round, wanted: list[map_entry[bytes, instance]]) -> list[func@compiler/ast] {
+  match wanted {
+    nil() => [],
+    cons(head, tail) => cons(head: self.variant_func(head.key, head.value), tail: self.variant_funcs(tail))
+  }
+}
+
+fn variant_table(self: list[generic], table: map[bytes, generic]) -> map[bytes, generic] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.variant_table(table.with_entry(head.value.name, head))
+  }
+}
+
+fn without_variants(self: list[generic], wanted: map[bytes, instance]) -> list[generic] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if wanted.contains(head.value.name) { tail.without_variants(wanted) }
+      else { cons(head: head, tail: tail.without_variants(wanted)) }
+  }
+}
+
+fn only_variants(self: list[generic], wanted: map[bytes, instance]) -> list[generic] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if wanted.contains(head.value.name) { cons(head: head, tail: tail.only_variants(wanted)) }
+      else { tail.only_variants(wanted) }
+  }
+}
+
+fn funcs_with_instances(self: last_round, written: list[generic]) -> list[func@compiler/checked] {
+  let shapes = self.d.shapes;
+  let funcs = written.with_trait_calls_resolved(self.calls, shapes);
+  let generics = instancing(generics: funcs.generic_table(empty_map()), variants: empty_map(),
+    templates: self.templates, calls: self.calls, shapes: shapes);
+  self.variant_rounds(generics, self.state,
+    shapes.instances_needed(generics, shapes.calls_in_funcs(funcs, []), [], none_seen()), funcs.concrete_funcs())
+}
+
+fn variant_rounds(self: last_round, generics: instancing, state: checking, seen: instances_seen,
+  concrete: list[func@compiler/checked]) -> list[func@compiler/checked] {
+  match seen.waiting {
+    nil() => generics.instance_funcs(seen.order, concrete),
+    cons(_, _) => {
+      let shapes = self.d.shapes;
+      let next = self.ctx.checked_rounds(self.d, self.ctx.checked_funcs(self.variant_funcs(seen.wanted.map_entries())),
+        state with { checked: [] });
+      let more = next.checked.without_variants(seen.wanted).with_trait_calls_resolved(self.calls, shapes);
+      let now = generics with {
+        generics: more.generic_table(generics.generics),
+        variants: next.checked.only_variants(seen.wanted).variant_table(generics.variants)
+      };
+      self.variant_rounds(now, next with { checked: [] },
+        shapes.instances_needed(now, shapes.calls_in_funcs(more, seen.waiting), [],
+          seen with { waiting: [], wanted: empty_map() }),
+        more.concrete_funcs() ++ concrete)
+    }
+  }
+}
