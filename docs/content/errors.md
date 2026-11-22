@@ -2241,7 +2241,7 @@ fn main() -> int { moved(1, 0 - 3) }
 
 Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of 64 or more does not stop: it gives 0, or -1 for a negative value under `>>`.
 
-### outside the bytes, outside the arguments, outside 0 to 255
+### outside the bytes, outside the arguments
 
 ```qdx
 fn main() -> int { i64("abc".byte_at(3)) }
@@ -2258,7 +2258,6 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
 | `u16_le_at: index is outside the bytes`, and the same for `u32_le_at` and `u64_le_at` | the readers, when the index is negative or the bytes it reads run past the length |
 | `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
-| `byte: value is outside 0 to 255` | `byte` given an `i64` |
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
 
 Check the index against `len` or `arg_count()` first.
