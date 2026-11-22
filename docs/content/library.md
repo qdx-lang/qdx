@@ -28,10 +28,6 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.slice(start: int, end: int)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
-| `x.rotate_right_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated right by `count` modulo 32. | One instruction. |
-| `x.rotate_left_32(count: int)` | `int` | The low 32 bits of the `int` `x` rotated left by `count` modulo 32. | One instruction. |
-| `x.rotate_right_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated right by `count` modulo 64. | One instruction. |
-| `x.rotate_left_64(count: int)` | `int` | All 64 bits of the `int` `x` rotated left by `count` modulo 64. | One instruction. |
 | `x.rotate_right(count: int)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
 | `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether `a + b`, `a - b` or `a * b` would wrap in the type of `a` and `b`, which must be the same integer type. | The operation in that width and a read of the processor's flag. |
