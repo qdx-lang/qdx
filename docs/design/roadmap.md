@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 22 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas that have not been approved. Nothing under "Open proposals" is decided.
+Status: draft, 22 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `functions.md`, `reflection.md`, `commands.md`, `stack.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas whose open proposals are not yet approved. Nothing marked open under "Proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -18,17 +18,17 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 | `D1` | A stack that grows on a fault with no check per call and general tail calls, built on Linux, with Windows and worker stacks left | `stack.md` | `P7`, `P8`, `P9` | Recursion limited only by memory; functions that call each other last run forever in constant stack |
 | `P10` | Condition-proven check removal | `performance.md` | `P1a`, `P9` | Drops redundant bounds and divisor checks if instruction-class counts justify it |
 | `P11` | Deterministic fork-join parallelism | `performance.md` | Heap chunking design (`P9` helps) | Multi-core `world` steps, parallel compiler and test runs, Merkle-tree hashing (`H2` BLAKE3) |
-| `F1a` | Function values, with their type, calls through a value, comparing, hashing, showing and saving by identity, and copying a function for a known function argument | `functions.md` | none; not built at the same time as a `P9` step | The test list of `S1`; `sorted_by` and other caller choices |
-| `F1b` | Closures, with captured values, blocks that carry their own copy and scan routines, and comparison by place and captures | `functions.md` | `F1a` | `mapped`, `sorted_by` and callbacks with captured values |
+| `F1a` | Function values, with `fn(A) -> B`, BLAKE3 content identity (`compiler/hash`), two primitives + whole-program `fold`/`build` traits in `core/function.qdx`, indirect calls and copying for known arguments | `functions.md` | `H2` (BLAKE3); not built at the same time as a `P9` step | The test list of `S1`; `sorted_by` and other caller choices |
+| `F1b` | Closures (`|a, b| ...`), with positional captures, descriptor `block_size`/`scan_fn` in regions, capture unboxing, and reachability-checked `fold`/`build` traits | `functions.md` | `F1a` | `mapped`, `sorted_by` and callbacks with captured values |
 | `R1` | Traits and reflection, reading and constructing values, and derived comparison are built; notes and refusals are still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
 | `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals, `G1`, `G2` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
 | `S1` | Tests as library code, with the program's tests as a list of function values, reports and outcomes in `core` and the harness in `std/testing`, leaving only syntax and rules in the compiler | `testing.md`, `functions.md` | `F1a` | A compiler with no test runtime, no printers and no test entry point |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/crypto/sha256`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `G1`, `G2`, `core/sys` network calls, `std/crypto/sha256`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
-| `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
+| `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none (`H2` BLAKE3 helps) | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
 | `T2` | Mutation runs (`qdx test --mutants`) | `testing.md` | `compiler/checked` (built); faster with `T1` | Checks that inline `test` blocks fail on real bugs |
 | `T3` | Generated inputs with shrinking, and DST | `testing.md`, `status.md` | Seeded PRNG (`E1`) | Property tests and deterministic simulation tests for `engine` and `std` |
-| `H2` | Proposal: fast internal hash (BLAKE2b or BLAKE3) | New proposal | none (`rotate_right_64` is built) | Fingerprints for the `T1` cache and `E2` world hashing; BLAKE3 scales with `P11` |
+| `H2` | Fast internal hash (`std/crypto/blake3`, decided) | `functions.md`, `performance.md` | none (`G2` `u32` and `rotate_right` built) | Content hashing for `F1a`, `T1` cache and `E2` world hashing; scales with AVX2 and `P11` |
 | `E1` | Engine primitives (component iteration, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | Proposal 4 decision (`R1`) | PRNG for `T3`, `fixed` for `R1`, declarative game rules |
 | `E2` | World save/load and deterministic world hash | `status.md` | Faster with `H2` | Replay checks across machines; persistence |
 | `R2` | Reflection over declarations, starting with the program's tests | `reflection.md` | `R1` | Finding functions by their notes; could give `S1`'s test list without `program_tests()` |
@@ -44,16 +44,16 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 1. Package pinning (`M1`), test caching (`T1`), mutation runs (`T2`), fast hashing (`H2`), or-patterns (`U2`), reflection (`R1`) and the pure-library parts of `L1` do not have to wait for `P7` to `P11`, because the performance work only changes the IR and backend underneath them (`U2` touches only `v_switch` arm emission in `compiler/codegen/emit.qdx`, independent of `P7` step 8). By contrast, `K1` and `M2` depend on `G1` and `G2`, `stdin` in `L1` waits for `G1`, `U3` waits for `U2` and is re-evaluated after `G1` and `F1b` settle, and `E1` waits for the Proposal 4 decision once `R1` settles what reflection can express.
 2. CPR (`P7`) finishes on top of `P9`'s direct emitter, and `P8` is built. `T2` mutates `compiler/checked/`, which sits before lowering, so `P9` leaves it unaffected. `U1` desugars in the checker, so `P7` and `P9` optimise the records it builds without IR changes.
 3. `P3b` is built: region exit clears nothing, the evacuation takes 2x scratch with a bitmap for forwarding, and `new_bytes` and `raw_alloc` clear what they read before writing.
-4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/crypto/sha256`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they are free to use a faster hash (`H2`).
+4. `M1` (`qdx.lock`) and `M2` (GitHub, TLS) need SHA-256 (`std/crypto/sha256`) to agree with outside tools, and `tasks/benchmarks/sha256_*` stay fixed as calibration targets for `P7` and `P9`. Internal users such as `F1a`'s content hashes, the `T1` cache, the `E2` world hash and compiler or build fingerprints have no protocol to match, so they use BLAKE3 (`H2`).
 
 ## Development order
 
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
 1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
-2. **Language core.** With `U1` (record updates), `U2` (or-patterns), `G1` (errors as values) and `G2` (fixed-width integers) built, next are `F1a` (function values), `S1` (tests in `std/testing`), and `F1b` (closures), with `U3` (nested union patterns) re-evaluated once `G1` and `F1b` settle.
+2. **Language core.** With `U1` (record updates), `U2` (or-patterns), `G1` (errors as values) and `G2` (fixed-width integers) built, next are `H2` (BLAKE3), `F1a` (content-addressed function values), `S1` (tests in `std/testing`), and `F1b` (closures with capture unboxing), with `U3` (nested union patterns) re-evaluated once `F1b` settles.
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
-4. **Packages, engine and parallelism.** Build `M1`, `H2` (if taken), and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
+4. **Packages, engine and parallelism.** Build `M1` and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
 ### Track A: compiler and performance (`performance.md`, `stack.md`)
 
@@ -74,9 +74,10 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 ### Track F: function values (`functions.md`)
 
-1. `F1a` adds function values, the type, calls through a value and their equality, hashing, showing and saving by identity, and copies a function for a known function argument. It changes `compiler/codegen/emit.qdx`, so it is not built at the same time as `P7` step 8 or `D1`.
+0. `H2` adds `std/crypto/blake3` (`u32`, `rorx`, `impl hasher`), verified against official vectors and benchmarked against `std/crypto/sha256`.
+1. `F1a` adds `fn(A) -> B` values, De Bruijn checked-AST + Tarjan SCC + Weisfeiler-Lehman hashing with BLAKE3 in `compiler/hash`, rodata descriptors and single blocks per hash, `rax`/`rcx` indirect calls and tail calls, the two primitives (`function_hash`, `function_case_for_hash`) with `core/function.qdx` and `decode_error.unknown_function` over whole-program `fold`/`build` reflection, and copies a function for a known function argument. It changes `compiler/codegen/emit.qdx`, so it is not built at the same time as a `P9` step.
 2. `S1` (Track C) builds the test harness on it.
-3. `F1b` adds closures whenever they are wanted, independent of tests, and the library gains `sorted_by`, `mapped` and the rest as callers need them.
+3. `F1b` adds closures (`|a, b| ...`), positional captures unified with `F1a` when empty, descriptor-driven `copy`/`scan` in `regions.qdx`, reachability-based capture trait checking, closure unboxing during specialisation, and library callers (`sorted_by`, `mapped`, etc.) on plain `fn(A) -> B` types.
 
 ### Track E: traits, reflection and command lines (`reflection.md`, `commands.md`)
 
@@ -88,15 +89,14 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 - `S1` moves what a test does when it runs into `core` and `std/testing` and deletes the compiler's test runtime and printers, once `F1a` has landed. It comes before `T1`, so the cache is built on the new split.
 
-1. `T1` caches test results by hash, so `qdx test` skips any test whose reachable declarations and embedded files have not changed. It can start on `sha256` and move to `H2` later.
+1. `T1` caches test results by hash, so `qdx test` skips any test whose reachable declarations and embedded files have not changed, using `H2` (BLAKE3).
 2. `T2` adds `qdx test --mutants <program> <function>` over `compiler/checked/`, relying on `T1` for speed.
 3. `T3` adds seeded generated inputs with shrinking once `E1` has settled the engine's PRNG design.
 
 ### Track B: modules, cryptography and packages (`modules.md`)
 
 1. `M1` builds local library pinning (`qdx get`, `qdx update`, `qdx verify`, `build/libs/` and `qdx.lock`) on top of `std/crypto/sha256`.
-2. `H2`, if we take it, adds BLAKE2b, BLAKE3 or both as `std/crypto/<algorithm>` with an `impl hasher`, beside `std/crypto/sha256`, leaving `tasks/benchmarks/sha256_*` untouched.
-3. `M2` adds what GitHub sources need on top of `G1` and `G2`, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `core/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
+2. `M2` adds what GitHub sources need on top of `G1` and `G2`, which is TLS 1.3 with X25519 and ChaCha20-Poly1305, DNS and TCP in `core/sys`, and HTTP/1.1, gzip and tar. It is also the point to check whether `M2` and `H2` reveal the streaming interface that a `byte_source` trait from `R1` would need.
 
 ### Track D: library, engine and language (`status.md`, `patterns.md`)
 
@@ -104,18 +104,17 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 - `U2` (`status.md`) is built, adding `a() | b() => expr` or-patterns with shared arm bodies across IR and code generation and replacing repetitive `match` arms across 39 `compiler/` files.
 - `U3` (`patterns.md`) is conditional on `U2` and re-measuring nested `match` counts after `G1` and `F1b` settle; when justified, it adds nested union patterns compiled to `k_switch` decision trees in `compiler/check/`.
 - `L1` can be done whenever needed (`stdin` after `G1`). It replaces the insertion sort in `core/list.qdx:sorted` with merge sort, makes `core/bytes.qdx:contains` jump between occurrences of the first byte, adds `stdin` reading to `std/io/io.qdx`, and lets the compiler report more than one error.
-- The engine work runs from `E1` to `E2` after Proposal 4 settles whether worlds stay in the compiler or move to `engine/` on top of `R1`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing, which can use `H2`, and serialization.
+- The engine work runs from `E1` to `E2` after Proposal 4 settles whether worlds stay in the compiler or move to `engine/` on top of `R1`. `E1` adds component queries, step skip reasons, a seeded PRNG, a distinct `fixed` type (`status.md`) and world freeing, and `E2` follows with deterministic world hashing (`H2` BLAKE3) and serialization.
 
-## Open proposals
+## Proposals
 
-None of these are decided. Each records the options, and the limits found in the current compiler, so later work starts from facts.
+Open proposals wait for a decision once the needed facts are measured; decided ones stay recorded below with their rationale.
 
-### Proposal 1: fast hashing (`H2`)
+### Proposal 1: fast hashing (`H2`, decided as BLAKE3)
 
-Where new algorithms go is decided under Reasons for the rules in `docs/content/internals.md`. Each is a directory of `std/crypto` with an `impl` of `core`'s `hasher`. `tasks/benchmarks/sha256_*` stay as they are, as compiler baselines. Which algorithm is still open, and two are candidates.
+Where new algorithms go is decided under Reasons for the rules in `docs/content/internals.md`. Each is a directory of `std/crypto` with an `impl` of `core`'s `hasher`. `tasks/benchmarks/sha256_*` stay as they are, as compiler baselines.
 
-- **BLAKE2b** works in 64-bit `int` arithmetic, so it needs none of the `& 0xffffffff` masking that `std/crypto/sha256/sha256.qdx` does on every operation, and its rotation is a single `rotate_right_64` instruction, which is already built. With little-endian byte order and 12 rounds over 128-byte blocks, it suits the scalar single-core code that qdx produces today.
-- **BLAKE3** runs 7 rounds of 32-bit ARX over a Merkle tree of 1 KiB chunks. Without SIMD it gets less done per word than BLAKE2b, but the tree splits across cores once `P11` lands, and a single function covers plain, keyed and extendable output.
+**BLAKE3** (`std/crypto/blake3`) is chosen over BLAKE2b and SHA-256 for internal content hashing (`F1a`, `T1`, `E2`, build fingerprints): it runs 7 rounds of 32-bit `u32` ARX (using x86-64's BMI2 `rorx` and native 32-bit instructions from `G2`) instead of 10 rounds of 64-bit ARX or 64 rounds of SHA-256, beating both on short checked-AST hashes (`<= 64` bytes in single-pass and partition refinement nodes), and its 1 KiB Merkle-tree chunk structure vectorizes naturally with AVX2 and splits cleanly across cores once `P11` lands. `std/crypto/sha256` stays for internet protocols (`M1`, `M2`) where outside tools specify SHA-256.
 
 ### Proposal 2: region exit overhead (`P3b`)
 
