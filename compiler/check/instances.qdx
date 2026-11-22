@@ -326,28 +326,56 @@ fn generic_table(self: list[generic], table: map[bytes, generic]) -> map[bytes, 
   }
 }
 
-record instancing { generics: map[bytes, generic], calls: call_rules, shapes: shapes@compiler/checked }
+record instancing {
+  generics: map[bytes, generic], variants: map[bytes, generic], templates: map[bytes, fn_template],
+  calls: call_rules, shapes: shapes@compiler/checked
+}
 
-fn func_named(self: instancing, name: bytes) -> generic {
-  match self.generics.value_of(name) {
-    missing() => panic("a generic call names no declared function: " ++ name),
-    found(value) => value
+record instance_target { made: generic, args: list[ty@compiler/ast] }
+
+fn label(self: instance) -> bytes { self.name.instance_label@compiler/ast(self.args) }
+
+fn variant_site(self: instance) -> instance { self with { args: [self.args.first_type()] } }
+
+fn target_of(self: instancing, site: instance) -> maybe[instance_target] {
+  if self.templates.contains(site.name) {
+    match self.variants.value_of(site.variant_site().label()) {
+      missing() => missing(),
+      found(made) => found(value: instance_target(made: made, args: site.args.after_first()))
+    }
+  } else {
+    match self.generics.value_of(site.name) {
+      missing() => panic("a generic call names no declared function: " ++ site.name),
+      found(made) => found(value: instance_target(made: made, args: site.args))
+    }
   }
 }
 
-record instances_seen { labels: map[bytes, bool], order: list[instance] }
-
-fn with_instance(self: instances_seen, site: instance) -> instances_seen {
-  instances_seen(
-    labels: self.labels.with_entry(site.name.instance_label@compiler/ast(site.args), true),
-    order: cons(head: site, tail: self.order))
+fn instance_of(self: instancing, site: instance) -> func@compiler/checked {
+  match self.target_of(site) {
+    missing() => panic("a call to a function type's impl was copied before its variant was made: " ++ site.label()),
+    found(t) => t.made.instance_func(t.args, site.label(), self.calls, self.shapes)
+  }
 }
 
-fn instance_func(self: generic, args: list[ty@compiler/ast], calls: call_rules, shapes: shapes@compiler/checked)
-  -> func@compiler/checked {
+record instances_seen { labels: map[bytes, bool], order: list[instance], waiting: list[instance], wanted: map[bytes, instance] }
+
+fn none_seen() -> instances_seen { instances_seen(labels: empty_map(), order: [], waiting: [], wanted: empty_map()) }
+
+fn with_instance(self: instances_seen, site: instance) -> instances_seen {
+  self with { labels: self.labels.with_entry(site.label(), true), order: cons(head: site, tail: self.order) }
+}
+
+fn with_waiting(self: instances_seen, site: instance) -> instances_seen {
+  let wanted = site.variant_site();
+  self with { waiting: cons(head: site, tail: self.waiting), wanted: self.wanted.with_entry(wanted.label(), wanted) }
+}
+
+fn instance_func(self: generic, args: list[ty@compiler/ast], label: bytes, calls: call_rules,
+  shapes: shapes@compiler/checked) -> func@compiler/checked {
   let types = self.type_params.bindings_of@compiler/ast(args);
   let b = substitution(types: types, calls: calls, shapes: shapes);
-  func(name: self.value.name.instance_label@compiler/ast(args), params: self.value.params,
+  func(name: label, params: self.value.params,
     param_types: self.value.param_types, ret: self.value.ret, bindings: types,
     body: self.value.body.block_substituted(b))
 }
@@ -358,7 +386,7 @@ fn with_trait_calls_resolved(self: list[generic], calls: call_rules, shapes: sha
     nil() => [],
     cons(head, tail) => cons(
       head: if head.is_generic() { head } else {
-        generic(type_params: [], value: head.instance_func([], calls, shapes), result: head.result)
+        generic(type_params: [], value: head.instance_func([], head.value.name, calls, shapes), result: head.result)
       },
       tail: tail.with_trait_calls_resolved(calls, shapes))
   }
@@ -401,14 +429,20 @@ fn instances_needed(self: shapes@compiler/checked, generics: instancing, sites: 
 
 fn one_instance(self: shapes@compiler/checked, generics: instancing, site: instance, path: list[instance],
   done: instances_seen) -> instances_seen {
-  if done.has_label(site.name.instance_label@compiler/ast(site.args)) { done }
-  else if path.has_instance_not_larger(site) {
-    fail@compiler/report(site.at, "'" ++ site.name
-      ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
-  } else {
-    let body = generics.func_named(site.name).instance_func(site.args, generics.calls, generics.shapes).body;
-    self.instances_needed(generics, self.calls_in_block(body, []),
-      cons(head: site, tail: path), done.with_instance(site))
+  if done.has_label(site.label()) { done }
+  else {
+    match generics.target_of(site) {
+      missing() => done.with_waiting(site),
+      found(t) =>
+        if path.has_instance_not_larger(site) {
+          fail@compiler/report(site.at, "'" ++ site.name
+            ++ "' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them")
+        } else {
+          let body = t.made.instance_func(t.args, site.label(), generics.calls, generics.shapes).body;
+          self.instances_needed(generics, self.calls_in_block(body, []),
+            cons(head: site, tail: path), done.with_instance(site))
+        }
+    }
   }
 }
 
@@ -434,15 +468,6 @@ fn instance_funcs(self: instancing, instances: list[instance],
   match instances {
     nil() => later,
     cons(head, tail) => self.instance_funcs(tail,
-      cons(head: self.func_named(head.name).instance_func(head.args, self.calls, self.shapes), tail: later))
+      cons(head: self.instance_of(head), tail: later))
   }
-}
-
-fn funcs_with_instances(self: shapes@compiler/checked, written: list[generic], calls: call_rules)
-  -> list[func@compiler/checked] {
-  let funcs = written.with_trait_calls_resolved(calls, self);
-  let generics = instancing(generics: funcs.generic_table(empty_map()), calls: calls, shapes: self);
-  let none_seen = instances_seen(labels: empty_map(), order: []);
-  let needed = self.instances_needed(generics, self.calls_in_funcs(funcs, []), [], none_seen);
-  generics.instance_funcs(needed.order, funcs.concrete_funcs())
 }
