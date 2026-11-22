@@ -1,0 +1,206 @@
+const tag_scc_group = 80
+const tag_scc_member = 81
+const tag_indiv = 82
+
+const wl_max_rounds = 64
+const canonical_budget_limit = 4096
+
+fn hash_with_mode(ctx: hash_ctx, label: bytes, mode: ref_mode) -> bytes {
+  match ctx.funcs.value_of(label) {
+    missing() => blake3_start@std/crypto/blake3().mixed(tag_ext_raw).mixed_bytes(label).finished(),
+    found(f) => encode_func(blake3_start@std/crypto/blake3(), ctx, f, mode).finished()
+  }
+}
+
+fn round0_colors(ctx: hash_ctx, members: list[bytes], in_scc: map[bytes, bool],
+  acc: map[bytes, bytes]) -> map[bytes, bytes] {
+  match members {
+    nil() => acc,
+    cons(head, tail) => {
+      let c = hash_with_mode(ctx, head, rm_wl_round0(self_name: head, in_scc: in_scc));
+      round0_colors(ctx, tail, in_scc, acc.with_entry(head, c))
+    }
+  }
+}
+
+fn step_colors(ctx: hash_ctx, members: list[bytes], colors: map[bytes, bytes],
+  acc: map[bytes, bytes]) -> map[bytes, bytes] {
+  match members {
+    nil() => acc,
+    cons(head, tail) => {
+      let c = hash_with_mode(ctx, head, rm_wl_step(self_name: head, colors: colors));
+      step_colors(ctx, tail, colors, acc.with_entry(head, c))
+    }
+  }
+}
+
+fn distinct_colors_acc(entries: list[map_entry[bytes, bytes]], seen: map[bytes, bool],
+  count: i64) -> i64 {
+  match entries {
+    nil() => count,
+    cons(head, tail) =>
+      if seen.contains(head.value) { distinct_colors_acc(tail, seen, count) }
+      else { distinct_colors_acc(tail, seen.with_entry(head.value, true), count + 1) }
+  }
+}
+
+fn wl_refine(ctx: hash_ctx, members: list[bytes], colors: map[bytes, bytes],
+  round: i64) -> map[bytes, bytes] {
+  let prev = distinct_colors_acc(colors.map_entries(), empty_map(), 0);
+  if prev >= members.len() or round >= wl_max_rounds { colors } else {
+    let next = step_colors(ctx, members, colors, empty_map());
+    let now = distinct_colors_acc(next.map_entries(), empty_map(), 0);
+    if now <= prev { next } else { wl_refine(ctx, members, next, round + 1) }
+  }
+}
+
+fn grouped_by_color(members: list[bytes], colors: map[bytes, bytes],
+  groups: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match members {
+    nil() => groups,
+    cons(head, tail) => {
+      let c = colors.value_of(head).unwrap_or("");
+      let prev = groups.value_of(c).unwrap_or([]);
+      grouped_by_color(tail, colors, groups.with_entry(c, cons(head: head, tail: prev)))
+    }
+  }
+}
+
+fn extract_classes(entries: list[map_entry[bytes, list[bytes]]]) -> list[list[bytes]] {
+  match entries {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value.sorted(), tail: extract_classes(tail))
+  }
+}
+
+fn flatten_classes(classes: list[list[bytes]]) -> list[bytes] {
+  match classes {
+    nil() => [],
+    cons(head, tail) => head ++ flatten_classes(tail)
+  }
+}
+
+fn first_multi_class(classes: list[list[bytes]]) -> maybe[list[bytes]] {
+  match classes {
+    nil() => missing(),
+    cons(head, tail) => if head.len() > 1 { found(value: head) } else { first_multi_class(tail) }
+  }
+}
+
+fn order_positions(order: list[bytes], index: i64, acc: map[bytes, i64]) -> map[bytes, i64] {
+  match order {
+    nil() => acc,
+    cons(head, tail) => order_positions(tail, index + 1, acc.with_entry(head, index))
+  }
+}
+
+fn encode_group_members(d: digest@std/crypto/blake3, ctx: hash_ctx, order: list[bytes],
+  pos: map[bytes, i64]) -> digest@std/crypto/blake3 {
+  match order {
+    nil() => d,
+    cons(head, tail) => {
+      let d1 = match ctx.funcs.value_of(head) {
+        missing() => d.mixed(tag_ext_raw).mixed_bytes(head),
+        found(f) => encode_func(d, ctx, f, rm_ordered(pos: pos))
+      };
+      encode_group_members(d1, ctx, tail, pos)
+    }
+  }
+}
+
+fn scc_group_hash(ctx: hash_ctx, order: list[bytes]) -> bytes {
+  let pos = order_positions(order, 0, empty_map());
+  let d0 = blake3_start@std/crypto/blake3().mixed(tag_scc_group).mixed(order.len());
+  encode_group_members(d0, ctx, order, pos).finished()
+}
+
+record search_state {
+  best_hash: maybe[bytes],
+  best_orders: list[list[bytes]],
+  budget: i64
+}
+
+fn recorded_order(st: search_state, ctx: hash_ctx, order: list[bytes]) -> search_state {
+  let gh = scc_group_hash(ctx, order);
+  let next_budget = st.budget - 1;
+  match st.best_hash {
+    missing() => search_state(best_hash: found(value: gh), best_orders: [order], budget: next_budget),
+    found(best) =>
+      if gh < best { search_state(best_hash: found(value: gh), best_orders: [order], budget: next_budget) }
+      else if gh == best {
+        search_state(best_hash: st.best_hash, best_orders: cons(head: order, tail: st.best_orders), budget: next_budget)
+      } else {
+        st with { budget: next_budget }
+      }
+  }
+}
+
+fn search_branches(ctx: hash_ctx, members: list[bytes], colors: map[bytes, bytes],
+  candidates: list[bytes], depth: i64, st: search_state) -> search_state {
+  if st.budget <= 0 { st } else {
+    match candidates {
+      nil() => st,
+      cons(head, tail) => {
+        let orig = colors.value_of(head).unwrap_or("");
+        let indiv = blake3_start@std/crypto/blake3().mixed(tag_indiv).mixed_bytes(orig).mixed(depth).finished();
+        let refined = wl_refine(ctx, members, colors.with_entry(head, indiv), 0);
+        let after = canonical_search(ctx, members, refined, depth + 1, st);
+        search_branches(ctx, members, colors, tail, depth, after)
+      }
+    }
+  }
+}
+
+fn canonical_search(ctx: hash_ctx, members: list[bytes], colors: map[bytes, bytes],
+  depth: i64, st: search_state) -> search_state {
+  let classes = extract_classes(grouped_by_color(members, colors, empty_map()).map_entries());
+  if st.budget <= 0 {
+    recorded_order(st, ctx, flatten_classes(classes))
+  } else {
+    match first_multi_class(classes) {
+      missing() => recorded_order(st, ctx, flatten_classes(classes)),
+      found(multi) => search_branches(ctx, members, colors, multi, depth, st)
+    }
+  }
+}
+
+fn min_pos_in_orders(name: bytes, orders: list[list[bytes]], best: i64) -> i64 {
+  match orders {
+    nil() => best,
+    cons(head, tail) => {
+      let idx = head.index_of_name(name, 0).unwrap_or(best);
+      min_pos_in_orders(name, tail, min_i64(best, idx))
+    }
+  }
+}
+
+fn store_orbit_hashes(members: list[bytes], group_hash: bytes, best_orders: list[list[bytes]],
+  done: map[bytes, bytes]) -> map[bytes, bytes] {
+  match members {
+    nil() => done,
+    cons(head, tail) => {
+      let orbit = min_pos_in_orders(head, best_orders, members.len() + 100);
+      let mh = blake3_start@std/crypto/blake3().mixed(tag_scc_member).mixed_bytes(group_hash).mixed(orbit).finished();
+      store_orbit_hashes(tail, group_hash, best_orders, done.with_entry(head, mh))
+    }
+  }
+}
+
+fn hash_scc(ctx: hash_ctx, raw_scc: list[bytes]) -> map[bytes, bytes] {
+  let members = raw_scc.sorted();
+  match members {
+    nil() => ctx.done,
+    cons(only, rest) => match rest {
+      nil() => ctx.done.with_entry(only, hash_with_mode(ctx, only, rm_singleton(self_name: only))),
+      cons(_, _) => {
+        let in_scc = members.bytes_set(empty_map());
+        let c0 = round0_colors(ctx, members, in_scc, empty_map());
+        let refined = wl_refine(ctx, members, c0, 1);
+        let res = canonical_search(ctx, members, refined, 0,
+          search_state(best_hash: missing(), best_orders: [], budget: canonical_budget_limit));
+        let group_hash = res.best_hash.unwrap_or("");
+        store_orbit_hashes(members, group_hash, res.best_orders, ctx.done)
+      }
+    }
+  }
+}

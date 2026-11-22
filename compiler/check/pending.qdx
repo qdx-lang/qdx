@@ -16,6 +16,8 @@ union p_expr_kind {
   pe_bool(value: bool),
   pe_bytes(text: bytes),
   pe_var(name: bytes),
+  pe_fn(ctx: context, name: bytes, shown: bytes, sig: signature@compiler/builtins,
+    type_args: list[itype], fn_type: itype),
   pe_neg(operand: p_expr, of: itype),
   pe_complement(operand: p_expr, of: itype),
   pe_not(operand: p_expr),
@@ -26,6 +28,7 @@ union p_expr_kind {
   pe_if(cond: p_expr, then_block: p_block, else_block: p_block),
   pe_call(ctx: context, name: bytes, shown: bytes, sig: signature@compiler/builtins,
     type_args: list[itype], args: list[p_expr]),
+  pe_call_indirect(callee: p_expr, args: list[p_expr]),
   pe_make(tagged: bool, case_index: i64, fields: list[p_placed]),
   pe_block(body: p_block),
   pe_get(target: p_expr, index: i64),
@@ -54,13 +57,15 @@ union deferred_item {
     e: expr@compiler/ast, appended: bytes, left_ast: expr@compiler/ast, left_typed: typed,
     right_ast: expr@compiler/ast, right_typed: typed, res_ty: itype),
   df_try(at: pos@compiler/ast, ctx: context, hole: i64, op_typed: typed,
-    names: try_names@compiler/ast, res_ty: itype)
+    names: try_names@compiler/ast, res_ty: itype),
+  df_call_indirect(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: i64,
+    e: expr@compiler/ast, callee_typed: typed, args: list[expr@compiler/ast], res_ty: itype)
 }
 
 fn is_unresolved_var(self: solver, t: itype) -> bool {
   match self.resolve(t) {
     iv_var(_) => true,
-    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => false
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => false
   }
 }
 
@@ -71,7 +76,8 @@ fn item_trigger(self: deferred_item) -> itype {
     df_update(_, _, _, _, _, _, base_typed, _, _) => base_typed.type,
     df_match(_, _, _, _, _, _, scrutinee_typed, _, _) => scrutinee_typed.type,
     df_append(_, _, _, _, _, _, _, left_typed, _, _, _) => left_typed.type,
-    df_try(_, _, _, op_typed, _, _) => op_typed.type
+    df_try(_, _, _, op_typed, _, _) => op_typed.type,
+    df_call_indirect(_, _, _, _, _, callee_typed, _, _) => callee_typed.type
   }
 }
 
@@ -106,6 +112,11 @@ fn run_deferred_item(self: solver, item: deferred_item) -> solver {
     df_try(at, ctx, hole, op_typed, names, res_ty) => {
       let resolved = ctx.finish_try(at, op_typed, names, self);
       let next = resolved.state.unify_assign(at, "try result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_call_indirect(at, ctx, env, hole, e, callee_typed, args, res_ty) => {
+      let resolved = ctx.finish_indirect_call(env, e, callee_typed, args, self);
+      let next = resolved.state.unify_assign(at, "call result", res_ty, resolved.type);
       next.fill_hole(hole, resolved.value)
     }
   }
@@ -167,7 +178,8 @@ fn int_receivers_settled(self: solver, items: list[deferred_item]) -> defaulted_
           }
         },
       df_field(_, _, _, _, _, _, _) | df_update(_, _, _, _, _, _, _, _, _) | df_match(_, _, _, _, _, _, _, _, _)
-        | df_append(_, _, _, _, _, _, _, _, _, _, _) | df_try(_, _, _, _, _, _) => self.int_receivers_settled(tail)
+        | df_append(_, _, _, _, _, _, _, _, _, _, _) | df_try(_, _, _, _, _, _)
+        | df_call_indirect(_, _, _, _, _, _, _, _) => self.int_receivers_settled(tail)
     }
   }
 }
@@ -196,11 +208,10 @@ fn finalize_compare(self: solver, at: pos@compiler/ast, ctx: context, kind: comp
   let t = self.concrete_ty(compared);
   let l = self.finalize_expr(left);
   let r = self.finalize_expr(right);
-  if t.is_never() or t.compared_by_machine() {
-    if not kind.is_equality() and not t.ordered_by_machine() {
-      fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
-    } else { 0 };
+  if t.is_never() or (if kind.is_equality() { t.compared_by_machine() } else { t.ordered_by_machine() }) {
     expr@compiler/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r))
+  } else if t.compared_by_machine() and not kind.is_equality() and not t.is_fn_type() {
+    fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
   } else {
     let first = if kind.is_equality() { by.equals } else { by.order };
     let preferred = ctx.comparing_with(t, first);
@@ -269,7 +280,7 @@ fn concrete_int_kind(self: solver, t: itype) -> int_kind@compiler/ast {
     t_int(kind) => kind,
     t_never() => ik_i64@compiler/ast(),
     t_bool() | t_bytes() | t_entity() | t_record(_, _) | t_union(_, _)
-      | t_world(_) | t_param(_) => panic("expected an integer type in finalize")
+      | t_world(_) | t_param(_) | t_fn(_, _) => panic("expected an integer type in finalize")
   }
 }
 
@@ -309,6 +320,11 @@ fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
     pe_bool(value) => k_bool(value: value),
     pe_bytes(text) => k_bytes(text: text),
     pe_var(name) => k_var(name: name),
+    pe_fn(ctx, name, shown, sig, type_args, fn_type) => {
+      let concrete = self.all_concrete_ty(type_args);
+      ctx.check_constrained_args(e.at, shown, sig, sig.type_params, concrete);
+      k_fn(name: name, type_args: concrete, fn_type: self.concrete_ty(fn_type))
+    },
     pe_neg(operand, of) => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand)),
     pe_complement(operand, of) => {
       let kind = self.concrete_int_kind(of);
@@ -337,6 +353,8 @@ fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
       ctx.check_constrained_args(e.at, shown, sig, sig.type_params, concrete);
       ctx.call_kind(e.at, name, sig, concrete, self.finalize_exprs(args))
     },
+    pe_call_indirect(callee, args) =>
+      k_call_indirect(callee: self.finalize_expr(callee), args: self.finalize_exprs(args)),
     pe_make(tagged, case_index, fields) =>
       k_make(tagged: tagged, case_index: case_index, fields: self.finalize_fields(fields)),
     pe_block(body) => k_block(body: self.finalize_block(body)),

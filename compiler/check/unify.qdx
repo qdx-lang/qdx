@@ -2,6 +2,7 @@ union itype {
   iv_var(id: i64),
   iv_record(name: bytes, args: list[itype]),
   iv_union(name: bytes, args: list[itype]),
+  iv_fn(params: list[itype], ret: itype),
   iv_fixed(t: ty@compiler/ast)
 }
 
@@ -87,28 +88,28 @@ fn resolve(self: solver, t: itype) -> itype {
       missing() => t,
       found(inner) => self.resolve(inner)
     },
-    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => t
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => t
   }
 }
 
 fn is_never_itype(self: itype) -> bool {
   match self {
     iv_fixed(t) => t.is_never(),
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) => false
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => false
   }
 }
 
 fn is_fixed_int(self: itype) -> bool {
   match self {
     iv_fixed(t) => t.is_int_type(),
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) => false
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => false
   }
 }
 
 fn fixed_int_kind(self: itype) -> maybe[int_kind@compiler/ast] {
   match self {
     iv_fixed(t) => t.int_kind_of(),
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) => missing()
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => missing()
   }
 }
 
@@ -116,6 +117,7 @@ fn to_itype(self: ty@compiler/ast) -> itype {
   match self {
     t_record(name, args) => iv_record(name: name, args: args.all_to_itype()),
     t_union(name, args) => iv_union(name: name, args: args.all_to_itype()),
+    t_fn(params, ret) => iv_fn(params: params.all_to_itype(), ret: ret.to_itype()),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) =>
       iv_fixed(t: self)
   }
@@ -153,6 +155,7 @@ fn substituted_itype(self: ty@compiler/ast, bindings: map[bytes, itype]) -> ityp
     },
     t_record(name, args) => iv_record(name: name, args: args.all_substituted_itype(bindings)),
     t_union(name, args) => iv_union(name: name, args: args.all_substituted_itype(bindings)),
+    t_fn(params, ret) => iv_fn(params: params.all_substituted_itype(bindings), ret: ret.substituted_itype(bindings)),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => iv_fixed(t: self)
   }
 }
@@ -172,14 +175,14 @@ fn itype_base_name(self: itype) -> bytes {
   match self {
     iv_record(name, _) | iv_union(name, _) => name,
     iv_fixed(t) => t.base_name(),
-    iv_var(_) => ""
+    iv_var(_) | iv_fn(_, _) => ""
   }
 }
 
 fn itype_args_of(self: itype) -> list[itype] {
   match self {
     iv_record(_, args) | iv_union(_, args) => args,
-    iv_fixed(_) | iv_var(_) => []
+    iv_fixed(_) | iv_var(_) | iv_fn(_, _) => []
   }
 }
 
@@ -188,7 +191,15 @@ fn head_ast_ty(self: itype) -> maybe[ty@compiler/ast] {
     iv_var(_) => missing(),
     iv_record(name, _) => found(value: t_record(name: name, args: [])),
     iv_union(name, _) => found(value: t_union(name: name, args: [])),
+    iv_fn(_, _) => found(value: t_fn(params: [], ret: t_never())),
     iv_fixed(t) => found(value: t)
+  }
+}
+
+fn itype_list_text(self: solver, args: list[itype], acc: list[bytes]) -> bytes {
+  match args {
+    nil() => acc.reversed().joined(", "),
+    cons(head, tail) => self.itype_list_text(tail, cons(head: self.itype_name(head), tail: acc))
   }
 }
 
@@ -210,6 +221,7 @@ fn itype_name(self: solver, raw: itype) -> bytes {
       nil() => name,
       cons(_, _) => name ++ self.itype_args_text(args, [])
     },
+    iv_fn(params, ret) => "fn(" ++ self.itype_list_text(params, []) ++ ") -> " ++ self.itype_name(ret),
     iv_fixed(fixed) => fixed.type_name()
   }
 }
@@ -218,6 +230,7 @@ fn contains_var(self: solver, target: i64, raw: itype) -> bool {
   match self.resolve(raw) {
     iv_var(id) => id == target,
     iv_record(_, args) | iv_union(_, args) => self.any_contains_var(target, args),
+    iv_fn(params, ret) => self.any_contains_var(target, params) or self.contains_var(target, ret),
     iv_fixed(_) => false
   }
 }
@@ -332,7 +345,7 @@ fn resolve_origin(self: solver, t: itype, decided: maybe[pos@compiler/ast]) -> r
         found(inner) => self.resolve_origin(inner, next_decided)
       }
     },
-    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => resolved_origin(value: t, decided_at: decided)
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => resolved_origin(value: t, decided_at: decided)
   }
 }
 
@@ -354,27 +367,40 @@ fn unify_types(self: solver, a_raw: itype, b_raw: itype, at: pos@compiler/ast) -
     match a {
       iv_var(id_a) => match b {
         iv_var(id_b) => self.bind_two_vars(id_a, id_b, at),
-        iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => self.bind_var_to_concrete(id_a, b, at)
+        iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => self.bind_var_to_concrete(id_a, b, at)
       },
       iv_record(na, args_a) => match b {
         iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
         iv_record(nb, args_b) =>
           if na != nb { u_mismatch(decided_at: err_decided) }
           else { self.unify_lists(args_a, args_b, at) },
-        iv_union(_, _) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+        iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
       },
       iv_union(na, args_a) => match b {
         iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
         iv_union(nb, args_b) =>
           if na != nb { u_mismatch(decided_at: err_decided) }
           else { self.unify_lists(args_a, args_b, at) },
-        iv_record(_, _) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+        iv_record(_, _) | iv_fn(_, _) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_fn(params_a, ret_a) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_fn(params_b, ret_b) =>
+          if params_a.len() != params_b.len() { u_mismatch(decided_at: err_decided) }
+          else {
+            match self.unify_lists(params_a, params_b, at) {
+              u_ok(next) => next.unify_types(ret_a, ret_b, at),
+              u_occurs() => u_occurs(),
+              u_mismatch(d) => u_mismatch(decided_at: first_decided(d, err_decided))
+            }
+          },
+        iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
       },
       iv_fixed(fa) => match b {
         iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
         iv_fixed(fb) =>
           if fa == fb { u_ok(state: self) } else { u_mismatch(decided_at: err_decided) },
-        iv_record(_, _) | iv_union(_, _) => u_mismatch(decided_at: err_decided)
+        iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => u_mismatch(decided_at: err_decided)
       }
     }
   }
@@ -435,7 +461,7 @@ fn require_int(self: solver, at: pos@compiler/ast, what: bytes, raw: itype) -> s
           }
         }
       },
-      iv_record(_, _) | iv_union(_, _) | iv_fixed(_) =>
+      iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) =>
         fail@compiler/report(at,
           what ++ " must be an integer type but is " ++ self.itype_name(resolved) ++ mismatch_suffix(at, ro.decided_at))
     }
@@ -455,6 +481,13 @@ fn soft_extract(self: solver, pattern: ty@compiler/ast, actual_raw: itype,
     t_record(name, args) | t_union(name, args) =>
       if actual.itype_base_name() == name { self.soft_extract_all(args, actual.itype_args_of(), bindings) }
       else { bindings },
+    t_fn(params, ret) => match actual {
+      iv_fn(ap, ar) =>
+        if params.len() == ap.len() {
+          self.soft_extract(ret, ar, self.soft_extract_all(params, ap, bindings), true)
+        } else { bindings },
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => bindings
+    },
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => bindings
   }
 }
@@ -533,6 +566,7 @@ fn concrete_ty(self: solver, raw: itype) -> ty@compiler/ast {
     iv_var(id) => fail_unresolved(self.var_of(id).origin),
     iv_record(name, args) => t_record(name: name, args: self.all_concrete_ty(args)),
     iv_union(name, args) => t_union(name: name, args: self.all_concrete_ty(args)),
+    iv_fn(params, ret) => t_fn(params: self.all_concrete_ty(params), ret: self.concrete_ty(ret)),
     iv_fixed(t) => t
   }
 }

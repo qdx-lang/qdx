@@ -35,8 +35,28 @@ fn type_suggestion(self: type_names, name: bytes) -> bytes {
   }
 }
 
+fn parse_fn_param_types(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[ty@compiler/ast]] {
+  if tokens.is_sym(")") { parsed(value: [], rest: tokens.after()) }
+  else { self.fn_param_types_loop(tokens) }
+}
+
+fn fn_param_types_loop(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[ty@compiler/ast]] {
+  let one = self.parse_type(tokens);
+  if one.rest.is_sym(",") {
+    let more = self.fn_param_types_loop(one.rest.after());
+    parsed(value: cons(head: one.value, tail: more.value), rest: more.rest)
+  } else {
+    parsed(value: [one.value], rest: one.rest.expect_sym(")"))
+  }
+}
+
 fn parse_type(self: type_names, tokens: list[token@compiler/lex]) -> parsed[ty@compiler/ast] {
   let at = tokens.first().at;
+  if tokens.is_kw("fn") {
+    let params = self.parse_fn_param_types(tokens.after().expect_sym("("));
+    let ret = self.parse_type(params.rest.expect_sym("->"));
+    parsed(value: t_fn(params: params.value, ret: ret.value), rest: ret.rest)
+  } else {
   let got = tokens.expect_reference();
   if got.rest.is_sym(".") and got.rest.after().first().ident_of() == "type" {
     parsed(value: t_param(name: got.value ++ field_type_mark@compiler/ast), rest: got.rest.after().after())
@@ -77,6 +97,7 @@ fn parse_type(self: type_names, tokens: list[token@compiler/lex]) -> parsed[ty@c
         }
       }
     }
+  }
   }
 }
 
@@ -193,10 +214,10 @@ fn no_order(at: pos@compiler/ast, earlier: binop@compiler/ast, later: binop@comp
 fn top_op(self: expr@compiler/ast) -> binop@compiler/ast {
   match self.kind {
     e_binary(op, _, _) => op,
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_neg(_) | e_complement(_)
-      | e_not(_) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_make(_, _, _)
-      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
-      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
+      | e_complement(_) | e_not(_) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _)
+      | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) =>
       panic("arithmetic without an operator")
   }
@@ -306,14 +327,24 @@ fn parse_update_inits(self: type_names, tokens: list[token@compiler/lex]) -> par
 }
 
 fn dot_loop(self: type_names, target: parsed[expr@compiler/ast]) -> parsed[expr@compiler/ast] {
-  if target.rest.is_sym(".") { self.dot_loop(self.after_dot(target)) }
-  else if target.rest.is_sym("?") {
-    self.dot_loop(parsed(
-      value: expr(at: target.rest.first().at,
-        kind: e_try(operand: target.value, names: try_names_syntax@compiler/ast())),
-      rest: target.rest.after()))
+  match target.rest.first().kind {
+    tk_symbol(text) =>
+      if text == "." { self.dot_loop(self.after_dot(target)) }
+      else if text == "?" {
+        self.dot_loop(parsed(
+          value: expr(at: target.rest.first().at,
+            kind: e_try(operand: target.value, names: try_names_syntax@compiler/ast())),
+          rest: target.rest.after()))
+      }
+      else if text == "(" {
+        let args = self.parse_args(target.rest.after());
+        self.dot_loop(parsed(
+          value: expr(at: target.rest.first().at, kind: e_call_expr(callee: target.value, args: args.value)),
+          rest: args.rest))
+      }
+      else { target },
+    tk_int(_, _, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_address(_) | tk_end() => target
   }
-  else { target }
 }
 
 fn after_dot(self: type_names, target: parsed[expr@compiler/ast]) -> parsed[expr@compiler/ast] {
@@ -471,8 +502,11 @@ fn parse_named(self: type_names, tokens: list[token@compiler/lex]) -> parsed[exp
   let type_args = self.parse_type_args(reference.rest);
   let rest = type_args.rest;
   if not rest.is_sym("(") {
-    if reference.rest.is_sym("[") { rest.expected("'(' after type arguments") }
-    else { parsed(value: expr(at: at, kind: e_var(name: name)), rest: rest) }
+    if reference.rest.is_sym("[") {
+      parsed(value: expr(at: at, kind: e_fn_ref(name: name, type_args: type_args.value)), rest: rest)
+    } else {
+      parsed(value: expr(at: at, kind: e_var(name: name)), rest: rest)
+    }
   }
   else if rest.after().starts_named_value() {
     let inits = self.parse_inits(rest.after());

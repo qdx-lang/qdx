@@ -75,7 +75,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 ### Track F: function values (`functions.md`)
 
 0. `H2` adds `std/crypto/blake3` (`u32`, `rorx`, `impl hasher`), verified against official vectors and benchmarked against `std/crypto/sha256`.
-1. `F1a` adds `fn(A) -> B` values, De Bruijn checked-AST + Tarjan SCC + Weisfeiler-Lehman hashing with BLAKE3 in `compiler/hash`, rodata descriptors and single blocks per hash, `rax`/`rcx` indirect calls and tail calls, the two primitives (`function_hash`, `function_case_for_hash`) with `core/function.qdx` and `decode_error.unknown_function` over whole-program `fold`/`build` reflection, and copies a function for a known function argument. It changes `compiler/codegen/emit.qdx`, so it is not built at the same time as a `P9` step.
+1. `F1a` adds `fn(A) -> B` values, De Bruijn checked-AST + Tarjan SCC + Weisfeiler-Lehman hashing with BLAKE3 in `compiler/hash`, rodata descriptors and single blocks per hash, `rax`/`rcx` indirect calls and tail calls, the two primitives (`function_hash`, `function_at`) with `core/function.qdx` and `decode_error.unknown_function` over whole-program `fold`/`build` reflection, and copies a function for a known function argument. It changes `compiler/codegen/emit.qdx`, so it is not built at the same time as a `P9` step.
 2. `S1` (Track C) builds the test harness on it.
 3. `F1b` adds closures (`|a, b| ...`), positional captures unified with `F1a` when empty, descriptor-driven `copy`/`scan` in `regions.qdx`, reachability-based capture trait checking, closure unboxing during specialisation, and library callers (`sorted_by`, `mapped`, etc.) on plain `fn(A) -> B` types.
 

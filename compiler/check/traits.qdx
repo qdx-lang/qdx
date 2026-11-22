@@ -88,7 +88,7 @@ fn declared_home(self: context, name: bytes) -> bytes {
 fn type_home(self: context, t: ty@compiler/ast) -> maybe[bytes] {
   match t {
     t_record(name, _) | t_union(name, _) | t_world(name) => found(value: self.declared_home(name)),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_param(_) => missing()
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_param(_) | t_fn(_, _) => missing()
   }
 }
 
@@ -331,7 +331,7 @@ fn trait_missing(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[byt
       else { found(value: "; declare it as '" ++ own ++ ": " ++ trait ++ "'") },
     t_never() => missing(),
     t_int(_) | t_bool() | t_bytes() | t_entity() | t_world(_) | t_record(_, _)
-      | t_union(_, _) => self.impl_missing(trait, arg)
+      | t_union(_, _) | t_fn(_, _) => self.impl_missing(trait, arg)
   }
 }
 
@@ -349,16 +349,38 @@ fn needs_missing(self: context, needs: list[type_constraint@compiler/ast], bindi
   }
 }
 
+fn function_impl_key(self: context, trait: bytes) -> maybe[bytes] {
+  match self.function_type_identity() {
+    missing() => missing(),
+    found(fn_id) => found(value: trait.impl_key(t_record(name: fn_id, args: [])))
+  }
+}
+
+fn impl_for(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[impl_decl@compiler/ast] {
+  match arg {
+    t_fn(_, _) => match self.function_impl_key(trait) {
+      missing() => missing(),
+      found(key) => self.impls.value_of(key)
+    },
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
+      | t_union(_, _) | t_world(_) | t_param(_) => self.impls.value_of(trait.impl_key(arg))
+  }
+}
+
 fn impl_missing(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[bytes] {
-  if self.impls.contains(trait.impl_key(arg)) { missing() }
-  else {
-    match self.derived_impl_of(trait, arg) {
-      found(made) => self.needs_missing(made.constraints,
-        made.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of())),
-      missing() => found(value: match self.derive_refusal(trait, arg) {
-        missing() => ": it has no impl of '" ++ trait ++ "'",
-        found(reason) => ": " ++ reason
-      })
+  if self.is_function_sentinel(arg) {
+    found(value: ": 'function' stands for function types in impls; write a function type like fn(i64) -> i64")
+  } else {
+    match self.impl_for(trait, arg) {
+      found(_) => missing(),
+      missing() => match self.derived_impl_of(trait, arg) {
+        found(made) => self.needs_missing(made.constraints,
+          made.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of())),
+        missing() => found(value: match self.derive_refusal(trait, arg) {
+          missing() => ": it has no impl of '" ++ trait ++ "'",
+          found(reason) => ": " ++ reason
+        })
+      }
     }
   }
 }
@@ -377,29 +399,33 @@ fn check_trait_arg(self: context, at: pos@compiler/ast, name: bytes, param: byte
           ++ "'; declare it as '" ++ own ++ ": " ++ trait ++ "'")
       },
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) => self.check_impl_exists(at, name, param, trait, arg)
+      | t_union(_, _) | t_world(_) | t_fn(_, _) => self.check_impl_exists(at, name, param, trait, arg)
   }
 }
 
 fn check_impl_exists(self: context, at: pos@compiler/ast, name: bytes, param: bytes, trait: bytes,
   arg: ty@compiler/ast) -> i64 {
-  match self.impls.value_of(trait.impl_key(arg)) {
-    missing() => match self.derived_impl_of(trait, arg) {
-      found(made) => {
-        let b = made.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of());
-        self.check_impl_constraints(at, "derived " ++ trait ++ " for " ++ made.for_type.type_name(), b,
-          made.constraints)
+  if self.is_function_sentinel(arg) {
+    fail@compiler/report(at, "'function' stands for function types in impls; write a function type like fn(i64) -> i64")
+  } else {
+    match self.impl_for(trait, arg) {
+      missing() => match self.derived_impl_of(trait, arg) {
+        found(made) => {
+          let b = made.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of());
+          self.check_impl_constraints(at, "derived " ++ trait ++ " for " ++ made.for_type.type_name(), b,
+            made.constraints)
+        },
+        missing() => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
+          ++ arg.type_name() ++ "'" ++ self.lacking_text(trait) ++ match self.derive_refusal(trait, arg) {
+            missing() => "",
+            found(reason) => ", and cannot derive one: " ++ reason
+          })
       },
-      missing() => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
-        ++ arg.type_name() ++ "'" ++ self.lacking_text(trait) ++ match self.derive_refusal(trait, arg) {
-          missing() => "",
-          found(reason) => ", and cannot derive one: " ++ reason
-        })
-    },
-    found(i) => {
-      let b = i.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of());
-      let text = "impl " ++ i.trait ++ " for " ++ i.for_type.type_name();
-      self.check_impl_constraints(at, text, b, i.constraints)
+      found(i) => {
+        let b = i.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of());
+        let text = "impl " ++ i.trait ++ " for " ++ i.for_type.type_name();
+        self.check_impl_constraints(at, text, b, i.constraints)
+      }
     }
   }
 }

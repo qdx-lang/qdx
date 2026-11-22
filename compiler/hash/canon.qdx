@@ -1,0 +1,539 @@
+const tag_self_ref = 30
+const tag_wl_self_bottom = 31
+const tag_wl_bottom = 32
+const tag_wl_self_color = 33
+const tag_wl_color = 34
+const tag_wl_own = 35
+const tag_scc_ref = 36
+const tag_ext_ref = 37
+const tag_ext_raw = 38
+
+const tag_view_ref = 40
+const tag_view_uninst = 41
+const tag_func = 42
+
+const tag_k_int = 50
+const tag_k_bool = 51
+const tag_k_bytes = 52
+const tag_k_var = 53
+const tag_k_var_free = 54
+const tag_k_fn = 55
+const tag_k_neg = 56
+const tag_k_not = 57
+const tag_k_binary = 58
+const tag_k_cast = 59
+const tag_k_compare = 60
+const tag_k_if = 61
+const tag_k_call = 62
+const tag_k_call_indirect = 63
+const tag_k_builtin = 64
+const tag_k_world = 65
+const tag_k_make = 66
+const tag_k_block = 67
+const tag_k_get = 68
+const tag_k_region = 69
+const tag_k_switch = 70
+const tag_k_try = 71
+
+union ref_mode {
+  rm_singleton(self_name: bytes),
+  rm_wl_round0(self_name: bytes, in_scc: map[bytes, bool]),
+  rm_wl_step(self_name: bytes, colors: map[bytes, bytes]),
+  rm_ordered(pos: map[bytes, i64])
+}
+
+record hash_ctx {
+  shapes: shapes@compiler/checked,
+  funcs: map[bytes, func@compiler/checked],
+  type_hashes: map[bytes, bytes],
+  done: map[bytes, bytes]
+}
+
+fn root_types_expr(self: expr@compiler/checked, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc,
+    k_fn(_, _, fn_type) => cons(head: fn_type, tail: acc),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) => operand.root_types_expr(acc),
+    k_binary(_, _, _, left, right) => right.root_types_expr(left.root_types_expr(acc)),
+    k_compare(_, compared, left, right) =>
+      right.root_types_expr(left.root_types_expr(cons(head: compared, tail: acc))),
+    k_if(cond, then_block, else_block) =>
+      else_block.root_types_block(then_block.root_types_block(cond.root_types_expr(acc))),
+    k_call(_, _, args) | k_builtin(_, args) => args.root_types_exprs(acc),
+    k_call_indirect(callee, args) => args.root_types_exprs(callee.root_types_expr(acc)),
+    k_world(_, name, _, _, args) => args.root_types_exprs(cons(head: t_world@compiler/ast(name: name), tail: acc)),
+    k_make(_, _, fields) => fields.root_types_placed(acc),
+    k_block(body) => body.root_types_block(acc),
+    k_region(body, kept) => body.root_types_block(cons(head: kept, tail: acc)),
+    k_switch(scrutinee, arms) => arms.root_types_arms(scrutinee.root_types_expr(acc)),
+    k_try(operand, shape) => operand.root_types_expr(
+      cons(head: t_union@compiler/ast(name: shape.ret_union, args: []),
+        tail: cons(head: shape.error_type, tail: acc))),
+    k_shape(_, _, _) | k_by_type(_, _, _) => panic("a shape or by-type expression reached hashing")
+  }
+}
+
+fn root_types_exprs(self: list[expr@compiler/checked], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.root_types_exprs(head.root_types_expr(acc))
+  }
+}
+
+fn root_types_placed(self: list[placed@compiler/checked], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.root_types_placed(head.value.root_types_expr(acc))
+  }
+}
+
+fn root_types_arms(self: list[arm@compiler/checked], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.root_types_arms(head.body.root_types_expr(acc))
+  }
+}
+
+fn root_types_stmts(self: list[stmt@compiler/checked], acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.root_types_stmts(match head {
+      s_bind(_, value) | s_run(value) => value.root_types_expr(acc)
+    })
+  }
+}
+
+fn root_types_block(self: block@compiler/checked, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  self.result.root_types_expr(self.stmts.root_types_stmts(acc))
+}
+
+fn func_root_types(self: func@compiler/checked, acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  self.body.root_types_block(cons(head: self.concrete_ret(), tail: self.concrete_param_types() ++ acc))
+}
+
+fn deps_expr(self: expr@compiler/checked, acc: list[bytes]) -> list[bytes] {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc,
+    k_fn(name, type_args, _) => cons(head: name.instance_label@compiler/ast(type_args), tail: acc),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) =>
+      operand.deps_expr(acc),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
+      right.deps_expr(left.deps_expr(acc)),
+    k_if(cond, then_block, else_block) =>
+      else_block.deps_block(then_block.deps_block(cond.deps_expr(acc))),
+    k_call(name, type_args, args) =>
+      args.deps_exprs(cons(head: name.instance_label@compiler/ast(type_args), tail: acc)),
+    k_call_indirect(callee, args) => args.deps_exprs(callee.deps_expr(acc)),
+    k_builtin(_, args) | k_world(_, _, _, _, args) => args.deps_exprs(acc),
+    k_make(_, _, fields) => fields.deps_placed(acc),
+    k_block(body) | k_region(body, _) => body.deps_block(acc),
+    k_switch(scrutinee, arms) => arms.deps_arms(scrutinee.deps_expr(acc)),
+    k_shape(_, _, _) | k_by_type(_, _, _) => panic("a shape or by-type expression reached dependency walk")
+  }
+}
+
+fn deps_exprs(self: list[expr@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.deps_exprs(head.deps_expr(acc))
+  }
+}
+
+fn deps_placed(self: list[placed@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.deps_placed(head.value.deps_expr(acc))
+  }
+}
+
+fn deps_arms(self: list[arm@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.deps_arms(head.body.deps_expr(acc))
+  }
+}
+
+fn deps_stmts(self: list[stmt@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.deps_stmts(match head {
+      s_bind(_, value) | s_run(value) => value.deps_expr(acc)
+    })
+  }
+}
+
+fn deps_block(self: block@compiler/checked, acc: list[bytes]) -> list[bytes] {
+  self.result.deps_expr(self.stmts.deps_stmts(acc))
+}
+
+fn view_labels_into(self: list[named_view], funcs: map[bytes, func@compiler/checked],
+  acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.view_labels_into(funcs,
+      if funcs.contains(head.label) { cons(head: head.label, tail: acc) } else { acc })
+  }
+}
+
+fn func_deps(self: func@compiler/checked, shapes: shapes@compiler/checked,
+  funcs: map[bytes, func@compiler/checked]) -> list[bytes] {
+  let view_labels = reachable_views(self.func_root_types([]), shapes).view_labels_into(funcs, []);
+  self.body.deps_block(view_labels)
+}
+
+fn arith_op_tag(self: arith_op@compiler/checked) -> i64 {
+  match self {
+    arith_add() => 1,
+    arith_sub() => 2,
+    arith_mul() => 3,
+    arith_div() => 4,
+    arith_mod() => 5,
+    arith_append() => 6,
+    arith_and() => 7,
+    arith_or() => 8,
+    arith_bit_and() => 9,
+    arith_bit_or() => 10,
+    arith_bit_xor() => 11,
+    arith_shift_left() => 12,
+    arith_shift_right() => 13,
+    arith_shift_right_zero() => 14
+  }
+}
+
+fn compare_op_tag(self: compare_op@compiler/checked) -> i64 {
+  match self {
+    cmp_eq() => 1,
+    cmp_ne() => 2,
+    cmp_lt() => 3,
+    cmp_le() => 4,
+    cmp_gt() => 5,
+    cmp_ge() => 6
+  }
+}
+
+fn overflow_op_tag(self: overflow_op@compiler/builtins) -> i64 {
+  match self {
+    ov_add() => 1,
+    ov_sub() => 2,
+    ov_mul() => 3
+  }
+}
+
+fn encode_machine_op(d: digest@std/crypto/blake3, op: machine_op@compiler/builtins) -> digest@std/crypto/blake3 {
+  match op {
+    m_halt() => d.mixed(1),
+    m_len() => d.mixed(2),
+    m_raw_alloc() => d.mixed(3),
+    m_raw_addr() => d.mixed(4),
+    m_raw_peek() => d.mixed(5),
+    m_raw_poke() => d.mixed(6),
+    m_raw_word() => d.mixed(7),
+    m_raw_kernel_call() => d.mixed(8),
+    m_raw_args() => d.mixed(9),
+    m_raw_store() => d.mixed(10),
+    m_raw_copy() => d.mixed(11),
+    m_heap_size() => d.mixed(12),
+    m_byte() => d.mixed(13),
+    m_byte_at() => d.mixed(14),
+    m_slice() => d.mixed(15),
+    m_arg_count() => d.mixed(16),
+    m_arg() => d.mixed(17),
+    m_no_entity() => d.mixed(18),
+    m_expect() => d.mixed(19),
+    m_rotate_right(w) => d.mixed(20).mixed(w.int_kind_tag()),
+    m_rotate_left(w) => d.mixed(21).mixed(w.int_kind_tag()),
+    m_load_le(w) => d.mixed(22).mixed(w.int_kind_tag()),
+    m_swap_bytes(w) => d.mixed(23).mixed(w.int_kind_tag()),
+    m_overflows(ov, w) => d.mixed(24).mixed(ov.overflow_op_tag()).mixed(w.int_kind_tag()),
+    m_compared_int(w) => d.mixed(25).mixed(w.int_kind_tag()),
+    m_compared_bytes() => d.mixed(26),
+    m_function_hash() => d.mixed(27),
+    m_fn_case_index() => d.mixed(28),
+    m_function_count(table) => d.mixed(29).mixed_bytes(table),
+    m_function_at(table, _) => d.mixed(30).mixed_bytes(table)
+  }
+}
+
+fn world_op_tag(self: world_op@compiler/builtins) -> i64 {
+  match self {
+    w_new() => 1,
+    w_tick() => 2,
+    w_count() => 3,
+    w_alive() => 4,
+    w_step() => 5,
+    w_restore() => 6,
+    w_spawned() => 7,
+    w_rejected() => 8,
+    w_has() => 9,
+    w_get() => 10
+  }
+}
+
+fn encode_ext_ref(d: digest@std/crypto/blake3, done: map[bytes, bytes], label: bytes)
+  -> digest@std/crypto/blake3 {
+  match done.value_of(label) {
+    found(h) => d.mixed(tag_ext_ref).mixed_bytes(h),
+    missing() => d.mixed(tag_ext_raw).mixed_bytes(label)
+  }
+}
+
+fn encode_fn_ref(d: digest@std/crypto/blake3, ctx: hash_ctx, label: bytes,
+  mode: ref_mode) -> digest@std/crypto/blake3 {
+  match mode {
+    rm_singleton(self_name) =>
+      if label == self_name { d.mixed(tag_self_ref).mixed(0) } else { encode_ext_ref(d, ctx.done, label) },
+    rm_wl_round0(self_name, in_scc) =>
+      if in_scc.contains(label) {
+        d.mixed(if label == self_name { tag_wl_self_bottom } else { tag_wl_bottom })
+      } else { encode_ext_ref(d, ctx.done, label) },
+    rm_wl_step(self_name, colors) => match colors.value_of(label) {
+      found(c) => d.mixed(if label == self_name { tag_wl_self_color } else { tag_wl_color }).mixed_bytes(c),
+      missing() => encode_ext_ref(d, ctx.done, label)
+    },
+    rm_ordered(pos) => match pos.value_of(label) {
+      found(i) => d.mixed(tag_scc_ref).mixed(i),
+      missing() => encode_ext_ref(d, ctx.done, label)
+    }
+  }
+}
+
+fn insert_case_sorted(self: list[case_match@compiler/checked], item: case_match@compiler/checked)
+  -> list[case_match@compiler/checked] {
+  match self {
+    nil() => [item],
+    cons(head, tail) =>
+      if item.case_index <= head.case_index { cons(head: item, tail: self) }
+      else { cons(head: head, tail: tail.insert_case_sorted(item)) }
+  }
+}
+
+fn sorted_cases(self: list[case_match@compiler/checked]) -> list[case_match@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => tail.sorted_cases().insert_case_sorted(head)
+  }
+}
+
+record sorted_arm { key: i64, cases: list[case_match@compiler/checked], body: expr@compiler/checked }
+
+fn arm_first_key(self: list[case_match@compiler/checked]) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, _) => head.case_index
+  }
+}
+
+fn insert_arm_sorted(self: list[sorted_arm], item: sorted_arm) -> list[sorted_arm] {
+  match self {
+    nil() => [item],
+    cons(head, tail) =>
+      if item.key <= head.key { cons(head: item, tail: self) }
+      else { cons(head: head, tail: tail.insert_arm_sorted(item)) }
+  }
+}
+
+fn sort_arms(self: list[arm@compiler/checked]) -> list[sorted_arm] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let sc = head.cases.sorted_cases();
+      tail.sort_arms().insert_arm_sorted(sorted_arm(key: sc.arm_first_key(), cases: sc, body: head.body))
+    }
+  }
+}
+
+fn canonical_arm_binders(self: list[case_match@compiler/checked]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, _) => head.binders.non_ignored@compiler/ast()
+  }
+}
+
+fn encode_case_binders(d: digest@std/crypto/blake3, binders: list[bytes],
+  canonical: list[bytes]) -> digest@std/crypto/blake3 {
+  match binders {
+    nil() => d,
+    cons(head, tail) => {
+      let slot = if head == ignored_field@compiler/ast { -1 }
+        else { canonical.index_of_name(head, 0).unwrap_or(-1) };
+      encode_case_binders(d.mixed(slot), tail, canonical)
+    }
+  }
+}
+
+fn encode_arm_cases(d: digest@std/crypto/blake3, cases: list[case_match@compiler/checked],
+  canonical: list[bytes]) -> digest@std/crypto/blake3 {
+  match cases {
+    nil() => d,
+    cons(head, tail) => {
+      let d1 = d.mixed(head.case_index).mixed(head.binders.len());
+      let d2 = encode_case_binders(d1, head.binders, canonical);
+      encode_arm_cases(d2, tail, canonical)
+    }
+  }
+}
+
+fn encode_arms(d: digest@std/crypto/blake3, ctx: hash_ctx, arms: list[sorted_arm],
+  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  match arms {
+    nil() => d,
+    cons(head, tail) => {
+      let canonical = head.cases.canonical_arm_binders();
+      let d1 = d.mixed(head.cases.len());
+      let d2 = encode_arm_cases(d1, head.cases, canonical);
+      let d3 = encode_expr(d2, ctx, head.body, canonical.reversed() ++ env, mode);
+      encode_arms(d3, ctx, tail, env, mode)
+    }
+  }
+}
+
+fn encode_placed(d: digest@std/crypto/blake3, ctx: hash_ctx, fields: list[placed@compiler/checked],
+  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  match fields {
+    nil() => d,
+    cons(head, tail) => encode_placed(
+      encode_expr(d.mixed(head.slot), ctx, head.value, env, mode),
+      ctx, tail, env, mode)
+  }
+}
+
+fn encode_exprs(d: digest@std/crypto/blake3, ctx: hash_ctx, exprs: list[expr@compiler/checked],
+  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  match exprs {
+    nil() => d,
+    cons(head, tail) => encode_exprs(encode_expr(d, ctx, head, env, mode), ctx, tail, env, mode)
+  }
+}
+
+fn encode_stmts(d: digest@std/crypto/blake3, ctx: hash_ctx, stmts: list[stmt@compiler/checked],
+  result: expr@compiler/checked, env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  match stmts {
+    nil() => encode_expr(d.mixed(0), ctx, result, env, mode),
+    cons(head, tail) => match head {
+      s_bind(name, rhs) => {
+        let d1 = encode_expr(d.mixed(1), ctx, rhs, env, mode);
+        encode_stmts(d1, ctx, tail, result, cons(head: name, tail: env), mode)
+      },
+      s_run(rhs) => {
+        let d1 = encode_expr(d.mixed(2), ctx, rhs, env, mode);
+        encode_stmts(d1, ctx, tail, result, env, mode)
+      }
+    }
+  }
+}
+
+fn encode_block(d: digest@std/crypto/blake3, ctx: hash_ctx, b: block@compiler/checked,
+  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  encode_stmts(d.mixed(b.stmts.len()), ctx, b.stmts, b.result, env, mode)
+}
+
+fn encode_expr(d: digest@std/crypto/blake3, ctx: hash_ctx, e: expr@compiler/checked,
+  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+  match e.kind {
+    k_int(value) => d.mixed(tag_k_int).mixed(value),
+    k_bool(value) => d.mixed(tag_k_bool).mixed(value.bool_bit()),
+    k_bytes(text) => d.mixed(tag_k_bytes).mixed_bytes(text),
+    k_var(name) => match env.index_of_name(name, 0) {
+      found(idx) => d.mixed(tag_k_var).mixed(idx),
+      missing() => d.mixed(tag_k_var_free).mixed_bytes(name)
+    },
+    k_fn(name, type_args, fn_type) => {
+      let label = name.instance_label@compiler/ast(type_args);
+      encode_concrete_ty(encode_fn_ref(d.mixed(tag_k_fn), ctx, label, mode), fn_type, ctx.type_hashes)
+    },
+    k_neg(kind, operand) => encode_expr(d.mixed(tag_k_neg).mixed(kind.int_kind_tag()), ctx, operand, env, mode),
+    k_not(operand) => encode_expr(d.mixed(tag_k_not), ctx, operand, env, mode),
+    k_binary(op, kind, shift_signed, left, right) => {
+      let d1 = d.mixed(tag_k_binary).mixed(op.arith_op_tag()).mixed(kind.int_kind_tag())
+        .mixed(shift_signed.bool_bit());
+      encode_expr(encode_expr(d1, ctx, left, env, mode), ctx, right, env, mode)
+    },
+    k_cast(from, to, operand) =>
+      encode_expr(d.mixed(tag_k_cast).mixed(from.int_kind_tag()).mixed(to.int_kind_tag()), ctx, operand, env, mode),
+    k_compare(op, compared, left, right) => {
+      let d1 = encode_concrete_ty(d.mixed(tag_k_compare).mixed(op.compare_op_tag()), compared, ctx.type_hashes);
+      encode_expr(encode_expr(d1, ctx, left, env, mode), ctx, right, env, mode)
+    },
+    k_if(cond, then_block, else_block) => {
+      let d1 = encode_expr(d.mixed(tag_k_if), ctx, cond, env, mode);
+      let d2 = encode_block(d1, ctx, then_block, env, mode);
+      encode_block(d2, ctx, else_block, env, mode)
+    },
+    k_call(name, type_args, args) => {
+      let label = name.instance_label@compiler/ast(type_args);
+      let d1 = encode_fn_ref(d.mixed(tag_k_call), ctx, label, mode).mixed(args.len());
+      encode_exprs(d1, ctx, args, env, mode)
+    },
+    k_call_indirect(callee, args) => {
+      let d1 = encode_expr(d.mixed(tag_k_call_indirect), ctx, callee, env, mode).mixed(args.len());
+      encode_exprs(d1, ctx, args, env, mode)
+    },
+    k_builtin(which, args) => {
+      let d1 = encode_machine_op(d.mixed(tag_k_builtin), which).mixed(args.len());
+      encode_exprs(d1, ctx, args, env, mode)
+    },
+    k_world(op, name, component_index, layout, args) => {
+      let d1 = encode_concrete_ty(d.mixed(tag_k_world).mixed(op.world_op_tag()),
+        t_world@compiler/ast(name: name), ctx.type_hashes)
+        .mixed(component_index).mixed(layout.kept_versions).mixed_bytes(layout.field_counts).mixed(args.len());
+      encode_exprs(d1, ctx, args, env, mode)
+    },
+    k_make(tagged, case_index, fields) => {
+      let d1 = d.mixed(tag_k_make).mixed(tagged.bool_bit()).mixed(case_index).mixed(fields.len());
+      encode_placed(d1, ctx, fields, env, mode)
+    },
+    k_block(body) => encode_block(d.mixed(tag_k_block), ctx, body, env, mode),
+    k_get(target, index) => encode_expr(d.mixed(tag_k_get).mixed(index), ctx, target, env, mode),
+    k_region(body, kept) =>
+      encode_block(encode_concrete_ty(d.mixed(tag_k_region), kept, ctx.type_hashes), ctx, body, env, mode),
+    k_switch(scrutinee, arms) => {
+      let sorted = arms.sort_arms();
+      let d1 = encode_expr(d.mixed(tag_k_switch), ctx, scrutinee, env, mode).mixed(sorted.len());
+      encode_arms(d1, ctx, sorted, env, mode)
+    },
+    k_try(operand, shape) => {
+      let wrap_val = match shape.wrap_case {
+        found(c) => c,
+        missing() => -1
+      };
+      let d1 = d.mixed(tag_k_try).mixed(shape.ok_index).mixed(shape.err_index)
+        .mixed(shape.has_error.bool_bit()).mixed(wrap_val);
+      let d2 = encode_type_name(d1, shape.ret_union, empty_map(), ctx.type_hashes);
+      let d3 = encode_concrete_ty(d2, shape.error_type, ctx.type_hashes);
+      encode_expr(d3, ctx, operand, env, mode)
+    },
+    k_shape(_, _, _) | k_by_type(_, _, _) => panic("a shape or by-type expression reached encoding")
+  }
+}
+
+fn encode_views(d: digest@std/crypto/blake3, ctx: hash_ctx, views: list[named_view],
+  mode: ref_mode) -> digest@std/crypto/blake3 {
+  match views {
+    nil() => d,
+    cons(head, tail) => {
+      let next = if ctx.funcs.contains(head.label) {
+        encode_fn_ref(d.mixed(tag_view_ref).mixed_bytes(head.type_key), ctx, head.label, mode)
+      } else {
+        d.mixed(tag_view_uninst).mixed_bytes(head.type_key).mixed_bytes(head.label)
+      };
+      encode_views(next, ctx, tail, mode)
+    }
+  }
+}
+
+fn encode_func(d: digest@std/crypto/blake3, ctx: hash_ctx, f: func@compiler/checked,
+  mode: ref_mode) -> digest@std/crypto/blake3 {
+  let d0 = match mode {
+    rm_wl_step(self_name, colors) => match colors.value_of(self_name) {
+      found(c) => d.mixed(tag_wl_own).mixed_bytes(c),
+      missing() => d
+    },
+    rm_singleton(_) | rm_wl_round0(_, _) | rm_ordered(_) => d
+  };
+  let d1 = d0.mixed(tag_func).mixed(f.param_types.len());
+  let d2 = encode_concrete_tys(d1, f.concrete_param_types(), ctx.type_hashes);
+  let d3 = encode_concrete_ty(d2, f.concrete_ret(), ctx.type_hashes);
+  let views = reachable_views(f.func_root_types([]), ctx.shapes);
+  let d4 = encode_views(d3.mixed(views.len()), ctx, views, mode);
+  encode_block(d4, ctx, f.body, f.params.reversed(), mode)
+}

@@ -1,0 +1,550 @@
+pub record fn_entry { hash: bytes, case_index: i64, canonical_name: bytes }
+
+pub record fn_type_table { fn_type: ty@compiler/ast, entries: list[fn_entry] }
+
+pub record function_hashes { by_func: map[bytes, fn_entry], by_type: map[bytes, fn_type_table] }
+
+pub fn empty_function_hashes() -> function_hashes {
+  function_hashes(by_func: empty_map(), by_type: empty_map())
+}
+
+record fn_ref_site { label: bytes, fn_type: ty@compiler/ast }
+
+fn refs_in_expr(self: expr@compiler/checked, acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc,
+    k_fn(name, type_args, fn_type) =>
+      cons(head: fn_ref_site(label: name.instance_label@compiler/ast(type_args), fn_type: fn_type), tail: acc),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) =>
+      operand.refs_in_expr(acc),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
+      right.refs_in_expr(left.refs_in_expr(acc)),
+    k_if(cond, then_block, else_block) =>
+      else_block.refs_in_block(then_block.refs_in_block(cond.refs_in_expr(acc))),
+    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) => args.refs_in_exprs(acc),
+    k_call_indirect(callee, args) => args.refs_in_exprs(callee.refs_in_expr(acc)),
+    k_make(_, _, fields) => fields.refs_in_placed(acc),
+    k_block(body) | k_region(body, _) => body.refs_in_block(acc),
+    k_switch(scrutinee, arms) => arms.refs_in_arms(scrutinee.refs_in_expr(acc)),
+    k_shape(_, _, args) => args.refs_in_exprs(acc),
+    k_by_type(_, _, _) => acc
+  }
+}
+
+fn refs_in_exprs(self: list[expr@compiler/checked], acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.refs_in_exprs(head.refs_in_expr(acc))
+  }
+}
+
+fn refs_in_placed(self: list[placed@compiler/checked], acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.refs_in_placed(head.value.refs_in_expr(acc))
+  }
+}
+
+fn refs_in_arms(self: list[arm@compiler/checked], acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.refs_in_arms(head.body.refs_in_expr(acc))
+  }
+}
+
+fn refs_in_stmts(self: list[stmt@compiler/checked], acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.refs_in_stmts(match head {
+      s_bind(_, value) | s_run(value) => value.refs_in_expr(acc)
+    })
+  }
+}
+
+fn refs_in_block(self: block@compiler/checked, acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  self.result.refs_in_expr(self.stmts.refs_in_stmts(acc))
+}
+
+fn refs_in_funcs(self: list[func@compiler/checked], acc: list[fn_ref_site]) -> list[fn_ref_site] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.refs_in_funcs(head.body.refs_in_block(acc))
+  }
+}
+
+fn funcs_table(self: list[func@compiler/checked], acc: map[bytes, func@compiler/checked])
+  -> map[bytes, func@compiler/checked] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.funcs_table(acc.with_entry(head.name, head))
+  }
+}
+
+fn site_labels(self: list[fn_ref_site]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.label, tail: tail.site_labels())
+  }
+}
+
+fn reachable_funcs(pending: list[bytes], shapes: shapes@compiler/checked,
+  table: map[bytes, func@compiler/checked], seen: map[bytes, bool], acc: list[bytes]) -> list[bytes] {
+  match pending {
+    nil() => acc,
+    cons(head, tail) =>
+      if seen.contains(head) { reachable_funcs(tail, shapes, table, seen, acc) }
+      else {
+        let deps: list[bytes] = match table.value_of(head) {
+          found(f) => f.func_deps(shapes, table),
+          missing() => []
+        };
+        reachable_funcs(deps ++ tail, shapes, table, seen.with_entry(head, true), cons(head: head, tail: acc))
+      }
+  }
+}
+
+fn root_types_of_funcs(names: list[bytes], table: map[bytes, func@compiler/checked],
+  acc: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match names {
+    nil() => acc,
+    cons(head, tail) => match table.value_of(head) {
+      found(f) => root_types_of_funcs(tail, table, f.func_root_types(acc)),
+      missing() => root_types_of_funcs(tail, table, acc)
+    }
+  }
+}
+
+fn build_func_adj(names: list[bytes], shapes: shapes@compiler/checked,
+  table: map[bytes, func@compiler/checked], acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match names {
+    nil() => acc,
+    cons(head, tail) => {
+      let deps: list[bytes] = match table.value_of(head) {
+        found(f) => f.func_deps(shapes, table),
+        missing() => []
+      };
+      build_func_adj(tail, shapes, table, acc.with_entry(head, deps))
+    }
+  }
+}
+
+fn hash_all_sccs(sccs: list[list[bytes]], shapes: shapes@compiler/checked,
+  table: map[bytes, func@compiler/checked], type_hashes: map[bytes, bytes],
+  done: map[bytes, bytes]) -> map[bytes, bytes] {
+  match sccs {
+    nil() => done,
+    cons(head, tail) => {
+      let next_done = hash_scc(hash_ctx(shapes: shapes, funcs: table, type_hashes: type_hashes, done: done), head);
+      hash_all_sccs(tail, shapes, table, type_hashes, next_done)
+    }
+  }
+}
+
+record type_group { fn_type: ty@compiler/ast, labels: list[bytes] }
+
+fn grouped_by_type(sites: list[fn_ref_site], acc: map[bytes, type_group]) -> map[bytes, type_group] {
+  match sites {
+    nil() => acc,
+    cons(head, tail) => {
+      let key = head.fn_type.type_name();
+      let updated = match acc.value_of(key) {
+        found(g) => if g.labels.contains(head.label) { g }
+          else { type_group(fn_type: g.fn_type, labels: cons(head: head.label, tail: g.labels)) },
+        missing() => type_group(fn_type: head.fn_type, labels: [head.label])
+      };
+      grouped_by_type(tail, acc.with_entry(key, updated))
+    }
+  }
+}
+
+fn bucket_by_hash(labels: list[bytes], done: map[bytes, bytes],
+  buckets: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match labels {
+    nil() => buckets,
+    cons(head, tail) => {
+      let h = done.value_of(head).unwrap_or("");
+      let prev = buckets.value_of(h).unwrap_or([]);
+      bucket_by_hash(tail, done, buckets.with_entry(h, cons(head: head, tail: prev)))
+    }
+  }
+}
+
+fn map_keys(entries: list[map_entry[bytes, list[bytes]]]) -> list[bytes] {
+  match entries {
+    nil() => [],
+    cons(head, tail) => cons(head: head.key, tail: map_keys(tail))
+  }
+}
+
+record built_table { entries: list[fn_entry], by_func: map[bytes, fn_entry] }
+
+fn bind_labels_entry(labels: list[bytes], entry: fn_entry,
+  by_func: map[bytes, fn_entry]) -> map[bytes, fn_entry] {
+  match labels {
+    nil() => by_func,
+    cons(head, tail) => bind_labels_entry(tail, entry, by_func.with_entry(head, entry))
+  }
+}
+
+fn table_from_sorted_hashes(hashes: list[bytes], buckets: map[bytes, list[bytes]], index: i64,
+  by_func: map[bytes, fn_entry], entries_rev: list[fn_entry]) -> built_table {
+  match hashes {
+    nil() => built_table(entries: entries_rev.reversed(), by_func: by_func),
+    cons(h, tail) => {
+      let labels = buckets.value_of(h).unwrap_or([]).sorted();
+      let canon = match labels {
+        nil() => "",
+        cons(first, _) => first
+      };
+      let entry = fn_entry(hash: h, case_index: index, canonical_name: canon);
+      table_from_sorted_hashes(tail, buckets, index + 1, bind_labels_entry(labels, entry, by_func),
+        cons(head: entry, tail: entries_rev))
+    }
+  }
+}
+
+fn build_all_tables(groups: list[map_entry[bytes, type_group]], done: map[bytes, bytes],
+  by_func: map[bytes, fn_entry], by_type: map[bytes, fn_type_table]) -> function_hashes {
+  match groups {
+    nil() => function_hashes(by_func: by_func, by_type: by_type),
+    cons(head, tail) => {
+      let buckets = bucket_by_hash(head.value.labels, done, empty_map());
+      let sorted_hashes = map_keys(buckets.map_entries()).sorted();
+      let built = table_from_sorted_hashes(sorted_hashes, buckets, 0, by_func, []);
+      build_all_tables(tail, done, built.by_func,
+        by_type.with_entry(head.key, fn_type_table(fn_type: head.value.fn_type, entries: built.entries)))
+    }
+  }
+}
+
+fn tpos() -> pos@compiler/ast { pos@compiler/ast(file: "t.qdx", line: 1, col: 1) }
+
+fn ex(kind: expr_kind@compiler/checked) -> expr@compiler/checked {
+  expr@compiler/checked(at: tpos(), kind: kind)
+}
+
+fn kv(name: bytes) -> expr@compiler/checked { ex(k_var@compiler/checked(name: name)) }
+
+fn ki(v: i64) -> expr@compiler/checked { ex(k_int@compiler/checked(value: v)) }
+
+fn ti64() -> ty@compiler/ast { t_i64@compiler/ast() }
+
+fn tu64() -> ty@compiler/ast { t_int@compiler/ast(kind: ik_u64@compiler/ast()) }
+
+fn tbool() -> ty@compiler/ast { t_bool@compiler/ast() }
+
+fn tf(ps: list[ty@compiler/ast], ret: ty@compiler/ast) -> ty@compiler/ast {
+  t_fn@compiler/ast(params: ps, ret: ret)
+}
+
+fn hash_of_fn(h: function_hashes, name: bytes) -> bytes {
+  h.by_func.value_of(name).unwrap().hash
+}
+
+fn make_probe(refs: list[expr@compiler/checked]) -> func@compiler/checked {
+  let nil_e = ex(k_int@compiler/checked(value: 0));
+  fn_probe_from("probe", refs, nil_e)
+}
+
+fn fn_probe_from(name: bytes, refs: list[expr@compiler/checked], acc: expr@compiler/checked) -> func@compiler/checked {
+  match refs {
+    nil() => func@compiler/checked(name: name, params: [], param_types: [], ret: ti64(),
+      bindings: empty_map(), body: block@compiler/checked(stmts: [], result: acc)),
+    cons(head, tail) => {
+      let next_acc = ex(k_binary@compiler/checked(op: arith_add@compiler/checked(),
+        kind: ik_i64@compiler/ast(), shift_signed: false, left: head, right: acc));
+      fn_probe_from(name, tail, next_acc)
+    }
+  }
+}
+
+fn probe_program(shapes: shapes@compiler/checked, fs: list[func@compiler/checked],
+  taken: list[expr@compiler/checked]) -> program@compiler/checked {
+  program@compiler/checked(shapes: shapes, funcs: cons(head: make_probe(taken), tail: fs), root: "probe")
+}
+
+fn ref_fn(name: bytes, ps: list[ty@compiler/ast], ret: ty@compiler/ast) -> expr@compiler/checked {
+  ex(k_fn@compiler/checked(name: name, type_args: [], fn_type: tf(ps, ret)))
+}
+
+fn head_case_zero(self: list[fn_entry]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, _) => head.case_index == 0
+  }
+}
+
+fn blank_shapes() -> shapes@compiler/checked {
+  let none: list[record_decl@compiler/ast] = [];
+  none.shapes_of@compiler/checked([], empty_map(), [])
+}
+
+pub fn hash_functions(self: program@compiler/checked) -> function_hashes {
+  let sites = self.funcs.refs_in_funcs([]);
+  match sites {
+    nil() => empty_function_hashes(),
+    cons(_, _) => {
+      let table = self.funcs.funcs_table(empty_map());
+      let reached = reachable_funcs(sites.site_labels().sorted(), self.shapes, table, empty_map(), []).sorted();
+      let type_hashes = type_decl_hashes(self.shapes, root_types_of_funcs(reached, table, []));
+      let adj = build_func_adj(reached, self.shapes, table, empty_map());
+      let sccs = tarjan_sccs(reached, adj);
+      let done = hash_all_sccs(sccs, self.shapes, table, type_hashes, empty_map());
+      build_all_tables(grouped_by_type(sites, empty_map()).map_entries(), done, empty_map(), empty_map())
+    }
+  }
+}
+test renaming_invariance_and_signature_sensitivity {
+  let empty_shapes = blank_shapes();
+  let f1 = func@compiler/checked(name: "double_damage", params: ["dmg"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [
+      s_bind@compiler/checked(name: "two", value: ki(2))
+    ], result: ex(k_binary@compiler/checked(op: arith_mul@compiler/checked(), kind: ik_i64@compiler/ast(),
+      shift_signed: false, left: kv("dmg"), right: kv("two")))));
+  let f2 = func@compiler/checked(name: "double_xp", params: ["xp"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [
+      s_bind@compiler/checked(name: "factor", value: ki(2))
+    ], result: ex(k_binary@compiler/checked(op: arith_mul@compiler/checked(), kind: ik_i64@compiler/ast(),
+      shift_signed: false, left: kv("xp"), right: kv("factor")))));
+  let fu = func@compiler/checked(name: "double_u64", params: ["n"], param_types: [tu64()], ret: tu64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [
+      s_bind@compiler/checked(name: "factor", value: ki(2))
+    ], result: ex(k_binary@compiler/checked(op: arith_mul@compiler/checked(), kind: ik_u64@compiler/ast(),
+      shift_signed: false, left: kv("n"), right: kv("factor")))));
+  let f3 = func@compiler/checked(name: "triple", params: ["n"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [
+      s_bind@compiler/checked(name: "factor", value: ki(3))
+    ], result: ex(k_binary@compiler/checked(op: arith_mul@compiler/checked(), kind: ik_i64@compiler/ast(),
+      shift_signed: false, left: kv("n"), right: kv("factor")))));
+  let h = probe_program(empty_shapes, [f1, f2, fu, f3], [
+    ref_fn("double_damage", [ti64()], ti64()),
+    ref_fn("double_xp", [ti64()], ti64()),
+    ref_fn("double_u64", [tu64()], tu64()),
+    ref_fn("triple", [ti64()], ti64())
+  ]).hash_functions();
+  let tbl = h.by_type.value_of(tf([ti64()], ti64()).type_name()).unwrap();
+  hash_of_fn(h, "double_damage") == hash_of_fn(h, "double_xp")
+    and hash_of_fn(h, "double_damage") != hash_of_fn(h, "double_u64")
+    and hash_of_fn(h, "double_damage") != hash_of_fn(h, "triple")
+    and h.by_func.value_of("double_damage").unwrap().canonical_name == "double_damage"
+    and h.by_func.value_of("double_xp").unwrap().canonical_name == "double_damage"
+    and tbl.entries.len() == 2
+}
+test or_pattern_and_arm_order_invariance {
+  let empty_shapes = blank_shapes();
+  let a1 = arm@compiler/checked(
+    cases: [case_match@compiler/checked(case_index: 1, binders: ["y", "x"]),
+      case_match@compiler/checked(case_index: 0, binders: ["x", "y"])],
+    body: ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+      shift_signed: false, left: kv("x"), right: kv("y"))));
+  let a2 = arm@compiler/checked(cases: [case_match@compiler/checked(case_index: 2, binders: [])], body: ki(99));
+  let b1 = arm@compiler/checked(cases: [case_match@compiler/checked(case_index: 2, binders: [])], body: ki(99));
+  let b2 = arm@compiler/checked(
+    cases: [case_match@compiler/checked(case_index: 0, binders: ["p", "q"]),
+      case_match@compiler/checked(case_index: 1, binders: ["q", "p"])],
+    body: ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+      shift_signed: false, left: kv("p"), right: kv("q"))));
+  let f1 = func@compiler/checked(name: "m1", params: ["u"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_switch@compiler/checked(scrutinee: kv("u"), arms: [a1, a2]))));
+  let f2 = func@compiler/checked(name: "m2", params: ["v"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_switch@compiler/checked(scrutinee: kv("v"), arms: [b1, b2]))));
+  let h = probe_program(empty_shapes, [f1, f2], [ref_fn("m1", [ti64()], ti64()), ref_fn("m2", [ti64()], ti64())]).hash_functions();
+  hash_of_fn(h, "m1") == hash_of_fn(h, "m2")
+}
+test self_and_asymmetric_mutual_recursion {
+  let empty_shapes = blank_shapes();
+  let call_e = ex(k_if@compiler/checked(
+    cond: ex(k_compare@compiler/checked(op: cmp_eq@compiler/checked(), compared: ti64(), left: kv("n"), right: ki(0))),
+    then_block: block@compiler/checked(stmts: [], result: ex(k_bool@compiler/checked(value: true))),
+    else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "odd_1", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("n"), right: ki(1)))])))));
+  let call_o = ex(k_if@compiler/checked(
+    cond: ex(k_compare@compiler/checked(op: cmp_eq@compiler/checked(), compared: ti64(), left: kv("m"), right: ki(0))),
+    then_block: block@compiler/checked(stmts: [], result: ex(k_bool@compiler/checked(value: false))),
+    else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "even_1", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("m"), right: ki(1)))])))));
+  let e1 = func@compiler/checked(name: "even_1", params: ["n"], param_types: [ti64()], ret: tbool(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: call_e));
+  let o1 = func@compiler/checked(name: "odd_1", params: ["m"], param_types: [ti64()], ret: tbool(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: call_o));
+  let call_e2 = ex(k_if@compiler/checked(
+    cond: ex(k_compare@compiler/checked(op: cmp_eq@compiler/checked(), compared: ti64(), left: kv("k"), right: ki(0))),
+    then_block: block@compiler/checked(stmts: [], result: ex(k_bool@compiler/checked(value: true))),
+    else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "z_odd_2", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("k"), right: ki(1)))])))));
+  let call_o2 = ex(k_if@compiler/checked(
+    cond: ex(k_compare@compiler/checked(op: cmp_eq@compiler/checked(), compared: ti64(), left: kv("j"), right: ki(0))),
+    then_block: block@compiler/checked(stmts: [], result: ex(k_bool@compiler/checked(value: false))),
+    else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "a_even_2", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("j"), right: ki(1)))])))));
+  let e2 = func@compiler/checked(name: "a_even_2", params: ["k"], param_types: [ti64()], ret: tbool(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: call_e2));
+  let o2 = func@compiler/checked(name: "z_odd_2", params: ["j"], param_types: [ti64()], ret: tbool(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: call_o2));
+  let h = probe_program(empty_shapes, [e1, o1, o2, e2], [
+    ref_fn("even_1", [ti64()], tbool()), ref_fn("odd_1", [ti64()], tbool()),
+    ref_fn("a_even_2", [ti64()], tbool()), ref_fn("z_odd_2", [ti64()], tbool())
+  ]).hash_functions();
+  hash_of_fn(h, "even_1") == hash_of_fn(h, "a_even_2")
+    and hash_of_fn(h, "odd_1") == hash_of_fn(h, "z_odd_2")
+    and hash_of_fn(h, "even_1") != hash_of_fn(h, "odd_1")
+}
+test self_recursion_renaming_invariance {
+  let empty_shapes = blank_shapes();
+  let mk_fact = "a";
+  let f1 = func@compiler/checked(name: "fact1", params: ["n"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("n"), right: ki(1))),
+      then_block: block@compiler/checked(stmts: [], result: ki(1)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_binary@compiler/checked(
+        op: arith_mul@compiler/checked(), kind: ik_i64@compiler/ast(), shift_signed: false, left: kv("n"),
+        right: ex(k_call@compiler/checked(name: "fact1", type_args: [],
+          args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+            shift_signed: false, left: kv("n"), right: ki(1)))])))))))));
+  let f2 = func@compiler/checked(name: "fact2", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("x"), right: ki(1))),
+      then_block: block@compiler/checked(stmts: [], result: ki(1)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_binary@compiler/checked(
+        op: arith_mul@compiler/checked(), kind: ik_i64@compiler/ast(), shift_signed: false, left: kv("x"),
+        right: ex(k_call@compiler/checked(name: "fact2", type_args: [],
+          args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+            shift_signed: false, left: kv("x"), right: ki(1)))])))))))));
+  let h = probe_program(empty_shapes, [f1, f2],
+    [ref_fn("fact1", [ti64()], ti64()), ref_fn("fact2", [ti64()], ti64())]).hash_functions();
+  mk_fact == "a" and hash_of_fn(h, "fact1") == hash_of_fn(h, "fact2")
+}
+test asymmetric_three_cycle_distinguishes_all_roles {
+  let empty_shapes = blank_shapes();
+  let f_a = func@compiler/checked(name: "ca", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "cb", type_args: [], args: [kv("x")]))));
+  let f_b = func@compiler/checked(name: "cb", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "cc", type_args: [], args: [kv("x")]))));
+  let f_c = func@compiler/checked(name: "cc", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "ca", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_add@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("x"), right: ki(1)))]))));
+  let r_p = func@compiler/checked(name: "rp", params: ["z"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "rq", type_args: [], args: [kv("z")]))));
+  let r_q = func@compiler/checked(name: "rq", params: ["z"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "rr", type_args: [], args: [kv("z")]))));
+  let r_r = func@compiler/checked(name: "rr", params: ["z"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "rp", type_args: [],
+      args: [ex(k_binary@compiler/checked(op: arith_add@compiler/checked(), kind: ik_i64@compiler/ast(),
+        shift_signed: false, left: kv("z"), right: ki(1)))]))));
+  let h = probe_program(empty_shapes, [f_a, f_b, f_c, r_r, r_q, r_p], [
+    ref_fn("ca", [ti64()], ti64()), ref_fn("cb", [ti64()], ti64()), ref_fn("cc", [ti64()], ti64()),
+    ref_fn("rp", [ti64()], ti64()), ref_fn("rq", [ti64()], ti64()), ref_fn("rr", [ti64()], ti64())
+  ]).hash_functions();
+  hash_of_fn(h, "ca") == hash_of_fn(h, "rp")
+    and hash_of_fn(h, "cb") == hash_of_fn(h, "rq")
+    and hash_of_fn(h, "cc") == hash_of_fn(h, "rr")
+    and hash_of_fn(h, "ca") != hash_of_fn(h, "cb")
+    and hash_of_fn(h, "cb") != hash_of_fn(h, "cc")
+    and hash_of_fn(h, "ca") != hash_of_fn(h, "cc")
+}
+test symmetric_mutual_recursion_gives_identical_hashes {
+  let empty_shapes = blank_shapes();
+  let s1 = func@compiler/checked(name: "sa", params: ["n"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("n"), right: ki(0))),
+      then_block: block@compiler/checked(stmts: [], result: ki(0)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "sb", type_args: [],
+        args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+          shift_signed: false, left: kv("n"), right: ki(1)))])))))));
+  let s2 = func@compiler/checked(name: "sb", params: ["m"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("m"), right: ki(0))),
+      then_block: block@compiler/checked(stmts: [], result: ki(0)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "sa", type_args: [],
+        args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+          shift_signed: false, left: kv("m"), right: ki(1)))])))))));
+  let cyc3_a = func@compiler/checked(name: "s3_a", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("x"), right: ki(0))),
+      then_block: block@compiler/checked(stmts: [], result: ki(1)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "s3_b", type_args: [],
+        args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+          shift_signed: false, left: kv("x"), right: ki(1)))])))))));
+  let cyc3_b = func@compiler/checked(name: "s3_b", params: ["y"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("y"), right: ki(0))),
+      then_block: block@compiler/checked(stmts: [], result: ki(1)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "s3_c", type_args: [],
+        args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+          shift_signed: false, left: kv("y"), right: ki(1)))])))))));
+  let cyc3_c = func@compiler/checked(name: "s3_c", params: ["z"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_if@compiler/checked(
+      cond: ex(k_compare@compiler/checked(op: cmp_le@compiler/checked(), compared: ti64(), left: kv("z"), right: ki(0))),
+      then_block: block@compiler/checked(stmts: [], result: ki(1)),
+      else_block: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "s3_a", type_args: [],
+        args: [ex(k_binary@compiler/checked(op: arith_sub@compiler/checked(), kind: ik_i64@compiler/ast(),
+          shift_signed: false, left: kv("z"), right: ki(1)))])))))));
+  let c_hub = func@compiler/checked(name: "hub", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_binary@compiler/checked(op: arith_add@compiler/checked(),
+      kind: ik_i64@compiler/ast(), shift_signed: false,
+      left: ex(k_call@compiler/checked(name: "leaf_a", type_args: [], args: [kv("x")])),
+      right: ex(k_call@compiler/checked(name: "leaf_b", type_args: [], args: [kv("x")]))))));
+  let la = func@compiler/checked(name: "leaf_a", params: ["x"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "hub", type_args: [], args: [kv("x")]))));
+  let lb = func@compiler/checked(name: "leaf_b", params: ["y"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "hub", type_args: [], args: [kv("y")]))));
+  let c_hub2 = func@compiler/checked(name: "hub2", params: ["p"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_binary@compiler/checked(op: arith_add@compiler/checked(),
+      kind: ik_i64@compiler/ast(), shift_signed: false,
+      left: ex(k_call@compiler/checked(name: "leaf_x", type_args: [], args: [kv("p")])),
+      right: ex(k_call@compiler/checked(name: "leaf_y", type_args: [], args: [kv("p")]))))));
+  let lx = func@compiler/checked(name: "leaf_x", params: ["a"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "hub2", type_args: [], args: [kv("a")]))));
+  let ly = func@compiler/checked(name: "leaf_y", params: ["b"], param_types: [ti64()], ret: ti64(),
+    bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_call@compiler/checked(name: "hub2", type_args: [], args: [kv("b")]))));
+  let h = probe_program(empty_shapes, [s1, s2, cyc3_a, cyc3_b, cyc3_c, c_hub, la, lb, c_hub2, lx, ly], [
+    ref_fn("sa", [ti64()], ti64()), ref_fn("sb", [ti64()], ti64()),
+    ref_fn("s3_a", [ti64()], ti64()), ref_fn("s3_b", [ti64()], ti64()), ref_fn("s3_c", [ti64()], ti64()),
+    ref_fn("leaf_a", [ti64()], ti64()), ref_fn("leaf_b", [ti64()], ti64()),
+    ref_fn("leaf_x", [ti64()], ti64()), ref_fn("leaf_y", [ti64()], ti64())
+  ]).hash_functions();
+  hash_of_fn(h, "sa") == hash_of_fn(h, "sb")
+    and hash_of_fn(h, "s3_a") == hash_of_fn(h, "s3_b")
+    and hash_of_fn(h, "s3_b") == hash_of_fn(h, "s3_c")
+    and hash_of_fn(h, "leaf_a") != hash_of_fn(h, "leaf_b")
+    and hash_of_fn(h, "leaf_a") == hash_of_fn(h, "leaf_x")
+    and hash_of_fn(h, "leaf_b") == hash_of_fn(h, "leaf_y")
+    and hash_of_fn(h, "sa") != hash_of_fn(h, "s3_a")
+    and hash_of_fn(h, "sa") != hash_of_fn(h, "leaf_a")
+}
+test view_and_type_changes_change_function_hash {
+  let rec1 = record_decl@compiler/ast(at: tpos(), name: "item", params: [],
+    fields: [param@compiler/ast(name: "v", type: ti64())], hidden: plain@compiler/ast());
+  let rec2 = record_decl@compiler/ast(at: tpos(), name: "item", params: [],
+    fields: [param@compiler/ast(name: "w", type: ti64())], hidden: plain@compiler/ast());
+  let view_entry = view_shape@compiler/checked(function: "view_item", params: [], result: ti64());
+  let views = empty_map().with_entry("item", view_entry);
+  let shapes1 = [rec1].shapes_of@compiler/checked([], views, []);
+  let shapes2 = [rec2].shapes_of@compiler/checked([], views, []);
+  let v1 = func@compiler/checked(name: "view_item", params: ["x"], param_types: [t_record@compiler/ast(name: "item", args: [])],
+    ret: ti64(), bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_get@compiler/checked(target: kv("x"), index: 0))));
+  let v2 = func@compiler/checked(name: "view_item", params: ["x"], param_types: [t_record@compiler/ast(name: "item", args: [])],
+    ret: ti64(), bindings: empty_map(), body: block@compiler/checked(stmts: [], result: ex(k_binary@compiler/checked(op: arith_add@compiler/checked(),
+      kind: ik_i64@compiler/ast(), shift_signed: false, left: ex(k_get@compiler/checked(target: kv("x"), index: 0)),
+      right: ki(1)))));
+  let f = func@compiler/checked(name: "cmp_items", params: ["a", "b"],
+    param_types: [t_record@compiler/ast(name: "item", args: []), t_record@compiler/ast(name: "item", args: [])],
+    ret: tbool(), bindings: empty_map(), body: block@compiler/checked(stmts: [],
+      result: ex(k_compare@compiler/checked(op: cmp_lt@compiler/checked(),
+        compared: t_record@compiler/ast(name: "item", args: []), left: kv("a"), right: kv("b")))));
+  let tref = ref_fn("cmp_items", [t_record@compiler/ast(name: "item", args: []), t_record@compiler/ast(name: "item", args: [])], tbool());
+  let h1 = probe_program(shapes1, [v1, f], [tref]).hash_functions();
+  let h2 = probe_program(shapes2, [v1, f], [tref]).hash_functions();
+  let h3 = probe_program(shapes1, [v2, f], [tref]).hash_functions();
+  let tbl = h1.by_type.value_of(tf([t_record@compiler/ast(name: "item", args: []),
+    t_record@compiler/ast(name: "item", args: [])], tbool()).type_name()).unwrap();
+  hash_of_fn(h1, "cmp_items") != hash_of_fn(h2, "cmp_items")
+    and hash_of_fn(h1, "cmp_items") != hash_of_fn(h3, "cmp_items")
+    and tbl.entries.len() == 1
+    and tbl.entries.head_case_zero()
+}

@@ -1,4 +1,8 @@
-union shape_decl { sd_record(decl: record_decl@compiler/ast), sd_union(decl: union_decl@compiler/ast) }
+union shape_decl {
+  sd_record(decl: record_decl@compiler/ast),
+  sd_union(decl: union_decl@compiler/ast),
+  sd_fn(fn_id: bytes, own: ty@compiler/ast)
+}
 
 
 record field_view { name: bytes, index: i64, type: ty@compiler/ast, value: expr@compiler/ast, right: expr@compiler/ast }
@@ -23,35 +27,47 @@ const case_mark = "case#"
 fn decl_name(self: shape_decl) -> bytes {
   match self {
     sd_record(decl) => decl.name,
-    sd_union(decl) => decl.name
+    sd_union(decl) => decl.name,
+    sd_fn(fn_id, _) => fn_id
   }
 }
 
 fn decl_at(self: shape_decl) -> pos@compiler/ast {
   match self {
     sd_record(decl) => decl.at,
-    sd_union(decl) => decl.at
+    sd_union(decl) => decl.at,
+    sd_fn(_, _) => pos@compiler/ast(file: "", line: 0, col: 0)
   }
 }
 
 fn decl_params(self: shape_decl) -> list[bytes] {
   match self {
     sd_record(decl) => decl.params,
-    sd_union(decl) => decl.params
+    sd_union(decl) => decl.params,
+    sd_fn(_, _) => [fn_type_param]
   }
 }
 
 fn decl_hidden(self: shape_decl) -> hiding@compiler/ast {
   match self {
     sd_record(decl) => decl.hidden,
-    sd_union(decl) => decl.hidden
+    sd_union(decl) => decl.hidden,
+    sd_fn(_, _) => plain@compiler/ast()
   }
 }
 
 fn decl_type(self: shape_decl) -> ty@compiler/ast {
   match self {
     sd_record(decl) => t_record(name: decl.name, args: decl.params.params_as_types()),
-    sd_union(decl) => t_union(name: decl.name, args: decl.params.params_as_types())
+    sd_union(decl) => t_union(name: decl.name, args: decl.params.params_as_types()),
+    sd_fn(_, own) => own
+  }
+}
+
+fn decl_label_type(self: shape_decl) -> ty@compiler/ast {
+  match self {
+    sd_record(_) | sd_union(_) => self.decl_type(),
+    sd_fn(fn_id, _) => t_record(name: fn_id, args: [])
   }
 }
 
@@ -84,6 +100,7 @@ fn mentions_self(self: ty@compiler/ast) -> bool {
   match self {
     t_param(name) => name == self_param@compiler/ast,
     t_record(_, args) | t_union(_, args) => args.any_mentions_self(),
+    t_fn(params, ret) => params.any_mentions_self() or ret.mentions_self(),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => false
   }
 }
@@ -150,13 +167,16 @@ fn derive_blocker(self: context, t: trait_decl@compiler/ast, wanted: ty@compiler
     t_param(_) => missing(),
     t_record(name, args) | t_union(name, args) =>
       self.named_blocker(t, wanted, name, args, visiting),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) =>
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_fn(_, _) =>
       self.impl_blocker(t, wanted)
   }
 }
 
 fn impl_blocker(self: context, t: trait_decl@compiler/ast, wanted: ty@compiler/ast) -> maybe[bytes] {
-  if self.impls.contains(t.name.impl_key(wanted)) { missing() } else { found(value: wanted.no_trait_text(t.name)) }
+  match self.impl_for(t.name, wanted) {
+    found(_) => missing(),
+    missing() => found(value: wanted.no_trait_text(t.name))
+  }
 }
 
 fn args_blocker(self: context, t: trait_decl@compiler/ast, args: list[ty@compiler/ast], visiting: list[bytes]) -> maybe[bytes] {
@@ -222,7 +242,8 @@ fn constraints_needed(self: list[bytes], t: trait_decl@compiler/ast) -> list[typ
 fn decl_fields(self: shape_decl) -> list[param@compiler/ast] {
   match self {
     sd_record(decl) => decl.fields,
-    sd_union(decl) => decl.cases.case_fields_flat()
+    sd_union(decl) => decl.cases.case_fields_flat(),
+    sd_fn(_, _) => []
   }
 }
 
@@ -378,6 +399,9 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
     e_call(name, type_args, args, dotted, lookup) =>
       node_at(e.at, e_call(name: name, type_args: self.types_now(type_args), args: self.expanded_all(args), dotted: dotted,
         lookup: lookup)),
+    e_call_expr(callee, args) =>
+      node_at(e.at, e_call_expr(callee: self.expanded(callee), args: self.expanded_all(args))),
+    e_fn_ref(name, type_args) => node_at(e.at, e_fn_ref(name: name, type_args: self.types_now(type_args))),
     e_make(name, type_args, inits) =>
       node_at(e.at, e_make(name: name, type_args: self.types_now(type_args), inits: self.expanded_inits(inits))),
     e_update(base, inits) => node_at(e.at, e_update(base: self.expanded(base), inits: self.expanded_inits(inits))),
@@ -448,10 +472,10 @@ fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast
       if name == self.trait_func or name == self.trait_func.bare_name@compiler/names() {
         node_at(at, e_call(name: self.derived_name, type_args: [], args: args, dotted: dotted, lookup: by_name()))
       } else { self.not_the_derived_call(at) },
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_neg(_) | e_complement(_)
-      | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_make(_, _, _)
-      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
-      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
+      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _)
+      | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) =>
       self.not_the_derived_call(at)
   }
@@ -496,13 +520,13 @@ fn has_others(self: expr@compiler/ast) -> bool {
     e_neg(operand) | e_complement(operand) | e_not(operand) | e_try(operand, _) => operand.has_others(),
     e_binary(_, left, right) => left.has_others() or right.has_others(),
     e_if(cond, then_block, else_block) => cond.has_others() or then_block.block_has_others() or else_block.block_has_others(),
-    e_call(_, _, args, _, _) => args.any_has_others(),
+    e_call(_, _, args, _, _) | e_call_expr(_, args) => args.any_has_others(),
     e_make(_, _, inits) => inits.inits_have_others(),
     e_update(base, inits) => base.has_others() or inits.inits_have_others(),
     e_field(target, _) => target.has_others(),
     e_block(body) | e_region(body) => body.block_has_others(),
     e_list(items, _, _) => items.any_has_others(),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fold(_, _, _, _, _, _)
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_fold(_, _, _, _, _, _)
       | e_build(_, _, _, _, _) => false
   }
 }
@@ -669,7 +693,12 @@ fn fold_expanded(self: swap, at: pos@compiler/ast, field: bytes, values: list[ex
     sd_record(decl) => (stmts ++ self.fold_steps(at, field, decl.fields, 0, decl.fields.fields_of_value(at, left),
       if paired { decl.fields.fields_of_value(at, right) } else { [] }, state, body)).state_block(at, state),
     sd_union(decl) => block_at(at, stmts, node_at(at, e_match(scrutinee: left,
-      arms: self.fold_arms(at, field, decl.cases, decl.cases, state, body, if paired { other } else { missing() }))))
+      arms: self.fold_arms(at, field, decl.cases, decl.cases, state, body, if paired { other } else { missing() })))),
+    sd_fn(_, _) => match if paired { other } else { missing() } {
+      found(differs) => block_at(at, stmts, node_at(at, e_if(cond: equals_at(at, left, right),
+        then_block: var_node(at, state).only_block(), else_block: self.expanded_block(differs)))),
+      missing() => stmts.state_block(at, state)
+    }
   }
 }
 
@@ -711,7 +740,8 @@ fn built_case(self: swap, at: pos@compiler/ast, made: bytes, fields: list[param@
 fn as_cases(self: shape_decl) -> list[case_decl@compiler/ast] {
   match self {
     sd_record(decl) => [case_decl@compiler/ast(at: decl.at, name: decl.name, fields: decl.fields)],
-    sd_union(decl) => decl.cases
+    sd_union(decl) => decl.cases,
+    sd_fn(_, _) => []
   }
 }
 
@@ -749,17 +779,36 @@ fn build_expanded(self: swap, at: pos@compiler/ast, form: build_form@compiler/as
   match form {
     b_record() => match self.decl {
       sd_record(decl) => block_at(at, [start_bind], self.built_case(at, decl.name, decl.fields, [], state, body)),
-      sd_union(_) => node_at(at, e_block(body: otherwise))
+      sd_union(_) | sd_fn(_, _) => node_at(at, e_block(body: otherwise))
     },
-    b_case(index) => block_at(at, [start_bind, bind_at(at, case_mark, self.expanded(index))],
-      self.case_chain(at, self.decl.as_cases(), 0, state, body, otherwise)),
+    b_case(index) => match self.decl {
+      sd_record(_) | sd_union(_) => block_at(at, [start_bind, bind_at(at, case_mark, self.expanded(index))],
+        self.case_chain(at, self.decl.as_cases(), 0, state, body, otherwise)),
+      sd_fn(_, own) => block_at(at, [start_bind, bind_at(at, case_mark, self.expanded(index))],
+        self.fn_case_built(at, own, state, otherwise))
+    },
     b_like(value) => match self.decl {
       sd_record(decl) => block_at(at, [bind_at(at, like_mark, self.expanded(value)), start_bind],
         self.built_case(at, decl.name, decl.fields, decl.fields.fields_of_value(at, var_node(at, like_mark)), state, body)),
       sd_union(decl) => block_at(at, [start_bind],
-        node_at(at, e_match(scrutinee: self.expanded(value), arms: self.like_arms(at, decl.cases, state, body))))
+        node_at(at, e_match(scrutinee: self.expanded(value), arms: self.like_arms(at, decl.cases, state, body)))),
+      sd_fn(_, _) => block_at(at, [start_bind], self.part_made(at, self.expanded(value), var_node(at, state)))
     }
   }
+}
+
+fn fn_case_built(self: swap, at: pos@compiler/ast, own: ty@compiler/ast, state: bytes, otherwise: block@compiler/ast)
+  -> expr@compiler/ast {
+  let index = var_node(at, case_mark);
+  let count = node_at(at, e_call(name: case_count_shape, type_args: [own], args: [], dotted: false, lookup: by_name()));
+  let within = node_at(at, e_binary(op: op_and(),
+    left: node_at(at, e_binary(op: op_compare(kind: c_ge(), by: compared_by_syntax@compiler/ast()), left: index,
+      right: node_at(at, ast_int@compiler/ast(0)))),
+    right: node_at(at, e_binary(op: op_compare(kind: c_lt(), by: compared_by_syntax@compiler/ast()), left: index,
+      right: count))));
+  let value = node_at(at, e_call(name: fn_at_shape, type_args: [own], args: [index], dotted: false, lookup: by_name()));
+  node_at(at, e_if(cond: within, then_block: self.part_made(at, value, var_node(at, state)).only_block(),
+    else_block: self.expanded_block(otherwise)))
 }
 
 fn builds_a_record(self: expr@compiler/ast) -> bool {
@@ -776,13 +825,14 @@ fn builds_a_record(self: expr@compiler/ast) -> bool {
     e_if(cond, then_block, else_block) =>
       cond.builds_a_record() or then_block.block_builds_a_record() or else_block.block_builds_a_record(),
     e_call(_, _, args, _, _) => args.any_builds_a_record(),
+    e_call_expr(callee, args) => callee.builds_a_record() or args.any_builds_a_record(),
     e_make(_, _, inits) => inits.inits_build_a_record(),
     e_update(base, inits) => base.builds_a_record() or inits.inits_build_a_record(),
     e_field(target, _) => target.builds_a_record(),
     e_match(scrutinee, arms) => scrutinee.builds_a_record() or arms.arms_build_a_record(),
     e_block(body) | e_region(body) => body.block_builds_a_record(),
     e_list(items, _, _) => items.any_builds_a_record(),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => false
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) => false
   }
 }
 
@@ -840,6 +890,10 @@ fn whole_blocker(self: context, t: trait_decl@compiler/ast, decl: shape_decl) ->
       if t.funcs.trait_builds_a_record() {
         found(value: "'build self' makes a record, but '" ++ decl.decl_type().type_name() ++ "' is a union")
       } else { self.decl_blocker(t, decl, [decl.decl_name()]) },
+    sd_fn(_, _) =>
+      if t.funcs.trait_builds_a_record() {
+        found(value: "'build self' makes a record, but '" ++ decl.decl_type().type_name() ++ "' is a function type")
+      } else { missing() },
     sd_record(_) => self.decl_blocker(t, decl, [decl.decl_name()])
   }
 }
@@ -964,7 +1018,7 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
           match self.shape_decl_named(i.for_type.base_name()) {
             missing() => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union"),
             found(decl) => match decl {
-              sd_record(_) => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union"),
+              sd_record(_) | sd_fn(_, _) => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union"),
               sd_union(u) => match self.whole_blocker(t, decl) {
                 found(reason) => others_refused(f.at, "it cannot be made: " ++ reason),
                 missing() => {
@@ -1057,7 +1111,8 @@ fn funcs_of_trait(self: list[trait_func@compiler/ast], t: trait_decl@compiler/as
 fn wanted_for(self: context, trait: bytes, t: ty@compiler/ast, acc: list[wanted]) -> list[wanted] {
   match t {
     t_record(_, args) | t_union(_, args) => self.wanted_in(trait, t, args, acc),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => acc
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) => acc
   }
 }
 

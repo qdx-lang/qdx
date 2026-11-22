@@ -67,7 +67,7 @@ fn operator_candidates(self: context, t: ty@compiler/ast, op_name: bytes) -> lis
   let constrained = match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) => []
+      | t_union(_, _) | t_world(_) | t_fn(_, _) => []
   };
   constrained
     ++ self.home_candidates(t, op_name)
@@ -79,7 +79,7 @@ fn operator_homes(self: context, t: ty@compiler/ast, op_name: bytes) -> list[byt
   match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) => self.home_candidates(t, op_name)
+      | t_union(_, _) | t_world(_) | t_fn(_, _) => self.home_candidates(t, op_name)
   }
 }
 
@@ -90,7 +90,7 @@ fn typed_unary_op(self: context, env: map[bytes, itype], e: expr@compiler/ast,
   let rt = o.state.resolve(o.type);
   let param_t: maybe[ty@compiler/ast] = match rt {
     iv_fixed(t) => if t.is_type_param() { found(value: t) } else { missing() },
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) => missing()
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => missing()
   };
   match param_t {
     found(t) => match self.first_visible(self.operator_candidates(t, method_name)) {
@@ -122,9 +122,12 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
     e_bytes(text) => typed(type: iv_fixed(t: t_bytes()), value: e.p_rebuilt(pe_bytes(text: text)), state: st),
     e_var(name) => match env.value_of(name) {
       found(value) => typed(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: name)), state: st),
-      missing() =>
-        fail@compiler/report(e.at, "unknown name '" ++ name.bare_name@compiler/names() ++ "'"
-          ++ self.suggestion_for(name))
+      missing() => self.typed_fn_value(e, name, [], expected, st)
+    },
+    e_fn_ref(name, type_args) => match env.value_of(name) {
+      found(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/names()
+        ++ "' is a local value and takes no type arguments"),
+      missing() => self.typed_fn_value(e, name, type_args, expected, st)
     },
     e_neg(operand) => match operand.kind {
       e_int(value, hex, text) =>
@@ -135,10 +138,10 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
         } else {
           self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
         },
-      e_bool(_) | e_bytes(_) | e_var(_) | e_neg(_) | e_complement(_) | e_not(_)
-        | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_make(_, _, _)
-        | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
-        | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+        | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _)
+        | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+        | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
         | e_try(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
     },
     e_complement(operand) => self.typed_unary_op(env, e, operand, "bit_not", "~", true, expected, st),
@@ -158,12 +161,34 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
     e_if(cond, then_block, else_block) => self.typed_if(env, e, cond, then_block, else_block, expected, st),
     e_call(name, type_args, args, dotted, lookup) => match lookup {
       by_name() =>
-        if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st) }
-        else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) },
+        if not dotted {
+          match env.value_of(name) {
+            found(local_ty) =>
+              if type_args.len() != 0 {
+                fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/names()
+                  ++ "' is a local value and takes no type arguments")
+              } else {
+                self.finish_indirect_call(env, e,
+                  typed(type: st.resolve(local_ty), value: e.p_rebuilt(pe_var(name: name)), state: st),
+                  args, st)
+              },
+            missing() =>
+              if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st) }
+              else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
+          }
+        } else if self.is_shape_call(name) {
+          self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st)
+        } else {
+          self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st)
+        },
       by_type() => self.typed_call_by_type(env, e, name, type_args, args, expected, st),
       by_address() =>
         if dotted { self.typed_addressed_dot_call(env, e, name, type_args, args, expected, st) }
         else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
+    },
+    e_call_expr(callee, args) => {
+      let c = self.typed_expr(env, callee, missing(), st);
+      self.finish_indirect_call(env, e, c, args, c.state)
     },
     e_make(name, type_args, inits) =>
       self.typed_make(env, e, self.named_as_expected(name, expected, st), type_args, inits, expected, st),
@@ -212,9 +237,10 @@ fn named_as_expected(self: context, name: bytes, expected: maybe[itype], st: sol
             if record_name.bare_name@compiler/names() == name.bare_name@compiler/names() { record_name } else { name },
           t_union(union_name, _) =>
             self.union_named(union_name).cases.case_identity(name.bare_name@compiler/names(), name),
-          t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => name
+          t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+            | t_fn(_, _) => name
         },
-        iv_var(_) => name
+        iv_var(_) | iv_fn(_, _) => name
       }
     }
   }
@@ -250,7 +276,7 @@ fn head_param_name(self: list_names) -> bytes {
   match self.head {
     t_param(name) => name,
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) => ""
+      | t_union(_, _) | t_world(_) | t_fn(_, _) => ""
   }
 }
 
@@ -413,7 +439,7 @@ fn typed_binary(self: context, env: map[bytes, itype], e: expr@compiler/ast,
       let lr = l.state.resolve(l.type);
       let param_t: maybe[ty@compiler/ast] = match lr {
         iv_fixed(t) => if t.is_type_param() { found(value: t) } else { missing() },
-        iv_var(_) | iv_record(_, _) | iv_union(_, _) => missing()
+        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => missing()
       };
       match param_t {
         found(t) => {
@@ -513,7 +539,7 @@ fn compare_op(self: comparison@compiler/ast) -> compare_op@compiler/checked {
 fn compared_by_machine(self: ty@compiler/ast) -> bool {
   match self {
     t_record(_, _) | t_union(_, _) | t_param(_) => false,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => true
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_fn(_, _) => true
   }
 }
 
@@ -537,10 +563,10 @@ fn typed_compare(self: context, env: map[bytes, itype], e: expr@compiler/ast,
   let early_base = if lt_now.is_never_itype() { rt_now } else { lt_now };
   match early_base {
     iv_fixed(t) =>
-      if t.compared_by_machine() and not kind.is_equality() and not t.ordered_by_machine() {
+      if t.compared_by_machine() and not kind.is_equality() and not t.ordered_by_machine() and not t.is_fn_type() {
         fail@compiler/report(left.at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
       } else { 0 },
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) => 0
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => 0
   };
   let next = if lt_now.is_never_itype() { r.state }
     else { r.state.unify_assign(right.at, "right operand", l.type, r.type) };
@@ -580,7 +606,7 @@ fn is_int_var(st: solver, t: itype) -> bool {
       vk_int() => true,
       vk_general() => false
     },
-    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => false
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => false
   }
 }
 

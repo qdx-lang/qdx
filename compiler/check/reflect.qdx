@@ -148,16 +148,16 @@ fn field_marker(self: map[bytes, itype], target: expr@compiler/ast) -> maybe[byt
             else if p == name ++ made_mark { found(value: made_mark) }
             else { missing() },
           t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-            | t_union(_, _) | t_world(_) => missing()
+            | t_union(_, _) | t_world(_) | t_fn(_, _) => missing()
         },
-        iv_var(_) | iv_record(_, _) | iv_union(_, _) => missing()
+        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) => missing()
       },
       missing() => missing()
     },
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_neg(_) | e_complement(_) | e_not(_)
-      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_make(_, _, _)
-      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
-      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _)
+      | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) => missing()
   }
 }
@@ -165,10 +165,10 @@ fn field_marker(self: map[bytes, itype], target: expr@compiler/ast) -> maybe[byt
 fn field_var_name(self: expr@compiler/ast) -> bytes {
   match self.kind {
     e_var(name) => name,
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_neg(_) | e_complement(_) | e_not(_)
-      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_make(_, _, _)
-      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
-      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _)
+      | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
       | e_try(_, _) => ""
   }
 }
@@ -183,9 +183,19 @@ const case_name_at_shape = "case_name_at"
 
 const type_name_shape = "type_name"
 
+const fn_hash_shape = "function_hash"
+
+const fn_at_shape = "function_at"
+
 fn is_shape_function(self: bytes) -> bool {
   self == case_index_shape or self == case_name_shape or self == case_count_shape or self == case_name_at_shape
-    or self == type_name_shape
+    or self == type_name_shape or self == fn_hash_shape or self == fn_at_shape
+}
+
+fn takes_index(self: bytes) -> bool { self == case_name_at_shape or self == fn_at_shape }
+
+fn is_dotted_shape(self: bytes) -> bool {
+  self == case_index_shape or self == case_name_shape or self == fn_hash_shape
 }
 
 fn is_shape_call(self: context, name: bytes) -> bool {
@@ -207,14 +217,15 @@ fn check_shape_form(at: pos@compiler/ast, name: bytes, dotted: bool, wants_dot: 
 
 fn typed_shape_with_first(self: context, e: expr@compiler/ast, name: bytes,
   type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], first: typed, st: solver) -> typed {
-  check_shape_form(e.at, name, true, true, type_args, false, args, 1);
+  check_shape_form(e.at, name, true, name.is_dotted_shape(), type_args, false, args,
+    if name.is_dotted_shape() { 1 } else if name.takes_index() { 1 } else { 0 });
   typed(type: iv_fixed(t: if name == case_index_shape { t_i64@compiler/ast() } else { t_bytes() }),
     value: e.p_rebuilt(pe_shape(name: name, of: first.type, args: [first.value])), state: st)
 }
 
 fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast, name: bytes,
   type_args: list[ty@compiler/ast], args: list[expr@compiler/ast], dotted: bool, st: solver) -> typed {
-  if name == case_index_shape or name == case_name_shape {
+  if name.is_dotted_shape() {
     check_shape_form(e.at, name, dotted, true, type_args, false, args, 1);
     match args {
       nil() => panic("a shape call lost its value"),
@@ -226,8 +237,7 @@ fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
     }
   }
   else {
-    check_shape_form(e.at, name, dotted, false, type_args, true, args,
-      if name == case_name_at_shape { 1 } else { 0 });
+    check_shape_form(e.at, name, dotted, false, type_args, true, args, if name.takes_index() { 1 } else { 0 });
     self.check_types_written(e.at, type_args);
     let of = match type_args {
       nil() => panic("a shape call lost its type"),
@@ -241,6 +251,18 @@ fn typed_shape_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
           let index = self.typed_expr(env, head, found(value: int_t), st);
           let next = index.state.require_int(head.at, "the index given to '" ++ name ++ "'", index.type);
           typed(type: iv_fixed(t: t_bytes()),
+            value: e.p_rebuilt(pe_shape(name: name, of: of.to_itype(), args: [index.value])), state: next)
+        }
+      }
+    }
+    else if name == fn_at_shape {
+      match args {
+        nil() => panic("a shape call lost its index"),
+        cons(head, _) => {
+          let int_t = iv_fixed(t: t_i64@compiler/ast());
+          let index = self.typed_expr(env, head, found(value: int_t), st);
+          let next = index.state.require_int(head.at, "the index given to '" ++ name ++ "'", index.type);
+          typed(type: of.to_itype(),
             value: e.p_rebuilt(pe_shape(name: name, of: of.to_itype(), args: [index.value])), state: next)
         }
       }

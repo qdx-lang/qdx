@@ -190,6 +190,13 @@ fn argument_registers() -> list[i64] {
 
 fn register_count() -> i64 { argument_registers().len() }
 
+fn indirect_argument_registers() -> list[i64] {
+  [register_rdi, register_rsi, register_rdx, register_r10, register_r8, register_r9, register_r11, register_rbx,
+    register_r12]
+}
+
+fn indirect_register_count() -> i64 { indirect_argument_registers().len() }
+
 record reg_move { target: i64, source: i64 }
 
 record load_move { target: i64, source: atom@compiler/ir }
@@ -203,11 +210,22 @@ fn int_at(self: list[i64], index: i64) -> i64 {
   }
 }
 
-fn arranged_args(self: map[bytes, place], args: list[atom@compiler/ir], index: i64, done: arranged) -> arranged {
+fn call_register(indirect: bool, index: i64) -> i64 {
+  if not indirect { argument_registers().int_at(index) }
+  else if index == 0 { register_rax }
+  else { indirect_argument_registers().int_at(index - 1) }
+}
+
+fn call_register_count(indirect: bool) -> i64 {
+  if indirect { indirect_register_count() + 1 } else { register_count() }
+}
+
+fn arranged_args_into(self: map[bytes, place], args: list[atom@compiler/ir], indirect: bool, index: i64,
+  done: arranged) -> arranged {
   match args {
     nil() => done,
-    cons(head, tail) => if index >= register_count() { done } else {
-      let target = argument_registers().int_at(index);
+    cons(head, tail) => if index >= call_register_count(indirect) { done } else {
+      let target = call_register(indirect, index);
       let source: maybe[i64] = match head.atom_name() {
         missing() => missing(),
         found(name) => match self.place_of(name) {
@@ -221,7 +239,7 @@ fn arranged_args(self: map[bytes, place], args: list[atom@compiler/ir], index: i
           else { arranged(moves: cons(head: reg_move(target: target, source: number), tail: done.moves), loads: done.loads) },
         missing() => arranged(moves: done.moves, loads: cons(head: load_move(target: target, source: head), tail: done.loads))
       };
-      self.arranged_args(tail, index + 1, next)
+      self.arranged_args_into(tail, indirect, index + 1, next)
     }
   }
 }
@@ -269,11 +287,17 @@ fn sequenced(self: list[reg_move]) -> code {
   }
 }
 
+fn fn_into(self: bytes, target: i64) -> code {
+  let prefix = u8(wide_rex(target, 0)).byte() ++ lea_rm ++ u8(((target & register_low_bits) << 3) | rm_rip_relative).byte();
+  c_rip_offset(prefix: prefix, to: to_fn_desc(name: self), offset: fn_value_tag)
+}
+
 fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> code {
   match a.kind {
     a_int(value) => mov_register_number(target, value),
     a_bool(value) => mov_register_number(target, value.bool_value()),
     a_bytes(text) => text.text_into(target),
+    a_fn(name) => name.fn_into(target),
     a_var(name) => match self.place_of(name) {
       in_frame(disp) => mov_register_from_frame(target, disp),
       in_register(number) => mov_registers(target, number),
@@ -289,15 +313,24 @@ fn performed(self: map[bytes, place], loads: list[load_move]) -> code {
   }
 }
 
-fn stack_args(self: list[atom@compiler/ir], index: i64) -> list[atom@compiler/ir] {
+fn stack_args_from(self: list[atom@compiler/ir], index: i64, limit: i64) -> list[atom@compiler/ir] {
   match self {
     nil() => [],
-    cons(head, tail) => if index >= register_count() { self } else { tail.stack_args(index + 1) }
+    cons(_, tail) => if index >= limit { self } else { tail.stack_args_from(index + 1, limit) }
   }
 }
 
+fn stack_args(self: list[atom@compiler/ir], index: i64) -> list[atom@compiler/ir] {
+  self.stack_args_from(index, register_count())
+}
+
 fn args_in_registers(self: map[bytes, place], args: list[atom@compiler/ir]) -> code {
-  let placed = self.arranged_args(args, 0, arranged(moves: [], loads: []));
+  let placed = self.arranged_args_into(args, false, 0, arranged(moves: [], loads: []));
+  placed.moves.sequenced().seq(self.performed(placed.loads))
+}
+
+fn indirect_args_in_registers(self: map[bytes, place], callee: atom@compiler/ir, args: list[atom@compiler/ir]) -> code {
+  let placed = self.arranged_args_into(cons(head: callee, tail: args), true, 0, arranged(moves: [], loads: []));
   placed.moves.sequenced().seq(self.performed(placed.loads))
 }
 
@@ -328,6 +361,7 @@ fn load_rax(self: map[bytes, place], a: atom@compiler/ir) -> code {
     a_int(value) => mov_register_number(register_rax,value),
     a_bool(value) => mov_register_number(register_rax,value.bool_value()),
     a_bytes(text) => text.gen_bytes_literal(),
+    a_fn(name) => name.fn_into(register_rax),
     a_var(name) => match self.place_of(name) {
       in_frame(disp) => mov_rax_from_frame(disp),
       in_register(number) => mov_from_register(number, register_rax),
@@ -356,7 +390,7 @@ const register_rcx = 1
 fn is_text(self: atom@compiler/ir) -> bool {
   match self.kind {
     a_bytes(_) => true,
-    a_int(_) | a_bool(_) | a_var(_) => false
+    a_int(_) | a_bool(_) | a_fn(_) | a_var(_) => false
   }
 }
 
@@ -365,6 +399,7 @@ fn load_rcx(self: map[bytes, place], a: atom@compiler/ir) -> code {
     a_int(value) => mov_rcx_imm64(value),
     a_bool(value) => mov_rcx_imm64(value.bool_value()),
     a_bytes(text) => text.gen_bytes_literal().seq(mov_rcx_rax()),
+    a_fn(name) => name.fn_into(register_rcx),
     a_var(name) => match self.place_of(name) {
       in_frame(disp) => mov_rcx_from_frame(disp),
       in_register(number) => mov_from_register(number, register_rcx),
@@ -433,7 +468,7 @@ fn applied_from(self: map[bytes, place], op: operation, source: atom@compiler/ir
   match source.kind {
     a_int(value) => if op.fits_immediate(value) { found(value: op.with_immediate(value)) } else { missing() },
     a_bool(value) => found(value: op.with_immediate(value.bool_value())),
-    a_bytes(_) => missing(),
+    a_bytes(_) | a_fn(_) => missing(),
     a_var(name) => match self.place_of(name) {
       in_register(number) => found(value: op.with_register(number)),
       in_frame(disp) => found(value: op.with_frame(disp)),
@@ -475,7 +510,7 @@ fn pushed_atom(self: map[bytes, place], a: atom@compiler/ir) -> code {
       in_frame(_) => self.load_rax(a).seq(push_rax()),
       in_rax() => push_rax()
     },
-    a_int(_) | a_bool(_) | a_bytes(_) => self.load_rax(a).seq(push_rax())
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self.load_rax(a).seq(push_rax())
   }
 }
 
@@ -489,14 +524,14 @@ fn pushed_atoms(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> code 
 fn written_int(self: atom@compiler/ir) -> maybe[i64] {
   match self.kind {
     a_int(value) => found(value: value),
-    a_bool(_) | a_bytes(_) | a_var(_) => missing()
+    a_bool(_) | a_bytes(_) | a_fn(_) | a_var(_) => missing()
   }
 }
 
 fn atom_name(self: atom@compiler/ir) -> maybe[bytes] {
   match self.kind {
     a_var(name) => found(value: name),
-    a_int(_) | a_bool(_) | a_bytes(_) => missing()
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
   }
 }
 
@@ -516,7 +551,7 @@ fn noted_value(self: pending, v: value@compiler/ir) -> pending {
     } else { self },
     v_if(cond, _, _) => self with { conditions: self.conditions.with_atom_name(cond) },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
       | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => self
   }
 }
@@ -538,7 +573,7 @@ fn masked_operand(self: value@compiler/ir) -> maybe[atom@compiler/ir] {
       else if left.written_int() == found(value: low_half_mask) { found(value: right) }
       else { missing() },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => missing()
   }
 }
@@ -578,7 +613,7 @@ fn narrowed_steps(self: list[step@compiler/ir], n: narrowing) -> narrowing {
               asked.narrowed(name).demanding(left).demanding(right)
             } else { asked },
           v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-            | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
             | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
             | v_region(_, _) | v_switch(_, _) => asked
         }
@@ -604,7 +639,7 @@ fn short_condition(self: value@compiler/ir, conditions: map[bytes, bool]) -> map
   match self.kind {
     v_short(_, left, _) => conditions.with_atom_name(left),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => conditions
   }
 }
@@ -633,7 +668,7 @@ fn branch_chain(self: term@compiler/ir) -> maybe[chain] {
       }
     },
     v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => missing()
   }
 }
@@ -644,7 +679,7 @@ fn result_named(self: term@compiler/ir) -> term@compiler/ir {
     v_compare(_, _, _, _) | v_short(_, _, _) => term@compiler/ir(
       steps: self.steps ++ [st_let@compiler/ir(name: branch_mark, made: true, value: self.result)],
       result: value@compiler/ir(at: at, kind: v_atom@compiler/ir(a: atom@compiler/ir(at: at, kind: a_var@compiler/ir(name: branch_mark))))),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => self
   }
 }
@@ -660,7 +695,7 @@ fn all_deferred(self: pending, steps: list[step@compiler/ir]) -> maybe[pending] 
           found(waiting) => waiting.all_deferred(tail),
           missing() => missing()
         },
-        v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _)
+        v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
           | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
           | v_region(_, _) | v_switch(_, _) => missing()
       },
@@ -696,7 +731,7 @@ fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> may
         found(value: self with { shorts: self.shorts.with_entry(name, v) })
       } else { missing() },
       v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_if(_, _, _)
-        | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+        | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
         | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
         | v_switch(_, _) => missing()
     }
@@ -711,7 +746,7 @@ fn pieces_of(self: pending, a: atom@compiler/ir, later: list[atom@compiler/ir]) 
       found(v) => match v.kind {
         v_binary(_, _, _, left, right) => self.pieces_of(left, self.pieces_of(right, later)),
         v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-          | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+          | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
           | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
           | v_region(_, _) | v_switch(_, _) => cons(head: a, tail: later)
       }
@@ -740,7 +775,7 @@ fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/ast, 
     let cmp_wide = match compared {
       t_int(kind) => kind.int_bits() != narrow_width,
       t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-        | t_union(_, _) | t_world(_) | t_param(_) => true
+        | t_union(_, _) | t_world(_) | t_param(_) | t_fn(_, _) => true
     };
     let op = comparing().sized(cmp_wide);
     let in_place: maybe[code] = match env.source_of(left) {
@@ -914,7 +949,7 @@ fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/
         else { panic("a deferred sum is an operation that does not keep the low half") }
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) =>
       panic("a deferred sum is not an operation")
   }
@@ -930,7 +965,8 @@ fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> cod
     },
     a_int(value) => mov_register_number(register_rax,value & low_half_mask),
     a_bool(value) => mov_register_number(register_rax,value.bool_value()),
-    a_bytes(_) => panic("a mask of bytes reached the emitter")
+    a_bytes(_) => panic("a mask of bytes reached the emitter"),
+    a_fn(_) => panic("a mask of a function reached the emitter")
   }
 }
 
@@ -1107,6 +1143,10 @@ fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine
         },
         missing() => self.load_rax(args.atom_at(0)).seq(mov_rax_from_rax_plus(0))
       },
+      m_function_hash() => self.load_rax(args.atom_at(0)).seq(fn_hash_from_rax()),
+      m_fn_case_index() => self.load_rax(args.atom_at(0)).seq(fn_case_index_from_rax()),
+      m_function_at(table, entries) => self.load_rax(args.atom_at(0)).seq(function_at_from_rax(at, table, entries)),
+      m_function_count(_) => panic("a count of functions reached the emitter"),
       m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
         | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
         | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
@@ -1210,7 +1250,7 @@ fn spot_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[spot] {
 fn fits_slot(self: atom@compiler/ir) -> bool {
   match self.kind {
     a_int(value) => value >= imm32_lowest and value <= imm32_highest,
-    a_bytes(_) => false,
+    a_bytes(_) | a_fn(_) => false,
     a_bool(_) | a_var(_) => true
   }
 }
@@ -1468,6 +1508,7 @@ fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code {
         a_int(value) => value,
         a_bool(value) => value.bool_value(),
         a_bytes(_) => panic("a text reached a parameter slot of a tail call"),
+        a_fn(_) => panic("a function reached a parameter slot of a tail call"),
         a_var(_) => panic("a name reached a parameter slot as a fixed value")
       })
     }.seq(tail.fixed_done(env))
@@ -1495,6 +1536,23 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, l
       .seq(c_branch(condition: jump_opcode, to: to_function(name: label)))
   } else {
     env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), c_call(to: to_function(name: label)))
+  }
+}
+
+fn indirect_entry_into_rcx() -> code {
+  mov_rcx_from_rax_plus8(-fn_value_tag).seq(lea_rcx_rcx_plus_rax_plus8(-fn_value_tag))
+}
+
+fn emitted_indirect_call(self: fn_info, env: map[bytes, place], tail: bool, callee: atom@compiler/ir,
+  args: list[atom@compiler/ir]) -> code {
+  let pushed = env.pushed_atoms(args.stack_args_from(0, indirect_register_count()));
+  let placed = env.indirect_args_in_registers(callee, args);
+  if tail {
+    let own_stack = (self.self_param_disps.len() - register_count()).larger(0);
+    let passed_stack = (args.len() - indirect_register_count()).larger(0);
+    pushed.seq5(placed, frame_handed_over(own_stack, passed_stack), indirect_entry_into_rcx(), jmp_rcx())
+  } else {
+    pushed.seq4(placed, indirect_entry_into_rcx(), call_rcx())
   }
 }
 
@@ -1528,7 +1586,7 @@ fn past(self: fn_info, tail: bool, distance: i64) -> code {
 fn is_condition_kind(self: value@compiler/ir) -> bool {
   match self.kind {
     v_compare(_, _, _, _) | v_short(_, _, _) => true,
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _) | v_switch(_, _) => false
   }
 }
@@ -1564,7 +1622,7 @@ fn branch(self: fn_info, env: map[bytes, place], depth: i64, p: pending, cond: a
         let left_distance = if when == jumps_when_left { right_code.size() + distance } else { right_code.size() };
         self.branch(env, depth, p, left, jumps_when_left, left_distance).seq(right_code)
       },
-      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
         | v_switch(_, _) => env.tested_jump(cond, when, distance)
     }
@@ -1939,6 +1997,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
     v_compare(op, compared, left, right) => self.emitted_compare(env, op, compared, left, right),
     v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term, missing()),
     v_call(name, type_args, args) => self.emitted_call(env, depth, tail, name.instance_label@compiler/ast(type_args), args),
+    v_call_indirect(callee, args) => self.emitted_indirect_call(env, tail, callee, args),
     v_builtin(which, args) => env.emitted_builtin(v.at, which, args),
     v_world(op, name, component_index, layout, args) =>
       env.pushed_atoms(args).seq(gen_world_op(v.at, name, op, component_index, layout)),
@@ -1980,6 +2039,7 @@ fn reads_first(self: shapes@compiler/checked, v: value@compiler/ir, name: bytes)
       if which.keeps_registers() { args.first_is_named(name) or (args.len() > 1 and args.atom_at(1).is_named(name)) }
       else { args.first_is_named(name) },
     v_call(_, _, args) => args.len() <= register_count() and args.first_is_named(name),
+    v_call_indirect(callee, args) => args.len() <= indirect_register_count() and callee.is_named(name),
     v_world(_, _, _, _, args) => args.first_is_named(name),
     v_make(_, _, fields) => fields.placed_atoms().first_is_named(name),
     v_block(_) | v_region(_, _) => false
@@ -2009,7 +2069,7 @@ fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: va
       v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, found(value: target)),
       v_block(body) => self.emitted_term_to(env, depth, false, body, found(value: target)),
       v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
-        | v_compare(_, _, _, _) | v_call(_, _, _) | v_builtin(_, _)
+        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) | v_region(_, _) =>
         self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax(target))
     }
@@ -2073,7 +2133,7 @@ fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[i64] {
       missing() => missing()
     },
     v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
       | v_region(_, _) | v_switch(_, _) => missing()
   }
@@ -2114,7 +2174,7 @@ fn arith_operands(self: value@compiler/ir) -> maybe[list[atom@compiler/ir]] {
     v_compare(_, compared, left, right) => if compared.is_int_type() or compared == t_bool@compiler/ast() {
       found(value: [left, right])
     } else { missing() },
-    v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+    v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
       | v_region(_, _) | v_switch(_, _) => missing()
   }
@@ -2159,13 +2219,13 @@ fn loop_facts_value(self: value@compiler/ir, own: bytes, facts: loop_facts) -> l
     v_block(body) => body.loop_facts_term(own, facts),
     v_switch(_, arms) => arms.loop_facts_arms(own, facts),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => facts
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => facts
   }
 }
 
 fn address_free(self: atom@compiler/ir, facts: loop_facts, free: map[bytes, bool]) -> bool {
   match self.kind {
-    a_bytes(_) => false,
+    a_bytes(_) | a_fn(_) => false,
     a_var(name) => free.contains(name) or (not facts.twice.contains(name) and match facts.arith.value_of(name) {
       found(operands) => operands.all_address_free(facts, free),
       missing() => false
@@ -2258,7 +2318,7 @@ fn shape_value(self: value@compiler/ir, own: bytes) -> loop_shape {
     v_block(body) => body.shape_term(own),
     v_switch(_, arms) => arms.shape_arms(own),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) =>
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) =>
       loop_shape(has_region: false, calls_itself: false)
   }
 }
@@ -2317,12 +2377,12 @@ fn is_loop_region(self: fn_info, name: bytes, bound: value@compiler/ir, later: l
       v_call(callee, type_args, args) => callee.instance_label@compiler/ast(type_args) == self.self_name
         and args.args_kept_apart(name, self.looping, false),
       v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
-        | v_compare(_, _, _, _) | v_if(_, _, _) | v_builtin(_, _)
+        | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
         | v_region(_, _) | v_switch(_, _) => false
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
       | v_switch(_, _) => false
   }
@@ -2333,7 +2393,7 @@ fn frame_words(self: code) -> i64 {
     c_seq(_, first, second) => first.frame_words().larger(second.frame_words()),
     c_frame_slot(index) => index + 1,
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _)
-      | c_rip(_, _) | c_relative(_, _) | c_site(_, _, _, _) | c_jump_to_body_start() => 0
+      | c_rip(_, _) | c_rip_offset(_, _, _) | c_rel64(_) | c_relative(_, _) | c_site(_, _, _, _) | c_jump_to_body_start() => 0
   }
 }
 
@@ -2343,7 +2403,7 @@ fn body_entry(self: code) -> i64 {
   match self {
     c_seq(_, first, _) => first.size(),
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _)
-      | c_rip(_, _) | c_relative(_, _) | c_site(_, _, _, _) | c_jump_to_body_start()
+      | c_rip(_, _) | c_rip_offset(_, _, _) | c_rel64(_) | c_relative(_, _) | c_site(_, _, _, _) | c_jump_to_body_start()
       | c_frame_slot(_) => 0
   }
 }
@@ -2428,7 +2488,7 @@ fn direct_operand(self: live, a: atom@compiler/ir) -> bool {
   match a.kind {
     a_int(value) => value >= imm32_lowest and value <= imm32_highest,
     a_bool(_) => true,
-    a_bytes(_) => false,
+    a_bytes(_) | a_fn(_) => false,
     a_var(_) => not self.holds_in_rax(a)
   }
 }
@@ -2519,7 +2579,8 @@ fn advanced(self: live) -> live {
 fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
   match self {
     m_byte_at() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_)
-      | m_rotate_left(_) => true,
+      | m_rotate_left(_) | m_function_hash() | m_fn_case_index() | m_function_at(_, _) => true,
+    m_function_count(_) => panic("a count of functions reached the emitter"),
     m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
       | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
       | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
@@ -2529,11 +2590,12 @@ fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
 
 fn needs_rcx(self: machine_op@compiler/builtins, args: list[atom@compiler/ir]) -> bool {
   match self {
-    m_len() | m_swap_bytes(_) => false,
+    m_len() | m_swap_bytes(_) | m_function_hash() | m_fn_case_index() => false,
     m_halt() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
       | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
       | m_byte_at() | m_load_le(_) | m_overflows(_, _) | m_slice() | m_arg_count()
-      | m_arg() | m_no_entity() | m_expect() | m_compared_int(_) | m_compared_bytes() => true,
+      | m_arg() | m_no_entity() | m_expect() | m_compared_int(_) | m_compared_bytes() | m_function_at(_, _) => true,
+    m_function_count(_) => panic("a count of functions reached the emitter"),
     m_rotate_right(_) | m_rotate_left(_) => args.atom_at(1).written_int() == missing()
   }
 }
@@ -2581,7 +2643,7 @@ fn live_condition(self: live, p: pending, cond: atom@compiler/ir, at: i64) -> li
         else { read.scratch_at(self.combined_uses_rcx(false, left, right), false, at) }
       },
       v_short(_, left, right) => self.live_condition(p, left, at).live_term(right),
-      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
         | v_switch(_, _) => self.used_at(cond, at)
     }
@@ -2607,7 +2669,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
           v_binary(inner, inner_kind, _, a, b) => s.used_at(p.and_operand(a), at).used_at(p.and_operand(b), at)
             .scratch_at(s.binary_uses_rcx(p, inner, inner_kind, a, b), false, at),
           v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-            | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
             | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
             | v_region(_, _) | v_switch(_, _) => panic("a deferred sum is not an operation")
         },
@@ -2625,6 +2687,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
       s.live_condition(p, cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
         .within(s.arms),
     v_call(_, _, args) | v_world(_, _, _, _, args) => s.all_used_at(args, at).clobbered_at(at),
+    v_call_indirect(callee, args) => s.used_at(callee, at).all_used_at(args, at).clobbered_at(at),
     v_builtin(which, args) => if which.keeps_registers() {
       s.all_used_at(args, at).scratch_at(which.needs_rcx(args), which.needs_rdx(), at)
     } else { s.all_used_at(args, at).clobbered_at(at) },
@@ -2890,18 +2953,118 @@ fn param_hints(self: list[bytes], registers: list[i64], hints: map[bytes, i64]) 
   }
 }
 
-fn emitted_funcs(self: shapes@compiler/checked, profile: bool, fields: map[bytes, i64], funcs: list[ir_func@compiler/ir])
-  -> list[code_part] {
+const fn_value_tag = 1
+
+const descriptor_case_index = word
+
+const descriptor_hash = 5 * word
+
+fn fn_hash_from_rax() -> code { add_rax_imm8(descriptor_hash - fn_value_tag) }
+
+fn fn_case_index_from_rax() -> code { mov_rax_from_rax_plus(descriptor_case_index - fn_value_tag) }
+
+fn function_at_from_rax(at: pos@compiler/ast, table: bytes, entries: list[bytes]) -> code {
+  cmp_rax_number(entries.len())
+    .seq6(stop_unless(if_below, at, "function_at: index is outside the functions of " ++ table),
+      lea_rcx_to(to_fn_table(name: table, entries: entries)), lea_rcx_rcx_plus_rax_words(), mov_rax_from_rcx(),
+      lea_rax_rax_plus_rcx_plus8(fn_value_tag))
+}
+
+fn table_body(self: list[bytes]) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => c_rel64(to: to_fn_desc(name: head)).seq(tail.table_body())
+  }
+}
+
+fn descriptor_body(entry: target, case_index: i64, hash: bytes) -> code {
+  let no_captures = 0.imm64() ++ 0.imm64() ++ 0.imm64();
+  c_rel64(to: entry).seq((case_index.imm64() ++ no_captures ++ hash.len().imm64() ++ hash ++ "\x00").inline_data())
+}
+
+fn fn_desc_part(name: bytes, entry: target, hashes: function_hashes@compiler/hash) -> code_part {
+  match hashes.by_func.value_of(name) {
+    found(info) => code_part(to: to_fn_desc(name: name),
+      body: descriptor_body(entry, info.case_index, info.hash)),
+    missing() => panic("a function value reached the emitter without a hash")
+  }
+}
+
+fn shifted_bridge_slots(k: i64, shift: i64) -> code {
+  if k < 0 { c_empty() } else {
+    push_from_rbp(word * k).seq3(pop_to_rbp(word * (k + shift)), shifted_bridge_slots(k - 1, shift))
+  }
+}
+
+fn indirect_bridge_code(name: bytes, count: i64) -> code {
+  let jump = c_branch(condition: jump_opcode, to: to_function(name: name));
+  if count == 7 { mov_registers(register_rax, register_r11).seq(jump) }
+  else if count == 8 { mov_registers(register_rax, register_r11).seq3(mov_registers(register_rcx, register_rbx), jump) }
+  else if count == 9 {
+    mov_registers(register_rax, register_r11).seq4(mov_registers(register_rcx, register_rbx),
+      mov_registers(register_r11, register_r12), jump)
+  } else if count == 10 {
+    prologue().seq7(
+      mov_registers(register_rax, register_r11),
+      mov_registers(register_rcx, register_rbx),
+      mov_registers(register_r11, register_r12),
+      mov_register_from_frame(register_rbx, word * 2),
+      shifted_bridge_slots(1, 1),
+      add_rsp_imm8(word).seq3(pop_rbp(), jump))
+  } else {
+    prologue().seq7(
+      mov_registers(register_rax, register_r11),
+      mov_registers(register_rcx, register_rbx),
+      mov_registers(register_r11, register_r12),
+      mov_register_from_frame(register_rbx, word * (count - 8))
+        .seq(mov_register_from_frame(register_r12, word * (count - 9))),
+      shifted_bridge_slots(count - 10, 2),
+      add_rsp_imm8(2 * word).seq3(pop_rbp(), jump))
+  }
+}
+
+fn emitted_funcs(self: shapes@compiler/checked, profile: bool, fields: map[bytes, i64],
+  fn_refs: map[bytes, bool], hashes: function_hashes@compiler/hash, funcs: list[ir_func@compiler/ir]) -> list[code_part] {
   match funcs {
     nil() => [],
-    cons(head, tail) => cons(head: code_part(to: to_function(name: head.name),
-      body: self.emitted_func(profile, fields.contains(head.name), head)),
-      tail: self.emitted_funcs(profile, fields, tail))
+    cons(head, tail) => {
+      let rest = self.emitted_funcs(profile, fields, fn_refs, hashes, tail);
+      let fn_part = code_part(to: to_function(name: head.name),
+        body: self.emitted_func(profile, fields.contains(head.name), head));
+      if not fn_refs.contains(head.name) { cons(head: fn_part, tail: rest) }
+      else if head.params.len() > 6 {
+        let desc = fn_desc_part(head.name, to_fn_entry(name: head.name), hashes);
+        let bridge = code_part(to: to_fn_entry(name: head.name),
+          body: indirect_bridge_code(head.name, head.params.len()));
+        cons(head: fn_part, tail: cons(head: desc, tail: cons(head: bridge, tail: rest)))
+      } else {
+        let desc = fn_desc_part(head.name, to_function(name: head.name), hashes);
+        cons(head: fn_part, tail: cons(head: desc, tail: rest))
+      }
+    }
   }
 }
 
 pub fn emitted_program(self: ir_program@compiler/ir, profile: bool, counting: bool, symbols: bool) -> built_image {
   let shapes = self.program_shapes();
-  shapes.program_image(shapes.emitted_funcs(profile, self.program_fields(), self.program_funcs()), self.program_root(),
+  let funcs = self.program_funcs();
+  let fn_refs = funcs.fn_refs_in_funcs@compiler/ir([]).names_true(empty_map());
+  let parts = shapes.emitted_funcs(profile, self.program_fields(), fn_refs, self.program_hashes(), funcs);
+  shapes.program_image(parts ++ parts.fn_tables_of(empty_map()).map_entries().table_parts(), self.program_root(),
     counting, symbols)
+}
+
+fn fn_tables_of(self: list[code_part], acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.fn_tables_of(head.body.fn_tables_in(acc))
+  }
+}
+
+fn table_parts(self: list[map_entry[bytes, list[bytes]]]) -> list[code_part] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: code_part(to: to_fn_table(name: head.key, entries: head.value),
+      body: head.value.table_body()), tail: tail.table_parts())
+  }
 }

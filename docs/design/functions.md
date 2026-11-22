@@ -66,14 +66,16 @@ Instead of teaching the compiler library traits or generating vtables per trait,
 | Primitive | Result | Meaning |
 | --- | --- | --- |
 | `f.function_hash()` | `bytes` | The 32-byte BLAKE3 code hash of `f`. |
-| `function_case_for_hash[F](hash: bytes)` | `maybe[i64]` | The sorted `case_index` in `F` for that 32-byte hash, when the program has one. |
+| `function_at[F](index: i64)` | `F` | The function at `index` among the program's functions of type `F`, in ascending order of hash. |
+
+`case_count[F]()` counts those functions and `f.case_index()` gives a value's place among them, as the existing shape functions do for any type, so neither primitive names a library type such as `maybe`.
 
 - **`core/function.qdx`** declares the bare name `function` as an `opaque record` of one word (`wrapped: ...`) and implements its traits in ordinary qdx using `fold`, `build`, `case_index` and the two primitives:
   - **`equatable`, `ordered`, `report` and user `derived` traits** work directly through their existing `derived` bodies. For `ordered`, `case_index` already reflects ascending BLAKE3 hash order; all 0-capture plain functions collapse into one shared empty arm in `fold` (so 1,000 test functions generate one trivial branch rather than 1,000 cases). Plain equality keeps a one-instruction `cmp rax, rcx` fast path.
   - **`hashed`** mixes the 32-byte `self.function_hash()` and `fold`s any positional captures into the `hasher`.
   - **`shown`** formats 0-capture values as `fn#<16-hex>` (first 8 bytes of `function_hash()` via `hex_of()`) and closures as `closure#<16-hex>(v0, v1)` by folding positional captures, with no source names ever exposed.
   - **`encoded`** writes the 32-byte `self.function_hash()` and `fold`s positional captures.
-  - **`decoded`** reads 32 bytes (returning `unexpected_end()` if fewer remain), looks up `function_case_for_hash[self](hash)` — returning `err(error: unknown_function(hash: hash))`, a new case on `decode_error` in `core/encoded.qdx`, on `missing()` — and runs `build self case idx` to yield either the static plain block or a newly decoded heap closure.
+  - **`decoded`** reads 32 bytes, giving `unexpected_end()` when fewer remain, and finds the function with that hash by a binary search over `function_at`, since the functions of a type are sorted by hash. When none matches it gives `unknown_function(hash)`, a case of `decode_error` in `core/encoded.qdx`. An `impl` body cannot use `build`, which belongs to derived bodies, and `function_at` makes it unnecessary.
 - **Reachability-based capture trait checking:** Trait requirements on a closure's captures are checked only for traits actually demanded on `fn(A) -> B` at values reachable from that closure, computed by a deterministic whole-program closure-flow fixpoint analysis during checking (never dependent on optimiser passes). Thus `entities.sorted_by(|e| w.get_pos(e).x)` freely captures a `world` or `entity` when only calls occur, while passing a `world`-capturing closure into a `list[fn(...)]` that is `shown`, compared or `encoded` is refused naming both the captured variable and the trait demand site.
 
 The compiler knows only the two primitives and the bare-name rule, and nothing of `function`'s `impl`s or any library trait.
@@ -103,7 +105,9 @@ A call through a value passes the function value itself in a dedicated caller-sa
 
 Hashing runs once per build after checking/monomorphization (`instances.qdx`) and before IR lowering (`compiler/ir/lower.qdx`), using `std/crypto/blake3` (`H2`). A program that takes no function values hashes nothing.
 
-The per-type lookup table read by `function_case_for_hash[F]` maps each distinct 32-byte BLAKE3 hash registered for type `F` to its sorted `case_index`. Tables are keyed per concrete signature `F` so a hash can never be decoded at an incompatible function type.
+Each function type `F` that a program reads with `function_at[F]` gets a table in read-only data of its functions' descriptors in ascending order of hash, so `function_at` is a bounds check and one load, and `case_count[F]()` is the table's length, known when the program is compiled. Tables are kept apart by signature, so a hash can never be decoded at an incompatible function type. A function in a table is kept by the build even when no other code names it, so a saved value of its type always loads.
+
+`impl ... for function` in `core` covers every function type. The checker gives each of its functions a hidden type parameter in place of `function`, and a trait call on a function type is sent to that `impl` with the call's function type as the parameter, so each function type used gets its own copy, as any generic function does.
 
 ## The optimiser
 
@@ -122,7 +126,7 @@ A function used as a value is written by name, so `rg "score_of"` finds every pl
 Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a reseed. Changes to `compiler/codegen/emit.qdx` do not overlap with other backend changes.
 
 0. **BLAKE3 (`H2`):** Implement `std/crypto/blake3` in `u32` (with BMI2 `rorx`) implementing `hasher`, verified against official BLAKE3 test vectors and benchmarked against `std/crypto/sha256`.
-1. **Function values (`F1a`):** Add `fn(A) -> B` types, named function values (`self` family disambiguation by expected type), `checked.func` signature fields, `compiler/hash` (BLAKE3, De Bruijn checked-AST, Tarjan SCC + Weisfeiler-Lehman refinement + canonical tie-breaking, recursive type/`view`/`world` hashing), rodata descriptors, shared single blocks per hash, per-type hash tables, `rax`/`rcx` indirect calls and tail calls, the two primitives (`function_hash`, `function_case_for_hash`), `core/function.qdx` + `decode_error.unknown_function`, whole-program `fold`/`build` expansion for `fn(A) -> B` (collapsing 0-capture arms), and known-function specialization. Document in `language.md`, `internals.md` and `library.md`.
+1. **Function values (`F1a`):** Add `fn(A) -> B` types, named function values (`self` family disambiguation by expected type), `checked.func` signature fields, `compiler/hash` (BLAKE3, De Bruijn checked-AST, Tarjan SCC + Weisfeiler-Lehman refinement + canonical tie-breaking, recursive type/`view`/`world` hashing), rodata descriptors, shared single blocks per hash, per-type hash tables, `rax`/`rcx` indirect calls and tail calls, the two primitives (`function_hash`, `function_at`), `core/function.qdx` + `decode_error.unknown_function`, whole-program `fold`/`build` expansion for `fn(A) -> B` (collapsing 0-capture arms), and known-function specialization. Document in `language.md`, `internals.md` and `library.md`.
 2. **Closures (`F1b`):** Add `|a, b| ...` syntax (benchmarked with `docs/bench/`), positional captures (with 0-capture closures unified into `F1a`), heap closure blocks and descriptor-driven `copy`/`scan` in `compiler/codegen/regions.qdx`, closure capture unfolding in `fold`/`build` (with `closure#<hex>(...)` in `core/function.qdx`), deterministic closure-flow reachability checks for capture traits, and specialization with capture unboxing.
 3. **The library:** `sorted_by`, `mapped` and the other higher-order functions taking caller choices, written with plain `fn(A) -> B` parameters where needed.
 

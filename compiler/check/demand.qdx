@@ -6,6 +6,8 @@ fn names_in_expr(self: expr@compiler/checked, acc: list[bytes]) -> list[bytes] {
     k_if(cond, then_block, else_block) =>
       else_block.names_in_block(then_block.names_in_block(cond.names_in_expr(acc))),
     k_call(name, _, args) => args.names_in_exprs(cons(head: name, tail: acc)),
+    k_fn(name, _, _) => cons(head: name, tail: acc),
+    k_call_indirect(callee, args) => args.names_in_exprs(callee.names_in_expr(acc)),
     k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       args.names_in_exprs(acc),
     k_make(_, _, fields) => fields.names_in_fields(acc),
@@ -137,19 +139,62 @@ fn with_impls_called(self: list[bytes], impls_of: map[bytes, list[bytes]]) -> li
   }
 }
 
-record picked { funcs: list[func@compiler/ast], done: map[bytes, bool] }
+record picked { funcs: list[func@compiler/ast], wrappers: list[generic], done: map[bytes, bool] }
 
-fn picked_funcs(self: list[bytes], d: demand, done: map[bytes, bool]) -> picked {
+fn wrapper_param_names(count: i64, index: i64) -> list[bytes] {
+  if index == count { [] } else {
+    cons(head: "<p" ++ index.to_text() ++ ">", tail: wrapper_param_names(count, index + 1))
+  }
+}
+
+fn wrapper_param_vars(at: pos@compiler/ast, names: list[bytes]) -> list[expr@compiler/checked] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: expr@compiler/checked(at: at, kind: k_var(name: head)),
+      tail: wrapper_param_vars(at, tail))
+  }
+}
+
+fn builtin_wrapper(self: context, sig: signature@compiler/builtins) -> maybe[generic] {
+  match sig.builtin {
+    missing() => missing(),
+    found(which) => match which {
+      b_embed() => missing(),
+      b_code(_) | b_world(_, _, _) => {
+        let at = pos@compiler/ast(file: "", line: 0, col: 0);
+        let pnames = wrapper_param_names(sig.params.len(), 0);
+        let args = wrapper_param_vars(at, pnames);
+        let call = expr@compiler/checked(at: at,
+          kind: self.call_kind(at, sig.name, sig, sig.type_params.params_as_types(), args));
+        found(value: generic(type_params: sig.type_params,
+          value: func@compiler/checked(name: sig.name, params: pnames, param_types: sig.params,
+            ret: sig.ret, bindings: empty_map(), body: block@compiler/checked(stmts: [], result: call)),
+          result: sig.ret))
+      }
+    }
+  }
+}
+
+fn picked_funcs(self: list[bytes], ctx: context, d: demand, done: map[bytes, bool]) -> picked {
   match self {
-    nil() => picked(funcs: [], done: done),
+    nil() => picked(funcs: [], wrappers: [], done: done),
     cons(head, tail) =>
-      if done.contains(head) { tail.picked_funcs(d, done) }
+      if done.contains(head) { tail.picked_funcs(ctx, d, done) }
       else {
         match d.funcs.value_of(head) {
-          missing() => tail.picked_funcs(d, done),
           found(f) => {
-            let rest = tail.picked_funcs(d, done.with_entry(head, true));
-            picked(funcs: cons(head: f, tail: rest.funcs), done: rest.done)
+            let rest = tail.picked_funcs(ctx, d, done.with_entry(head, true));
+            picked(funcs: cons(head: f, tail: rest.funcs), wrappers: rest.wrappers, done: rest.done)
+          },
+          missing() => match ctx.find_signature(head) {
+            missing() => tail.picked_funcs(ctx, d, done),
+            found(sig) => match ctx.builtin_wrapper(sig) {
+              missing() => tail.picked_funcs(ctx, d, done),
+              found(w) => {
+                let rest = tail.picked_funcs(ctx, d, done.with_entry(head, true));
+                picked(funcs: rest.funcs, wrappers: cons(head: w, tail: rest.wrappers), done: rest.done)
+              }
+            }
           }
         }
       }
@@ -173,11 +218,11 @@ fn trait_names(self: list[trait_decl@compiler/ast]) -> list[bytes] {
 }
 
 fn checked_rounds(self: context, d: demand, fresh: list[generic], state: checking) -> list[generic] {
-  let named = fresh.names_in_generics([]).with_impls_called(d.impls_of).picked_funcs(d, state.done);
+  let named = fresh.names_in_generics([]).with_impls_called(d.impls_of).picked_funcs(self, d, state.done);
   let wants = self.wanted_in_funcs(d.shapes, fresh, d.by_func, []).fresh(state.made);
   let new_traits = wants.traits_wanted(state.traits);
   region { self.check_derived_bodies(new_traits) };
-  let next = self.checked_funcs(named.funcs ++ self.wanted_funcs(wants));
+  let next = self.checked_funcs(named.funcs ++ self.wanted_funcs(wants)) ++ named.wrappers;
   let now = checking(done: named.done, made: state.made ++ wants.wanted_keys(),
     traits: state.traits ++ new_traits.trait_names(), checked: state.checked ++ fresh);
   match next {
@@ -189,7 +234,7 @@ fn checked_rounds(self: context, d: demand, fresh: list[generic], state: checkin
 fn checked_reached(self: context, d: demand, written: list[func@compiler/ast], program_module: bytes,
   traits: list[trait_decl@compiler/ast], views: list[bytes]) -> list[generic] {
   let roots = written.funcs_compiled_here(program_module);
-  let first = views.picked_funcs(d, roots.func_names().done_table(empty_map()));
+  let first = views.picked_funcs(self, d, roots.func_names().done_table(empty_map()));
   let local_traits = traits.traits_compiled_here(program_module);
   region { self.check_derived_bodies(local_traits) };
   self.checked_rounds(d, self.checked_funcs(roots ++ first.funcs),

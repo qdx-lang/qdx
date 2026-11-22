@@ -14,6 +14,7 @@ pub union expr_kind {
   k_bool(value: bool),
   k_bytes(text: bytes),
   k_var(name: bytes),
+  k_fn(name: bytes, type_args: list[ty@compiler/ast], fn_type: ty@compiler/ast),
   k_neg(kind: int_kind@compiler/ast, operand: expr),
   k_not(operand: expr),
   k_binary(op: arith_op, kind: int_kind@compiler/ast, shift_signed: bool, left: expr, right: expr),
@@ -21,6 +22,7 @@ pub union expr_kind {
   k_compare(op: compare_op, compared: ty@compiler/ast, left: expr, right: expr),
   k_if(cond: expr, then_block: block, else_block: block),
   k_call(name: bytes, type_args: list[ty@compiler/ast], args: list[expr]),
+  k_call_indirect(callee: expr, args: list[expr]),
   k_builtin(which: machine_op@compiler/builtins, args: list[expr]),
   k_world(op: world_op@compiler/builtins, name: bytes, component_index: i64, layout: world_layout,
     args: list[expr]),
@@ -61,7 +63,16 @@ pub union stmt {
   s_run(value: expr)
 }
 
-pub record func { name: bytes, params: list[bytes], body: block }
+pub record func {
+  name: bytes, params: list[bytes], param_types: list[ty@compiler/ast], ret: ty@compiler/ast,
+  bindings: map[bytes, ty@compiler/ast], body: block
+}
+
+pub fn concrete_param_types(self: func) -> list[ty@compiler/ast] {
+  self.param_types.all_substituted@compiler/ast(self.bindings)
+}
+
+pub fn concrete_ret(self: func) -> ty@compiler/ast { self.ret.substituted(self.bindings) }
 
 pub record view_shape { function: bytes, params: list[bytes], result: ty@compiler/ast }
 
@@ -73,7 +84,7 @@ pub fn tag_words(tagged: bool) -> i64 { if tagged { union_tag_words } else { rec
 
 pub record shapes {
   records: map[bytes, record_decl@compiler/ast], unions: map[bytes, union_decl@compiler/ast],
-  views: map[bytes, view_shape]
+  views: map[bytes, view_shape], worlds: map[bytes, world_decl@compiler/ast]
 }
 
 pub record program { shapes: shapes, funcs: list[func], root: bytes }
@@ -82,7 +93,7 @@ pub fn view_of(self: shapes, t: ty@compiler/ast) -> maybe[view_shape] {
   match t {
     t_record(name, _) | t_union(name, _) => self.views.value_of(name),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_)
-      | t_param(_) => missing()
+      | t_param(_) | t_fn(_, _) => missing()
   }
 }
 
@@ -96,7 +107,8 @@ pub fn is_opaque(self: shapes, t: ty@compiler/ast) -> bool {
       found(decl) => decl.hidden.opaque,
       missing() => false
     },
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => false
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) => false
   }
 }
 
@@ -111,7 +123,8 @@ pub fn view_label(self: view_shape, t: ty@compiler/ast) -> bytes {
 pub fn args_of(self: ty@compiler/ast) -> list[ty@compiler/ast] {
   match self {
     t_record(_, args) | t_union(_, args) => args,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => []
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) => []
   }
 }
 
@@ -119,7 +132,8 @@ pub fn field_types_of(self: shapes, t: ty@compiler/ast) -> list[ty@compiler/ast]
   match t {
     t_record(name, args) => self.fields_of(name, args).param_types@compiler/ast(),
     t_union(name, args) => self.cases_of(name, args).case_field_types(),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => []
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) => []
   }
 }
 
@@ -146,10 +160,18 @@ fn with_unions(self: map[bytes, union_decl@compiler/ast], unions: list[union_dec
   }
 }
 
+fn with_worlds(self: map[bytes, world_decl@compiler/ast], worlds: list[world_decl@compiler/ast])
+  -> map[bytes, world_decl@compiler/ast] {
+  match worlds {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.name, head).with_worlds(tail)
+  }
+}
+
 pub fn shapes_of(self: list[record_decl@compiler/ast], unions: list[union_decl@compiler/ast],
-  views: map[bytes, view_shape]) -> shapes {
+  views: map[bytes, view_shape], worlds: list[world_decl@compiler/ast]) -> shapes {
   shapes(records: empty_map().with_records(self), unions: empty_map().with_unions(unions),
-    views: views)
+    views: views, worlds: empty_map().with_worlds(worlds))
 }
 
 pub fn fields_of(self: shapes, name: bytes, args: list[ty@compiler/ast])
