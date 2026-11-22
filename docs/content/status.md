@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- `core`, `std`, the engine, the compiler, the examples and the docs write `i64` where they wrote `int`. `int` stays a second spelling of `i64` for programs.
 - A number or a name whose integer type nothing has decided yet takes, before a dot, the only integer type that has the function, so `65.byte()` is a `u8`. **Breaking:** `byte` takes only a `u8`, so it can no longer stop the program, and a value worked out as an `i64` is converted first, as in `u8(code).byte()`.
 - **Breaking:** removed `int_to_text`, `little_endian` and `big_endian` from `core`. `x.to_text()` writes any integer in decimal, and `to_le_bytes` and `to_be_bytes` write as many bytes as the type is wide, so `little_endian(4, n)` is `u32(n).to_le_bytes()`.
 - SHA-256 in `std/crypto/sha256` works in `u32`, reading each word with one load. Hashing 16 MiB takes 0.866 of the cycles it did. **Breaking:** removed the built-ins `rotate_right_32`, `rotate_left_32`, `rotate_right_64` and `rotate_left_64`, which `rotate_right` and `rotate_left` on a `u32` or `u64` replace.

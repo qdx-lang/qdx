@@ -9,11 +9,11 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "#modules" >}}).
 - A file contains nothing but declarations of functions (each optionally followed by its tests), constants, records, unions, components, worlds, traits and impls, and they can appear in any order and in any file.
-- Execution starts at `main`, declared in the program's own directory as `fn main() -> int` or `fn main() -> result[int, E]` where `E` has `shown` (or is `never`). When `main` gives `int` or `ok(value: status)`, that number is the exit status; when it gives `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
+- Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> result[i64, E]` where `E` has `shown` (or is `never`). When `main` gives `i64` or `ok(value: status)`, that number is the exit status; when it gives `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.
 
 ```qdx
-fn main() -> int { 42 }
+fn main() -> i64 { 42 }
 ```
 
 ```status
@@ -24,7 +24,7 @@ fn main() -> int { 42 }
 
 | Type | Values |
 | --- | --- |
-| `int` | Whole numbers of 64 bits, from -9223372036854775808 to 9223372036854775807. |
+| `i64` | Whole numbers of 64 bits, from -9223372036854775808 to 9223372036854775807. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
 | `never` | No values. The type of an expression that does not finish. |
@@ -39,20 +39,20 @@ Nothing is converted automatically from one type to another. The one exception i
 
 ## Literals
 
-An `int` literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0x8000000000000000` is the smallest `int`. A decimal literal must fit as it is written. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
+An `i64` literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1 and `0x8000000000000000` is the smallest `i64`. A decimal literal must fit as it is written. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
 
 ```qdx
-fn main() -> int { "a\tb\n\\\"\x41".len() }
+fn main() -> i64 { "a\tb\n\\\"\x41".len() }
 ```
 
 ```status
 7
 ```
 
-A character literal is one byte between single quotes, and its value is that byte as an `int`: `'a'` is 97. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
+A character literal is one byte between single quotes, and its value is that byte as an `i64`: `'a'` is 97. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
 
 ```qdx
-fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
+fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
 ```
 
 ```status
@@ -63,7 +63,7 @@ fn main() -> int { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 A name is made of letters, digits and underscores and cannot start with a digit. The reserved words are `fn`, `record`, `union`, `let`, `if`, `else`, `match`, `true`, `false`, `and`, `or`, `not`, `region`, `component`, `world`, `keeps`, `const`, `pub`.
 
-Every top-level name is unique within its directory, because functions, tests, constants, records, unions, union cases, components, worlds and traits all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types, counted by the type's name alone, so `list[int]` and `list[T]` are one type here. A `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
+Every top-level name is unique within its directory, because functions, tests, constants, records, unions, union cases, components, worlds and traits all share one set of names there, and none of them can take the name of a built-in function or a built-in type. A function that takes `self` is the exception, because it belongs to its `self` type, so one directory can declare `size` for `point` and `size` for `box`. Two such functions still need different `self` types, counted by the type's name alone, so `list[i64]` and `list[T]` are one type here. A `self` whose type is a type parameter covers every type, so its name is the only one of that name in the directory. A plain function, constant or type cannot share a name with a function that takes `self`. A built-in that takes `self` belongs to its type in the same way, so a program can declare `len` for its own type but not for `bytes`. Names made by `let`, parameters and `match` patterns are separate, and a later one hides an earlier one, or a constant of the same name.
 
 ## Modules
 
@@ -78,15 +78,15 @@ A declaration is private to its directory unless `pub` comes before it. `pub` go
 
 ```text
 arena/                 a program
-  main.qdx             fn main() -> int { area@arena/shapes(box(width: 2, height: 3)) }
+  main.qdx             fn main() -> i64 { area@arena/shapes(box(width: 2, height: 3)) }
   shapes/
-    shapes.qdx         pub union shape { circle(radius: int), box(width: int, height: int) }
-                       pub fn area(s: shape) -> int { ... }
-                       fn rounded(value: int) -> int { ... }
+    shapes.qdx         pub union shape { circle(radius: i64), box(width: i64, height: i64) }
+                       pub fn area(s: shape) -> i64 { ... }
+                       fn rounded(value: i64) -> i64 { ... }
 ```
 
-- An address follows the name and comes before type arguments, as in `pair@shapes[int, int]` and `first@shapes(items, 0)`.
-- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of `int`, `bool` and `bytes` for [dot calls](#calls-with-self).
+- An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
+- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of `i64`, `bool` and `bytes` for [dot calls](#calls-with-self).
 - The standard libraries under `std` (`std/io`, `std/process`, `std/crypto/sha256`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
@@ -122,9 +122,9 @@ Two values of an opaque type can hold the same thing in different layouts, so co
 A function names each parameter with its type, and its result type after `->`. The body is a block, and the block's value is the result. There is no `return`. Arguments are passed by position.
 
 ```qdx
-fn area(width: int, height: int) -> int { width * height }
+fn area(width: i64, height: i64) -> i64 { width * height }
 
-fn main() -> int { area(6, 7) }
+fn main() -> i64 { area(6, 7) }
 ```
 
 ```status
@@ -136,11 +136,11 @@ fn main() -> int { area(6, 7) }
 A function whose first parameter is named `self` is called with a dot, so `value.name(rest)` calls `name` with `value` as its first argument. Every other function is called with its arguments in brackets. Each function has one form, decided by its declaration, and the compiler refuses the other form and shows the right one.
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn moved_right(self: point, by: int) -> point { point(x: self.x + by, y: self.y) }
+fn moved_right(self: point, by: i64) -> point { point(x: self.x + by, y: self.y) }
 
-fn main() -> int {
+fn main() -> i64 {
   point(x: 1, y: 2)
     .moved_right(10)
     .moved_right(30)
@@ -152,9 +152,9 @@ fn main() -> int {
 41
 ```
 
-- **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> int`.
+- **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> i64`.
 - **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
-- **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of `int`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of `i64`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
 - **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then `core`, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`. If the directory found declares the name for more than one type, nothing gives the value a type, so it needs its address in the same way.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
@@ -174,14 +174,14 @@ A function takes `self` when its first parameter is the value it works on, which
 A function's tests come right after its body. Each states one rule the function keeps, as a name, and checks it with one claim.
 
 ```qdx
-fn round_score(first_die: int, second_die: int) -> int {
+fn round_score(first_die: i64, second_die: i64) -> i64 {
   let sum = first_die + second_die;
   if first_die == second_die { sum * 2 } else { sum }
 }
 test a_double_scores_twice_the_sum { round_score(6, 6) == 24 }
 test any_other_roll_scores_the_sum { round_score(2, 5) == 7 }
 
-fn main() -> int { round_score(1, 2) }
+fn main() -> i64 { round_score(1, 2) }
 ```
 
 ```status
@@ -198,7 +198,7 @@ fn main() -> int { round_score(1, 2) }
 A test that checks that its subject stops the program writes `stops` and the message, the text after `error:` in what the program writes:
 
 ```text
-fn checked_score(points: int) -> int { if points < 0 { panic("negative score") } else { points } }
+fn checked_score(points: i64) -> i64 { if points < 0 { panic("negative score") } else { points } }
 test negative_scores_stop stops "negative score" { checked_score(-1) }
 ```
 
@@ -208,7 +208,7 @@ Tests are checked every time a program is compiled, and never run as part of it:
 
 ## Constants
 
-A constant names a value that the compiler works out once. It is made of literals, other constants and operators, and its type is the type of that value: `int`, `bool` or `bytes`. It is used by its name, without parentheses.
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators, and its type is the type of that value: `i64`, `bool` or `bytes`. It is used by its name, without parentheses.
 
 ```qdx
 const page = 4096
@@ -217,7 +217,7 @@ const word = 8
 
 const words_per_page = page / word
 
-fn main() -> int { words_per_page - 500 }
+fn main() -> i64 { words_per_page - 500 }
 ```
 
 ```status
@@ -236,10 +236,10 @@ const greeting = embed("data/greeting.txt")
 
 A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block cannot be empty.
 
-`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: int = 0;`.
+`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let sum = 2 + 3;
   let sum = sum * 2;
   let inner = { let sum = 100; sum + 1 };
@@ -262,16 +262,16 @@ From loosest to tightest:
 | `not` | `bool` | `bool` |
 | `==` `!=` | two values of one type that can be [compared](#comparing-values) | `bool` |
 | `<` `<=` `>` `>=` | two values of one type that has an [order](#comparing-values) | `bool` |
-| `&` `\|` `^` `<<` `>>` `>>>` | `int` | `int` |
-| `+` `-` | `int` | `int` |
+| `&` `\|` `^` `<<` `>>` `>>>` | `i64` | `i64` |
+| `+` `-` | `i64` | `i64` |
 | `++` | two `bytes`, or two lists of one type | the same |
-| `*` `/` `%` | `int` | `int` |
-| `-` `~` before a value | `int` | `int` |
+| `*` `/` `%` | `i64` | `i64` |
+| `-` `~` before a value | `i64` | `i64` |
 | `.field`, `?` | a record; a `result` or `maybe` | the field's type; its unwrapped value |
 
 The six comparisons share one level and do not chain: an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
-The bit operators work on the 64 bits of an `int`:
+The bit operators work on the 64 bits of an `i64`:
 
 | Operator | Result |
 | --- | --- |
@@ -288,9 +288,9 @@ A shift by `n` is `n` shifts by one, so a count of 64 or more gives 0, or -1 for
 A bit operator has no order with arithmetic or with a different bit operator, so mixing them needs parentheses: `(x >> 4) & 15`, not `x >> 4 & 15`. `&`, `|` and `^` chain with themselves, as in `a | b | c`, and group from the left. Shifts do not chain. Comparisons come after all of them, so `x & 1 == 0` is `(x & 1) == 0`.
 
 ```qdx
-fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
-fn main() -> int {
+fn main() -> i64 {
   count((12 & 10) == 8) + count((12 | 10) == 14) + count((12 ^ 10) == 6) + count(~0 == -1)
     + count(1 << 64 == 0) + count(-7 >> 1 == -4) + count(-1 >>> 60 == 15) + count(0xff == 255)
 }
@@ -301,7 +301,7 @@ fn main() -> int {
 ```
 
 ```qdx
-fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
+fn main() -> i64 { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
 ```
 
 ```status
@@ -309,9 +309,9 @@ fn main() -> int { 2 + 3 * 4 - 10 / 4 - 7 % 4 }
 ```
 
 ```qdx
-fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
-fn main() -> int {
+fn main() -> i64 {
   count(1 < 2 and not (2 < 1)) + count(false or 3 >= 3) + count(true != false)
 }
 ```
@@ -326,7 +326,7 @@ fn main() -> int {
 
 | Type | Same when | Order |
 | --- | --- | --- |
-| `int` | Same number | By value |
+| `i64` | Same number | By value |
 | `bool` | Same value | None |
 | `entity` | Same entity | None |
 | `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
@@ -337,14 +337,14 @@ fn main() -> int {
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share.
 
-`int`, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `int` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in the same stack, as the `tail` of a list, and any other such field in a deeper stack, which [a known problem]({{< relref "status#known-problems" >}}) limits.
+`i64`, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in the same stack, as the `tail` of a list, and any other such field in a deeper stack, which [a known problem]({{< relref "status#known-problems" >}}) limits.
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
-fn main() -> int {
+fn main() -> i64 {
   count(point(x: 1, y: 9) == point(x: 1, y: 9)) + count(point(x: 1, y: 9) < point(x: 2, y: 0))
     + count([1, 2] < [1, 3]) + count([1] < [1, 2])
 }
@@ -357,7 +357,7 @@ fn main() -> int {
 `++` appends: `a ++ b` is the bytes of `a` followed by the bytes of `b`. It sits on the same level as `+` and `-`, and nothing is converted for it: a number goes through `to_text` first. A chain such as `a ++ b ++ c` is made in one piece: its parts are evaluated left to right, then copied once each into one new block.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let x = 7;
   print("x is " ++ x.to_text() ++ "\n")
 }
@@ -372,11 +372,11 @@ x is 7
 `if` chooses between blocks and produces the value of the one it runs. The condition is a `bool`, the `else` is required, and every branch produces the same type.
 
 ```qdx
-fn digits(self: int) -> int {
+fn digits(self: i64) -> i64 {
   if self < 10 { 1 } else if self < 100 { 2 } else { 3 }
 }
 
-fn main() -> int { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
+fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 ```
 
 ```status
@@ -388,11 +388,11 @@ fn main() -> int { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 A record groups named fields. It is made by writing its name with every field named once, in any order. A field is read with a dot. A record cannot be changed after it is made.
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn moved_right(self: point, by: int) -> point { point(x: self.x + by, y: self.y) }
+fn moved_right(self: point, by: i64) -> point { point(x: self.x + by, y: self.y) }
 
-fn main() -> int { point(x: 3, y: 4).moved_right(10).x }
+fn main() -> i64 { point(x: 3, y: 4).moved_right(10).x }
 ```
 
 ```status
@@ -402,13 +402,13 @@ fn main() -> int { point(x: 3, y: 4).moved_right(10).x }
 To make a new record with chosen fields changed and the rest kept from an existing record, write `with` and the new fields in braces:
 
 ```qdx
-record player { name: bytes, x: int, y: int }
+record player { name: bytes, x: i64, y: i64 }
 
-fn moved_by(self: player, dx: int, dy: int) -> player {
+fn moved_by(self: player, dx: i64, dy: i64) -> player {
   self with { x: self.x + dx, y: self.y + dy }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let start = player(name: "mira", x: 3, y: 4);
   let next = start.moved_by(10, 0) with { y: 20 };
   start.x + next.x + next.y
@@ -430,9 +430,9 @@ A union is a type with several named cases. Every case is written with parenthes
 `match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives one or more case patterns joined with `|`, then `=>` and an expression. Each pattern names a case and one new name for each of its fields in declared order; `_` ignores a field, binds nothing and may appear more than once. When an arm joins cases with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it is handled. The one exception is [`others`](#derived-functions), which hands the remaining cases to a derived function inside an `impl` (and cannot be combined with `|`).
 
 ```qdx
-union shape { circle(radius: int), rectangle(width: int, height: int), square(side: int), nothing() }
+union shape { circle(radius: i64), rectangle(width: i64, height: i64), square(side: i64), nothing() }
 
-fn area(self: shape) -> int {
+fn area(self: shape) -> i64 {
   match self {
     circle(radius) => radius * radius * 3,
     rectangle(width, height) => width * height,
@@ -441,14 +441,14 @@ fn area(self: shape) -> int {
   }
 }
 
-fn kind_code(self: shape) -> int {
+fn kind_code(self: shape) -> i64 {
   match self {
     circle(_) | nothing() => 0,
     rectangle(x, _) | square(x) => x
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   rectangle(width: 6, height: 7).area() + nothing().kind_code() + square(side: 5).kind_code()
 }
 ```
@@ -460,16 +460,16 @@ fn main() -> int {
 A union may refer to itself, which is how a list is built.
 
 ```qdx
-union numbers { no_numbers(), number_then(first: int, rest: numbers) }
+union numbers { no_numbers(), number_then(first: i64, rest: numbers) }
 
-fn total(self: numbers, sum: int) -> int {
+fn total(self: numbers, sum: i64) -> i64 {
   match self {
     no_numbers() => sum,
     number_then(first, rest) => rest.total(sum + first)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   number_then(first: 1, rest: number_then(first: 2, rest: no_numbers())).total(0)
 }
 ```
@@ -482,12 +482,12 @@ fn main() -> int {
 
 A function that can fail returns `result[T, E]` (`ok(value: T)` or `err(error: E)`), and one that succeeds with nothing to give returns `result[unit, E]` with `unit()`. Postfix `?` unwraps a `result` or `maybe`: on `ok(value)` or `found(value)` it evaluates to `value`, and on `err(error)` or `missing()` it returns that failure from the enclosing function, including from inside calls, `if`, `match`, blocks, and `region`s. To use `?` on a `maybe` inside a function returning a `result`, convert it first with `.ok_or(error)`.
 
-When the error inside `?` differs from the enclosing function's error type `E`, and `E` is a union with exactly one case whose single field has that inner error's type, `?` automatically wraps the inner error in that case. `main` may return `result[int, E]` for any `E` with `shown` (or `never`).
+When the error inside `?` differs from the enclosing function's error type `E`, and `E` is a union with exactly one case whose single field has that inner error's type, `?` automatically wraps the inner error in that case. `main` may return `result[i64, E]` for any `E` with `shown` (or `never`).
 
 ```qdx
 union port_error { parse(error: parse_error), missing_port() }
 
-fn parse_positive(text: bytes) -> result[int, port_error] {
+fn parse_positive(text: bytes) -> result[i64, port_error] {
   let n = text.parse()?;
   if n > 0 { ok(value: n) } else { err(error: missing_port()) }
 }
@@ -497,7 +497,7 @@ fn check_unit(text: bytes) -> result[unit, port_error] {
   ok(value: unit())
 }
 
-fn main() -> result[int, port_error] {
+fn main() -> result[i64, port_error] {
   let port = region { parse_positive("8080")? };
   check_unit(port.to_text())?;
   ok(value: port - 8080)
@@ -510,21 +510,21 @@ fn main() -> result[int, port_error] {
 
 ## Type parameters
 
-A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[bytes, int]` is a `pair` whose `A` is `bytes` and whose `B` is `int`, and it is a different type from `pair[int, int]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
+A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[bytes, i64]` is a `pair` whose `A` is `bytes` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
 record pair[A, B] { first: A, second: B }
 
-fn total(self: seq[int], sum: int) -> int {
+fn total(self: seq[i64], sum: i64) -> i64 {
   match self {
     done() => sum,
     more(head, tail) => tail.total(sum + head)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let p = pair(first: "items", second: more(head: 20, tail: more(head: 22, tail: done())));
   p.second.total(0)
 }
@@ -534,21 +534,21 @@ fn main() -> int {
 42
 ```
 
-The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[int]` from the 20, and the inner `done()` gets `int` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name: `done[int]()`, or give the `let` a type: `let nothing: seq[int] = done();`.
+The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[i64]` from the 20, and the inner `done()` gets `i64` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name: `done[i64]()`, or give the `let` a type: `let nothing: seq[i64] = done();`.
 
 A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[bytes](names, 0)`.
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
-fn count[T](self: seq[T], so_far: int) -> int {
+fn count[T](self: seq[T], so_far: i64) -> i64 {
   match self {
     done() => so_far,
     more(_, tail) => tail.count(so_far + 1)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   more(head: "a", tail: done()).count(0) + more(head: 7, tail: more(head: 8, tail: done())).count(0)
 }
 ```
@@ -569,7 +569,7 @@ Each copy of the function compares the way its type does, as [comparing values](
 ```qdx
 fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
 
-fn main() -> int {
+fn main() -> i64 {
   if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 }
 }
 ```
@@ -580,7 +580,7 @@ fn main() -> int {
 
 There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
-A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `list[list[int]]` may call itself on a `list[int]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
+A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `list[list[i64]]` may call itself on a `list[i64]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
 
 ## Traits
 
@@ -591,10 +591,10 @@ trait shown {
   fn show(self) -> bytes
 }
 
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
 impl shown for point {
@@ -603,7 +603,7 @@ impl shown for point {
 
 fn twice[T: shown](value: T) -> bytes { value.show() ++ " " ++ value.show() }
 
-fn main() -> int { print(twice(point(x: 1, y: 2)) ++ "\n") }
+fn main() -> i64 { print(twice(point(x: 1, y: 2)) ++ "\n") }
 ```
 
 ```output
@@ -633,7 +633,7 @@ fn doubled[T: whole](self: T) -> T { self + self }
 
 fn narrowed[T: whole](value: i64) -> T { T(value) }
 
-fn main() -> int {
+fn main() -> i64 {
   let small: u8 = 200;
   let wrapped: i16 = narrowed(65530);
   i64(small.doubled()) + i64(wrapped)
@@ -663,15 +663,15 @@ trait shown {
   }
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-union shape { circle(centre: point, radius: int), dot() }
+union shape { circle(centre: point, radius: i64), dot() }
 
-fn main() -> int { print(circle(centre: point(x: 1, y: 2), radius: 3).show() ++ "\n") }
+fn main() -> i64 { print(circle(centre: point(x: 1, y: 2), radius: 3).show() ++ "\n") }
 ```
 
 ```output
@@ -688,7 +688,7 @@ Inside a derived body, `self` is a value of some record or union whose shape is 
 
 In a `build`, `field.type` is the type of the field being made, written where a type goes, as in `decode[field.type](input)`. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
 
-The shape functions ask about a type, and work in any function, not only a derived body. `value.case_index()` and `value.case_name()` give the case a value holds. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` gives the name of the case at `index`, or `""` past the last, and `type_name[T]()` gives the type's name without its directory. A type that is not a union has one case, named after the type, so a record gives 0 and its own name. In a generic function each call is worked out for the type it is copied for. On an `opaque` type every shape function but `type_name` is refused, since the cases are hidden. `case_named[T](name)` in `core` finds a case by name as a `maybe[int]`, written over `case_count` and `case_name_at`.
+The shape functions ask about a type, and work in any function, not only a derived body. `value.case_index()` and `value.case_name()` give the case a value holds. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` gives the name of the case at `index`, or `""` past the last, and `type_name[T]()` gives the type's name without its directory. A type that is not a union has one case, named after the type, so a record gives 0 and its own name. In a generic function each call is worked out for the type it is copied for. On an `opaque` type every shape function but `type_name` is refused, since the cases are hidden. `case_named[T](name)` in `core` finds a case by name as a `maybe[i64]`, written over `case_count` and `case_name_at`.
 
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
 
@@ -706,15 +706,15 @@ trait renamed {
   }
 }
 
-impl renamed for int {
-  fn rename(self: int, suffix: bytes) -> int { self }
+impl renamed for i64 {
+  fn rename(self: i64, suffix: bytes) -> i64 { self }
 }
 
 impl renamed for bytes {
   fn rename(self: bytes, suffix: bytes) -> bytes { self }
 }
 
-union term { name(text: bytes), number(value: int), add(left: term, right: term) }
+union term { name(text: bytes), number(value: i64), add(left: term, right: term) }
 
 impl renamed for term {
   fn rename(self: term, suffix: bytes) -> term {
@@ -725,7 +725,7 @@ impl renamed for term {
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let t = add(left: name(text: "x"), right: add(left: number(value: 1), right: name(text: "y")));
   if t.rename("1") == add(left: name(text: "x1"), right: add(left: number(value: 1), right: name(text: "y1"))) { 0 } else { 1 }
 }
@@ -750,16 +750,16 @@ union list[T] { nil(), cons(head: T, tail: list[T]) }
 `xs ++ ys` is the items of `xs` followed by those of `ys`. It copies `xs` and shares `ys`, so its cost grows with the length of `xs`. Neither list changes.
 
 ```qdx
-fn total(self: list[int], sum: int) -> int {
+fn total(self: list[i64], sum: i64) -> i64 {
   match self {
     nil() => sum,
     cons(head, tail) => tail.total(sum + head)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let first = [10, 20];
-  let none: list[int] = [];
+  let none: list[i64] = [];
   (first ++ none ++ [12]).total(0)
 }
 ```
@@ -777,11 +777,11 @@ The brackets and `++` stand for ordinary names, looked up from the file where th
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
 
 ```qdx
-fn checked(self: int) -> int {
+fn checked(self: i64) -> i64 {
   if self < 0 { halt(9) } else { self }
 }
 
-fn main() -> int { (-1).checked() }
+fn main() -> i64 { (-1).checked() }
 ```
 
 ```status
@@ -795,11 +795,11 @@ There are no loops. Repetition is a function that calls itself, with whatever ch
 A call that is the last thing a function does reuses the caller's stack frame, whichever function it calls, so a function calling itself, or functions calling each other, can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm, the final line of a block or the right side of `and` or `or` in that position, since `a or b` is `if a { true } else { b }`. A call inside a `region` is not last, because the region still has the value to copy when the call returns. A function that makes a record or union case directly around the value of its call to itself, such as `cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
 
 ```qdx
-fn count_down(remaining: int) -> int {
+fn count_down(remaining: i64) -> i64 {
   if remaining == 0 { 7 } else { count_down(remaining - 1) }
 }
 
-fn main() -> int { count_down(10000000) }
+fn main() -> i64 { count_down(10000000) }
 ```
 
 ```status
@@ -813,20 +813,20 @@ Any other call uses stack until it returns. The stack grows as the calls need it
 `region` followed by a block runs the block, then gives back all the memory the block used except what its value needs. The value is moved down to where the heap ended when the region began, and the heap ends right after it.
 
 ```qdx
-union ints { ints_end(), ints_cell(value: int, next: ints) }
+union ints { ints_end(), ints_cell(value: i64, next: ints) }
 
-fn upto(n: int, acc: ints) -> ints {
+fn upto(n: i64, acc: ints) -> ints {
   if n == 0 { acc } else { upto(n - 1, ints_cell(value: n, next: acc)) }
 }
 
-fn total(self: ints, acc: int) -> int {
+fn total(self: ints, acc: i64) -> i64 {
   match self {
     ints_end() => acc,
     ints_cell(value, next) => next.total(acc + value)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
   let kept = heap_size() - before;
@@ -840,12 +840,12 @@ fn main() -> int {
 
 The region made 100,004 list cells. Only the four that make up its value are kept: three cells of 24 bytes and the end of the list, 8 bytes.
 
-- The value can have any type. A value of type `int`, `bool`, `never`, `entity` or a world keeps nothing.
+- The value can have any type. A value of type `i64`, `bool`, `never`, `entity` or a world keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
-- Leaving a region zeroes the space the region used. When the value stays on the heap, it reserves scratch memory of three times what the region used, copies the kept part once, and zeroes the temporary space; when it stays off the heap, such as an `int` or a world, it reserves nothing.
+- Leaving a region zeroes the space the region used. When the value stays on the heap, it reserves scratch memory of three times what the region used, copies the kept part once, and zeroes the temporary space; when it stays off the heap, such as an `i64` or a world, it reserves nothing.
 - Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "commands#profile-regions" >}}).
 - Nothing made before a region and still in use is freed. When a function calling itself last passes a `region`'s value directly as an argument and its other arguments hold only numbers or comparisons, each round's new state replaces the last round's instead of accumulating. A value replaced outside any region still stays on the heap for the rest of the run, or can live in the [engine's world]({{< relref "engine" >}}).
-- An address held as an `int`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
+- An address held as an `i64`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
 
 ## Built-in functions
 
@@ -853,21 +853,21 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `halt(status: int)` | `never` | Ends the program with that exit status. |
-| `expect(holds: bool)` | `int` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
-| `b.len()` | `int` | The number of bytes in `b`. Given a list, the number of its items. |
-| `heap_size()` | `int` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
+| `halt(status: i64)` | `never` | Ends the program with that exit status. |
+| `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true, and stops the program with the place of the call if not. |
+| `b.len()` | `i64` | The number of bytes in `b`. Given a list, the number of its items. |
+| `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. It is 0 when `main` starts, and the same on every run. |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. |
-| `b.byte_at(index: int)` | `u8` | The byte at `index`, counting from 0. |
-| `b.u16_le_at(index: int)`, `b.u32_le_at(index: int)`, `b.u64_le_at(index: int)` | `u16`, `u32`, `u64` | The number in the bytes from `index`, lowest byte first. |
-| `b.slice(start: int, end: int)` | `bytes` | The bytes from `start` up to, not including, `end`. |
-| `arg_count()` | `int` | The number of command-line arguments, counting the program's own name. |
-| `arg(index: int)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
+| `b.byte_at(index: i64)` | `u8` | The byte at `index`, counting from 0. |
+| `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes from `index`, lowest byte first. |
+| `b.slice(start: i64, end: i64)` | `bytes` | The bytes from `start` up to, not including, `end`. |
+| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
+| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |
-| `x.rotate_right(count: int)`, `x.rotate_left(count: int)` | the type of `x` | The bits of `x` rotated by `count` modulo the width of its type, so a `u32` rotates 32 bits. |
+| `x.rotate_right(count: i64)`, `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated by `count` modulo the width of its type, so a `u32` rotates 32 bits. |
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. |
 | `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether the operator would wrap in the type of `a` and `b`. |
-| `x.compare_with(y)`, `b.compare_with(other: bytes)` | `int` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for every integer type and `bytes`. |
+| `x.compare_with(y)`, `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for every integer type and `bytes`. |
 
 A rotation takes any count, negative or large, modulo the width of its type, as the processor's own rotation instruction does, so it gives the same result on every machine and is one instruction where the machine has one. Writing it with shifts, as `(x >> n) | (x << (32 - n))` on a `u32`, needs `n` from 1 to 31 and costs several operations.
 
@@ -881,12 +881,12 @@ The compiler also provides the `raw_` functions, which work on memory and the op
 
 **Order.** Evaluation is strict and left to right, so operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
 
-**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `int` divided by -1 gives the smallest `int`.
+**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `i64` divided by -1 gives the smallest `i64`.
 
 ```qdx
-fn count(holds: bool) -> int { if holds { 1 } else { 0 } }
+fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
-fn main() -> int {
+fn main() -> i64 {
   count(-7 / 2 == -3) + count(-7 % 2 == -1) + count(9223372036854775807 + 1 < 0)
 }
 ```
@@ -895,11 +895,11 @@ fn main() -> int {
 3
 ```
 
-**Values.** Every value is one 64-bit word. An `int` is the number and a `bool` is 0 or 1. An `entity` and a world version are numbers that the world's storage looks up; that storage is outside the heap. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
+**Values.** Every value is one 64-bit word. An `i64` is the number and a `bool` is 0 or 1. An `entity` and a world version are numbers that the world's storage looks up; that storage is outside the heap. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
-**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[int, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[i64, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library. It runs on an x1 machine, an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on an x1 machine pays nothing for the message.
 

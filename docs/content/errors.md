@@ -8,7 +8,7 @@ Every message the compiler can produce, each with a program that causes it and t
 The compiler stops at the first error, writes one line to standard error, writes no executable, and exits with status 1. The line has this shape, where the numbers are the line and the column, counted from 1:
 
 ```text
-file.qdx:2:7: error: right operand must be int but is bool
+file.qdx:2:7: error: right operand must be i64 but is bool
 ```
 
 On this page the file name is left out of each message.
@@ -20,7 +20,7 @@ A message writes each name the way the file it points at would, so a name from a
 ### unexpected character
 
 ```qdx
-fn main() -> int { 1 # 2 }
+fn main() -> i64 { 1 # 2 }
 ```
 
 ```error
@@ -32,19 +32,19 @@ The character is not part of the language. Common causes are `!`, `#`, `$` and `
 ### '&&' is written 'and'
 
 ```qdx
-fn main() -> int { if true && false { 1 } else { 0 } }
+fn main() -> i64 { if true && false { 1 } else { 0 } }
 ```
 
 ```error
 '&&' is written 'and'
 ```
 
-The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "language#operators" >}}) and take `int`.
+The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "language#operators" >}}) and take `i64`.
 
 ### a number cannot be followed directly by a letter
 
 ```qdx
-fn main() -> int { 12abc }
+fn main() -> i64 { 12abc }
 ```
 
 ```error
@@ -56,7 +56,7 @@ Put a space or an operator between them. Names cannot start with a digit, and th
 ### 0x must be followed by hexadecimal digits
 
 ```qdx
-fn main() -> int { 0x }
+fn main() -> i64 { 0x }
 ```
 
 ```error
@@ -68,31 +68,31 @@ Write at least one digit after `0x`, as in `0xFF`.
 ### has more than 16 hexadecimal digits
 
 ```qdx
-fn main() -> int { 0x10000000000000000 }
+fn main() -> i64 { 0x10000000000000000 }
 ```
 
 ```error
 number 0x10000000000000000 has more than 16 hexadecimal digits and does not fit in 64 bits
 ```
 
-A hexadecimal literal gives the 64 bits of an `int`, so it holds at most 16 digits. Leading zeros count too.
+A hexadecimal literal gives the 64 bits of an `i64`, so it holds at most 16 digits. Leading zeros count too.
 
 ### number does not fit in 64 bits
 
 ```qdx
-fn main() -> int { 9223372036854775808 }
+fn main() -> i64 { 9223372036854775808 }
 ```
 
 ```error
 number 9223372036854775808 does not fit in i64 (-9223372036854775808 to 9223372036854775807)
 ```
 
-The largest decimal literal is 9223372036854775807. The smallest `int` is written `0x8000000000000000`.
+The largest decimal literal is 9223372036854775807. The smallest `i64` is written `0x8000000000000000`.
 
 ### a bytes literal must end on the line it starts on
 
 ```qdx
-fn main() -> int { "abc
+fn main() -> i64 { "abc
 ".len() }
 ```
 
@@ -105,7 +105,7 @@ Close the quote on the same line. For a line end inside the text, write `\n`.
 ### unknown escape
 
 ```qdx
-fn main() -> int { "a\qb".len() }
+fn main() -> i64 { "a\qb".len() }
 ```
 
 ```error
@@ -117,7 +117,7 @@ After a backslash only `n`, `t`, `\`, `x` and the literal's own quote are accept
 ### a character literal holds exactly one byte
 
 ```qdx
-fn main() -> int { 'ab' }
+fn main() -> i64 { 'ab' }
 ```
 
 ```error
@@ -129,7 +129,7 @@ A character literal is one byte or one escape. For text, use double quotes: `"ab
 ### \x must be followed by two hexadecimal digits
 
 ```qdx
-fn main() -> int { "\x4".len() }
+fn main() -> i64 { "\x4".len() }
 ```
 
 ```error
@@ -141,7 +141,7 @@ Write exactly two digits: `\x04`, `\xff`.
 ### have no order between them
 
 ```qdx
-fn main() -> int { 1 + 2 & 3 }
+fn main() -> i64 { 1 + 2 & 3 }
 ```
 
 ```error
@@ -153,7 +153,7 @@ A bit operator next to arithmetic, or next to a different bit operator, needs pa
 ### does not chain
 
 ```qdx
-fn main() -> int { 1 << 2 << 3 }
+fn main() -> i64 { 1 << 2 << 3 }
 ```
 
 ```error
@@ -167,7 +167,7 @@ A shift takes one shift after another only with parentheses. Usually one shift b
 The compiler expected one token and found another. The first part is what it expected.
 
 ```qdx
-fn main() -> int { 1 + }
+fn main() -> i64 { 1 + }
 ```
 
 ```error
@@ -189,7 +189,7 @@ Common forms and their causes:
 ### 'if' needs an 'else' branch
 
 ```qdx
-fn main() -> int { if true { 1 } }
+fn main() -> i64 { if true { 1 } }
 ```
 
 ```error
@@ -201,7 +201,7 @@ Add the `else`. If there is nothing to do there, produce a value such as 0.
 ### a block must end with a result expression
 
 ```qdx
-fn main() -> int { let n = 1; }
+fn main() -> i64 { let n = 1; }
 ```
 
 ```error
@@ -213,9 +213,9 @@ The last line of a block is its value and has no semicolon. Remove the semicolon
 ### expected '{' after 'with'
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { (point(x: 1, y: 2) with x: 3).x }
+fn main() -> i64 { (point(x: 1, y: 2) with x: 3).x }
 ```
 
 ```error
@@ -225,9 +225,9 @@ expected '{' after 'with', as in value with { field: value }
 ### a record update must change at least one field
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { (point(x: 1, y: 2) with {}).x }
+fn main() -> i64 { (point(x: 1, y: 2) with {}).x }
 ```
 
 ```error
@@ -237,9 +237,9 @@ a record update must change at least one field
 ### use ':' in a record update
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { (point(x: 1, y: 2) with { x = 3 }).x }
+fn main() -> i64 { (point(x: 1, y: 2) with { x = 3 }).x }
 ```
 
 ```error
@@ -253,7 +253,7 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, int, bool, bytes, never, entity and the records, unions and worlds a program declares
+unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, i64, bool, bytes, never, entity and the records, unions and worlds a program declares
 ```
 
 Use one of the five built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
@@ -263,11 +263,11 @@ Use one of the five built-in types or declare a record, union, component or worl
 ### is already ...
 
 ```qdx
-record point { x: int }
+record point { x: i64 }
 
-fn point(x: int) -> int { x }
+fn point(x: i64) -> i64 { x }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -279,9 +279,9 @@ Every top-level name is declared once in its directory, and no directory can tak
 ### field ... is declared more than once
 
 ```qdx
-record point { x: int, x: int }
+record point { x: i64, x: i64 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -293,9 +293,9 @@ Give each field of a record or union case its own name.
 ### parameter ... is declared more than once
 
 ```qdx
-fn add(a: int, a: int) -> int { a }
+fn add(a: i64, a: i64) -> i64 { a }
 
-fn main() -> int { add(1, 2) }
+fn main() -> i64 { add(1, 2) }
 ```
 
 ```error
@@ -305,7 +305,7 @@ parameter 'a' of 'add' is declared more than once
 ### unknown name
 
 ```qdx
-fn main() -> int { 1 + y }
+fn main() -> i64 { 1 + y }
 ```
 
 ```error
@@ -317,7 +317,7 @@ No `let`, parameter or `match` pattern has introduced that name at this point. A
 ### unknown function
 
 ```qdx
-fn main() -> int { nowhere(1) }
+fn main() -> i64 { nowhere(1) }
 ```
 
 ```error
@@ -329,7 +329,7 @@ Nothing with that name is declared in the file's own directory or `pub` in `core
 ### unknown record or union case
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let n = nothing(value: 1);
   0
 }
@@ -344,76 +344,76 @@ A value is being made with named fields, but no record or union case has that na
 ### no 'main' function
 
 ```qdx
-fn helper() -> int { 1 }
+fn helper() -> i64 { 1 }
 ```
 
 ```error
-no 'main' function (expected: fn main() -> int)
+no 'main' function (expected: fn main() -> i64)
 ```
 
 This message has no position. Declare `main` in the program's directory or file.
 
-### 'main' must take no parameters and return int or result[int, E]
+### 'main' must take no parameters and return i64 or result[i64, E]
 
 ```qdx
-fn main(n: int) -> int { n }
+fn main(n: i64) -> i64 { n }
 ```
 
 ```error
-'main' must take no parameters and return int or result[int, E]
+'main' must take no parameters and return i64 or result[i64, E]
 ```
 
-Read command-line arguments with `arg_count()` and `arg(index)`. Returning `result[int, E]` requires `E` to implement `shown` (or be `never`).
+Read command-line arguments with `arg_count()` and `arg(index)`. Returning `result[i64, E]` requires `E` to implement `shown` (or be `never`).
 
 ### 'main' error type '...' cannot be shown
 
 ```qdx
-fn main() -> result[int, entity] { ok(value: 0) }
+fn main() -> result[i64, entity] { ok(value: 0) }
 ```
 
 ```error
 'main' error type 'entity' cannot be shown
 ```
 
-When `main` returns `result[int, E]` and returns `err(error)`, the program prints `error: ` followed by `error.show()`, so `E` must implement `shown` (such as a union deriving `shown`) or be `never`.
+When `main` returns `result[i64, E]` and returns `err(error)`, the program prints `error: ` followed by `error.show()`, so `E` must implement `shown` (such as a union deriving `shown`) or be `never`.
 
 ## Types
 
 ### operand must be ...
 
 ```qdx
-fn main() -> int { 1 + true }
+fn main() -> i64 { 1 + true }
 ```
 
 ```error
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes `int`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes `i64`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
 ```qdx
-fn main() -> int { if not 1 { 1 } else { 0 } }
+fn main() -> i64 { if not 1 { 1 } else { 0 } }
 ```
 
 ```error
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, and `-` before a value takes an `int`. `~` takes an `int` too; on a `bool` it says `'~' works on int, not bool: for truth values write 'not'`.
+`not` takes a `bool`, and `-` before a value takes an `i64`. `~` takes an `i64` too; on a `bool` it says `'~' works on i64, not bool: for truth values write 'not'`.
 
-### works on int, not bool
+### works on i64, not bool
 
 ```qdx
-fn main() -> int { if true & false { 1 } else { 0 } }
+fn main() -> i64 { if true & false { 1 } else { 0 } }
 ```
 
 ```error
-'&' works on int, not bool: for truth values write 'and'
+'&' works on i64, not bool: for truth values write 'and'
 ```
 
-The bit operators take `int`. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
+The bit operators take `i64`. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
 
 ### values of type ... cannot be compared
 
@@ -422,7 +422,7 @@ record box[T] { value: T }
 
 fn same[T](a: box[T], b: box[T]) -> bool { a == b }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -434,9 +434,9 @@ values of type 'box[T]' cannot be compared with '==' or '!='; declare it as 'T: 
 ### values of type ... cannot be ordered
 
 ```qdx
-record entry { points: int, seen: bool }
+record entry { points: i64, seen: bool }
 
-fn main() -> int {
+fn main() -> i64 {
   if entry(points: 1, seen: true) < entry(points: 2, seen: false) { 1 } else { 0 }
 }
 ```
@@ -445,12 +445,12 @@ fn main() -> int {
 values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
 ```
 
-`<`, `<=`, `>` and `>=` work on `int`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on `i64`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
 
 ### condition of 'if' must be bool
 
 ```qdx
-fn main() -> int { if 1 { 1 } else { 0 } }
+fn main() -> i64 { if 1 { 1 } else { 0 } }
 ```
 
 ```error
@@ -462,7 +462,7 @@ Numbers are not truth values. Write the comparison: `if n != 0`.
 ### 'else' branch must be ...
 
 ```qdx
-fn main() -> int { if true { 1 } else { false } }
+fn main() -> i64 { if true { 1 } else { false } }
 ```
 
 ```error
@@ -474,8 +474,8 @@ All branches of an `if` produce the same type. The type named first is what the 
 ### value of ... must be ...
 
 ```qdx
-fn main() -> int {
-  let n: int = true;
+fn main() -> i64 {
+  let n: i64 = true;
   0
 }
 ```
@@ -489,7 +489,7 @@ A `let` with a written type was given a value of another type.
 ### result of ... must be ...
 
 ```qdx
-fn main() -> int { true }
+fn main() -> i64 { true }
 ```
 
 ```error
@@ -501,9 +501,9 @@ The last line of the function body does not have the declared result type.
 ### takes ... argument(s) but was given ...
 
 ```qdx
-fn add(a: int, b: int) -> int { a + b }
+fn add(a: i64, b: i64) -> i64 { a + b }
 
-fn main() -> int { add(1) }
+fn main() -> i64 { add(1) }
 ```
 
 ```error
@@ -513,9 +513,9 @@ fn main() -> int { add(1) }
 ### argument of ... must be ...
 
 ```qdx
-fn twice(n: int) -> int { n * 2 }
+fn twice(n: i64) -> i64 { n * 2 }
 
-fn main() -> int { twice(true) }
+fn main() -> i64 { twice(true) }
 ```
 
 ```error
@@ -525,9 +525,9 @@ argument of 'twice' must be i64 but is bool
 ### ... takes self, so it is called with a dot
 
 ```qdx
-fn doubled(self: int) -> int { self * 2 }
+fn doubled(self: i64) -> i64 { self * 2 }
 
-fn main() -> int { doubled(4) }
+fn main() -> i64 { doubled(4) }
 ```
 
 ```error
@@ -539,9 +539,9 @@ A function whose first parameter is `self` is called as `4.doubled()`. See [call
 ### ... takes no self, so it is called as ...
 
 ```qdx
-fn twice(n: int) -> int { n * 2 }
+fn twice(n: i64) -> i64 { n * 2 }
 
-fn main() -> int { 4.twice() }
+fn main() -> i64 { 4.twice() }
 ```
 
 ```error
@@ -553,11 +553,11 @@ Only a function whose first parameter is `self` is called with a dot.
 ### ... takes self of type ..., which has a field named ...
 
 ```qdx
-record square { side: int, area: int }
+record square { side: i64, area: i64 }
 
-fn area(self: square) -> int { self.side * self.side }
+fn area(self: square) -> i64 { self.side * self.side }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -569,7 +569,7 @@ Otherwise `s.area` and `s.area()` would both be written for one `square` and mea
 ### ... is found by the type of the value before the dot, so it takes no address
 
 ```qdx
-fn main() -> int { sha256_start@std/crypto/sha256().finished@std/crypto/sha256().len() }
+fn main() -> i64 { sha256_start@std/crypto/sha256().finished@std/crypto/sha256().len() }
 ```
 
 ```error
@@ -580,10 +580,10 @@ A dot call looks first in the directory that declares the type of its value, and
 
 ### the value before ... takes its type from this call
 
-Say a directory `shapes` declares `pub record point { x: int, y: int }` and `pub fn moved(self: point, dx: int) -> point`, and a program declares its own `fn moved(self: point@shapes, dx: int) -> int` and calls it on a bare case:
+Say a directory `shapes` declares `pub record point { x: i64, y: i64 }` and `pub fn moved(self: point, dx: i64) -> point`, and a program declares its own `fn moved(self: point@shapes, dx: i64) -> i64` and calls it on a bare case:
 
 ```text
-fn main() -> int { point(x: 1, y: 2).moved(3) }
+fn main() -> i64 { point(x: 1, y: 2).moved(3) }
 ```
 
 ```text
@@ -597,25 +597,25 @@ When the directory the call is found in declares the name for more than one `sel
 ### ... is not declared for ...
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-record box { width: int, height: int }
+record box { width: i64, height: i64 }
 
-fn size(self: box) -> int { self.width * self.height }
+fn size(self: box) -> i64 { self.width * self.height }
 
-fn main() -> int { point(x: 1, y: 2).size() }
+fn main() -> i64 { point(x: 1, y: 2).size() }
 ```
 
 ```error
 'size' is not declared for 'point'
 ```
 
-A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> int` beside the other, or call a function that `point` has.
+A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> i64` beside the other, or call a function that `point` has.
 
 ### '?' works on a result or maybe, not ...
 
 ```qdx
-fn main() -> int { 1? }
+fn main() -> i64 { 1? }
 ```
 
 ```error
@@ -630,9 +630,9 @@ Postfix `?` unwraps `result[T, E]` or `maybe[T]`.
 union first_error { bad_first() }
 union second_error { bad_second() }
 
-fn step() -> result[int, first_error] { err(error: bad_first()) }
+fn step() -> result[i64, first_error] { err(error: bad_first()) }
 
-fn main() -> result[int, second_error] { ok(value: step()?) }
+fn main() -> result[i64, second_error] { ok(value: step()?) }
 ```
 
 ```error
@@ -644,8 +644,8 @@ When `?` passes on a different error type, the enclosing function's error union 
 ### '?' on 'maybe[...]' cannot be used in a function returning 'result[...]'
 
 ```qdx
-fn main() -> result[int, bytes] {
-  let m: maybe[int] = missing();
+fn main() -> result[i64, bytes] {
+  let m: maybe[i64] = missing();
   ok(value: m?)
 }
 ```
@@ -661,9 +661,9 @@ Call `.ok_or(error)` to attach an error before applying `?`.
 ### fields of ... must be named
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(3, 4).x }
+fn main() -> i64 { point(3, 4).x }
 ```
 
 ```error
@@ -675,9 +675,9 @@ Write `point(x: 3, y: 4)`.
 ### ... is made with its fields named, so it takes no value before a dot
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { 1.point(x: 1, y: 2).x }
+fn main() -> i64 { 1.point(x: 1, y: 2).x }
 ```
 
 ```error
@@ -691,7 +691,7 @@ A record or union case is constructed directly as `point(x: 1, y: 2)`, never aft
 ```qdx
 union list[T] { nil(), cons(first: T, rest: list[T]) }
 
-fn main() -> int {
+fn main() -> i64 {
   let xs = [1];
   0
 }
@@ -706,9 +706,9 @@ List literals stand for the bare names `nil` and `cons`. When a directory declar
 ### ... has no field ...
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(x: 1, z: 2).x }
+fn main() -> i64 { point(x: 1, z: 2).x }
 ```
 
 ```error
@@ -720,9 +720,9 @@ The name after the record or case lists the fields it takes. Fields can be named
 ### field ... of ... is given more than once
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(x: 1, x: 2).x }
+fn main() -> i64 { point(x: 1, x: 2).x }
 ```
 
 ```error
@@ -732,9 +732,9 @@ field 'x' of 'point' is given more than once
 ### ... is missing field ...
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(x: 1).x }
+fn main() -> i64 { point(x: 1).x }
 ```
 
 ```error
@@ -746,9 +746,9 @@ Every field gets a value when the record or case is made. There are no default v
 ### field ... of ... must be ...
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(x: true, y: 1).y }
+fn main() -> i64 { point(x: true, y: 1).y }
 ```
 
 ```error
@@ -758,9 +758,9 @@ field 'x' of 'point' must be i64 but is bool
 ### record ... has no field ...
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { point(x: 1, y: 2).z }
+fn main() -> i64 { point(x: 1, y: 2).z }
 ```
 
 ```error
@@ -770,7 +770,7 @@ record 'point' has no field 'z'
 ### only records have fields
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let n = 1;
   n.x
 }
@@ -785,7 +785,7 @@ A dot reads a field of a record. To get at the fields of a union value, use `mat
 ### 'with' updates a record, but this is ...
 
 ```qdx
-fn main() -> int { (1 with { x: 2 }).x }
+fn main() -> i64 { (1 with { x: 2 }).x }
 ```
 
 ```error
@@ -795,9 +795,9 @@ fn main() -> int { (1 with { x: 2 }).x }
 ### all fields of ... are updated
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn main() -> int { (point(x: 1, y: 2) with { x: 3, y: 4 }).x }
+fn main() -> i64 { (point(x: 1, y: 2) with { x: 3, y: 4 }).x }
 ```
 
 ```error
@@ -809,7 +809,7 @@ When every field changes, make the record by its name instead of `with`.
 ### only unions can be matched
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   match 1 {
     one() => 1
   }
@@ -827,9 +827,9 @@ only unions can be matched, but this is i64
 ```qdx
 union light { red(), green() }
 
-union shape { circle(radius: int) }
+union shape { circle(radius: i64) }
 
-fn main() -> int {
+fn main() -> i64 {
   match red() {
     red() => 1,
     circle(radius) => radius
@@ -848,7 +848,7 @@ An arm names a case of another union, or a name that is no case at all. There is
 ```qdx
 union light { red(), green() }
 
-fn main() -> int {
+fn main() -> i64 {
   match red() {
     red() => 1,
     red() => 2,
@@ -866,7 +866,7 @@ case 'red' is matched more than once
 ```qdx
 union light { red(), green(), blue() }
 
-fn main() -> int {
+fn main() -> i64 {
   match red() {
     red() => 1,
     green() => 2
@@ -883,9 +883,9 @@ Add an arm for every case listed. This is the error you get at each `match` afte
 ### has ... field(s) but the pattern names ...
 
 ```qdx
-union maybe_pair { pair(first: int, second: int), none() }
+union maybe_pair { pair(first: i64, second: i64), none() }
 
-fn main() -> int {
+fn main() -> i64 {
   match none() {
     pair(a) => a,
     none() => 0
@@ -904,7 +904,7 @@ A pattern gives one name for each field of the case. Write `_` for a field the a
 ```qdx
 union light { red(), green() }
 
-fn main() -> int {
+fn main() -> i64 {
   match red() {
     red() => 1,
     _ => 0
@@ -921,7 +921,7 @@ Write an arm for each case, here `green() => 0`. Then adding a case to the union
 ### '_' is not a name
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let _ = 1;
   0
 }
@@ -936,9 +936,9 @@ To run an expression only for what it does, write it as a line of its own ending
 ### pattern names ... more than once
 
 ```qdx
-union maybe_pair { pair(first: int, second: int), none() }
+union maybe_pair { pair(first: i64, second: i64), none() }
 
-fn main() -> int {
+fn main() -> i64 {
   match none() {
     pair(a, a) => a,
     none() => 0
@@ -953,9 +953,9 @@ pattern names 'a' more than once
 ### pattern for ... must bind the same names as ...
 
 ```qdx
-union pair { left(val: int), right() }
+union pair { left(val: i64), right() }
 
-fn main() -> int {
+fn main() -> i64 {
   match left(val: 1) {
     left(x) | right() => x
   }
@@ -971,9 +971,9 @@ Every alternative joined by `|` in an arm must bind the same names (outside `_`)
 ### binder ... has type ... in ..., but type ... in ...
 
 ```qdx
-union item { number(val: int), truth(val: bool) }
+union item { number(val: i64), truth(val: bool) }
 
-fn main() -> int {
+fn main() -> i64 {
   match number(val: 1) {
     number(x) | truth(x) => 0
   }
@@ -1003,7 +1003,7 @@ impl bumped for light {
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1015,7 +1015,7 @@ fn main() -> int { 0 }
 ```qdx
 union light { red(), green() }
 
-fn main() -> int {
+fn main() -> i64 {
   match red() {
     red() => 1,
     green() => true
@@ -1036,7 +1036,7 @@ All arms of a `match` produce the same type.
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
-fn main() -> int {
+fn main() -> i64 {
   let nothing = done();
   0
 }
@@ -1046,30 +1046,30 @@ fn main() -> int {
 type parameter 'T' of 'done' is not known here; write it in brackets after 'done'
 ```
 
-Nothing around `done()` says what its `T` is. Write `done[int]()`, or give the `let` a type: `let nothing: seq[int] = done();`.
+Nothing around `done()` says what its `T` is. Write `done[i64]()`, or give the `let` a type: `let nothing: seq[i64] = done();`.
 
 ### takes ... type argument(s) but was given ...
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
-fn first_of(items: seq) -> int { 0 }
+fn first_of(items: seq) -> i64 { 0 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
 'seq' takes 1 type argument(s) but was given 0
 ```
 
-A type with type parameters is always written with its arguments: `seq[int]`. The same message comes from brackets after a record or case name with the wrong number of types.
+A type with type parameters is always written with its arguments: `seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types.
 
 ### type parameter ... is declared more than once
 
 ```qdx
 record pair[A, A] { first: A, second: A }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1081,9 +1081,9 @@ A type parameter that names a type is refused with `is already ...`, as `union s
 ### type parameter ... takes no type arguments
 
 ```qdx
-union seq[T] { done(), more(head: T[int], tail: seq[T]) }
+union seq[T] { done(), more(head: T[i64], tail: seq[T]) }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1093,14 +1093,14 @@ type parameter 'T' takes no type arguments
 ### the type of [] is not known here
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let items = [];
   0
 }
 ```
 
 ```error
-the type of [] is not known here; give the let a type, as in let items: list[int] = []
+the type of [] is not known here; give the let a type, as in let items: list[i64] = []
 ```
 
 An empty list takes its item type from where it stands. Here nothing says what it holds.
@@ -1108,7 +1108,7 @@ An empty list takes its item type from where it stands. Here nothing says what i
 ### item ... of the list must be ...
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let items = [1, true];
   0
 }
@@ -1125,23 +1125,23 @@ All items of a list have one type: the type the list's position asks for, or els
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
 
-fn deeper[T](x: T) -> int { deeper(more(head: x, tail: done())) }
+fn deeper[T](x: T) -> i64 { deeper(more(head: x, tail: done())) }
 
-fn main() -> int { deeper(1) }
+fn main() -> i64 { deeper(1) }
 ```
 
 ```error
 'deeper' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them
 ```
 
-Each call to a generic function with new type arguments makes another copy of it. `deeper[int]` would need `deeper[seq[int]]`, which would need `deeper[seq[seq[int]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[int]]` as a `list[int]`.
+Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[seq[i64]]`, which would need `deeper[seq[seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[i64]]` as a `list[i64]`.
 
 ### ... cannot put a constraint on a type parameter
 
 ```qdx
 union box[T: ordered] { box_of(value: T) }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1155,7 +1155,7 @@ A record or union only holds its values. The functions that compare them ask for
 ```qdx
 fn first[T: sortable](a: T) -> T { a }
 
-fn main() -> int { first(0) }
+fn main() -> i64 { first(0) }
 ```
 
 ```error
@@ -1173,7 +1173,7 @@ trait shown {
 
 fn twice(value: shown) -> bytes { "" }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1189,11 +1189,11 @@ trait shown {
   fn show(self) -> bytes
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-fn main() -> int { true.show().len() }
+fn main() -> i64 { true.show().len() }
 ```
 
 ```error
@@ -1211,7 +1211,7 @@ trait shown {
 
 fn twice[T](value: T) -> bytes { value.show() ++ value.show() }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1225,14 +1225,14 @@ A generic function uses a trait function on its type parameter, so the parameter
 ```qdx
 trait shown {
   fn show(self) -> bytes
-  fn width(self) -> int
+  fn width(self) -> i64
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1248,12 +1248,12 @@ trait shown {
   fn show(self) -> bytes
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
-  fn width(self: int) -> int { 1 }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
+  fn width(self: i64) -> i64 { 1 }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1266,14 +1266,14 @@ An `impl` holds only the trait's functions. Declare any other function outside i
 
 ```qdx
 trait shown {
-  fn show(self, width: int) -> bytes
+  fn show(self, width: i64) -> bytes
 }
 
-impl shown for int {
-  fn show(self: int, width: bool) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64, width: bool) -> bytes { self.to_text() }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1289,15 +1289,15 @@ trait shown {
   fn show(self) -> bytes
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { "int" }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { "int" }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1313,18 +1313,18 @@ trait shown {
   fn show(self) -> bytes
 }
 
-impl shown for list[int] {
-  fn show(self: list[int]) -> bytes { "list" }
+impl shown for list[i64] {
+  fn show(self: list[i64]) -> bytes { "list" }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
 an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[i64]'
 ```
 
-One `impl` serves every instance of a generic type, so `list[int]` and `list[bytes]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
+One `impl` serves every instance of a generic type, so `list[i64]` and `list[bytes]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
 
 ### each type parameter of an impl appears once in its type
 
@@ -1337,7 +1337,7 @@ impl[T, U] shown for list[T] {
   fn show(self: list[T]) -> bytes { "list" }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1355,7 +1355,7 @@ impl[T: shown] shown for list[T] {
   fn show(self: list[T]) -> bytes { "list" }
 }
 
-fn main() -> int { [true].show().len() }
+fn main() -> i64 { [true].show().len() }
 ```
 
 ```error
@@ -1379,11 +1379,11 @@ trait shown {
   fn show(self) -> bytes
 }
 
-pub impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+pub impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1393,9 +1393,9 @@ an impl takes no 'pub': it is visible wherever its trait and type are
 ### 'self' needs its type
 
 ```qdx
-fn doubled(self) -> int { 2 }
+fn doubled(self) -> i64 { 2 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1406,10 +1406,10 @@ fn main() -> int { 0 }
 
 ```qdx
 trait sized {
-  fn size(base: int, self) -> int
+  fn size(base: i64, self) -> i64
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1425,13 +1425,13 @@ trait shown {
   }
 }
 
-impl shown for int {
-  fn show(self: int) -> bytes { self.to_text() }
+impl shown for i64 {
+  fn show(self: i64) -> bytes { self.to_text() }
 }
 
-record tag { label: bool, size: int }
+record tag { label: bool, size: i64 }
 
-fn main() -> int { tag(label: true, size: 1).show().len() }
+fn main() -> i64 { tag(label: true, size: 1).show().len() }
 ```
 
 ```error
@@ -1453,7 +1453,7 @@ trait listed {
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1465,11 +1465,11 @@ A field in a derived body is known to have only the trait being derived. Name th
 ### ... takes a value apart by its type, so it is only for a derived body
 
 ```qdx
-record point { x: int, y: int }
+record point { x: i64, y: i64 }
 
-fn total(p: point) -> int { fold field in p from sum = 0 { sum } }
+fn total(p: point) -> i64 { fold field in p from sum = 0 { sum } }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1481,10 +1481,10 @@ fn main() -> int { 0 }
 ### ... looks at the cases of ..., which is opaque
 
 ```qdx
-fn counted[T](value: T) -> int { case_count[T]() }
+fn counted[T](value: T) -> i64 { case_count[T]() }
 
-fn main() -> int {
-  let m: map[int, int] = empty_map();
+fn main() -> i64 {
+  let m: map[i64, i64] = empty_map();
   counted(m)
 }
 ```
@@ -1499,12 +1499,12 @@ A shape function in a generic function is worked out for each type it is copied 
 
 ```qdx
 trait sized {
-  fn size(self) -> int derived {
+  fn size(self) -> i64 derived {
     fold field in 5 from total = 0 { total }
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1515,12 +1515,12 @@ fn main() -> int { 0 }
 
 ```qdx
 trait sized {
-  fn size(self) -> int derived {
+  fn size(self) -> i64 derived {
     fold field in self from total = 0 { field.width }
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1538,7 +1538,7 @@ trait same {
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1554,12 +1554,12 @@ trait read {
   fn read_from(input: bytes) -> part[self, bytes] derived {
     build self from rest = input {
       let t = field.type;
-      part(value: decode[int](rest).unwrap().value, state: rest)
+      part(value: decode[i64](rest).unwrap().value, state: rest)
     }
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1578,11 +1578,11 @@ trait renamed {
   }
 }
 
-impl renamed for int {
-  fn rename(self: int) -> int { self }
+impl renamed for i64 {
+  fn rename(self: i64) -> i64 { self }
 }
 
-union term { name(value: int), number(value: int) }
+union term { name(value: i64), number(value: i64) }
 
 impl renamed for term {
   fn rename(self: term) -> term {
@@ -1593,7 +1593,7 @@ impl renamed for term {
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1603,16 +1603,16 @@ fn main() -> int { 0 }
 ### an 'others' arm calls the derived version of its function
 
 ```qdx
-union term { name(text: bytes), number(value: int) }
+union term { name(text: bytes), number(value: i64) }
 
-fn first(t: term) -> int {
+fn first(t: term) -> i64 {
   match t {
     number(value) => value,
     others => derived t.first()
   }
 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1626,7 +1626,7 @@ The same message, with its own reason, comes when the arm is written without `de
 ```qdx
 component box[T] { value: T }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1640,7 +1640,7 @@ A world stores each component's fields as words of known kinds, so a component's
 ### ... is not pub
 
 ```qdx
-fn main() -> int { create_file@std/io("out.txt", mode_plain@std/io) }
+fn main() -> i64 { create_file@std/io("out.txt", mode_plain@std/io) }
 ```
 
 ```error
@@ -1656,7 +1656,7 @@ A dot call with an address finds the function for the type of its value, so the 
 ```qdx
 fn fed[H: hasher@core](state: H) -> H { state }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1668,7 +1668,7 @@ A name in `core` is always written bare. A directory that declares the same name
 ### ... is not declared in ...
 
 ```qdx
-fn main() -> int { read_lines@std/io("a.txt").len() }
+fn main() -> i64 { read_lines@std/io("a.txt").len() }
 ```
 
 ```error
@@ -1680,7 +1680,7 @@ The directory in the address has no such name. Search it for the declaration: `p
 ### no root ... in this workspace
 
 ```qdx
-fn main() -> int { step@nowhere/physics(1) }
+fn main() -> i64 { step@nowhere/physics(1) }
 ```
 
 ```error
@@ -1692,7 +1692,7 @@ An address is a path from the workspace, the directory the compiler runs in, and
 ### no directory ... in ...
 
 ```qdx
-fn main() -> int { step@std/nowhere(1) }
+fn main() -> i64 { step@std/nowhere(1) }
 ```
 
 ```error
@@ -1712,7 +1712,7 @@ The root exists, but the rest of the path does not lead to a directory.
 ### an address is a directory path of lowercase names
 
 ```qdx
-fn main() -> int { step@Engine(1) }
+fn main() -> i64 { step@Engine(1) }
 ```
 
 ```error
@@ -1724,11 +1724,11 @@ Each part of an address starts with a lowercase letter and holds lowercase lette
 ### ... is pub, but uses the private type ...
 
 ```qdx
-record secret { code: int }
+record secret { code: i64 }
 
 pub fn opened() -> secret { secret(code: 7) }
 
-fn main() -> int { opened().code }
+fn main() -> i64 { opened().code }
 ```
 
 ```error
@@ -1755,7 +1755,7 @@ No directory may depend on itself, directly or through others. Each line names o
 ```qdx
 pub let answer = 42
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1769,11 +1769,11 @@ expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after
 ### a test follows the function it checks
 
 ```qdx
-record pair { left: int }
+record pair { left: i64 }
 
 test lonely { 1 == 1 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1785,10 +1785,10 @@ A [test]({{< relref "language#tests" >}}) belongs to the function just above it.
 ### test ... does not call ..., the function it belongs to
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test doubles { 2 == 2 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1800,10 +1800,10 @@ A test checks its function, so its body calls it. A test that checks only the li
 ### the claim of test ... does not use the result of ...
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test ignores_it { let x = double(1); 2 == 2 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1815,10 +1815,10 @@ The claim must depend on the call, directly or through `let`s, or it would hold 
 ### test ... must produce bool
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test counts { double(1) }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1830,10 +1830,10 @@ Write what the value should be, as in `double(1) == 2`. For a function that shou
 ### 'or' cannot join the parts of a claim
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test either { double(1) == 2 or double(2) == 4 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1845,10 +1845,10 @@ A claim that holds one way or another does not pin a rule. Each case gets its ow
 ### a claim is comparisons and calls joined with 'and'
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test branches { if double(1) == 2 { true } else { false } }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1860,10 +1860,10 @@ The claim has one shape so a failure can be reported part by part. Branches and 
 ### a claim's parts are joined by 'and' without parentheses
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test grouped { double(1) == 2 and (double(2) == 4 and double(3) == 6) }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1875,10 +1875,10 @@ The parts of a claim are what stands between its `and`s, as written. Parentheses
 ### a test's claim is its value
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test checks { expect(double(1) == 2); double(1) == 2 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1888,12 +1888,12 @@ a test's claim is its value; write the condition as the claim, not inside 'expec
 ### a test cannot read command-line arguments
 
 ```qdx
-fn first_length() -> int { arg(0).len() }
+fn first_length() -> i64 { arg(0).len() }
 
-fn measured() -> int { first_length() + 1 }
+fn measured() -> i64 { first_length() + 1 }
 test measures { measured() > 0 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1905,10 +1905,10 @@ A test gives the same result on every run, so nothing it calls may read the comm
 ### ... is a test
 
 ```qdx
-fn double(n: int) -> int { n * 2 }
+fn double(n: i64) -> i64 { n * 2 }
 test doubles_one { double(1) == 2 }
 
-fn main() -> int { if doubles_one() { 1 } else { 0 } }
+fn main() -> i64 { if doubles_one() { 1 } else { 0 } }
 ```
 
 ```error
@@ -1920,8 +1920,8 @@ fn main() -> int { if doubles_one() { 1 } else { 0 } }
 ### the cases of ... are not visible outside ...
 
 ```qdx
-fn main() -> int {
-  match empty_map[int, int]() {
+fn main() -> i64 {
+  match empty_map[i64, i64]() {
     map_leaf() => 0,
     map_node(key, value, height, left, right) => 1
   }
@@ -1937,9 +1937,9 @@ An [opaque type]({{< relref "language#opaque-types" >}}) can be made, matched an
 ### ... is opaque and gives no 'compared as'
 
 ```qdx
-pub opaque record reading { value: int }
+pub opaque record reading { value: i64 }
 
-fn main() -> int {
+fn main() -> i64 {
   if reading(value: 1) == reading(value: 1) { 1 } else { 0 }
 }
 ```
@@ -1953,11 +1953,11 @@ An opaque type is compared only the way its directory says. Without `compared as
 ### 'compared as' needs a function ...
 
 ```qdx
-pub opaque record reading compared as wrong { value: int }
+pub opaque record reading compared as wrong { value: i64 }
 
-fn wrong(a: int) -> int { a }
+fn wrong(a: i64) -> i64 { a }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1969,11 +1969,11 @@ The function after `compared as` or `ordered as` takes one value of the type, ha
 ### 'compared as' is only for an opaque type
 
 ```qdx
-pub record reading compared as value_of_reading { value: int }
+pub record reading compared as value_of_reading { value: i64 }
 
-fn value_of_reading(r: reading) -> int { r.value }
+fn value_of_reading(r: reading) -> i64 { r.value }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1983,9 +1983,9 @@ fn main() -> int { 0 }
 ### 'opaque' needs 'pub'
 
 ```qdx
-opaque record reading { value: int }
+opaque record reading { value: i64 }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -1999,16 +1999,16 @@ fn main() -> int { 0 }
 ```qdx
 const size = width()
 
-fn width() -> int { 4 }
+fn width() -> i64 { 4 }
 
-fn main() -> int { size }
+fn main() -> i64 { size }
 ```
 
 ```error
 constant 'size' must be made of literals, other constants and operators
 ```
 
-The compiler works out a constant without running the program, so it cannot call a function, build a record, or use `if` or `match`. Make it a function instead: `fn size() -> int { width() }`.
+The compiler works out a constant without running the program, so it cannot call a function, build a record, or use `if` or `match`. Make it a function instead: `fn size() -> i64 { width() }`.
 
 ### constant ... is defined in terms of itself
 
@@ -2017,7 +2017,7 @@ const a = b + 1
 
 const b = a
 
-fn main() -> int { a }
+fn main() -> i64 { a }
 ```
 
 ```error
@@ -2033,7 +2033,7 @@ const parts = 0
 
 const share = 100 / parts
 
-fn main() -> int { share }
+fn main() -> i64 { share }
 ```
 
 ```error
@@ -2049,7 +2049,7 @@ const step = 0 - 1
 
 const moved = 1 << step
 
-fn main() -> int { moved }
+fn main() -> i64 { moved }
 ```
 
 ```error
@@ -2063,7 +2063,7 @@ constant 'moved' shifts by a negative count
 ```qdx
 const greeting = embed("greeting.txt")
 
-fn main() -> int { greeting.len() }
+fn main() -> i64 { greeting.len() }
 ```
 
 ```error
@@ -2077,7 +2077,7 @@ The path is relative to the directory of the file that holds the constant, not t
 ```qdx
 const settings = embed("../settings.txt")
 
-fn main() -> int { settings.len() }
+fn main() -> i64 { settings.len() }
 ```
 
 ```error
@@ -2091,7 +2091,7 @@ A path may not start with `/` or contain `..`. Move the file next to the source,
 ```qdx
 const page = embed(4096)
 
-fn main() -> int { page.len() }
+fn main() -> i64 { page.len() }
 ```
 
 ```error
@@ -2101,7 +2101,7 @@ embed takes one bytes value made of literals and constants: the file's path
 ### embed can only be used in a constant
 
 ```qdx
-fn main() -> int { embed("greeting.txt").len() }
+fn main() -> i64 { embed("greeting.txt").len() }
 ```
 
 ```error
@@ -2112,28 +2112,28 @@ A file is read once, when the program is compiled. Name its contents with a `con
 
 ## Worlds
 
-### field ... of component ... is ...; a component holds int, bool and entity
+### field ... of component ... is ...; a component holds i64, bool and entity
 
 ```qdx
 component tag { name: bytes }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
-field 'name' of component 'tag' is bytes; a component holds int, bool and entity
+field 'name' of component 'tag' is bytes; a component holds i64, bool and entity
 ```
 
-Keep text and other records outside the world, and store an `int` or an `entity` that leads to them.
+Keep text and other records outside the world, and store an `i64` or an `entity` that leads to them.
 
 ### world ... names ..., which is not a component
 
 ```qdx
-record pos { x: int }
+record pos { x: i64 }
 
 world w keeps 2 { pos }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -2145,11 +2145,11 @@ A world lists components only. Declare `pos` with `component` instead of `record
 ### world ... names ... more than once
 
 ```qdx
-component a { x: int }
+component a { x: i64 }
 
 world w keeps 2 { a, a }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -2159,11 +2159,11 @@ world 'w' names 'a' more than once
 ### world ... must keep at least 1 version
 
 ```qdx
-component a { x: int }
+component a { x: i64 }
 
 world w keeps 0 { a }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -2173,11 +2173,11 @@ world 'w' must keep at least 1 version
 ### world ... can keep at most 110 versions
 
 ```qdx
-component a { x: int }
+component a { x: i64 }
 
 world w keeps 111 { a }
 
-fn main() -> int { 0 }
+fn main() -> i64 { 0 }
 ```
 
 ```error
@@ -2193,11 +2193,11 @@ A world lists at most 63 components, and a component listed by a world has at mo
 ### ... is a world; make one with ..._new()
 
 ```qdx
-component a { x: int }
+component a { x: i64 }
 
 world w keeps 2 { a }
 
-fn main() -> int {
+fn main() -> i64 {
   let v = w();
   0
 }
@@ -2216,9 +2216,9 @@ A program that stops because of an error writes one line to standard error and e
 ### division by zero
 
 ```qdx
-fn average(sum: int, rounds: int) -> int { sum / rounds }
+fn average(sum: i64, rounds: i64) -> i64 { sum / rounds }
 
-fn main() -> int { average(17, 0) }
+fn main() -> i64 { average(17, 0) }
 ```
 
 ```stops
@@ -2230,9 +2230,9 @@ Raised by `/` and `%` when the right side is zero. The position is the operator 
 ### shift count is negative
 
 ```qdx
-fn moved(value: int, by: int) -> int { value << by }
+fn moved(value: i64, by: i64) -> i64 { value << by }
 
-fn main() -> int { moved(1, 0 - 3) }
+fn main() -> i64 { moved(1, 0 - 3) }
 ```
 
 ```stops
@@ -2244,7 +2244,7 @@ Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the
 ### outside the bytes, outside the arguments
 
 ```qdx
-fn main() -> int { i64("abc".byte_at(3)) }
+fn main() -> i64 { i64("abc".byte_at(3)) }
 ```
 
 ```stops
@@ -2286,11 +2286,11 @@ A library function that cannot do what it was asked calls `panic`. These message
 | --- | --- |
 | `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
 | `unwrap on missing` | `maybe.unwrap` |
-| `error: ...` | `main` returning `result[int, E]` with `err`, showing the error |
+| `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
 | `write failed`, `read failed` | Any output or input |
 
 ```qdx
-fn main() -> int { "12a".parse().unwrap() }
+fn main() -> i64 { "12a".parse().unwrap() }
 ```
 
 ```stops

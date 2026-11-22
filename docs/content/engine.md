@@ -21,13 +21,13 @@ It is built to guarantee three things:
 A component is a record that the world stores per entity. A world lists the components it holds and how many versions it keeps.
 
 ```qdx
-component position { x: int, y: int }
+component position { x: i64, y: i64 }
 
-component velocity { dx: int, dy: int }
+component velocity { dx: i64, dy: i64 }
 
 world arena keeps 8 { position, velocity }
 
-fn mover(x: int, dx: int) -> arena_change {
+fn mover(x: i64, dx: i64) -> arena_change {
   arena_spawn(parts: [arena_with_position(value: position(x: x, y: 0)),
     arena_with_velocity(value: velocity(dx: dx, dy: 0))])
 }
@@ -38,7 +38,7 @@ fn moved(self: arena, e: entity) -> arena_change {
   arena_set_position(target: e, value: position(x: p.x + v.dx, y: p.y + v.dy))
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let first = arena_new().arena_step([mover(0, 3)]);
   let e = first.arena_spawned(0);
   let second = first.arena_step([first.moved(e)]);
@@ -51,7 +51,7 @@ fn main() -> int {
 tick 2, x 3
 ```
 
-- A component's fields are `int`, `bool` and `entity` only. Text and other records live outside the world.
+- A component's fields are `i64`, `bool` and `entity` only. Text and other records live outside the world.
 - A component can be listed by several worlds.
 - `entity` is a built-in type: a handle to one entity, compared with `==` and `!=`. `no_entity()` is a handle that matches no entity.
 - `keeps` is the number of versions the world keeps readable, from 1 to 110. A world has at most 63 components.
@@ -63,15 +63,15 @@ Every name below starts with the world's name, so the names of two worlds never 
 | Name | Result | Meaning |
 | --- | --- | --- |
 | `arena_new()` | `arena` | A new, empty world at tick 0, with its own storage. |
-| `w.arena_tick()` | `int` | The tick of the version `w`. |
-| `w.arena_count()` | `int` | How many entities are alive in `w`. |
+| `w.arena_tick()` | `i64` | The tick of the version `w`. |
+| `w.arena_count()` | `i64` | How many entities are alive in `w`. |
 | `w.arena_alive(e)` | `bool` | Whether `e` is alive in `w`. |
 | `w.arena_has_position(e)` | `bool` | Whether `e` is alive and has a position in `w`. |
 | `w.arena_get_position(e)` | `position` | Its position. Stops the program if it has none. |
 | `w.arena_step(changes)` | `arena` | Applies the changes, a `list[arena_change]`, and returns the next version. |
 | `w.arena_restore()` | `arena` | Makes `w` the newest version again, and drops every version after it. |
 | `w.arena_spawned(index)` | `entity` | The entity made by the spawn at `index`, counted from 0, in the step that made `w`. |
-| `w.arena_rejected()` | `int` | How many changes the step that made `w` skipped. |
+| `w.arena_rejected()` | `i64` | How many changes the step that made `w` skipped. |
 
 The changes are values of generated unions:
 
@@ -108,7 +108,7 @@ A value of type `arena` is one version of the world. Reading it always gives the
 A value left behind by a removed component or a destroyed entity cannot be read, so it does not count. Versions of one world share their unchanged storage, and shared parts are not read again, so comparing a version with a nearby one costs about what changed between them. A version that is no longer kept is equal only to itself, so comparing never stops the program. Worlds have no order.
 
 ```qdx
-component position { x: int, y: int }
+component position { x: i64, y: i64 }
 
 world arena keeps 8 { position }
 
@@ -117,7 +117,7 @@ fn replay() -> arena {
   first.arena_step([arena_set_position(target: first.arena_spawned(0), value: position(x: 3, y: 2))])
 }
 
-fn main() -> int { if replay() == replay() { 1 } else { 0 } }
+fn main() -> i64 { if replay() == replay() { 1 } else { 0 } }
 ```
 
 ```status
@@ -129,21 +129,21 @@ fn main() -> int { if replay() == replay() { 1 } else { 0 } }
 World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "language#regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
 
 ```qdx
-component position { x: int, y: int }
+component position { x: i64, y: i64 }
 
 world arena keeps 8 { position }
 
-fn spawned_at(x: int) -> list[arena_change] {
+fn spawned_at(x: i64) -> list[arena_change] {
   [arena_spawn(parts: [arena_with_position(value: position(x: x, y: 0))])]
 }
 
-fn run(self: arena, remaining: int) -> arena {
+fn run(self: arena, remaining: i64) -> arena {
   if remaining == 0 { self } else {
     (region { self.arena_step(spawned_at(remaining)) }).run(remaining - 1)
   }
 }
 
-fn main() -> int {
+fn main() -> i64 {
   let w = arena_new().run(60);
   let held = heap_size();
   print("tick " ++ w.arena_tick().to_text() ++ ", entities " ++ w.arena_count().to_text()
@@ -169,12 +169,12 @@ These stop the program with the place of the call:
 
 ## Fixed-point numbers
 
-Floating-point arithmetic can differ slightly between processors, so two runs of the same game can give different results. The engine uses an `int` that counts in steps of 1/65536.
+Floating-point arithmetic can differ slightly between processors, so two runs of the same game can give different results. The engine uses an `i64` that counts in steps of 1/65536.
 
-A fixed-point value is an ordinary `int`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so the program must keep them apart.
+A fixed-point value is an ordinary `i64`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so the program must keep them apart.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   let speed = fixed_from_ratio@engine(3, 2);
   let time = fixed_from_ratio@engine(5, 2);
   print("distance " ++ speed.fixed_mul@engine(time).fixed_to_text@engine() ++ "\n")
@@ -191,12 +191,12 @@ The constant `fixed_one` is the value 1, which is 65536.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `whole.fixed_from_int()` | `int` | The whole number `whole` as fixed-point. |
-| `fixed_from_ratio(numerator: int, denominator: int)` | `int` | The fraction as fixed-point. |
-| `a.fixed_floor()` | `int` | The largest whole number not above the fixed-point `a`, as an ordinary `int`. |
-| `a.fixed_fraction()` | `int` | What is left of `a` above its floor, from 0 to 65535. |
-| `a.fixed_mul(b: int)` | `int` | The product of `a` and `b`. |
-| `a.fixed_div(b: int)` | `int` | The quotient of `a` by `b`. Stops the program if `b` is zero. |
+| `whole.fixed_from_int()` | `i64` | The whole number `whole` as fixed-point. |
+| `fixed_from_ratio(numerator: i64, denominator: i64)` | `i64` | The fraction as fixed-point. |
+| `a.fixed_floor()` | `i64` | The largest whole number not above the fixed-point `a`, as an ordinary `i64`. |
+| `a.fixed_fraction()` | `i64` | What is left of `a` above its floor, from 0 to 65535. |
+| `a.fixed_mul(b: i64)` | `i64` | The product of `a` and `b`. |
+| `a.fixed_div(b: i64)` | `i64` | The quotient of `a` by `b`. Stops the program if `b` is zero. |
 | `a.fixed_to_text()` | `bytes` | The exact decimal value of `a`, always with a decimal point. |
 
 Adding and subtracting use the ordinary `+` and `-`.

@@ -12,7 +12,7 @@ A checkout of the repository, on what qdx calls an x1 machine, an x86-64-v3 proc
 Put this in `hello.qdx`.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   print("hello\n")
 }
 ```
@@ -38,10 +38,10 @@ A program is one file, or a directory with all the files in it. `print` comes fr
 
 ## The exit status
 
-`main` returns an `int`, and that number is the program's exit status. `print` returns 0, so the program above exits with 0.
+`main` returns an `i64`, and that number is the program's exit status. `print` returns 0, so the program above exits with 0.
 
 ```qdx
-fn main() -> int { 6 * 7 }
+fn main() -> i64 { 6 * 7 }
 ```
 
 ```status
@@ -58,7 +58,7 @@ echo $?
 The compiler stops at the first mistake and reports it as a file, a line, a column and a sentence.
 
 ```qdx
-fn main() -> int {
+fn main() -> i64 {
   1 + true
 }
 ```
