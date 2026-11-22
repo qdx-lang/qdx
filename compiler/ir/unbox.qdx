@@ -34,7 +34,7 @@ fn block_body(self: value) -> maybe[term] {
   match self.kind {
     v_block(body) => found(value: body),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) | v_region(_, _)
       | v_switch(_, _) => missing()
   }
@@ -44,7 +44,7 @@ fn record_fields(self: value) -> maybe[list[placed_atom]] {
   match self.kind {
     v_make(tagged, _, fields) => if tagged { missing() } else { found(value: fields) },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _) | v_region(_, _)
       | v_switch(_, _) => missing()
   }
@@ -54,7 +54,7 @@ fn is_pure(self: value) -> bool {
   match self.kind {
     v_atom(_) | v_make(_, _, _) | v_get(_, _) => true,
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_block(_) | v_region(_, _) | v_switch(_, _) => false
   }
 }
@@ -73,7 +73,7 @@ fn is_quiet(self: value) -> bool {
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_compare(_, _, _, _) | v_make(_, _, _)
       | v_get(_, _) => true,
     v_binary(op, _, _, _, _) => op.is_quiet_op(),
-    v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_builtin(_, _)
+    v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_block(_) | v_region(_, _) | v_switch(_, _) => false
   }
 }
@@ -161,7 +161,7 @@ fn flattened_value(self: value, next: i64) -> got_flat_value {
       self.flat_value(a.next, v_switch(scrutinee: scrutinee, arms: a.arms))
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
       | v_get(_, _) => got_flat_value(next: next, value: self)
   }
 }
@@ -203,7 +203,7 @@ fn flattened_term(self: term, next: i64) -> got_flat { self.steps.flattened_step
 fn atom_use(self: atom, param: bytes, u: param_use) -> param_use {
   match self.kind {
     a_var(name) => if name == param { param_use(whole: true, fields: u.fields) } else { u },
-    a_int(_) | a_bool(_) | a_bytes(_) => u
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
   }
 }
 
@@ -247,7 +247,7 @@ fn value_use(self: value, param: bytes, u: param_use) -> param_use {
   match self.kind {
     v_get(target, index) => match target.kind {
       a_var(name) => if name == param { param_use(whole: u.whole, fields: cons(head: index, tail: u.fields)) } else { u },
-      a_int(_) | a_bool(_) | a_bytes(_) => u
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
     },
     v_atom(a) => a.atom_use(param, u),
     v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => operand.atom_use(param, u),
@@ -258,6 +258,7 @@ fn value_use(self: value, param: bytes, u: param_use) -> param_use {
       else_term.term_use(param, then_term.term_use(param, cond.atom_use(param, u))),
     v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) =>
       args.atoms_use(param, u),
+    v_call_indirect(callee, args) => args.atoms_use(param, callee.atom_use(param, u)),
     v_make(_, _, fields) => fields.placed_use(param, u),
     v_switch(scrutinee, arms) => arms.arms_use(param, scrutinee.atom_use(param, u)),
     v_block(body) | v_region(body, _) => body.term_use(param, u)
@@ -300,7 +301,7 @@ fn known_atoms(self: list[atom], env: list[known]) -> list[bool] {
         found(_) => true,
         missing() => false
       },
-      a_int(_) | a_bool(_) | a_bytes(_) => false
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
     }, tail: tail.known_atoms(env))
   }
 }
@@ -352,7 +353,7 @@ fn value_sites(self: value, env: list[known], s: scan) -> scan {
     v_block(body) | v_region(body, _) => body.term_sites(env, s),
     v_switch(_, arms) => arms.arms_sites(env, s),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => s
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => s
   }
 }
 
@@ -397,7 +398,7 @@ fn calls_any_of_in_value[V](self: value, labels: map[bytes, V]) -> bool {
     v_block(body) | v_region(body, _) => body.calls_any_of(labels),
     v_switch(_, arms) => arms.calls_any_of_in_arms(labels),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => false
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => false
   }
 }
 
@@ -484,7 +485,7 @@ fn mentions(self: list[placed_atom], name: bytes) -> bool {
     nil() => false,
     cons(head, tail) => match head.value.kind {
       a_var(held) => held == name or tail.mentions(name),
-      a_int(_) | a_bool(_) | a_bytes(_) => tail.mentions(name)
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.mentions(name)
     }
   }
 }
@@ -525,14 +526,14 @@ fn known_field(self: list[known], target: atom, index: i64) -> maybe[atom] {
       found(fields) => fields.at_slot(index),
       missing() => missing()
     },
-    a_int(_) | a_bool(_) | a_bytes(_) => missing()
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
   }
 }
 
 fn pinned_by(self: atom, pinned: list[bytes]) -> list[bytes] {
   match self.kind {
     a_var(name) => cons(head: name, tail: pinned),
-    a_int(_) | a_bool(_) | a_bytes(_) => pinned
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => pinned
   }
 }
 
@@ -549,7 +550,7 @@ fn pinned_from(self: list[known], target: atom, pinned: list[bytes]) -> list[byt
       found(fields) => fields.all_pinned(pinned),
       missing() => pinned
     },
-    a_int(_) | a_bool(_) | a_bytes(_) => pinned
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => pinned
   }
 }
 
@@ -558,7 +559,7 @@ fn split_field(self: rewriting, target: atom, index: i64) -> maybe[atom] {
     a_var(name) => if self.split.contains(name) {
       found(value: atom(at: target.at, kind: a_var(name: name.field_name(index))))
     } else { missing() },
-    a_int(_) | a_bool(_) | a_bytes(_) => missing()
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
   }
 }
 
@@ -656,7 +657,7 @@ fn rewritten_value(self: rewriting, v: value, env: list[known], next: i64, pinne
       v.rewritten_kind(a.next, a.pinned, v_switch(scrutinee: scrutinee, arms: a.arms))
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => v.unchanged(next, pinned)
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => v.unchanged(next, pinned)
   }
 }
 
@@ -709,7 +710,7 @@ fn rewritten_term(self: rewriting, t: term, env: list[known], next: i64, pinned:
 fn atom_named(self: atom, used: map[bytes, bool]) -> map[bytes, bool] {
   match self.kind {
     a_var(name) => used.with_entry(name, true),
-    a_int(_) | a_bool(_) | a_bytes(_) => used
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => used
   }
 }
 
@@ -757,6 +758,7 @@ fn value_named(self: value, used: map[bytes, bool]) -> map[bytes, bool] {
     v_short(_, left, right) => right.term_named(left.atom_named(used)),
     v_if(cond, then_term, else_term) => else_term.term_named(then_term.term_named(cond.atom_named(used))),
     v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => args.atoms_named(used),
+    v_call_indirect(callee, args) => args.atoms_named(callee.atom_named(used)),
     v_make(_, _, fields) => fields.placed_named(used),
     v_get(target, _) => target.atom_named(used),
     v_switch(scrutinee, arms) => arms.arms_named(scrutinee.atom_named(used)),
@@ -778,7 +780,7 @@ fn record_block_in_value(self: value) -> bool {
     v_block(body) | v_region(body, _) => body.has_record_block(),
     v_switch(_, arms) => arms.record_block_in_arms(),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
       | v_get(_, _) => false
   }
 }
@@ -818,7 +820,7 @@ fn pruned_value(self: value, p: pruning) -> value {
     v_region(body, kept) => value(at: self.at, kind: v_region(body: body.pruned_term(p), kept: kept)),
     v_switch(scrutinee, arms) => value(at: self.at, kind: v_switch(scrutinee: scrutinee, arms: arms.pruned_arms(p))),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
       | v_get(_, _) => self
   }
 }
@@ -859,7 +861,7 @@ fn dead_pins_in_value(self: value, used: map[bytes, bool], pinned: map[bytes, bo
     v_block(body) | v_region(body, _) => body.dead_pins(used, pinned),
     v_switch(_, arms) => arms.dead_pins_in_arms(used, pinned),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
       | v_get(_, _) => pinned
   }
 }
@@ -933,7 +935,8 @@ fn flattened_funcs(self: list[ir_func]) -> list[ir_func] {
 
 pub fn with_records_unboxed(self: ir_program) -> ir_program {
   let views = self.shapes.views.map_entries().view_functions();
-  let fixed = cons(head: self.root, tail: self.funcs.root_labels(views, [])).as_set(empty_map());
+  let fixed = cons(head: self.root,
+    tail: self.funcs.root_labels(views, self.funcs.fn_refs_in_funcs([]))).as_set(empty_map());
   let flattened = self.funcs.flattened_funcs();
   let field_plan = flattened.field_plan_of(fixed);
   let flat = flattened.fields_returned_funcs(field_plan);

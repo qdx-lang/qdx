@@ -12,6 +12,10 @@ fn calls_in_expr(self: shapes@compiler/checked, e: expr@compiler/checked, acc: l
     k_call(name, type_args, args) => self.calls_in_exprs(args,
       if type_args.len() == 0 { acc }
       else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) }),
+    k_fn(name, type_args, _) =>
+      if type_args.len() == 0 { acc }
+      else { cons(head: instance(at: e.at, name: name, args: type_args), tail: acc) },
+    k_call_indirect(callee, args) => self.calls_in_exprs(args, self.calls_in_expr(callee, acc)),
     k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       self.calls_in_exprs(args, acc),
     k_make(tagged, case_index, fields) => self.calls_in_fields(fields, acc),
@@ -58,7 +62,7 @@ fn calls_in_block(self: shapes@compiler/checked, b: block@compiler/checked, acc:
   self.calls_in_expr(b.result, self.calls_in_stmts(b.stmts, acc))
 }
 
-record call_rules { traits: map[bytes, bool], closed: map[bytes, list[bool]] }
+record call_rules { traits: map[bytes, bool], closed: map[bytes, list[bool]], fn_type_name: bytes }
 
 record substitution { types: map[bytes, ty@compiler/ast], calls: call_rules, shapes: shapes@compiler/checked }
 
@@ -69,7 +73,7 @@ fn shape_case_names(self: substitution, t: ty@compiler/ast) -> list[bytes] {
     t_union(name, args) => self.shapes.cases_of(name, args).case_names_bare(),
     t_param(_) => panic("a shape call kept a type parameter"),
     t_record(_, _) | t_int(_) | t_bool() | t_bytes() | t_never() | t_entity()
-      | t_world(_) => [t.bare_type_name()]
+      | t_world(_) | t_fn(_, _) => [t.bare_type_name()]
   }
 }
 
@@ -89,6 +93,22 @@ fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: 
   let t = of.substituted(self.types);
   let args = raw_args.exprs_substituted(self);
   if t.is_type_param() { k_shape(name: name, of: t, args: args) }
+  else if name == fn_hash_shape or name == fn_at_shape {
+    if not t.is_fn_type() {
+      fail@compiler/report(at, "'" ++ name ++ "' needs a function type, not '" ++ t.type_name() ++ "'")
+    }
+    else if name == fn_hash_shape { k_builtin(which: m_function_hash@compiler/builtins(), args: args) }
+    else { k_builtin(which: m_function_at@compiler/builtins(table: t.type_name(), entries: []), args: args) }
+  }
+  else if t.is_fn_type() {
+    if name == type_name_shape { k_bytes(text: t.type_name()) }
+    else if name == case_index_shape { k_builtin(which: m_fn_case_index@compiler/builtins(), args: args) }
+    else if name == case_count_shape { k_builtin(which: m_function_count@compiler/builtins(table: t.type_name()), args: []) }
+    else {
+      fail@compiler/report(at, "'" ++ name ++ "' gives a case's name, and a function value is known by its code"
+        ++ " rather than a name, so use 'function_hash' instead")
+    }
+  }
   else if name == type_name_shape { k_bytes(text: t.bare_type_name()) }
   else if self.shapes.is_opaque(t) {
     fail@compiler/report(at, "'" ++ name ++ "' looks at the cases of '" ++ t.type_name()
@@ -120,7 +140,7 @@ fn is_type_param(self: ty@compiler/ast) -> bool {
   match self {
     t_param(_) => true,
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) => false
+      | t_union(_, _) | t_world(_) | t_fn(_, _) => false
   }
 }
 
@@ -128,7 +148,7 @@ fn is_union_type(self: ty@compiler/ast) -> bool {
   match self {
     t_union(_, _) => true,
     t_param(_) | t_int(_) | t_bool() | t_bytes() | t_never() | t_entity()
-      | t_record(_, _) | t_world(_) => false
+      | t_record(_, _) | t_world(_) | t_fn(_, _) => false
   }
 }
 
@@ -161,29 +181,44 @@ fn shape_arms(self: list[case_decl@compiler/ast], at: pos@compiler/ast, index: i
   }
 }
 
-fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
-  args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
+record resolved_target { name: bytes, type_args: list[ty@compiler/ast] }
+
+fn resolved_call_target(self: substitution, name: bytes, type_args: list[ty@compiler/ast]) -> resolved_target {
   let now = type_args.all_substituted@compiler/ast(self.types);
-  let called = args.exprs_substituted(self);
-  if not self.calls.traits.contains(name) { self.calls.closed_call(name, now, called) }
+  if not self.calls.traits.contains(name) { self.calls.closed_target(name, now) }
   else {
     match now {
       nil() => panic("a trait function is called without its type"),
-      cons(own, later) => self.calls.closed_call(name.impl_label@compiler/ast(own), own.type_args_of() ++ later, called)
+      cons(own, later) =>
+        if own.is_fn_type() {
+          resolved_target(name: name.impl_label@compiler/ast(t_record(name: self.calls.fn_type_name, args: [])),
+            type_args: cons(head: own, tail: later))
+        } else { self.calls.closed_target(name.impl_label@compiler/ast(own), own.type_args_of() ++ later) }
     }
   }
 }
 
-fn closed_call(self: call_rules, name: bytes, type_args: list[ty@compiler/ast], args: list[expr@compiler/checked])
-  -> expr_kind@compiler/checked {
+fn closed_target(self: call_rules, name: bytes, type_args: list[ty@compiler/ast]) -> resolved_target {
   match self.closed.value_of(name) {
-    missing() => k_call(name: name, type_args: type_args, args: args),
+    missing() => resolved_target(name: name, type_args: type_args),
     found(flags) => {
       let split = type_args.split_by(flags);
-      if split.closed.has_type_param() { k_call(name: name, type_args: type_args, args: args) }
-      else { k_call(name: name.instance_label@compiler/ast(split.closed), type_args: split.open, args: args) }
+      if split.closed.has_type_param() { resolved_target(name: name, type_args: type_args) }
+      else { resolved_target(name: name.instance_label@compiler/ast(split.closed), type_args: split.open) }
     }
   }
+}
+
+fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
+  args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
+  let target = self.resolved_call_target(name, type_args);
+  k_call(name: target.name, type_args: target.type_args, args: args.exprs_substituted(self))
+}
+
+fn fn_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/ast],
+  fn_type: ty@compiler/ast) -> expr_kind@compiler/checked {
+  let target = self.resolved_call_target(name, type_args);
+  k_fn(name: target.name, type_args: target.type_args, fn_type: fn_type.substituted(self.types))
 }
 
 fn has_type_param(self: list[ty@compiler/ast]) -> bool {
@@ -208,6 +243,9 @@ fn expr_substituted(self: expr@compiler/checked, b: substitution)
     k_if(cond, then_block, else_block) => k_if(cond: cond.expr_substituted(b),
       then_block: then_block.block_substituted(b), else_block: else_block.block_substituted(b)),
     k_call(name, type_args, args) => b.call_substituted(name, type_args, args),
+    k_fn(name, type_args, fn_type) => b.fn_substituted(name, type_args, fn_type),
+    k_call_indirect(callee, args) =>
+      k_call_indirect(callee: callee.expr_substituted(b), args: args.exprs_substituted(b)),
     k_builtin(which, args) => k_builtin(which: which, args: args.exprs_substituted(b)),
     k_world(op, name, component_index, layout, args) => k_world(op: op, name: name,
       component_index: component_index, layout: layout, args: args.exprs_substituted(b)),
@@ -307,8 +345,10 @@ fn with_instance(self: instances_seen, site: instance) -> instances_seen {
 
 fn instance_func(self: generic, args: list[ty@compiler/ast], calls: call_rules, shapes: shapes@compiler/checked)
   -> func@compiler/checked {
-  let b = substitution(types: self.type_params.bindings_of@compiler/ast(args), calls: calls, shapes: shapes);
+  let types = self.type_params.bindings_of@compiler/ast(args);
+  let b = substitution(types: types, calls: calls, shapes: shapes);
   func(name: self.value.name.instance_label@compiler/ast(args), params: self.value.params,
+    param_types: self.value.param_types, ret: self.value.ret, bindings: types,
     body: self.value.body.block_substituted(b))
 }
 
@@ -329,6 +369,7 @@ fn has_label(self: instances_seen, label: bytes) -> bool { self.labels.contains(
 fn type_size(self: ty@compiler/ast) -> i64 {
   match self {
     t_record(_, args) | t_union(_, args) => 1 + args.types_size(),
+    t_fn(params, ret) => 1 + params.types_size() + ret.type_size(),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => 1
   }
 }

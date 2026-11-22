@@ -1,5 +1,6 @@
 union target {
   to_entry(), to_alloc(), to_new_bytes(), to_runtime_error(), to_function(name: bytes),
+  to_fn_desc(name: bytes), to_fn_entry(name: bytes), to_fn_table(name: bytes, entries: list[bytes]),
   to_copy(type: ty@compiler/ast), to_scan(type: ty@compiler/ast), to_evacuate(), to_write_text(),
   to_write_number(), to_bytes_order(), to_stop(message: bytes)
 }
@@ -13,6 +14,8 @@ union code {
   c_call(to: target),
   c_branch(condition: bytes, to: target),
   c_rip(prefix: bytes, to: target),
+  c_rip_offset(prefix: bytes, to: target, offset: i64),
+  c_rel64(to: target),
   c_relative(prefix: bytes, distance: i64),
   c_site(prefix: bytes, site: bytes, counter: i64, suffix: bytes),
   c_jump_to_body_start(),
@@ -33,7 +36,8 @@ fn size(self: code) -> i64 {
     c_seq(total, _, _) => total,
     c_call(_) => call_size,
     c_branch(condition, _) => condition.len() + imm32_size,
-    c_rip(prefix, _) | c_relative(prefix, _) => prefix.len() + imm32_size,
+    c_rip(prefix, _) | c_rip_offset(prefix, _, _) | c_relative(prefix, _) => prefix.len() + imm32_size,
+    c_rel64(_) => word_size@core/sys,
     c_site(prefix, _, _, suffix) => prefix.len() + imm32_size + suffix.len(),
     c_jump_to_body_start() => jump_size,
     c_raw(data) | c_data(data) | c_repeat(data) => data.len()
@@ -74,6 +78,9 @@ fn target_key(self: target) -> bytes {
     to_new_bytes() => "@new_bytes",
     to_runtime_error() => "@runtime_error",
     to_function(name) => name,
+    to_fn_desc(name) => "@fn_desc " ++ name,
+    to_fn_entry(name) => "@fn_entry " ++ name,
+    to_fn_table(name, _) => "@fn_table " ++ name,
     to_copy(type) => "@copy " ++ type.type_name(),
     to_scan(type) => "@scan " ++ type.type_name(),
     to_evacuate() => "@evacuate",
@@ -87,7 +94,22 @@ fn target_key(self: target) -> bytes {
 fn targets_in(self: code, acc: list[bytes]) -> list[bytes] {
   match self {
     c_seq(_, first, second) => second.targets_in(first.targets_in(acc)),
-    c_call(to) | c_branch(_, to) | c_rip(_, to) => cons(head: to.target_key(), tail: acc),
+    c_call(to) | c_branch(_, to) | c_rip(_, to) | c_rip_offset(_, to, _) | c_rel64(to) =>
+      cons(head: to.target_key(), tail: acc),
+    c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_relative(_, _)
+      | c_site(_, _, _, _) | c_jump_to_body_start() | c_frame_slot(_) => acc
+  }
+}
+
+fn fn_tables_in(self: code, acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match self {
+    c_seq(_, first, second) => second.fn_tables_in(first.fn_tables_in(acc)),
+    c_call(to) | c_branch(_, to) | c_rip(_, to) | c_rip_offset(_, to, _) | c_rel64(to) => match to {
+      to_fn_table(name, entries) => acc.with_entry(name, entries),
+      to_entry() | to_alloc() | to_new_bytes() | to_runtime_error() | to_function(_) | to_fn_desc(_)
+        | to_fn_entry(_) | to_copy(_) | to_scan(_) | to_evacuate() | to_write_text() | to_write_number()
+        | to_bytes_order() | to_stop(_) => acc
+    },
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_relative(_, _)
       | c_site(_, _, _, _) | c_jump_to_body_start() | c_frame_slot(_) => acc
   }
@@ -133,7 +155,7 @@ fn has_loop(self: code) -> bool {
     c_seq(_, first, second) => first.has_loop() or second.has_loop(),
     c_jump_to_body_start() => true,
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _)
-      | c_rip(_, _) | c_relative(_, _) | c_site(_, _, _, _) | c_frame_slot(_) => false
+      | c_rip(_, _) | c_rip_offset(_, _, _) | c_rel64(_) | c_relative(_, _) | c_site(_, _, _, _) | c_frame_slot(_) => false
   }
 }
 
@@ -144,6 +166,15 @@ fn padding_before(self: code, addr: i64) -> i64 {
   } else { 0 }
 }
 
+fn part_padding_before(self: code_part, addr: i64) -> i64 {
+  match self.to {
+    to_fn_desc(_) | to_fn_table(_, _) => (word_size@core/sys - addr % word_size@core/sys) % word_size@core/sys,
+    to_entry() | to_alloc() | to_new_bytes() | to_runtime_error() | to_function(_) | to_fn_entry(_)
+      | to_copy(_) | to_scan(_) | to_evacuate() | to_write_text()
+      | to_write_number() | to_bytes_order() | to_stop(_) => self.body.padding_before(addr)
+  }
+}
+
 const padding_byte = "\xCC"
 
 fn padding(count: i64) -> bytes { if count == 0 { "" } else { padding_byte ++ padding(count - 1) } }
@@ -152,7 +183,7 @@ fn addresses(self: list[code_part], addr: i64, table: map[bytes, i64]) -> map[by
   match self {
     nil() => table,
     cons(head, tail) => {
-      let start = addr + head.body.padding_before(addr);
+      let start = addr + head.part_padding_before(addr);
       tail.addresses(start + head.body.size(), table.with_entry(head.to.target_key(), start))
     }
   }
@@ -162,7 +193,7 @@ fn symbols_of(self: list[code_part], addr: i64) -> list[elf_symbol@compiler/elf]
   match self {
     nil() => [],
     cons(head, tail) => {
-      let start = addr + head.body.padding_before(addr);
+      let start = addr + head.part_padding_before(addr);
       cons(head: elf_symbol@compiler/elf(name: head.to.target_key(), start: start, size: head.body.size()),
         tail: tail.symbols_of(start + head.body.size()))
     }
@@ -190,6 +221,9 @@ fn code_pieces(self: layout, body_start: i64, addr: i64, c: code, later: list[by
       head: condition ++ (self.table.address_of(to) - (addr + c.size())).imm32(), tail: later),
     c_rip(prefix, to) => cons(
       head: prefix ++ (self.table.address_of(to) - (addr + c.size())).imm32(), tail: later),
+    c_rip_offset(prefix, to, offset) => cons(
+      head: prefix ++ (self.table.address_of(to) + offset - (addr + c.size())).imm32(), tail: later),
+    c_rel64(to) => cons(head: (self.table.address_of(to) - addr).imm64(), tail: later),
     c_relative(prefix, distance) => cons(head: prefix ++ distance.imm32(), tail: later),
     c_site(prefix, site, counter, suffix) => cons(
       head: prefix ++ counter_disp(self.sites.site_index(site), counter).imm32() ++ suffix,
@@ -204,7 +238,7 @@ fn parts_pieces(self: layout, parts: list[code_part], addr: i64) -> list[bytes] 
   match parts {
     nil() => [],
     cons(head, tail) => {
-      let pad = head.body.padding_before(addr);
+      let pad = head.part_padding_before(addr);
       let start = addr + pad;
       cons(head: padding(pad), tail: self.code_pieces(start + head.body.body_entry(), start, head.body,
         self.parts_pieces(tail, start + head.body.size())))

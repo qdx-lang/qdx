@@ -73,7 +73,7 @@ fn home_candidates(self: context, t: ty@compiler/ast, bare: bytes) -> list[bytes
     t_record(name, _) | t_union(name, _) | t_world(name) =>
       self.home_of(name, bare).maybe_items().all_for_home(self, t),
     t_param(p) => self.constraint_homes(self.constraints, p, bare),
-    t_never() | t_entity() => [],
+    t_never() | t_entity() | t_fn(_, _) => [],
     t_int(_) | t_bool() | t_bytes() =>
       self.home_in(core_module@compiler/names, bare, t).maybe_items()
   }
@@ -234,10 +234,11 @@ fn typed_by_use(self: context, e: expr@compiler/ast) -> bool {
   match e.kind {
     e_call(name, _, _, _, lookup) => lookup != by_type() and self.undeclared(name),
     e_make(name, _, _) => self.undeclared(name),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_neg(_) | e_complement(_)
-      | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_field(_, _)
-      | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _)
-      | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) | e_try(_, _) => false
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
+      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _)
+      | e_field(_, _) | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_)
+      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      | e_try(_, _) => false
   }
 }
 
@@ -282,8 +283,20 @@ fn resolve_dot_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
           },
           missing() =>
             if self.is_shape_call(name) { self.typed_shape_with_first(e, bare, type_args, args, head_typed, st) }
-            else if self.is_family_name(name) { not_declared_for(e.at, bare, st, resolved) }
-            else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, true, expected, found(value: head_typed), st) }
+            else {
+              match env.value_of(bare) {
+                found(local_ty) => match st.resolve(local_ty) {
+                  iv_fn(_, _) => fail@compiler/report(e.at, "'" ++ bare ++ "' is a function value, so call it plainly as "
+                    ++ bare ++ arguments_shown(args.len() - 1) ++ " rather than with a dot"),
+                  iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) =>
+                    if self.is_family_name(name) { not_declared_for(e.at, bare, st, resolved) }
+                    else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, true, expected, found(value: head_typed), st) }
+                },
+                missing() =>
+                  if self.is_family_name(name) { not_declared_for(e.at, bare, st, resolved) }
+                  else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, true, expected, found(value: head_typed), st) }
+              }
+            }
         }
       }
   }
@@ -340,10 +353,11 @@ fn typed_call_by_receiver(self: context, env: map[bytes, itype], e: expr@compile
 fn receiver_name(self: expr@compiler/ast) -> bytes {
   match self.kind {
     e_call(name, _, _, _, _) | e_make(name, _, _) => name,
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_neg(_) | e_complement(_)
-      | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_field(_, _)
-      | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _)
-      | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) | e_try(_, _) => ""
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
+      | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _)
+      | e_field(_, _) | e_update(_, _) | e_match(_, _) | e_block(_) | e_region(_)
+      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      | e_try(_, _) => ""
   }
 }
 
@@ -467,6 +481,203 @@ fn typed_binary_method_call(self: context, e: expr@compiler/ast, name: bytes,
   }
 }
 
+fn visible_variants(self: context, variants: list[bytes]) -> list[bytes] {
+  match variants {
+    nil() => [],
+    cons(head, tail) =>
+      if self.visible_function(head) { cons(head: head, tail: self.visible_variants(tail)) }
+      else { self.visible_variants(tail) }
+  }
+}
+
+fn has_explicit_address(self: context, name: bytes) -> bool {
+  name.has_address@compiler/names()
+    and name.address_part@compiler/names() != core_module@compiler/names
+    and name.address_part@compiler/names() != self.module
+}
+
+fn family_fn_choice(self: context, e: expr@compiler/ast, name: bytes, variants: list[bytes],
+  from_family: bool, expected: maybe[itype], st: solver) -> maybe[bytes] {
+  let bare = name.bare_name@compiler/names();
+  let expected_chosen: maybe[bytes] = match expected {
+    missing() => missing(),
+    found(raw) => match st.resolve(raw) {
+      iv_fn(params, _) => match params {
+        nil() => missing(),
+        cons(raw_first, _) => {
+          let first = st.resolve(raw_first);
+          match first.head_ast_ty() {
+            missing() => missing(),
+            found(shape) =>
+              if self.has_explicit_address(name) {
+                match self.for_receiver(name, shape) {
+                  found(chosen) =>
+                    if not self.visible_function(chosen) {
+                      fail@compiler/report(e.at, "'" ++ bare ++ "' for '" ++ st.itype_name(first) ++ "' in "
+                        ++ name.address_part@compiler/names() ++ " is not pub")
+                    } else { found(value: chosen) },
+                  missing() => if from_family { not_declared_for(e.at, bare, st, first) } else { missing() }
+                }
+              } else {
+                let homes = self.home_candidates(shape, bare);
+                match self.first_visible(self.dot_candidates(shape, name)) {
+                  found(chosen) => {
+                    self.check_dot_layers(e.at, name, chosen, homes);
+                    found(value: chosen)
+                  },
+                  missing() => if from_family { not_declared_for(e.at, bare, st, first) } else { missing() }
+                }
+              }
+          }
+        }
+      },
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => missing()
+    }
+  };
+  match expected_chosen {
+    found(_) => expected_chosen,
+    missing() => match self.visible_variants(variants) {
+      nil() => missing(),
+      cons(only, rest) =>
+        if rest.len() == 0 { found(value: only) }
+        else {
+          fail@compiler/report(e.at, "'" ++ bare
+            ++ "' matches more than one function; give an expected function type to choose one")
+        }
+    }
+  }
+}
+
+fn unknown_fn_or_name(self: context, at: pos@compiler/ast, name: bytes, explicit: list[ty@compiler/ast]) -> never {
+  if explicit.len() != 0 {
+    fail@compiler/report(at, "unknown function '" ++ name.bare_name@compiler/names() ++ "'"
+      ++ self.suggestion_for(name))
+  } else {
+    fail@compiler/report(at, "unknown name '" ++ name.bare_name@compiler/names() ++ "'"
+      ++ self.suggestion_for(name))
+  }
+}
+
+fn typed_fn_sig(self: context, e: expr@compiler/ast, name: bytes, s: signature@compiler/builtins,
+  explicit: list[ty@compiler/ast], expected: maybe[itype], st: solver) -> typed {
+  match s.builtin {
+    found(b) => match b {
+      b_embed() => embed_outside_a_constant(e.at),
+      b_code(_) | b_world(_, _, _) => 0
+    },
+    missing() => 0
+  };
+  let shown = name.unlabelled@compiler/names();
+  let fn_ast_ty = t_fn@compiler/ast(params: s.params, ret: s.ret);
+  let filled = self.sig_bindings(e.at, shown, s, fn_ast_ty, explicit, expected, st);
+  let inst_fn_ty = fn_ast_ty.substituted_itype(filled.bindings);
+  let type_args = itype_args_for(s.type_params, filled.bindings);
+  typed(type: filled.state.resolve(inst_fn_ty),
+    value: e.p_rebuilt(pe_fn(ctx: self, name: name, shown: shown, sig: s,
+      type_args: type_args, fn_type: inst_fn_ty)),
+    state: filled.state)
+}
+
+fn typed_fn_value(self: context, e: expr@compiler/ast, name: bytes,
+  explicit: list[ty@compiler/ast], expected: maybe[itype], st: solver) -> typed {
+  match self.declared_named(name) {
+    found(decl) => match decl {
+      d_test() => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/names()
+        ++ "' is a test; tests are run by the test runner, not used as values"),
+      d_function(sig) | d_builtin_function(sig) =>
+        if sig.takes_self and not self.has_explicit_address(name) {
+          match self.family_fn_choice(e, name, [name], false, expected, st) {
+            found(chosen) => match self.find_signature(chosen) {
+              found(chosen_sig) => self.typed_fn_sig(e, chosen, chosen_sig, explicit, expected, st),
+              missing() => self.typed_fn_sig(e, name, sig, explicit, expected, st)
+            },
+            missing() => self.typed_fn_sig(e, name, sig, explicit, expected, st)
+          }
+        } else { self.typed_fn_sig(e, name, sig, explicit, expected, st) },
+      d_family(variants, _) => match self.family_fn_choice(e, name, variants, true, expected, st) {
+        found(chosen) => match self.find_signature(chosen) {
+          found(sig) => self.typed_fn_sig(e, chosen, sig, explicit, expected, st),
+          missing() => self.unknown_fn_or_name(e.at, name, explicit)
+        },
+        missing() => self.unknown_fn_or_name(e.at, name, explicit)
+      },
+      d_builtin_type() | d_world(_) | d_record(_) | d_union(_) | d_case(_, _, _)
+        | d_constant() | d_trait(_) => self.unknown_fn_or_name(e.at, name, explicit)
+    },
+    missing() => match self.family_fn_choice(e, name, [], false, expected, st) {
+      found(chosen) => match self.find_signature(chosen) {
+        found(sig) => self.typed_fn_sig(e, chosen, sig, explicit, expected, st),
+        missing() => self.unknown_fn_or_name(e.at, name, explicit)
+      },
+      missing() => self.unknown_fn_or_name(e.at, name, explicit)
+    }
+  }
+}
+
+fn typed_indirect_args(self: context, env: map[bytes, itype], args: list[expr@compiler/ast],
+  params: list[itype], st: solver) -> checked_args {
+  match args {
+    nil() => checked_args(value: [], state: st),
+    cons(head, tail) => match params {
+      nil() => checked_args(value: [], state: st),
+      cons(want, later) => {
+        let arg = self.typed_expr(env, head, st.resolve(want).i_expecting(), st);
+        let next = arg.state.unify_assign(head.at, "argument", want, arg.type);
+        let rest = self.typed_indirect_args(env, tail, later, next);
+        checked_args(value: cons(head: arg.value, tail: rest.value), state: rest.state)
+      }
+    }
+  }
+}
+
+fn finish_indirect_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
+  callee_typed: typed, args: list[expr@compiler/ast], st: solver) -> typed {
+  let rt = st.resolve(callee_typed.type);
+  match rt {
+    iv_var(_) => {
+      let hole_got = st.reserve_hole();
+      let fv = hole_got.state.fresh_var(vk_general(), o_result(at: e.at));
+      let res_ty = iv_var(id: fv.id);
+      let item = df_call_indirect(at: e.at, ctx: self, env: env, hole: hole_got.hole,
+        e: e, callee_typed: callee_typed, args: args, res_ty: res_ty);
+      typed(type: res_ty, value: e.p_rebuilt(pe_hole(hole: hole_got.hole)),
+        state: fv.state.queue_deferred(item))
+    },
+    iv_fn(param_types, ret_type) =>
+      if args.len() != param_types.len() {
+        fail@compiler/report(e.at, "function of type '" ++ st.itype_name(rt) ++ "' takes "
+          ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text())
+      } else {
+        let checked = self.typed_indirect_args(env, args, param_types, st);
+        typed(type: checked.state.resolve(ret_type),
+          value: e.p_rebuilt(pe_call_indirect(callee: callee_typed.value, args: checked.value)),
+          state: checked.state)
+      },
+    iv_fixed(t) =>
+      if t.is_never() {
+        let checked = self.typed_exprs_any(env, args, st);
+        typed(type: rt,
+          value: e.p_rebuilt(pe_call_indirect(callee: callee_typed.value, args: checked.value)),
+          state: checked.state)
+      } else {
+        fail@compiler/report(e.at, "cannot call a value of type '" ++ st.itype_name(rt) ++ "'")
+      },
+    iv_record(_, _) | iv_union(_, _) =>
+      fail@compiler/report(e.at, "cannot call a value of type '" ++ st.itype_name(rt) ++ "'")
+  }
+}
+
+fn typed_exprs_any(self: context, env: map[bytes, itype], args: list[expr@compiler/ast], st: solver) -> checked_args {
+  match args {
+    nil() => checked_args(value: [], state: st),
+    cons(head, tail) => {
+      let arg = self.typed_expr(env, head, missing(), st);
+      let rest = self.typed_exprs_any(env, tail, arg.state);
+      checked_args(value: cons(head: arg.value, tail: rest.value), state: rest.state)
+    }
+  }
+}
+
 fn typed_function_call(self: context, env: map[bytes, itype], e: expr@compiler/ast,
   name: bytes, explicit: list[ty@compiler/ast], args: list[expr@compiler/ast],
   expected: maybe[itype], first: maybe[typed], st: solver) -> typed {
@@ -570,6 +781,11 @@ fn itype_args_for(params: list[bytes], bindings: map[bytes, itype]) -> list[ityp
 
 fn call_bindings(self: context, at: pos@compiler/ast, name: bytes, s: signature@compiler/builtins,
   explicit: list[ty@compiler/ast], expected: maybe[itype], st: solver) -> filled_bindings {
+  self.sig_bindings(at, name, s, s.ret, explicit, expected, st)
+}
+
+fn sig_bindings(self: context, at: pos@compiler/ast, name: bytes, s: signature@compiler/builtins,
+  pattern: ty@compiler/ast, explicit: list[ty@compiler/ast], expected: maybe[itype], st: solver) -> filled_bindings {
   if explicit.len() != 0 {
     if explicit.len() != s.type_params.len() {
       fail@compiler/report(at, "'" ++ name ++ "' takes " ++ s.type_params.len().to_text()
@@ -584,7 +800,7 @@ fn call_bindings(self: context, at: pos@compiler/ast, name: bytes, s: signature@
       cons(_, _) => {
         let base: map[bytes, itype] = match expected {
           missing() => empty_map(),
-          found(value) => st.soft_extract(s.ret, value, empty_map[bytes, itype](), false)
+          found(value) => st.soft_extract(pattern, value, empty_map[bytes, itype](), false)
         };
         st.fill_unbound_params(at, name, s.type_params, s.type_params.integer_params(s.constraints, self.closed), base)
       }
@@ -710,6 +926,14 @@ fn unified(self: ty@compiler/ast, actual: ty@compiler/ast, bindings: map[bytes, 
     t_record(name, args) | t_union(name, args) =>
       if actual.base_name() == name { args.all_unified(actual.type_args_of(), bindings) }
       else { bindings },
+    t_fn(params, ret) => match actual {
+      t_fn(ap, ar) =>
+        if params.len() == ap.len() {
+          ret.unified(ar, params.all_unified(ap, bindings))
+        } else { bindings },
+      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
+        | t_union(_, _) | t_world(_) | t_param(_) => bindings
+    },
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => bindings
   }
 }
@@ -775,6 +999,7 @@ fn is_checked_p_var(self: p_expr) -> bool {
     pe_int(_, _, _, _) | pe_bool(_) | pe_bytes(_) | pe_neg(_, _) | pe_complement(_, _)
       | pe_not(_) | pe_binary(_, _, _, _, _) | pe_cast(_, _, _)
       | pe_compare(_, _, _, _, _, _, _, _) | pe_if(_, _, _) | pe_call(_, _, _, _, _, _)
+      | pe_fn(_, _, _, _, _, _) | pe_call_indirect(_, _)
       | pe_make(_, _, _) | pe_block(_) | pe_get(_, _) | pe_region(_, _)
       | pe_switch(_, _) | pe_shape(_, _, _) | pe_try(_, _, _, _, _, _, _, _)
       | pe_keep(_, _, _) | pe_hole(_) => false
@@ -864,7 +1089,7 @@ fn finish_update(self: context, env: map[bytes, itype], e: expr@compiler/ast, ba
           stmts: [ps_bind(name: fresh, value: b.value)], result: made))), state: updated.state)
       }
     },
-    iv_union(_, _) | iv_fixed(_) => base.cannot_update(st, rt)
+    iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => base.cannot_update(st, rt)
   }
 }
 
@@ -888,7 +1113,7 @@ fn ifield_of(self: context, at: pos@compiler/ast, target: expr@compiler/ast, rt:
         missing() => fail@compiler/report(at, "record '" ++ st.itype_name(rt) ++ "' has no field '" ++ name ++ "'")
       }
     },
-    iv_var(_) | iv_union(_, _) | iv_fixed(_) =>
+    iv_var(_) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) =>
       target.no_fields_in(st, rt)
   }
 }
@@ -919,7 +1144,7 @@ fn finish_field(self: context, at: pos@compiler/ast, target_expr: expr@compiler/
         missing() => fail@compiler/report(at, "record '" ++ st.itype_name(rt) ++ "' has no field '" ++ name ++ "'")
       }
     },
-    iv_union(_, _) | iv_fixed(_) => target_expr.no_fields_in(st, rt)
+    iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => target_expr.no_fields_in(st, rt)
   }
 }
 
@@ -941,9 +1166,9 @@ fn iunion_of(self: context, scrutinee: expr@compiler/ast, st: solver, rt: itype)
         imatched(name: t.type_name(), cases: self.cases_of_itype(name, args.all_to_itype()))
       },
       t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-        | t_world(_) | t_param(_) => scrutinee.not_a_union(st, rt)
+        | t_world(_) | t_param(_) | t_fn(_, _) => scrutinee.not_a_union(st, rt)
     },
-    iv_var(_) | iv_record(_, _) => scrutinee.not_a_union(st, rt)
+    iv_var(_) | iv_record(_, _) | iv_fn(_, _) => scrutinee.not_a_union(st, rt)
   }
 }
 
@@ -972,7 +1197,7 @@ fn finish_match(self: context, env: map[bytes, itype], e: expr@compiler/ast,
       typed(type: res_ty, value: e.p_rebuilt(pe_hole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    iv_record(_, _) | iv_union(_, _) | iv_fixed(_) => {
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_fixed(_) => {
       let m = self.iunion_of(scrutinee, st, rt);
       match arms {
         nil() => panic("a match has no arms"),

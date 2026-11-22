@@ -1,8 +1,30 @@
-record closing { types: map[bytes, ty@compiler/ast], names: map[bytes, bytes], params: list[bytes], module: bytes }
+record closing {
+  types: map[bytes, ty@compiler/ast], names: map[bytes, bytes], params: list[bytes], module: bytes,
+  records: map[bytes, ty@compiler/ast]
+}
 
 fn closing_of(params: list[bytes], members: list[ty@compiler/ast], at: pos@compiler/ast) -> closing {
   closing(types: params.bindings_of@compiler/ast(members), names: params.member_names(members), params: params,
-    module: at.file.module_of@compiler/names())
+    module: at.file.module_of@compiler/names(), records: empty_map())
+}
+
+fn records_replaced(self: ty@compiler/ast, records: map[bytes, ty@compiler/ast]) -> ty@compiler/ast {
+  match self {
+    t_record(name, args) => match records.value_of(name) {
+      found(replacement) => if args.len() == 0 { replacement } else { t_record(name: name, args: args.all_records_replaced(records)) },
+      missing() => t_record(name: name, args: args.all_records_replaced(records))
+    },
+    t_union(name, args) => t_union(name: name, args: args.all_records_replaced(records)),
+    t_fn(params, ret) => t_fn(params: params.all_records_replaced(records), ret: ret.records_replaced(records)),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => self
+  }
+}
+
+fn all_records_replaced(self: list[ty@compiler/ast], records: map[bytes, ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.records_replaced(records), tail: tail.all_records_replaced(records))
+  }
 }
 
 fn member_names(self: list[bytes], members: list[ty@compiler/ast]) -> map[bytes, bytes] {
@@ -23,15 +45,16 @@ fn call_name(self: closing, name: bytes) -> bytes {
   }
 }
 
-fn ty_closed(self: ty@compiler/ast, c: closing) -> ty@compiler/ast { self.substituted(c.types) }
+fn ty_closed(self: ty@compiler/ast, c: closing) -> ty@compiler/ast { self.records_replaced(c.records).substituted(c.types) }
 
 fn types_closed(self: list[ty@compiler/ast], c: closing) -> list[ty@compiler/ast] {
-  self.all_substituted@compiler/ast(c.types)
+  self.all_records_replaced(c.records).all_substituted@compiler/ast(c.types)
 }
 
 fn expr_closed(self: expr@compiler/ast, c: closing) -> expr@compiler/ast {
   self with { kind: match self.kind {
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => self.kind,
+    e_fn_ref(name, type_args) => e_fn_ref(name: name, type_args: type_args.types_closed(c)),
     e_neg(operand) => e_neg(operand: operand.expr_closed(c)),
     e_complement(operand) => e_complement(operand: operand.expr_closed(c)),
     e_not(operand) => e_not(operand: operand.expr_closed(c)),
@@ -40,6 +63,7 @@ fn expr_closed(self: expr@compiler/ast, c: closing) -> expr@compiler/ast {
       e_if(cond: cond.expr_closed(c), then_block: then_block.block_closed(c), else_block: else_block.block_closed(c)),
     e_call(name, type_args, args, dotted, lookup) => e_call(name: if dotted { name } else { c.call_name(name) },
       type_args: type_args.types_closed(c), args: args.exprs_closed(c), dotted: dotted, lookup: lookup),
+    e_call_expr(callee, args) => e_call_expr(callee: callee.expr_closed(c), args: args.exprs_closed(c)),
     e_make(name, type_args, inits) =>
       e_make(name: name, type_args: type_args.types_closed(c), inits: inits.inits_closed(c)),
     e_update(base, inits) => e_update(base: base.expr_closed(c), inits: inits.inits_closed(c)),
@@ -341,7 +365,7 @@ fn param_of_closed_impl(self: impl_decl@compiler/ast, table: map[bytes, list[ty@
       missing() => missing()
     },
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
-      | t_world(_) => missing()
+      | t_world(_) | t_fn(_, _) => missing()
   }
 }
 
@@ -399,4 +423,34 @@ fn with_closed_impls(self: program@compiler/ast) -> program@compiler/ast {
     let e = self.impls.impls_expanded(split.picked, table, closed_expansion(impls: [], made: []));
     self with { impls: e.impls.reversed(), funcs: split.kept ++ e.made }
   }
+}
+
+fn fn_impl_map(self: context, impls: list[impl_decl@compiler/ast], names: map[bytes, bool]) -> map[bytes, bool] {
+  match impls {
+    nil() => names,
+    cons(head, tail) => self.fn_impl_map(tail,
+      if self.is_function_sentinel(head.for_type) { head.funcs.part_names_into(names) } else { names })
+  }
+}
+
+fn with_fn_impls(self: context, funcs: list[func@compiler/ast], names: map[bytes, bool]) -> list[func@compiler/ast] {
+  match self.function_type_identity() {
+    missing() => funcs,
+    found(fn_id) => funcs.fn_impls_opened(names, fn_id)
+  }
+}
+
+fn fn_impls_opened(self: list[func@compiler/ast], names: map[bytes, bool], fn_id: bytes) -> list[func@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if names.contains(head.name) { head.fn_impl_opened(fn_id) } else { head },
+      tail: tail.fn_impls_opened(names, fn_id))
+  }
+}
+
+fn fn_impl_opened(self: func@compiler/ast, fn_id: bytes) -> func@compiler/ast {
+  let c = closing(types: empty_map(), names: empty_map(), params: [], module: self.at.file.module_of@compiler/names(),
+    records: empty_map().with_entry(fn_id, t_param(name: fn_type_param)));
+  let opened = self.func_closed(c, self.name);
+  opened with { type_params: cons(head: fn_type_param, tail: opened.type_params) }
 }

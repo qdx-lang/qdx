@@ -1,0 +1,406 @@
+const tag_ty_int = 1
+const tag_ty_bool = 2
+const tag_ty_bytes = 3
+const tag_ty_never = 4
+const tag_ty_entity = 5
+const tag_ty_param = 6
+const tag_ty_param_free = 7
+const tag_ty_fn = 8
+const tag_ty_record = 9
+const tag_ty_union = 10
+const tag_ty_world = 11
+
+const tag_decl_record = 20
+const tag_decl_union = 21
+const tag_decl_world = 22
+const tag_type_scc = 23
+const tag_type_scc_ref = 24
+const tag_type_ext_ref = 25
+const tag_type_ext_raw = 26
+const tag_type_member = 27
+
+record named_view { type_key: bytes, label: bytes }
+
+fn int_kind_tag(self: int_kind@compiler/ast) -> i64 {
+  match self {
+    ik_u8() => 1,
+    ik_u16() => 2,
+    ik_u32() => 3,
+    ik_u64() => 4,
+    ik_i8() => 5,
+    ik_i16() => 6,
+    ik_i32() => 7,
+    ik_i64() => 8
+  }
+}
+
+fn bool_bit(self: bool) -> i64 { if self { 1 } else { 0 } }
+
+fn index_of_name(self: list[bytes], target: bytes, at: i64) -> maybe[i64] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head == target { found(value: at) } else { tail.index_of_name(target, at + 1) }
+  }
+}
+
+fn names_in_ty(self: ty@compiler/ast, acc: list[bytes]) -> list[bytes] {
+  match self {
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_param(_) => acc,
+    t_fn(params, ret) => params.names_in_tys(ret.names_in_ty(acc)),
+    t_record(name, args) | t_union(name, args) => args.names_in_tys(cons(head: name, tail: acc)),
+    t_world(name) => cons(head: name, tail: acc)
+  }
+}
+
+fn names_in_tys(self: list[ty@compiler/ast], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_tys(head.names_in_ty(acc))
+  }
+}
+
+fn names_in_params(self: list[param@compiler/ast], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_params(head.type.names_in_ty(acc))
+  }
+}
+
+fn names_in_cases(self: list[case_decl@compiler/ast], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.names_in_cases(head.fields.names_in_params(acc))
+  }
+}
+
+fn decl_type_deps(shapes: shapes@compiler/checked, name: bytes) -> list[bytes] {
+  let view_deps: list[bytes] = match shapes.views.value_of(name) {
+    found(v) => v.result.names_in_ty([]),
+    missing() => []
+  };
+  match shapes.records.value_of(name) {
+    found(decl) => decl.fields.names_in_params(view_deps),
+    missing() => match shapes.unions.value_of(name) {
+      found(decl) => decl.cases.names_in_cases(view_deps),
+      missing() => match shapes.worlds.value_of(name) {
+        found(w) => w.components ++ view_deps,
+        missing() => view_deps
+      }
+    }
+  }
+}
+
+fn collect_decl_names(pending: list[bytes], shapes: shapes@compiler/checked,
+  seen: map[bytes, bool], acc: list[bytes]) -> list[bytes] {
+  match pending {
+    nil() => acc,
+    cons(head, tail) =>
+      if seen.contains(head) { collect_decl_names(tail, shapes, seen, acc) }
+      else {
+        let deps = decl_type_deps(shapes, head);
+        collect_decl_names(deps ++ tail, shapes, seen.with_entry(head, true), cons(head: head, tail: acc))
+      }
+  }
+}
+
+fn build_type_adj(names: list[bytes], shapes: shapes@compiler/checked,
+  acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match names {
+    nil() => acc,
+    cons(head, tail) => build_type_adj(tail, shapes, acc.with_entry(head, decl_type_deps(shapes, head)))
+  }
+}
+
+fn scc_index_map(self: list[bytes], index: i64, acc: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.scc_index_map(index + 1, acc.with_entry(head, index))
+  }
+}
+
+fn encode_type_name(d: digest@std/crypto/blake3, name: bytes, scc_index: map[bytes, i64],
+  done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match scc_index.value_of(name) {
+    found(idx) => d.mixed(tag_type_scc_ref).mixed(idx),
+    missing() => match done.value_of(name) {
+      found(h) => d.mixed(tag_type_ext_ref).mixed_bytes(h),
+      missing() => d.mixed(tag_type_ext_raw).mixed_bytes(name)
+    }
+  }
+}
+
+fn encode_decl_ty(d: digest@std/crypto/blake3, t: ty@compiler/ast, type_params: list[bytes],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match t {
+    t_int(kind) => d.mixed(tag_ty_int).mixed(kind.int_kind_tag()),
+    t_bool() => d.mixed(tag_ty_bool),
+    t_bytes() => d.mixed(tag_ty_bytes),
+    t_never() => d.mixed(tag_ty_never),
+    t_entity() => d.mixed(tag_ty_entity),
+    t_param(p) => match type_params.index_of_name(p, 0) {
+      found(idx) => d.mixed(tag_ty_param).mixed(idx),
+      missing() => d.mixed(tag_ty_param_free).mixed_bytes(p)
+    },
+    t_fn(params, ret) => encode_decl_ty(
+      encode_decl_tys(d.mixed(tag_ty_fn).mixed(params.len()), params, type_params, scc_index, done),
+      ret, type_params, scc_index, done),
+    t_record(name, args) =>
+      encode_decl_tys(
+        encode_type_name(d.mixed(tag_ty_record), name, scc_index, done).mixed(args.len()),
+        args, type_params, scc_index, done),
+    t_union(name, args) =>
+      encode_decl_tys(
+        encode_type_name(d.mixed(tag_ty_union), name, scc_index, done).mixed(args.len()),
+        args, type_params, scc_index, done),
+    t_world(name) => encode_type_name(d.mixed(tag_ty_world), name, scc_index, done)
+  }
+}
+
+fn encode_decl_tys(d: digest@std/crypto/blake3, tys: list[ty@compiler/ast], type_params: list[bytes],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match tys {
+    nil() => d,
+    cons(head, tail) => encode_decl_tys(
+      encode_decl_ty(d, head, type_params, scc_index, done),
+      tail, type_params, scc_index, done)
+  }
+}
+
+fn encode_decl_fields(d: digest@std/crypto/blake3, fields: list[param@compiler/ast], type_params: list[bytes],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match fields {
+    nil() => d,
+    cons(head, tail) => encode_decl_fields(
+      encode_decl_ty(d.mixed_bytes(head.name), head.type, type_params, scc_index, done),
+      tail, type_params, scc_index, done)
+  }
+}
+
+fn encode_decl_cases(d: digest@std/crypto/blake3, cases: list[case_decl@compiler/ast], type_params: list[bytes],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match cases {
+    nil() => d,
+    cons(head, tail) => {
+      let d1 = d.mixed_bytes(head.name).mixed(head.fields.len());
+      let d2 = encode_decl_fields(d1, head.fields, type_params, scc_index, done);
+      encode_decl_cases(d2, tail, type_params, scc_index, done)
+    }
+  }
+}
+
+fn encode_view_shape(d: digest@std/crypto/blake3, view: maybe[view_shape@compiler/checked],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match view {
+    missing() => d.mixed(0),
+    found(v) => encode_decl_ty(d.mixed(1).mixed(v.params.len()), v.result, v.params, scc_index, done)
+  }
+}
+
+fn encode_type_member(d: digest@std/crypto/blake3, name: bytes, shapes: shapes@compiler/checked,
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  let d_view = encode_view_shape(d, shapes.views.value_of(name), scc_index, done);
+  match shapes.records.value_of(name) {
+    found(decl) => {
+      let d1 = d_view.mixed(tag_decl_record).mixed_bytes(decl.name)
+        .mixed(decl.hidden.opaque.bool_bit()).mixed(decl.params.len()).mixed(decl.fields.len());
+      encode_decl_fields(d1, decl.fields, decl.params, scc_index, done)
+    },
+    missing() => match shapes.unions.value_of(name) {
+      found(decl) => {
+        let d1 = d_view.mixed(tag_decl_union).mixed_bytes(decl.name)
+          .mixed(decl.hidden.opaque.bool_bit()).mixed(decl.params.len()).mixed(decl.cases.len());
+        encode_decl_cases(d1, decl.cases, decl.params, scc_index, done)
+      },
+      missing() => match shapes.worlds.value_of(name) {
+        found(w) => {
+          let d1 = d_view.mixed(tag_decl_world).mixed_bytes(w.name)
+            .mixed(w.kept_versions).mixed(w.components.len());
+          encode_world_components(d1, w.components, scc_index, done)
+        },
+        missing() => d_view.mixed(tag_type_ext_raw).mixed_bytes(name)
+      }
+    }
+  }
+}
+
+fn encode_world_components(d: digest@std/crypto/blake3, components: list[bytes],
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match components {
+    nil() => d,
+    cons(head, tail) => encode_world_components(
+      encode_decl_ty(d, t_record@compiler/ast(name: head, args: []), [], scc_index, done),
+      tail, scc_index, done)
+  }
+}
+
+fn encode_type_scc(d: digest@std/crypto/blake3, members: list[bytes], shapes: shapes@compiler/checked,
+  scc_index: map[bytes, i64], done: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match members {
+    nil() => d,
+    cons(head, tail) =>
+      encode_type_scc(encode_type_member(d, head, shapes, scc_index, done), tail, shapes, scc_index, done)
+  }
+}
+
+fn store_type_members(members: list[bytes], group_hash: bytes, idx: i64,
+  done: map[bytes, bytes]) -> map[bytes, bytes] {
+  match members {
+    nil() => done,
+    cons(head, tail) => {
+      let mh = blake3_start@std/crypto/blake3().mixed(tag_type_member).mixed_bytes(group_hash).mixed(idx).finished();
+      store_type_members(tail, group_hash, idx + 1, done.with_entry(head, mh))
+    }
+  }
+}
+
+fn hash_type_sccs(sccs: list[list[bytes]], shapes: shapes@compiler/checked,
+  done: map[bytes, bytes]) -> map[bytes, bytes] {
+  match sccs {
+    nil() => done,
+    cons(raw_scc, tail) => {
+      let scc = raw_scc.sorted();
+      let scc_index = scc.scc_index_map(0, empty_map());
+      let d0 = blake3_start@std/crypto/blake3().mixed(tag_type_scc).mixed(scc.len());
+      let group_hash = encode_type_scc(d0, scc, shapes, scc_index, done).finished();
+      hash_type_sccs(tail, shapes, store_type_members(scc, group_hash, 0, done))
+    }
+  }
+}
+
+fn type_decl_hashes(shapes: shapes@compiler/checked, root_types: list[ty@compiler/ast]) -> map[bytes, bytes] {
+  let roots = root_types.names_in_tys([]).sorted();
+  let all = collect_decl_names(roots, shapes, empty_map(), []).sorted();
+  let adj = build_type_adj(all, shapes, empty_map());
+  hash_type_sccs(tarjan_sccs(all, adj), shapes, empty_map())
+}
+
+fn encode_concrete_ty(d: digest@std/crypto/blake3, t: ty@compiler/ast,
+  type_hashes: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match t {
+    t_int(kind) => d.mixed(tag_ty_int).mixed(kind.int_kind_tag()),
+    t_bool() => d.mixed(tag_ty_bool),
+    t_bytes() => d.mixed(tag_ty_bytes),
+    t_never() => d.mixed(tag_ty_never),
+    t_entity() => d.mixed(tag_ty_entity),
+    t_param(p) => d.mixed(tag_ty_param_free).mixed_bytes(p),
+    t_fn(params, ret) => encode_concrete_ty(
+      encode_concrete_tys(d.mixed(tag_ty_fn).mixed(params.len()), params, type_hashes),
+      ret, type_hashes),
+    t_record(name, args) => encode_concrete_tys(
+      encode_type_name(d.mixed(tag_ty_record), name, empty_map(), type_hashes).mixed(args.len()),
+      args, type_hashes),
+    t_union(name, args) => encode_concrete_tys(
+      encode_type_name(d.mixed(tag_ty_union), name, empty_map(), type_hashes).mixed(args.len()),
+      args, type_hashes),
+    t_world(name) => encode_type_name(d.mixed(tag_ty_world), name, empty_map(), type_hashes)
+  }
+}
+
+fn encode_concrete_tys(d: digest@std/crypto/blake3, tys: list[ty@compiler/ast],
+  type_hashes: map[bytes, bytes]) -> digest@std/crypto/blake3 {
+  match tys {
+    nil() => d,
+    cons(head, tail) => encode_concrete_tys(encode_concrete_ty(d, head, type_hashes), tail, type_hashes)
+  }
+}
+
+record view_walk {
+  visited: map[bytes, bool],
+  found_views: map[bytes, named_view]
+}
+
+fn field_param_types(self: list[param@compiler/ast], later: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => later,
+    cons(head, tail) => cons(head: head.type, tail: tail.field_param_types(later))
+  }
+}
+
+fn cases_field_types(self: list[case_decl@compiler/ast], later: list[ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match self {
+    nil() => later,
+    cons(head, tail) => head.fields.field_param_types(tail.cases_field_types(later))
+  }
+}
+
+fn walk_views_tys(tys: list[ty@compiler/ast], shapes: shapes@compiler/checked, st: view_walk) -> view_walk {
+  match tys {
+    nil() => st,
+    cons(head, tail) => walk_views_tys(tail, shapes, walk_views_ty(head, shapes, st))
+  }
+}
+
+fn walk_views_ty(t: ty@compiler/ast, shapes: shapes@compiler/checked, st: view_walk) -> view_walk {
+  match t {
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_param(_) => st,
+    t_fn(params, ret) => walk_views_tys(params, shapes, walk_views_ty(ret, shapes, st)),
+    t_world(name) => {
+      let key = t.type_name();
+      if st.visited.contains(key) { st } else {
+        let next_st = st with { visited: st.visited.with_entry(key, true) };
+        match shapes.worlds.value_of(name) {
+          missing() => next_st,
+          found(w) => walk_views_world(w.components, shapes, next_st)
+        }
+      }
+    },
+    t_record(name, args) => {
+      let key = t.type_name();
+      if st.visited.contains(key) { st } else {
+        let with_v = st with { visited: st.visited.with_entry(key, true) };
+        let with_view = match shapes.view_of(t) {
+          found(v) => {
+            let nv = named_view(type_key: key, label: v.view_label(t));
+            let res_t = v.view_result(t);
+            walk_views_ty(res_t, shapes,
+              with_v with { found_views: with_v.found_views.with_entry(key, nv) })
+          },
+          missing() => with_v
+        };
+        let rec_tys: list[ty@compiler/ast] = if shapes.records.contains(name) {
+          shapes.fields_of(name, args).field_param_types(args)
+        } else { args };
+        walk_views_tys(rec_tys, shapes, with_view)
+      }
+    },
+    t_union(name, args) => {
+      let key = t.type_name();
+      if st.visited.contains(key) { st } else {
+        let with_v = st with { visited: st.visited.with_entry(key, true) };
+        let with_view = match shapes.view_of(t) {
+          found(v) => {
+            let nv = named_view(type_key: key, label: v.view_label(t));
+            let res_t = v.view_result(t);
+            walk_views_ty(res_t, shapes,
+              with_v with { found_views: with_v.found_views.with_entry(key, nv) })
+          },
+          missing() => with_v
+        };
+        let union_tys: list[ty@compiler/ast] = if shapes.unions.contains(name) {
+          shapes.cases_of(name, args).cases_field_types(args)
+        } else { args };
+        walk_views_tys(union_tys, shapes, with_view)
+      }
+    }
+  }
+}
+
+fn walk_views_world(components: list[bytes], shapes: shapes@compiler/checked, st: view_walk) -> view_walk {
+  match components {
+    nil() => st,
+    cons(head, tail) => walk_views_world(tail, shapes,
+      walk_views_ty(t_record@compiler/ast(name: head, args: []), shapes, st))
+  }
+}
+
+fn named_views_from_entries(self: list[map_entry[bytes, named_view]]) -> list[named_view] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value, tail: tail.named_views_from_entries())
+  }
+}
+
+fn reachable_views(tys: list[ty@compiler/ast], shapes: shapes@compiler/checked) -> list[named_view] {
+  walk_views_tys(tys, shapes, view_walk(visited: empty_map(), found_views: empty_map()))
+    .found_views.map_entries().named_views_from_entries()
+}

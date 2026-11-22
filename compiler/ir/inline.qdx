@@ -1,6 +1,6 @@
 const inlined_mark = "%inline"
 
-record inlining { candidates: map[bytes, ir_func] }
+record inlining { candidates: map[bytes, ir_func], fn_refs: map[bytes, bool] }
 
 record got_inlined_term { next: i64, term: term }
 
@@ -29,7 +29,7 @@ fn calls_itself(self: ir_func) -> bool { self.body.labels_in_term([]).contains(s
 fn only_forwards(self: ir_func) -> bool {
   self.body.steps.len() == 0 and match self.body.result.kind {
     v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _) | v_switch(_, _) => false,
-    v_call(_, _, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+    v_call(_, _, _) | v_call_indirect(_, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
       | v_compare(_, _, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_get(_, _) | v_make(_, _, _) => true
   }
@@ -38,7 +38,7 @@ fn only_forwards(self: ir_func) -> bool {
 fn neither_branches_nor_calls_value(self: value) -> bool {
   match self.kind {
     v_block(body) | v_region(body, _) => body.neither_branches_nor_calls(),
-    v_call(_, _, _) | v_short(_, _, _) | v_if(_, _, _) | v_switch(_, _) => false,
+    v_call(_, _, _) | v_call_indirect(_, _) | v_short(_, _, _) | v_if(_, _, _) | v_switch(_, _) => false,
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
       | v_builtin(_, _) | v_get(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => true
   }
@@ -89,7 +89,7 @@ fn renamed_atom(self: atom, renames: map[bytes, bytes]) -> atom {
       found(new_name) => atom(at: self.at, kind: a_var(name: new_name)),
       missing() => self
     },
-    a_int(_) | a_bool(_) | a_bytes(_) => self
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
   }
 }
 test renamed_atom_rewrites_bound_vars_only {
@@ -169,6 +169,8 @@ fn renamed_value(self: value, renames: map[bytes, bytes], suffix: bytes, all: bo
     v_if(cond, then_term, else_term) => v_if(cond: cond.renamed_atom(renames),
       then_term: then_term.renamed_term(renames, suffix, all), else_term: else_term.renamed_term(renames, suffix, all)),
     v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args.renamed_atoms(renames)),
+    v_call_indirect(callee, args) =>
+      v_call_indirect(callee: callee.renamed_atom(renames), args: args.renamed_atoms(renames)),
     v_builtin(which, args) => v_builtin(which: which, args: args.renamed_atoms(renames)),
     v_world(op, name, component_index, layout, args) => v_world(op: op, name: name,
       component_index: component_index, layout: layout, args: args.renamed_atoms(renames)),
@@ -247,7 +249,7 @@ fn names_bound_in_value(self: value, later: list[bytes]) -> list[bytes] {
     v_if(_, then_term, else_term) => then_term.names_bound_in_term(else_term.names_bound_in_term(later)),
     v_block(body) | v_region(body, _) => body.names_bound_in_term(later),
     v_switch(_, arms) => arms.names_bound_in_arms(later),
-    v_call(_, _, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+    v_call(_, _, _) | v_call_indirect(_, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
       | v_compare(_, _, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_get(_, _) => later
   }
@@ -263,7 +265,7 @@ fn param_bindings(self: list[bytes], args: list[atom], suffix: bytes, done: list
         a_var(name) =>
           if name.is_made_name() or bound.contains(name) { tail.param_bound(later, suffix, done, renames, head, arg, bound) }
           else { tail.param_bindings(later, suffix, done, renames.with_entry(head, name), bound) },
-        a_int(_) | a_bool(_) | a_bytes(_) =>
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) =>
           tail.param_bound(later, suffix, done, renames, head, arg, bound)
       }
     }
@@ -311,7 +313,7 @@ fn inlined_value(self: inlining, active: list[bytes], next: i64, v: value) -> go
       got_inlined_value(next: a.next, value: value(at: v.at, kind: v_switch(scrutinee: scrutinee, arms: a.arms)))
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) =>
+      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) =>
       got_inlined_value(next: next, value: v)
   }
 }
@@ -360,12 +362,12 @@ fn inlined_term(self: inlining, active: list[bytes], next: i64, t: term) -> got_
 }
 
 fn inlined_func(self: inlining, reached: map[bytes, bool], f: ir_func) -> ir_func {
-  if not reached.contains(f.name) { f } else {
-    match self.inlinable(f.name, []) {
-      found(_) => f,
-      missing() => ir_func(name: f.name, params: f.params, body: self.inlined_term([f.name], 0, f.body).term)
-    }
-  }
+  let kept = self.fn_refs.contains(f.name) or match self.inlinable(f.name, []) {
+    missing() => true,
+    found(_) => false
+  };
+  if not reached.contains(f.name) or not kept { f }
+  else { ir_func(name: f.name, params: f.params, body: self.inlined_term([f.name], 0, f.body).term) }
 }
 
 fn inlined_funcs(self: inlining, reached: map[bytes, bool], funcs: list[ir_func]) -> list[ir_func] {
@@ -384,9 +386,11 @@ fn reached_from(self: map[bytes, ir_func], pending: list[bytes], seen: map[bytes
         match self.value_of(head) {
           missing() => self.reached_from(tail, seen.with_entry(head, true), counting, counts),
           found(f) => {
-            let calls = f.body.labels_in_term([]);
+            let direct = f.body.term_calls(true, false, []);
+            let taken = f.body.term_calls(false, true, []);
+            let calls = if taken == [] { direct } else { taken ++ direct };
             self.reached_from(calls ++ tail, seen.with_entry(head, true), counting,
-              if counting { calls.with_counts(counts) } else { counts })
+              if counting { direct.with_counts(counts) } else { counts })
           }
         }
       }
@@ -400,37 +404,98 @@ fn with_counts(self: list[bytes], counts: map[bytes, i64]) -> map[bytes, i64] {
   }
 }
 
-fn labels_in_term(self: term, later: list[bytes]) -> list[bytes] {
-  self.steps.labels_in_steps(self.result.labels_in_value(later))
-}
-
-fn labels_in_steps(self: list[step], later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) =>
-        bound.labels_in_value(tail.labels_in_steps(later)),
-      st_run(ran) => ran.labels_in_value(tail.labels_in_steps(later))
+fn atom_calls(self: atom, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  if not include_fn_refs { later } else {
+    match self.kind {
+      a_fn(name) => cons(head: name, tail: later),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => later
     }
   }
 }
 
-fn labels_in_arms(self: list[ir_arm], later: list[bytes]) -> list[bytes] {
+fn atoms_calls(self: list[atom], include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
   match self {
     nil() => later,
-    cons(head, tail) => head.body.labels_in_term(tail.labels_in_arms(later))
+    cons(head, tail) => head.atom_calls(include_fn_refs, tail.atoms_calls(include_fn_refs, later))
   }
 }
 
-fn labels_in_value(self: value, later: list[bytes]) -> list[bytes] {
+fn placed_calls(self: list[placed_atom], include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) => head.value.atom_calls(include_fn_refs, tail.placed_calls(include_fn_refs, later))
+  }
+}
+
+fn term_calls(self: term, include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  self.steps.steps_calls(include_direct, include_fn_refs, self.result.value_calls(include_direct, include_fn_refs, later))
+}
+
+fn steps_calls(self: list[step], include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) | st_fields(_, bound) =>
+        bound.value_calls(include_direct, include_fn_refs, tail.steps_calls(include_direct, include_fn_refs, later)),
+      st_run(ran) => ran.value_calls(include_direct, include_fn_refs, tail.steps_calls(include_direct, include_fn_refs, later))
+    }
+  }
+}
+
+fn arms_calls(self: list[ir_arm], include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) => head.body.term_calls(include_direct, include_fn_refs, tail.arms_calls(include_direct, include_fn_refs, later))
+  }
+}
+
+fn value_calls(self: value, include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
   match self.kind {
-    v_call(name, type_args, _) => cons(head: name.call_label(type_args), tail: later),
-    v_short(_, _, right) => right.labels_in_term(later),
-    v_if(_, then_term, else_term) => then_term.labels_in_term(else_term.labels_in_term(later)),
-    v_block(body) | v_region(body, _) => body.labels_in_term(later),
-    v_switch(_, arms) => arms.labels_in_arms(later),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => later
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _) => a.atom_calls(include_fn_refs, later),
+    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
+      left.atom_calls(include_fn_refs, right.atom_calls(include_fn_refs, later)),
+    v_short(_, left, right) =>
+      left.atom_calls(include_fn_refs, right.term_calls(include_direct, include_fn_refs, later)),
+    v_if(cond, then_term, else_term) => cond.atom_calls(include_fn_refs,
+      then_term.term_calls(include_direct, include_fn_refs, else_term.term_calls(include_direct, include_fn_refs, later))),
+    v_call(name, type_args, args) => {
+      let rest = args.atoms_calls(include_fn_refs, later);
+      if include_direct { cons(head: name.call_label(type_args), tail: rest) } else { rest }
+    },
+    v_call_indirect(callee, args) => callee.atom_calls(include_fn_refs, args.atoms_calls(include_fn_refs, later)),
+    v_builtin(which, args) => match which {
+      m_function_at(_, entries) => if include_fn_refs { entries ++ args.atoms_calls(include_fn_refs, later) }
+        else { args.atoms_calls(include_fn_refs, later) },
+      m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+        | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+        | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)
+        | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
+        | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_) =>
+        args.atoms_calls(include_fn_refs, later)
+    },
+    v_world(_, _, _, _, args) => args.atoms_calls(include_fn_refs, later),
+    v_make(_, _, fields) => fields.placed_calls(include_fn_refs, later),
+    v_block(body) | v_region(body, _) => body.term_calls(include_direct, include_fn_refs, later),
+    v_switch(scrutinee, arms) =>
+      scrutinee.atom_calls(include_fn_refs, arms.arms_calls(include_direct, include_fn_refs, later))
+  }
+}
+
+fn labels_in_term(self: term, later: list[bytes]) -> list[bytes] {
+  self.term_calls(true, true, later)
+}
+
+pub fn fn_refs_in_funcs(self: list[ir_func], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.fn_refs_in_funcs(head.body.term_calls(false, true, acc))
+  }
+}
+
+fn labels_set(self: list[bytes], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.labels_set(acc.with_entry(head, true))
   }
 }
 
@@ -439,8 +504,8 @@ record got_reached { seen: map[bytes, bool], counts: map[bytes, i64] }
 pub fn with_single_calls_inlined(self: ir_program) -> ir_program {
   let table = self.funcs.funcs_by_label(empty_map());
   let found_reached = self.reached(table, true);
-  let context = inlining(candidates: found_reached.counts.map_entries()
-    .candidates_of(table, self.root,
-    empty_map()));
+  let context = inlining(
+    candidates: found_reached.counts.map_entries().candidates_of(table, self.root, empty_map()),
+    fn_refs: self.funcs.fn_refs_in_funcs([]).labels_set(empty_map()));
   self with { funcs: context.inlined_funcs(found_reached.seen, self.funcs) }
 }
