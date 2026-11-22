@@ -263,7 +263,9 @@ pub trait decoded {
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
-| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`. Gives `decode_error`: `unexpected_end()`, `invalid_bool(byte: u8)`, `unknown_case(type_name: bytes, index: i64)`, `negative_length(length: i64)` or `trailing_bytes(count: i64)`. |
+| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
+
+A `decode_error` is `unexpected_end()` when the bytes run out, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value](#function-values) whose code the program does not hold.
 
 ```qdx
 union move { step(dx: i64, dy: i64), wait() }
@@ -276,6 +278,33 @@ fn main() -> i64 {
 
 ```status
 0
+```
+
+## Function values
+
+In `core/function.qdx`. The record `function` stands for every function type in an `impl`, so `impl shown for function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "language#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.
+
+| Trait | For a function value |
+| --- | --- |
+| `equatable`, `ordered` | Compares the values' places among the program's functions of their type, which follow the order of their hashes, so two values are equal when their code is. |
+| `hashed` | Mixes the 32-byte hash of the code. |
+| `shown` | `fn#` and the first 8 bytes of the hash in hex, as `fn#332ae74088cee6e2`. |
+| `encoded`, `decoded` | Writes the 32-byte hash. Reading finds the function with that hash by a binary search over the program's functions of that type, and gives `unknown_function(hash)` when there is none. |
+
+```qdx
+fn double(n: i64) -> i64 { n * 2 }
+
+fn main() -> i64 {
+  let saved = double.encoded_value();
+  match saved.decoded_value[fn(i64) -> i64]() {
+    ok(f) => f(21),
+    err(_) => 0
+  }
+}
+```
+
+```status
+42
 ```
 
 ## Lists

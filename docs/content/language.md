@@ -34,6 +34,7 @@ fn main() -> i64 { 42 }
 | a union | One of its declared cases, with that case's fields. |
 | `name[type, ...]` | A record or union with [type parameters](#type-parameters), given its type arguments. |
 | `list[T]` | A [list](#lists) of values of type `T`. |
+| `fn(A, B) -> R` | A [function value](#function-values) taking an `A` and a `B` and giving an `R`. |
 | a world | One version of that world. See [the engine]({{< relref "engine#worlds" >}}). |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
@@ -190,6 +191,39 @@ A function takes `self` when its first parameter is the value it works on, which
 - Its first arguments are parts of equal standing with no subject among them, as in `area(width, height)` above.
 
 [The library]({{< relref "library" >}}) shows each function in the form it is called.
+
+## Function values
+
+A function's name written where a value goes gives the function as a value, whose type `fn(A, B) -> R` lists the parameter types and the result. A value of that type is called like a function, and the call is checked against its type.
+
+```qdx
+record rule { name: bytes, apply: fn(i64) -> i64 }
+
+fn double(n: i64) -> i64 { n * 2 }
+
+fn twice(k: i64) -> i64 { k * 2 }
+
+fn run(self: rule, value: i64) -> i64 { (self.apply)(value) }
+
+fn main() -> i64 {
+  let first = rule(name: "a", apply: double);
+  let second = rule(name: "a", apply: twice);
+  print(first.show() ++ " " ++ (first == second).show() ++ " " ++ first.run(21).to_text() ++ "\n")
+}
+```
+
+```output
+rule(name: "a", apply: fn#332ae74088cee6e2) true 42
+```
+
+- **Naming one.** A generic function takes its type arguments, written as `first[i64]` or worked out from the type expected where it is used. A `self` function is named the same way, and when its name belongs to several types the expected type's first parameter chooses, so `let size_of: fn(box) -> i64 = size` picks the `size` for `box`. A name that still matches more than one function is refused. A test cannot be taken as a value.
+- **Calling one.** `f(a, b)` calls the value `f`. A field holding a function is called through brackets, as in `(self.apply)(value)`, because `self.apply(value)` is a dot call, and a dot call finds its function by the type of the value before the dot. A parameter or `let` of a function type hides a function of the same name, as any later name hides an earlier one.
+- **What a value is.** A function value is its code. Two functions with the same parameter types, result and body are the same value whatever they and their parameters are called, which is why `first == second` above, and renaming a function never changes its value while editing its body does. The code is known by its BLAKE3 hash, worked out from the checked body, so the hash is the same in every build and on every machine.
+- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code.
+- **Shape functions.** The functions of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_at[F](index)` gives the function at a place and stops the program outside them, and `f.function_hash()` gives the 32-byte hash. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` finds no fields in a function value and `build self case` makes the function at that place.
+- **Where they cannot go.** A world's component holds only `i64`, `bool` and `entity`, so it cannot hold a function.
+
+A trait is the form for behaviour that belongs to a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
 
 ## Tests
 

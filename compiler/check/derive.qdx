@@ -48,6 +48,14 @@ fn decl_params(self: shape_decl) -> list[bytes] {
   }
 }
 
+fn decl_needs(self: shape_decl, t: trait_decl@compiler/ast) -> list[type_constraint@compiler/ast] {
+  match self {
+    sd_record(decl) => decl.params.constraints_needed(t),
+    sd_union(decl) => decl.params.constraints_needed(t),
+    sd_fn(_, _) => []
+  }
+}
+
 fn decl_hidden(self: shape_decl) -> hiding@compiler/ast {
   match self {
     sd_record(decl) => decl.hidden,
@@ -146,6 +154,16 @@ fn trait_decl_named(self: context, name: bytes) -> maybe[trait_decl@compiler/ast
   }
 }
 
+fn shape_decl_of(self: context, t: ty@compiler/ast) -> maybe[shape_decl] {
+  if not t.is_fn_type() { self.shape_decl_named(t.base_name()) }
+  else {
+    match self.function_type_identity() {
+      found(fn_id) => found(value: sd_fn(fn_id: fn_id, own: t_param(name: fn_type_param))),
+      missing() => missing()
+    }
+  }
+}
+
 fn shape_decl_named(self: context, name: bytes) -> maybe[shape_decl] {
   match self.declared_named(name) {
     found(value) => match value {
@@ -167,7 +185,11 @@ fn derive_blocker(self: context, t: trait_decl@compiler/ast, wanted: ty@compiler
     t_param(_) => missing(),
     t_record(name, args) | t_union(name, args) =>
       self.named_blocker(t, wanted, name, args, visiting),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_fn(_, _) =>
+    t_fn(_, _) => match self.derivable_for(t.name, wanted) {
+      can_derive(_, _) => missing(),
+      cannot_derive(_) | not_derived() => self.impl_blocker(t, wanted)
+    },
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) =>
       self.impl_blocker(t, wanted)
   }
 }
@@ -226,7 +248,7 @@ fn decl_blocker(self: context, t: trait_decl@compiler/ast, decl: shape_decl, vis
     }
   }
   else {
-    let assumed = self.with_constraints(decl.decl_params().constraints_needed(t));
+    let assumed = self.with_constraints(decl.decl_needs(t));
     assumed.field_types_blocker(t, decl.decl_fields(), visiting)
   }
 }
@@ -953,7 +975,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
   constraints: list[type_constraint@compiler/ast], suffix: bytes) -> derived_part {
   match funcs {
     nil() => derived_part(decl: impl_decl@compiler/ast(at: decl.decl_at(), trait: t.name, type_params: decl.decl_params(),
-      constraints: constraints, for_type: decl.decl_type(), funcs: []), funcs: []),
+      constraints: constraints, for_type: decl.decl_label_type(), funcs: []), funcs: []),
     cons(head, tail) => {
       let own = decl.decl_type();
       let at = decl.decl_at();
@@ -964,7 +986,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
         part: head.derived_part());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
-      let name = head.name.impl_label@compiler/ast(own) ++ suffix;
+      let name = head.name.impl_label@compiler/ast(decl.decl_label_type()) ++ suffix;
       let made: func@compiler/ast = func(at: at, name: name, type_params: decl.decl_params() ++ fresh,
         constraints: constraints ++ head.constraints.constraints_renamed(head.type_params.renaming(fresh, empty_map())),
         params: head.params.fields_substituted@compiler/ast(b), ret: head.ret.substituted(b), body: body,
@@ -972,7 +994,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let more = self.derived_funcs(t, decl, tail, constraints, suffix);
       let part = impl_func@compiler/ast(written: head.name.bare_name@compiler/names(), name: name);
       derived_part(decl: impl_decl@compiler/ast(at: more.decl.at, trait: t.name, type_params: more.decl.type_params,
-        constraints: constraints, for_type: own, funcs: cons(head: part, tail: more.decl.funcs)),
+        constraints: constraints, for_type: decl.decl_label_type(), funcs: cons(head: part, tail: more.decl.funcs)),
         funcs: cons(head: made, tail: more.funcs))
     }
   }
@@ -1033,7 +1055,7 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
                     others: found(value: site), part: "");
                   let key = t.name.impl_key(i.for_type);
                   let extra = if done.seen.contains(key) { done.extra }
-                    else { self.derived_funcs(t, decl, t.funcs, decl.decl_params().constraints_needed(t), derived_suffix).funcs ++ done.extra };
+                    else { self.derived_funcs(t, decl, t.funcs, decl.decl_needs(t), derived_suffix).funcs ++ done.extra };
                   others_done(funcs: cons(head: f.with_body(sw.expanded_block(f.body)), tail: done.funcs),
                     extra: extra, seen: cons(head: key, tail: done.seen))
                 }
@@ -1063,7 +1085,7 @@ fn derivable_for(self: context, trait: bytes, arg: ty@compiler/ast) -> derivable
     found(t) =>
       if not t.is_derived_trait() { not_derived() }
       else {
-        match self.shape_decl_named(arg.base_name()) {
+        match self.shape_decl_of(arg) {
           missing() => not_derived(),
           found(decl) => match self.whole_blocker(t, decl) {
             found(reason) => cannot_derive(reason: reason),
@@ -1077,7 +1099,7 @@ fn derivable_for(self: context, trait: bytes, arg: ty@compiler/ast) -> derivable
 fn derived_impl_of(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[impl_decl@compiler/ast] {
   match self.derivable_for(trait, arg) {
     can_derive(t, decl) => found(value: impl_decl@compiler/ast(at: decl.decl_at(), trait: trait,
-      type_params: decl.decl_params(), constraints: decl.decl_params().constraints_needed(t), for_type: decl.decl_type(),
+      type_params: decl.decl_params(), constraints: decl.decl_needs(t), for_type: decl.decl_type(),
       funcs: [])),
     cannot_derive(_) | not_derived() => missing()
   }
@@ -1090,7 +1112,7 @@ fn derive_refusal(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[by
   }
 }
 
-record wanted { t: trait_decl@compiler/ast, decl: shape_decl, key: bytes }
+record wanted { t: trait_decl@compiler/ast, decl: shape_decl, key: bytes, written: list[bytes] }
 
 fn traits_by_func(self: list[trait_decl@compiler/ast], m: map[bytes, trait_decl@compiler/ast])
   -> map[bytes, trait_decl@compiler/ast] {
@@ -1111,8 +1133,23 @@ fn funcs_of_trait(self: list[trait_func@compiler/ast], t: trait_decl@compiler/as
 fn wanted_for(self: context, trait: bytes, t: ty@compiler/ast, acc: list[wanted]) -> list[wanted] {
   match t {
     t_record(_, args) | t_union(_, args) => self.wanted_in(trait, t, args, acc),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
-      | t_fn(_, _) => acc
+    t_fn(_, _) => match self.impl_for(trait, t) {
+      found(i) => match self.trait_decl_named(trait) {
+        found(found_trait) => match self.shape_decl_of(t) {
+          found(decl) => cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(decl.decl_label_type()),
+            written: i.funcs.impl_func_names()), tail: acc),
+          missing() => acc
+        },
+        missing() => acc
+      },
+      missing() => match self.derivable_for(trait, t) {
+        can_derive(found_trait, decl) =>
+          cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(decl.decl_label_type()), written: []),
+            tail: acc),
+        cannot_derive(_) | not_derived() => acc
+      }
+    },
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) => acc
   }
 }
 
@@ -1123,7 +1160,7 @@ fn wanted_in(self: context, trait: bytes, t: ty@compiler/ast, args: list[ty@comp
     match self.derivable_for(trait, t) {
       can_derive(found_trait, decl) =>
         self.wanted_in_needs(found_trait.funcs.trait_needs(), args,
-          cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(t)), tail: inner)),
+          cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(t), written: []), tail: inner)),
       cannot_derive(_) | not_derived() => inner
     }
   }
@@ -1193,12 +1230,30 @@ fn wanted_keys(self: list[wanted]) -> list[bytes] {
   }
 }
 
-fn wanted_funcs(self: context, wants: list[wanted]) -> list[func@compiler/ast] {
+fn wanted_funcs(self: context, wants: list[wanted], table: map[bytes, func@compiler/ast]) -> list[func@compiler/ast] {
   match wants {
     nil() => [],
-    cons(head, tail) =>
-      self.derived_funcs(head.t, head.decl, head.t.funcs, head.decl.decl_params().constraints_needed(head.t), "").funcs
-        ++ self.wanted_funcs(tail)
+    cons(head, tail) => match head.written {
+      nil() => self.derived_funcs(head.t, head.decl, head.t.funcs, head.decl.decl_needs(head.t), "").funcs,
+      cons(_, _) => head.written.funcs_in(table)
+    } ++ self.wanted_funcs(tail, table)
+  }
+}
+
+fn impl_func_names(self: list[impl_func@compiler/ast]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.name, tail: tail.impl_func_names())
+  }
+}
+
+fn funcs_in(self: list[bytes], table: map[bytes, func@compiler/ast]) -> list[func@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match table.value_of(head) {
+      found(f) => cons(head: f, tail: tail.funcs_in(table)),
+      missing() => tail.funcs_in(table)
+    }
   }
 }
 

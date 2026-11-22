@@ -24,7 +24,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
-- Bit operators on `int`, rotations, and hexadecimal literals.
+- Function values, `fn(A) -> B`, known by the BLAKE3 hash of their code, so equal code is an equal value, and compared, ordered, hashed, shown, encoded and decoded like any other value.
+- Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
 - Errors reported with file, line and column. The compiler stops at the first.
@@ -63,7 +64,7 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Function values and closures.
+- Closures, and copying a function for a function value its caller always passes, so a call through a known value becomes a direct call.
 
 **The toolchain**
 
@@ -114,6 +115,7 @@ Newest first. A change that can break an existing program is marked.
 
 **22 November 2026**
 
+- Added function values. A function's name used as a value gives a value of type `fn(A) -> B`, which is called like a function, kept in records, lists and unions, and known by the BLAKE3 hash of its checked code, so two functions with the same code are the same value. `core/function.qdx` gives every function type `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded`, written over the new shape functions `function_hash` and `function_at`, and derived traits reach function types too. A saved function value loads only as the same code, or gives the new `unknown_function` case of `decode_error`. A program that takes no function values runs the same code as before, and checks no `function` impl. The compiler builds `tasks` in 0.981 of the instructions with 1.01 of the page faults, most of them from reading `core/function.qdx`, but in about 1.035 of the time. That gap is within what code layout alone moves, and it stays unexplained until `P1a` can vary the layout or hardware counters can see the compiler.
 - Finding the types a file declares looks only at the words that declare one, and an `impl` for a closed trait's parameter finds its functions by name. Compiling a program that uses nothing takes 0.874 of the instructions it did, and the compiler builds `tasks` in 0.956 of the instructions and about 0.965 of the time.
 - Added `qdx build --symbols`, which writes a symbol table naming every function, so `objdump` and callgrind show where a program spends its instructions.
 - **Breaking:** functions that take or give one byte use `u8`: `put`, `index_of_byte`, `with_byte_replaced` and the `byte` of `invalid_bool` in `decode_error`.
