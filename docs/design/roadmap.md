@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: draft, 24 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `commands.md`, `stack.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas whose open proposals are not yet approved. Nothing marked open under "Proposals" is decided.
+Status: draft, 24 November 2026. This file ties together the open plans in `modules.md`, `performance.md`, `testing.md`, `reflection.md`, `stack.md`, `patterns.md` and `docs/content/status.md`, and collects design ideas whose open proposals are not yet approved. Nothing marked open under "Proposals" is decided.
 
 Every track follows the rule under Reasons for the rules in `docs/content/internals.md` that the compiler knows a small, fixed set of primitives and that features are written in `core`, `std` or `engine` on top of them. Work that would teach the compiler one library's feature is redesigned as a general primitive and library code, and the compiler should shrink over time while the libraries grow.
 
@@ -21,7 +21,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 | `F1a` | Function values, built, with `fn(A) -> B`, BLAKE3 content identity (`compiler/hash`), the primitives `function_hash`, `function_hash_at` and `function_at`, `core/function.qdx`, indirect calls, and copies for named function arguments | `language.md`, `internals.md` | `H2` (built) | The test list of `S1`; `sorted_by` and other caller choices |
 | `F1b` | Closures (`|a, b| ...`), built with positional captures, descriptor `block_size`/`scan_fn` in regions, traits over captures, reachability-checked capture traits, capture unboxing during specialisation, and `core` higher-order functions (`mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `sorted_by`, `mapped_err`) | `language.md`, `internals.md` | `F1a` | `mapped`, `sorted_by` and callbacks with captured values |
 | `R1` | Traits, reflection, derived comparison, notes (`#[key = value, flag]`, `core/note.qdx`, `field.notes`, `type_notes`, `case_notes_at`, `case_notes`) and compile-time refusals (`refuse(message)`), all built | `reflection.md`, `language.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
-| `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals, `G1`, `G2` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
+| `K1` | Command lines as `command_line` in `std/cli`, built over unions/records with notes and refusals, with `compiler/main.qdx` and `tasks/main.qdx` moved onto it | `library.md`, `commands.md` | `R1` (built), `G1`, `G2` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
 | `S1` | Tests as library code, built, with `program_tests()` giving a list of `test_case` records, `reported`, `outcome` and claim helpers in `core/report.qdx`, `run_tests@std/testing`, world `impl`s of `shown` and `reported`, and `--tests`, `compiler/runtime/tests.qdx` and `compiler/check/runner.qdx` deleted | `testing.md`, `internals.md` | `F1a` | A compiler with no test runtime, no printers and no test entry point |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/crypto/sha256`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `G1`, `G2`, `core/sys` network calls, `std/crypto/sha256`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
@@ -52,7 +52,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
 2. **Language core.** Built: `U1` (record updates), `U2` (or-patterns), `G1` (errors as values), `G2` (fixed-width integers), `H2` (BLAKE3), `F1a` (content-addressed function values), `F1b` (closures, reachability-checked capture traits, capture unboxing, and `core` higher-order functions), and `S1` (tests as library code in `core/report.qdx` and `std/testing`). `U3` (nested union patterns) was recounted (118 arms, 116 in `compiler/`) and deferred in favour of Phase 3 (`R1` notes and refusals).
-3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
+3. **Tooling and agent infrastructure.** Built: `R1` (notes and refusals) and `K1` (`command_line` in `std/cli`, with `compiler/main.qdx` and `tasks/main.qdx` migrated). Next: `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option and instruction-class breakdown, and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1` and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
 ### Track A: compiler and performance (`performance.md`, `stack.md`)
@@ -79,10 +79,10 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 2. `S1` (Track C) builds the test harness on it.
 3. `F1b` (built) added closures (`|a, b| ...`), positional captures unified with `F1a` when empty, descriptor-driven `copy`/`scan` in `regions.qdx`, traits over captures, reachability-based capture trait checking (`compiler/check/flow.qdx`), closure unboxing during specialisation (`compiler/ir/known.qdx`), and `core` higher-order functions (`sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `mapped_err`) on plain `fn(A) -> B` types.
 
-### Track E: traits, reflection and command lines (`reflection.md`, `commands.md`)
+### Track E: traits, reflection and command lines (`reflection.md`)
 
-1. `R1` adds notes and refusals, in the order of work in `reflection.md`.
-2. `K1` then writes `command_line` in `std` over an ordinary union and its notes (building on `G1`'s `result` and `G2`'s `parse`), and moves the compiler and `tasks/` onto it. It lands before `P1a`'s `--layout-seed` option so that the option is declared the new way.
+1. `R1` (built) added notes (`#[key = value, flag]`, `core/note.qdx`, `field.notes`, `type_notes`, `case_notes_at`, `case_notes`) and compile-time refusals (`refuse(message)`).
+2. `K1` (built) added `command_line` in `std/cli` over unions/records with notes and refusals, and moved `compiler/main.qdx` and `tasks/main.qdx` onto it.
 3. `R2` adds reflection over declarations, last in the whole order.
 
 ### Track C: testing (`testing.md`)

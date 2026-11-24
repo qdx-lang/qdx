@@ -110,7 +110,7 @@ arena/                 a program
 
 - An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
 - `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of the integer types, `bool` and `bytes` for [dot calls](#calls-with-self).
-- The standard libraries under `std` (`std/io`, `std/process`, `std/testing`, `std/crypto/sha256`, `std/crypto/blake3`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
+- The standard libraries under `std` (`std/io`, `std/process`, `std/testing`, `std/cli`, `std/crypto/sha256`, `std/crypto/blake3`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
