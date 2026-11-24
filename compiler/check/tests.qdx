@@ -275,3 +275,460 @@ fn check_tests_arguments(self: list[generic], decls: list[func@compiler/ast]) ->
   if decls.has_any_test() { self.body_table(empty_map()).check_tests_arguments_from(decls) }
   else { 0 }
 }
+
+record test_names {
+  outcome_ty: ty@compiler/ast,
+  held_index: i64,
+  claim_differs: bytes,
+  claim_untrue: bytes,
+  stop_missed: bytes
+}
+
+record test_entry { decl: func@compiler/ast, info: test_of@compiler/ast }
+
+record claim_part { written: expr@compiler/ast, value: expr@compiler/checked }
+
+record claim_split { left: claim_part, right: claim_part }
+
+const left_local = "<left>"
+
+const right_local = "<right>"
+
+const returned_local = "<returned>"
+
+fn expr_uses_program_tests(self: expr@compiler/checked) -> bool {
+  match self.kind {
+    k_shape(name, _, args) => name == program_tests_shape or args.exprs_use_program_tests(),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) =>
+      operand.expr_uses_program_tests(),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
+      left.expr_uses_program_tests() or right.expr_uses_program_tests(),
+    k_if(cond, then_block, else_block) =>
+      cond.expr_uses_program_tests() or then_block.block_uses_program_tests() or else_block.block_uses_program_tests(),
+    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) => args.exprs_use_program_tests(),
+    k_call_indirect(callee, args) => callee.expr_uses_program_tests() or args.exprs_use_program_tests(),
+    k_fn(_, _, _, captures) => captures.capture_values@compiler/checked().exprs_use_program_tests(),
+    k_make(_, _, fields) => fields.placed_use_program_tests(),
+    k_block(body) | k_region(body, _) => body.block_uses_program_tests(),
+    k_switch(scrutinee, arms) => scrutinee.expr_uses_program_tests() or arms.arms_use_program_tests(),
+    k_by_type(_, machine, other) => machine.expr_uses_program_tests() or other.expr_uses_program_tests(),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => false
+  }
+}
+
+fn exprs_use_program_tests(self: list[expr@compiler/checked]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.expr_uses_program_tests() or tail.exprs_use_program_tests()
+  }
+}
+
+fn placed_use_program_tests(self: list[placed@compiler/checked]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.expr_uses_program_tests() or tail.placed_use_program_tests()
+  }
+}
+
+fn arms_use_program_tests(self: list[arm@compiler/checked]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.expr_uses_program_tests() or tail.arms_use_program_tests()
+  }
+}
+
+fn stmts_use_program_tests(self: list[stmt@compiler/checked]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      s_bind(_, value) | s_run(value) => value.expr_uses_program_tests() or tail.stmts_use_program_tests()
+    }
+  }
+}
+
+fn block_uses_program_tests(self: block@compiler/checked) -> bool {
+  self.stmts.stmts_use_program_tests() or self.result.expr_uses_program_tests()
+}
+
+fn funcs_use_program_tests(self: list[generic]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.body.block_uses_program_tests() or tail.funcs_use_program_tests()
+  }
+}
+
+fn entry_before(a: test_entry, b: test_entry) -> bool {
+  if a.decl.at.file != b.decl.at.file { a.decl.at.file < b.decl.at.file }
+  else if a.decl.at.line != b.decl.at.line { a.decl.at.line < b.decl.at.line }
+  else { a.decl.at.col < b.decl.at.col }
+}
+
+fn insert_test_entry(self: list[test_entry], item: test_entry) -> list[test_entry] {
+  match self {
+    nil() => [item],
+    cons(head, tail) =>
+      if entry_before(item, head) { cons(head: item, tail: self) }
+      else { cons(head: head, tail: tail.insert_test_entry(item)) }
+  }
+}
+
+fn module_test_entries(self: list[func@compiler/ast], program_module: bytes, acc: list[test_entry]) -> list[test_entry] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.module_test_entries(program_module, match head.test {
+      missing() => acc,
+      found(info) =>
+        if head.at.file.module_of@compiler/names() == program_module {
+          acc.insert_test_entry(test_entry(decl: head, info: info))
+        } else { acc }
+    })
+  }
+}
+
+fn made_at(at: pos@compiler/ast, kind: expr_kind@compiler/checked) -> expr@compiler/checked {
+  expr@compiler/checked(at: at, kind: kind)
+}
+
+fn text_at(at: pos@compiler/ast, text: bytes) -> expr@compiler/checked { made_at(at, k_bytes(text: text)) }
+
+fn var_at(at: pos@compiler/ast, name: bytes) -> expr@compiler/checked { made_at(at, k_var(name: name)) }
+
+fn only_expr(self: expr@compiler/checked) -> block@compiler/checked { block@compiler/checked(stmts: [], result: self) }
+
+fn split_claim(self: expr@compiler/ast, value: expr@compiler/checked) -> claim_split {
+  let unsplit = "a claim's 'and' did not become one binary node";
+  match self.kind {
+    e_binary(_, left, right) => match value.kind {
+      k_binary(_, _, _, checked_left, checked_right) => claim_split(
+        left: claim_part(written: left, value: checked_left),
+        right: claim_part(written: right, value: checked_right)),
+      k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_cast(_, _, _)
+        | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _)
+        | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+        | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _)
+        | k_try(_, _) => panic(unsplit)
+    },
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_)
+      | e_not(_) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _) | e_make(_, _, _)
+      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
+      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      | e_try(_, _) => panic(unsplit)
+  }
+}
+
+fn claim_parts(count: i64, whole: claim_part, later: list[claim_part]) -> list[claim_part] {
+  if count == 1 { cons(head: whole, tail: later) } else {
+    let split = whole.written.split_claim(whole.value);
+    claim_parts(count - 1, split.left, cons(head: split.right, tail: later))
+  }
+}
+
+fn untrue_bool(self: expr@compiler/ast) -> bool {
+  match self.kind {
+    e_not(_) => true,
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _) | e_make(_, _, _)
+      | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
+      | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      | e_try(_, _) => false
+  }
+}
+
+fn with_call_args(self: expr@compiler/checked, left: expr@compiler/checked, right: expr@compiler/checked)
+  -> expr@compiler/checked {
+  made_at(self.at, match self.kind {
+    k_call(name, type_args, _) => k_call(name: name, type_args: type_args, args: [left, right]),
+    k_not(operand) => k_not(operand: operand.with_call_args(left, right)),
+    k_compare(op, compared, call, zero) => k_compare(op: op, compared: compared, left: call.with_call_args(left, right), right: zero),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_binary(_, _, _, _, _) | k_cast(_, _, _)
+      | k_if(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
+      | k_block(_) | k_get(_, _) | k_region(_, _) | k_switch(_, _)
+      | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => panic("a comparison lost its call")
+  })
+}
+
+fn check_constraints_for_type(self: context, at: pos@compiler/ast, caller: bytes,
+  constraints: list[type_constraint@compiler/ast], t: ty@compiler/ast) -> i64 {
+  match constraints {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_impl_exists(at, caller, head.param, head.trait, t);
+      self.check_constraints_for_type(at, caller, tail, t)
+    }
+  }
+}
+
+fn check_reportable(self: context, at: pos@compiler/ast, func_id: bytes, t: ty@compiler/ast) -> i64 {
+  if t.is_never() { 0 } else {
+    match self.find_signature(func_id) {
+      missing() => 0,
+      found(sig) => self.check_constraints_for_type(at, func_id.bare_name@compiler/names(), sig.constraints, t)
+    }
+  }
+}
+
+fn rewrite_claim_truth(at: pos@compiler/ast, names: test_names, part: bytes, p: claim_part,
+  next: expr@compiler/checked) -> expr@compiler/checked {
+  let untrue = made_at(at, k_call(name: names.claim_untrue, type_args: [],
+    args: [text_at(at, part), made_at(at, k_bool(value: p.written.untrue_bool()))]));
+  made_at(at, k_if(cond: p.value, then_block: next.only_expr(), else_block: untrue.only_expr()))
+}
+
+fn rewrite_claim_part(self: context, at: pos@compiler/ast, names: test_names, part: bytes, p: claim_part,
+  next: expr@compiler/checked) -> expr@compiler/checked {
+  match p.value.kind {
+    k_compare(op, compared, left, right) => {
+      self.check_reportable(p.value.at, names.claim_differs, compared);
+      let failed = made_at(at, k_call(name: names.claim_differs, type_args: [compared],
+        args: [text_at(at, part), var_at(at, left_local), var_at(at, right_local)]));
+      let cond = made_at(p.value.at, k_compare(op: op, compared: compared,
+        left: var_at(at, left_local), right: var_at(at, right_local)));
+      made_at(at, k_block(body: block@compiler/checked(
+        stmts: [s_bind(name: left_local, value: left), s_bind(name: right_local, value: right)],
+        result: made_at(at, k_if(cond: cond, then_block: next.only_expr(), else_block: failed.only_expr())))))
+    },
+    k_by_type(of, machine, other) => match machine.kind {
+      k_compare(op, compared, left, right) => {
+        self.check_reportable(p.value.at, names.claim_differs, compared);
+        let failed = made_at(at, k_call(name: names.claim_differs, type_args: [compared],
+          args: [text_at(at, part), var_at(at, left_local), var_at(at, right_local)]));
+        let cond = made_at(p.value.at, k_by_type(of: of,
+          machine: made_at(p.value.at, k_compare(op: op, compared: compared,
+            left: var_at(at, left_local), right: var_at(at, right_local))),
+          other: other.with_call_args(var_at(at, left_local), var_at(at, right_local))));
+        made_at(at, k_block(body: block@compiler/checked(
+          stmts: [s_bind(name: left_local, value: left), s_bind(name: right_local, value: right)],
+          result: made_at(at, k_if(cond: cond, then_block: next.only_expr(), else_block: failed.only_expr())))))
+      },
+      k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_cast(_, _, _)
+        | k_binary(_, _, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _)
+        | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+        | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _)
+        | k_try(_, _) => rewrite_claim_truth(at, names, part, p, next)
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_cast(_, _, _)
+      | k_binary(_, _, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _)
+      | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+      | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_try(_, _) =>
+      rewrite_claim_truth(at, names, part, p, next)
+  }
+}
+
+fn rewrite_claim_parts(self: context, at: pos@compiler/ast, names: test_names, several: bool,
+  parts: list[claim_part], texts: list[bytes]) -> expr@compiler/checked {
+  match parts {
+    nil() => made_at(at, k_make(tagged: true, case_index: names.held_index, fields: [])),
+    cons(head, tail) => match texts {
+      nil() => panic("a claim part has no text"),
+      cons(text, later) => self.rewrite_claim_part(at, names, if several { text } else { "" }, head,
+        self.rewrite_claim_parts(at, names, several, tail, later))
+    }
+  }
+}
+
+fn rewrite_test_func(self: context, entry: test_entry, g: generic, names: test_names) -> generic {
+  let at = entry.decl.at;
+  let body = g.value.body;
+  let rewritten_result = match entry.info.stops {
+    missing() => {
+      let parts = claim_parts(entry.info.parts.len(), claim_part(written: entry.decl.body.result, value: body.result), []);
+      self.rewrite_claim_parts(at, names, parts.len() > 1, parts, entry.info.parts)
+    },
+    found(_) =>
+      if g.result.is_never() {
+        made_at(at, k_block(body: block@compiler/checked(
+          stmts: [s_run(value: body.result)],
+          result: made_at(at, k_make(tagged: true, case_index: names.held_index, fields: [])))))
+      } else {
+        self.check_reportable(entry.decl.body.result.at, names.stop_missed, g.result);
+        made_at(at, k_block(body: block@compiler/checked(
+          stmts: [s_bind(name: returned_local, value: body.result)],
+          result: made_at(at, k_call(name: names.stop_missed, type_args: [g.result], args: [var_at(at, returned_local)])))))
+      }
+  };
+  generic(type_params: [], result: names.outcome_ty, captures: false,
+    value: func@compiler/checked(name: g.value.name, params: [], param_types: [], ret: names.outcome_ty,
+      bindings: empty_map(), body: block@compiler/checked(stmts: body.stmts, result: rewritten_result)))
+}
+
+fn generic_by_name(self: list[generic], table: map[bytes, generic]) -> map[bytes, generic] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.generic_by_name(table.with_entry(head.value.name, head))
+  }
+}
+
+fn rewritten_test_funcs(self: context, entries: list[test_entry], by_name: map[bytes, generic],
+  names: test_names) -> list[generic] {
+  match entries {
+    nil() => [],
+    cons(head, tail) => match by_name.value_of(head.decl.name) {
+      missing() => self.rewritten_test_funcs(tail, by_name, names),
+      found(g) => cons(head: self.rewrite_test_func(head, g, names),
+        tail: self.rewritten_test_funcs(tail, by_name, names))
+    }
+  }
+}
+
+fn test_names_set(self: list[test_entry], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.test_names_set(acc.with_entry(head.decl.name, true))
+  }
+}
+
+fn test_case_list_expr(at: pos@compiler/ast, entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> expr@compiler/checked {
+  match entries {
+    nil() => made_at(at, k_make(tagged: true, case_index: 0, fields: [])),
+    cons(head, tail) => {
+      let stops_expr = match head.info.stops {
+        missing() => made_at(at, k_make(tagged: true, case_index: 0, fields: [])),
+        found(message) => made_at(at, k_make(tagged: true, case_index: 1,
+          fields: [placed(slot: 0, value: text_at(at, message))]))
+      };
+      let run_fn = made_at(at, k_fn(name: head.decl.name, type_args: [],
+        fn_type: t_fn@compiler/ast(params: [], ret: outcome_ty), captures: []));
+      let item = made_at(at, k_make(tagged: false, case_index: 0, fields: [
+        placed(slot: 0, value: text_at(at, head.decl.name.bare_name@compiler/names())),
+        placed(slot: 1, value: text_at(at, head.info.subject.bare_name@compiler/names())),
+        placed(slot: 2, value: text_at(at, position_text@compiler/report(head.decl.at))),
+        placed(slot: 3, value: text_at(at, head.info.claim)),
+        placed(slot: 4, value: stops_expr),
+        placed(slot: 5, value: run_fn)
+      ]));
+      made_at(at, k_make(tagged: true, case_index: 1, fields: [
+        placed(slot: 0, value: item),
+        placed(slot: 1, value: test_case_list_expr(at, tail, outcome_ty))
+      ]))
+    }
+  }
+}
+
+fn replace_program_tests_expr(self: expr@compiler/checked, entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> expr@compiler/checked {
+  match self.kind {
+    k_shape(name, _, _) =>
+      if name == program_tests_shape { test_case_list_expr(self.at, entries, outcome_ty) }
+      else { self },
+    k_neg(kind, operand) => made_at(self.at, k_neg(kind: kind, operand: operand.replace_program_tests_expr(entries, outcome_ty))),
+    k_not(operand) => made_at(self.at, k_not(operand: operand.replace_program_tests_expr(entries, outcome_ty))),
+    k_cast(from, to, operand) => made_at(self.at, k_cast(from: from, to: to, operand: operand.replace_program_tests_expr(entries, outcome_ty))),
+    k_binary(op, kind, signed, left, right) => made_at(self.at, k_binary(op: op, kind: kind, shift_signed: signed,
+      left: left.replace_program_tests_expr(entries, outcome_ty), right: right.replace_program_tests_expr(entries, outcome_ty))),
+    k_compare(op, compared, left, right) => made_at(self.at, k_compare(op: op, compared: compared,
+      left: left.replace_program_tests_expr(entries, outcome_ty), right: right.replace_program_tests_expr(entries, outcome_ty))),
+    k_if(cond, then_block, else_block) => made_at(self.at, k_if(
+      cond: cond.replace_program_tests_expr(entries, outcome_ty),
+      then_block: then_block.replace_program_tests_block(entries, outcome_ty),
+      else_block: else_block.replace_program_tests_block(entries, outcome_ty))),
+    k_call(name, type_args, args) => made_at(self.at, k_call(name: name, type_args: type_args,
+      args: args.replace_program_tests_exprs(entries, outcome_ty))),
+    k_call_indirect(callee, args) => made_at(self.at, k_call_indirect(
+      callee: callee.replace_program_tests_expr(entries, outcome_ty),
+      args: args.replace_program_tests_exprs(entries, outcome_ty))),
+    k_fn(name, type_args, fn_type, captures) => made_at(self.at, k_fn(name: name, type_args: type_args, fn_type: fn_type,
+      captures: captures.replace_program_tests_captures(entries, outcome_ty))),
+    k_builtin(which, args) => made_at(self.at, k_builtin(which: which,
+      args: args.replace_program_tests_exprs(entries, outcome_ty))),
+    k_world(op, name, ci, layout, args) => made_at(self.at, k_world(op: op, name: name, component_index: ci,
+      layout: layout, args: args.replace_program_tests_exprs(entries, outcome_ty))),
+    k_make(tagged, ci, fields) => made_at(self.at, k_make(tagged: tagged, case_index: ci,
+      fields: fields.replace_program_tests_placed(entries, outcome_ty))),
+    k_block(body) => made_at(self.at, k_block(body: body.replace_program_tests_block(entries, outcome_ty))),
+    k_get(target, index) => made_at(self.at, k_get(target: target.replace_program_tests_expr(entries, outcome_ty), index: index)),
+    k_region(body, kept) => made_at(self.at, k_region(body: body.replace_program_tests_block(entries, outcome_ty), kept: kept)),
+    k_switch(scrutinee, arms) => made_at(self.at, k_switch(
+      scrutinee: scrutinee.replace_program_tests_expr(entries, outcome_ty),
+      arms: arms.replace_program_tests_arms(entries, outcome_ty))),
+    k_by_type(of, machine, other) => made_at(self.at, k_by_type(of: of,
+      machine: machine.replace_program_tests_expr(entries, outcome_ty),
+      other: other.replace_program_tests_expr(entries, outcome_ty))),
+    k_try(operand, shape) => made_at(self.at, k_try(operand: operand.replace_program_tests_expr(entries, outcome_ty), shape: shape)),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => self
+  }
+}
+
+fn replace_program_tests_exprs(self: list[expr@compiler/checked], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[expr@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.replace_program_tests_expr(entries, outcome_ty),
+      tail: tail.replace_program_tests_exprs(entries, outcome_ty))
+  }
+}
+
+fn replace_program_tests_captures(self: list[captured@compiler/checked], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[captured@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { value: head.value.replace_program_tests_expr(entries, outcome_ty) },
+      tail: tail.replace_program_tests_captures(entries, outcome_ty))
+  }
+}
+
+fn replace_program_tests_placed(self: list[placed@compiler/checked], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[placed@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { value: head.value.replace_program_tests_expr(entries, outcome_ty) },
+      tail: tail.replace_program_tests_placed(entries, outcome_ty))
+  }
+}
+
+fn replace_program_tests_arms(self: list[arm@compiler/checked], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[arm@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { body: head.body.replace_program_tests_expr(entries, outcome_ty) },
+      tail: tail.replace_program_tests_arms(entries, outcome_ty))
+  }
+}
+
+fn replace_program_tests_stmts(self: list[stmt@compiler/checked], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[stmt@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      s_bind(name, value) => s_bind(name: name, value: value.replace_program_tests_expr(entries, outcome_ty)),
+      s_run(value) => s_run(value: value.replace_program_tests_expr(entries, outcome_ty))
+    }, tail: tail.replace_program_tests_stmts(entries, outcome_ty))
+  }
+}
+
+fn replace_program_tests_block(self: block@compiler/checked, entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> block@compiler/checked {
+  block@compiler/checked(stmts: self.stmts.replace_program_tests_stmts(entries, outcome_ty),
+    result: self.result.replace_program_tests_expr(entries, outcome_ty))
+}
+
+fn without_test_funcs(self: list[generic], tests: map[bytes, bool], entries: list[test_entry], outcome_ty: ty@compiler/ast)
+  -> list[generic] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if tests.contains(head.value.name) { tail.without_test_funcs(tests, entries, outcome_ty) }
+      else {
+        let updated = head with { value: head.value with { body: head.value.body.replace_program_tests_block(entries, outcome_ty) } };
+        cons(head: updated, tail: tail.without_test_funcs(tests, entries, outcome_ty))
+      }
+  }
+}
+
+fn expand_program_tests(self: context, d: demand, decls: list[func@compiler/ast], program_module: bytes,
+  state: checking) -> checking {
+  if not state.checked.funcs_use_program_tests() { state }
+  else {
+    let entries = decls.module_test_entries(program_module, []);
+    let outcome_id = self.resolved_in_program(program_module, "outcome");
+    let names = test_names(
+      outcome_ty: t_union@compiler/ast(name: outcome_id, args: []),
+      held_index: 0,
+      claim_differs: self.resolved_in_program(program_module, "claim_differs"),
+      claim_untrue: self.resolved_in_program(program_module, "claim_untrue"),
+      stop_missed: self.resolved_in_program(program_module, "stop_missed"));
+    let rewritten = self.rewritten_test_funcs(entries, state.checked.generic_by_name(empty_map()), names);
+    let kept = state.checked.without_test_funcs(entries.test_names_set(empty_map()), entries, names.outcome_ty);
+    self.checked_rounds(d, rewritten, state with { checked: kept })
+  }
+}

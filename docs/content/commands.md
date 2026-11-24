@@ -69,13 +69,9 @@ valgrind --tool=callgrind build/qdx_named build <program> -o <output>
 
 A build without the flag holds no symbol table, so the committed compiler and every program stay as small as they were.
 
-## Build the tests
+## Test executables
 
-```sh
-bootstrap/qdx build --tests <program> -o <output>
-```
-
-Compiles the program's [tests]({{< relref "language#tests" >}}) into an executable. It holds the tests declared in the program's own directory, and what they reach; `main` is not needed. Tests in other directories the program uses are left out.
+`qdx test` compiles the program from the root `run_tests@std/testing` (no `main` is needed). `run_tests@std/testing` receives the tests declared in the program's own directory from `program_tests()`, leaving out tests in other directories the program uses.
 
 Run with no argument, it lists its tests one per line in source order, giving each test's position, its function and its name, followed by `stops` and the message for a test that expects a stop.
 
@@ -95,7 +91,7 @@ Run with a test's name, it runs that test alone:
 
 A report's size depends on what differs, not on how large the values are. No length limit decides this; the shape of the values does.
 
-- **Flat values** are a number, a truth value, an entity, a world version, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
+- **Flat values** are a number, a truth value, a world version, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
 
   ```text
   FAIL game/score.qdx:6:1 round_score a_double_scores_twice_the_sum

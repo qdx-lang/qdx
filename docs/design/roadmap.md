@@ -22,7 +22,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 | `F1b` | Closures (`|a, b| ...`), built with positional captures, descriptor `block_size`/`scan_fn` in regions, traits over captures, reachability-checked capture traits, capture unboxing during specialisation, and `core` higher-order functions (`mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `sorted_by`, `mapped_err`) | `functions.md` | `F1a` | `mapped`, `sorted_by` and callbacks with captured values |
 | `R1` | Traits and reflection, reading and constructing values, and derived comparison are built; notes and refusals are still to add | `reflection.md` | none | `K1`'s parser in `std`; hash for `T1` and `E2`; serialization for `E2`; `show`; comparison in `core`; generic traversal in compiler passes |
 | `K1` | Command lines as `command_line` in `std`, over an ordinary union with notes | `commands.md` | `R1` notes and refusals, `G1`, `G2` | Typed commands, derived help and errors for the compiler, `tasks/` and every qdx tool; the `--layout-seed` option of `P1a` |
-| `S1` | Tests as library code, with the program's tests as a list of function values, reports and outcomes in `core` and the harness in `std/testing`, leaving only syntax and rules in the compiler | `testing.md`, `functions.md` | `F1a` | A compiler with no test runtime, no printers and no test entry point |
+| `S1` | Tests as library code, built, with `program_tests()` giving a list of `test_case` records, `reported`, `outcome` and claim helpers in `core/report.qdx`, `run_tests@std/testing`, world `impl`s of `shown` and `reported`, and `--tests`, `compiler/runtime/tests.qdx` and `compiler/check/runner.qdx` deleted | `testing.md`, `functions.md` | `F1a` | A compiler with no test runtime, no printers and no test entry point |
 | `M1` | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | `std/crypto/sha256`, `hex_of` (built) | Pinned workspace dependencies; needed before remote packages (`M2`) |
 | `M2` | GitHub fetch (DNS, TCP, TLS 1.3, HTTP, gzip, tar) | `modules.md` | `M1`, `G1`, `G2`, `core/sys` network calls, `std/crypto/sha256`, X25519, ChaCha20 | Remote `qdx get`; a real case for streaming byte and hash interfaces (`R1`) |
 | `T1` | Test result cache (hash of reachable declarations and embeds) | `testing.md` | none (`H2` BLAKE3 helps) | Incremental `qdx test`; makes mutation runs (`T2`) affordable on the whole workspace |
@@ -51,7 +51,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 Work proceeds in four phases, while steps inside each track follow their numbered order.
 
 1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
-2. **Language core.** With `U1` (record updates), `U2` (or-patterns), `G1` (errors as values), `G2` (fixed-width integers), `H2` (BLAKE3), `F1a` (content-addressed function values), and `F1b` (closures, reachability-checked capture traits, capture unboxing, and `core` higher-order functions) built, next is `S1` (tests in `std/testing`), with `U3` (nested union patterns) ready to re-evaluate now that `F1b` has settled.
+2. **Language core.** Built: `U1` (record updates), `U2` (or-patterns), `G1` (errors as values), `G2` (fixed-width integers), `H2` (BLAKE3), `F1a` (content-addressed function values), `F1b` (closures, reachability-checked capture traits, capture unboxing, and `core` higher-order functions), and `S1` (tests as library code in `core/report.qdx` and `std/testing`). `U3` (nested union patterns) is ready to re-evaluate, and Phase 3 (`R1` notes and refusals) is next.
 3. **Tooling and agent infrastructure.** Add `R1` (notes and refusals), then `K1` (`command_line` in `std`), then `T1` (test cache) alongside `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option (while the instruction-class breakdown needs no new flag and can land whenever needed), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1` and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
@@ -87,7 +87,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 ### Track C: testing (`testing.md`)
 
-- `S1` moves what a test does when it runs into `core` and `std/testing` and deletes the compiler's test runtime and printers, once `F1a` has landed. It comes before `T1`, so the cache is built on the new split.
+- `S1` (built) moved what a test does when it runs into `core/report.qdx` and `std/testing/testing.qdx` and deleted `--tests`, `compiler/runtime/tests.qdx` and `compiler/check/runner.qdx`. It comes before `T1`, so the cache is built on the new split.
 
 1. `T1` caches test results by hash, so `qdx test` skips any test whose reachable declarations and embedded files have not changed, using `H2` (BLAKE3).
 2. `T2` adds `qdx test --mutants <program> <function>` over `compiler/checked/`, relying on `T1` for speed.
