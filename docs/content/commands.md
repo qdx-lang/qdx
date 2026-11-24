@@ -153,7 +153,7 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/crypto/sha256`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/testing`, `std/crypto/sha256`, `std/crypto/blake3`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
 
 ## What it writes
 

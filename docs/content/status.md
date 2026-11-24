@@ -24,7 +24,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`.
-- Function values, `fn(A) -> B`, known by the BLAKE3 hash of their code, so equal code is an equal value, and compared, ordered, hashed, shown, encoded and decoded like any other value.
+- Function values, `fn(A) -> B`, and closures (`|a, b| ...`) that capture values, known by the BLAKE3 hash of their code, so equal code and captures are an equal value, and compared, ordered, hashed, shown, encoded, decoded and reported like any other value.
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
@@ -43,8 +43,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The standard library**
 
 - Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
-- SHA-256.
-- Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded` (returning `result[..., decode_error]`).
+- SHA-256 and BLAKE3.
+- Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/testing` runner.
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), and balanced ordered maps (`map[K, V]`).
 - Files, directories, command-line arguments, and running other programs, returning `io_error`.
@@ -93,7 +93,7 @@ These are intended, and nothing below works today.
 ## Undecided
 
 - **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.
-- **A distinct type for fixed-point numbers.** Today they are plain `int`, so the compiler cannot catch one used as the other.
+- **A distinct type for fixed-point numbers.** Today they are plain `i64`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
 - **State threaded through calls.** A function that works out a value and changes some state hands both back in a record made for it, as the 6 `got_*` records of `compiler/ir/lower.qdx` do (and 30 across `compiler/ir/`), and the caller takes them apart. How the language could carry that state is open.
@@ -106,7 +106,7 @@ These are intended, and nothing below works today.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
 - Leaving a region that keeps a value takes scratch memory of twice what the region used, which stays reserved on the heap afterwards.
-- An address held as an `int` is not moved when a region ends. If it points into the region, it is wrong afterwards.
+- An address held as an `i64` is not moved when a region ends. If it points into the region, it is wrong afterwards.
 
 ## Changes
 

@@ -146,7 +146,7 @@ The second line carries the fix, which is the closest declared spelling as above
 
 1. Notes and refusals, the two primitives `reflection.md` adds, come first.
 2. Write `command_line` in `std`, with the parsing, help, errors and construction derived from the union and its notes, so a tool's author never sees reflection. Add a case for each rule and each error, document it in `library.md`, and reseed.
-3. Move `compiler/main.qdx` and `tasks/main.qdx` to it, drop `build --tests` (which nothing uses), rewrite `docs/content/commands.md`, and reseed.
+3. Move `compiler/main.qdx` and `tasks/main.qdx` to it, rewrite `docs/content/commands.md`, and reseed.
 
 ## Sources
 
