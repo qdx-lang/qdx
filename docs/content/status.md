@@ -64,7 +64,6 @@ These are intended, and nothing below works today.
 
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
-- Copying a function for a closure its caller passes, so a closure written at a call is never made.
 
 **The toolchain**
 
@@ -115,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **24 November 2026**
 
+- A call that passes a locally created closure (such as one written at the call) to a parameter the callee only calls or passes on to such parameters now goes to a copy of the callee that takes the closure's captured values as extra parameters, turns indirect calls through it into direct calls, and drops the unused closure allocation. Summing 100,000 numbers through a capturing closure allocates 0 bytes instead of 16 and runs 0.297 of the instructions (`801,017` against `2,701,202`), matching the same program written with direct calls. Programs that take no function values skip the pass, so every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`), with `compiler_builds_tasks` in 0.984 of the time (95%: 0.955 to 0.998).
 - A trait used on a function type now asks a closure's captured values for that trait only when the closure can reach the trait's use, worked out by a deterministic whole-program flow analysis during checking (`compiler/check/flow.qdx`) across calls, indirect calls, records, unions, captures and `?`, while variants that take no function value (such as `decode`) still cover every closure of that type. Variants leave out closures that cannot reach them, so a closure capturing a value without `==` or `<` (such as a `world`) can be called, passed and kept even in a program that compares, orders, hashes, shows or encodes other closures of the same type. Programs with no capturing closures skip the analysis, so every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`), with `compiler_builds_tasks` in 0.996 of the time (95%: 0.985 to 1.003).
 
 **22 November 2026**
