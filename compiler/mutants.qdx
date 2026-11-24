@@ -544,52 +544,155 @@ fn eval_mutants(checked: program@compiler/checked, all_test_fns: map[bytes, bool
   }
 }
 
+fn unique_subjects(self: list[checked_test@compiler/checked], seen: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => seen.reversed(),
+    cons(head, tail) =>
+      if seen.contains(head.subject) { tail.unique_subjects(seen) }
+      else { tail.unique_subjects(cons(head: head.subject, tail: seen)) }
+  }
+}
+
+fn eval_mutants_for_subjects(checked: program@compiler/checked, all_test_fns: map[bytes, bool],
+  subjects: list[bytes], base: bytes, rcache: results_cache, mcache: results_cache,
+  no_cache: bool, so_far: mutant_tally) -> mutant_tally {
+  match subjects {
+    nil() => so_far,
+    cons(fn_name, tail) => {
+      let next = match checked.funcs.find_target_func(fn_name) {
+        missing() => so_far,
+        found(target) => {
+          let tests = checked.tests.subject_tests(fn_name);
+          let specs = target.body.collect_in_block(collected_mutants(next_site: 0, items: [])).items.reversed();
+          eval_mutants(checked, all_test_fns, fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
+        }
+      };
+      eval_mutants_for_subjects(checked, all_test_fns, tail, base, rcache, mcache, no_cache, next)
+    }
+  }
+}
+
 fn run_mutants_command(program: bytes, fn_name: bytes, no_cache: bool) -> i64 {
   let stage = check_and_hash(program, "run_tests@std/testing");
-  let tests = stage.checked.tests.subject_tests(fn_name);
+  let tests = if fn_name.len() == 0 { stage.checked.tests } else { stage.checked.tests.subject_tests(fn_name) };
   match tests {
-    nil() => panic("no tests for function '" ++ fn_name ++ "' in " ++ program),
-    cons(_, _) => 0
-  };
-  let target = match stage.checked.funcs.find_target_func(fn_name) {
-    missing() => panic("no function named '" ++ fn_name ++ "' in " ++ program),
-    found(f) => f
-  };
-  let rcache = if no_cache {
-    results_cache(id: compiler_id(exe_stat: file_stat@std/io(size: 0, mtime_sec: 0, mtime_nsec: 0), hash: ""),
-      data: "", count: 0)
-  } else { load_results_cache() };
-  let base_part = tests.partition_with_cache(stage.hashes, rcache, no_cache);
-  let base = test_output_root ++ program;
-  made_path_from(base, 0);
-  let all_test_fns = stage.checked.tests.test_fn_names_set(empty_map());
-  let base_res = match base_part.missed {
-    nil() => run_tally(passed: base_part.cached, failed: 0, passed_keys: []),
+    nil() =>
+      if fn_name.len() == 0 {
+        print("0 killed, 0 survived\n");
+        0
+      } else { panic("no tests for function '" ++ fn_name ++ "' in " ++ program) },
     cons(_, _) => {
-      let keep_fns = base_part.missed.pending_fn_names_set(empty_map());
-      let pruned = stage.checked with { funcs: stage.checked.funcs.pruned_test_funcs(all_test_fns, keep_fns) };
-      let fd = image_fd_from(pruned, stage.hashes);
-      let ran = ran_tests(fd, base, base_part.missed, run_tally(passed: base_part.cached, failed: 0, passed_keys: []));
-      kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
-      ran
+      let subjects = if fn_name.len() == 0 {
+        tests.unique_subjects([])
+      } else {
+        match stage.checked.funcs.find_target_func(fn_name) {
+          missing() => panic("no function named '" ++ fn_name ++ "' in " ++ program),
+          found(_) => [fn_name]
+        }
+      };
+      let rcache = if no_cache {
+        results_cache(id: compiler_id(exe_stat: file_stat@std/io(size: 0, mtime_sec: 0, mtime_nsec: 0), hash: ""),
+          data: "", count: 0)
+      } else { load_results_cache() };
+      let base_part = tests.partition_with_cache(stage.hashes, rcache, no_cache);
+      let base = test_output_root ++ program;
+      made_path_from(base, 0);
+      let all_test_fns = stage.checked.tests.test_fn_names_set(empty_map());
+      let base_res = match base_part.missed {
+        nil() => run_tally(passed: base_part.cached, failed: 0, passed_keys: []),
+        cons(_, _) => {
+          let keep_fns = base_part.missed.pending_fn_names_set(empty_map());
+          let pruned = stage.checked with { funcs: stage.checked.funcs.pruned_test_funcs(all_test_fns, keep_fns) };
+          let fd = image_fd_from(pruned, stage.hashes);
+          let ran = ran_tests(fd, base, base_part.missed, run_tally(passed: base_part.cached, failed: 0, passed_keys: []));
+          kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+          ran
+        }
+      };
+      if not no_cache { rcache.save_results_cache(base_res.passed_keys) } else { 0 };
+      if base_res.failed > 0 {
+        print(tally(passed: base_res.passed, failed: base_res.failed).summary_of());
+        status_failure
+      } else {
+        let mcache = if no_cache { rcache } else { load_mutants_cache() };
+        let final_rcache = if no_cache { rcache } else { load_results_cache() };
+        let res = eval_mutants_for_subjects(stage.checked, all_test_fns, subjects, base,
+          final_rcache, mcache, no_cache, mutant_tally(killed: 0, survived: 0, passed_keys: [], killed_keys: []));
+        if not no_cache {
+          final_rcache.save_results_cache(res.passed_keys);
+          mcache.save_mutants_cache(res.killed_keys);
+          0
+        } else { 0 };
+        print(res.killed.to_text() ++ " killed, " ++ res.survived.to_text() ++ " survived\n");
+        if res.survived == 0 { 0 } else { status_failure }
+      }
+    }
+  }
+}
+
+record workspace_mutant_tally { killed: i64, survived: i64, errors: i64 }
+
+fn is_mutants_line(self: bytes) -> bool { self.ends_with(" survived") and self.contains(" killed, ") }
+
+fn counted_mutants(self: bytes, so_far: workspace_mutant_tally) -> workspace_mutant_tally {
+  let killed_part = self.split_at_space().before;
+  let survived_part = self.slice(self.index_after(" killed, ", 0), self.len()).split_at_space().before;
+  workspace_mutant_tally(
+    killed: so_far.killed + killed_part.parse().unwrap(),
+    survived: so_far.survived + survived_part.parse().unwrap(),
+    errors: so_far.errors)
+}
+
+fn ran_mutants_directory(runner: i64, directory: bytes, no_cache: bool,
+  so_far: workspace_mutant_tally) -> workspace_mutant_tally {
+  region {
+    let base = test_output_root ++ directory;
+    made_path_from(base, 0);
+    let printed_path = base ++ "/.mutants.out";
+    let written_path = base ++ "/.mutants.err";
+    let args = if no_cache { [test_subcommand, "--mutants", directory, "--no-cache"] }
+      else { [test_subcommand, "--mutants", directory] };
+    match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
+      interrupted() => {
+        print(read_file@std/io(printed_path).unwrap());
+        halt(status_failure)
+      },
+      exited(_) => {
+        let printed = read_file@std/io(printed_path).unwrap();
+        let last = printed.counts_line_of();
+        if last.is_mutants_line() {
+          print(printed.without_counts_line());
+          last.counted_mutants(so_far)
+        } else {
+          print("FAIL " ++ directory ++ "\n  " ++ read_file@std/io(written_path).unwrap().first_line_of() ++ "\n");
+          workspace_mutant_tally(killed: so_far.killed, survived: so_far.survived, errors: so_far.errors + 1)
+        }
+      }
+    }
+  }
+}
+
+fn ran_mutants_directories(runner: i64, directories: list[bytes], no_cache: bool,
+  so_far: workspace_mutant_tally) -> workspace_mutant_tally {
+  match directories {
+    nil() => so_far,
+    cons(head, tail) => ran_mutants_directories(runner, tail, no_cache,
+      ran_mutants_directory(runner, head, no_cache, so_far))
+  }
+}
+
+fn run_mutants_workspace(no_cache: bool) -> i64 {
+  let dirs = region { scan_test_directories("", file_names@std/io(".").unwrap(), [], true).to_run };
+  let start = workspace_mutant_tally(killed: 0, survived: 0, errors: 0);
+  let result = match dirs {
+    nil() => start,
+    cons(_, _) => {
+      let runner = kernel_call@core/sys(sys_open@core/sys, raw_addr("/proc/self/exe"), open_read_only@core/sys, 0);
+      let r = ran_mutants_directories(runner, dirs, no_cache, start);
+      kernel_call@core/sys(sys_close@core/sys, runner, 0, 0);
+      r
     }
   };
-  if not no_cache { rcache.save_results_cache(base_res.passed_keys) } else { 0 };
-  if base_res.failed > 0 {
-    print(tally(passed: base_res.passed, failed: base_res.failed).summary_of());
-    status_failure
-  } else {
-    let specs = target.body.collect_in_block(collected_mutants(next_site: 0, items: [])).items.reversed();
-    let mcache = if no_cache { rcache } else { load_mutants_cache() };
-    let final_rcache = if no_cache { rcache } else { load_results_cache() };
-    let res = eval_mutants(stage.checked, all_test_fns, fn_name, tests, specs, base,
-      final_rcache, mcache, no_cache, mutant_tally(killed: 0, survived: 0, passed_keys: [], killed_keys: []));
-    if not no_cache {
-      final_rcache.save_results_cache(res.passed_keys);
-      mcache.save_mutants_cache(res.killed_keys);
-      0
-    } else { 0 };
-    print(res.killed.to_text() ++ " killed, " ++ res.survived.to_text() ++ " survived\n");
-    if res.survived == 0 { 0 } else { status_failure }
-  }
+  print(result.killed.to_text() ++ " killed, " ++ result.survived.to_text() ++ " survived\n");
+  if result.survived == 0 and result.errors == 0 { 0 } else { status_failure }
 }
