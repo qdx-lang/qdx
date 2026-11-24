@@ -45,8 +45,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
 - SHA-256.
 - Showing, hashing and encoding any value whose types allow it, through the traits `shown`, `hashed`, `encoded` and `decoded` (returning `result[..., decode_error]`).
-- Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
-- Optional values (`maybe[T]`) and balanced ordered maps (`map[K, V]`).
+- Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
+- Optional values (`maybe[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), and balanced ordered maps (`map[K, V]`).
 - Files, directories, command-line arguments, and running other programs, returning `io_error`.
 
 **The engine**
@@ -114,6 +114,7 @@ Newest first. A change that can break an existing program is marked.
 
 **24 November 2026**
 
+- Added higher-order functions on plain `fn(A) -> B` types to `core`: `mapped`, `filtered`, `folded`, `any`, `all`, `first_where` and stable merge-sort `sorted_by` on `list[T]`, `mapped` on `maybe[T]`, and `mapped` and `mapped_err` on `result[T, E]`. With reachability-checked capture traits and closure unboxing, calls such as `entities.sorted_by(|e| w.get_pos(e).x)` and `items.mapped(|x| x + k)` capture worlds or locals freely and run without allocating a closure.
 - A call that passes a locally created closure (such as one written at the call) to a parameter the callee only calls or passes on to such parameters now goes to a copy of the callee that takes the closure's captured values as extra parameters, turns indirect calls through it into direct calls, and drops the unused closure allocation. Summing 100,000 numbers through a capturing closure allocates 0 bytes instead of 16 and runs 0.297 of the instructions (`801,017` against `2,701,202`), matching the same program written with direct calls. Programs that take no function values skip the pass, so every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`), with `compiler_builds_tasks` in 0.984 of the time (95%: 0.955 to 0.998).
 - A trait used on a function type now asks a closure's captured values for that trait only when the closure can reach the trait's use, worked out by a deterministic whole-program flow analysis during checking (`compiler/check/flow.qdx`) across calls, indirect calls, records, unions, captures and `?`, while variants that take no function value (such as `decode`) still cover every closure of that type. Variants leave out closures that cannot reach them, so a closure capturing a value without `==` or `<` (such as a `world`) can be called, passed and kept even in a program that compares, orders, hashes, shows or encodes other closures of the same type. Programs with no capturing closures skip the analysis, so every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`), with `compiler_builds_tasks` in 0.996 of the time (95%: 0.985 to 1.003).
 

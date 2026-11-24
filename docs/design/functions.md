@@ -1,6 +1,6 @@
 # Closures and known function arguments
 
-Status: decided 22 November 2026, partly built. Function values (`F1a`), copying a function for a named function or closure its caller passes, the representation of function values, closures, their captured values, traits over them, and reachability-based capture trait checking (`compiler/check/flow.qdx`) are built and documented under Function values in `docs/content/language.md` and in `internals.md`. What is left is the library's higher-order functions.
+Status: built, 24 November 2026. Function values (`F1a`), copying a function for a named function or closure its caller passes, the representation of function values, closures, their captured values, traits over them, reachability-based capture trait checking (`compiler/check/flow.qdx`), and the library's higher-order functions (`mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `sorted_by`, `mapped_err`) are built and documented under Function values in `docs/content/language.md`, `library.md` and `internals.md`.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ Each step ends with the full suite, `tasks -- bench`, `tasks -- compare` and a r
 
 1. **Reachable traits.** Built (`compiler/check/flow.qdx`): whole-program flow analysis so a capture is asked for a trait only where its closure can reach the trait's use, and variants leave out closures that cannot reach them.
 2. **Copies.** Built (`compiler/ir/known.qdx`): a closure written at a call (or bound locally without shadowed captures) passed to a non-escaping callable parameter is copied for with its captures as extra parameters, and dead closure allocations are dropped.
-3. **The library.** `sorted_by`, `mapped` and the other higher-order functions taking caller choices, written with plain `fn(A) -> B` parameters.
+3. **The library.** Built (`core/list.qdx`, `core/maybe.qdx`, `core/result.qdx`): `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, and `mapped_err`, written with plain `fn(A) -> B` parameters.
 
 ## Rejected
 
