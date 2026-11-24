@@ -8,27 +8,28 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 ## Compile
 
 ```sh
-bootstrap/qdx build <program> [-o <output>]
+bootstrap/qdx build [<program>] [-o <output>]
 ```
 
-Compiles one program and writes an executable to `output` (default `build/out`). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ## Help
 
 ```sh
+bootstrap/qdx
 bootstrap/qdx --help
 bootstrap/qdx <subcommand> --help
 ```
 
-`--help` writes the tool's or subcommand's usage and option descriptions to standard output and exits with 0.
+Running `qdx` with no arguments or `--help` writes usage and option descriptions to standard output and exits with 0.
 
 ## Compile and run
 
 ```sh
-bootstrap/qdx run <program> [-- <argument>...]
+bootstrap/qdx run [<program>] [-- <argument>...]
 ```
 
-Compiles the program and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
+Compiles the program (default `.`) and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
 
 ## Profile regions
 
