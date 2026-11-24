@@ -1,25 +1,112 @@
 const count_slot = -(5 * word)
 
+const push_pop_slot = -(6 * word)
+
+const mem_slot = -(7 * word)
+
+const branch_slot = -(8 * word)
+
+const call_slot = -(9 * word)
+
+const div_slot = -(10 * word)
+
+const rep_slot = -(11 * word)
+
 const flags_saved = "\x9C"
 
 const flags_restored = "\x9D"
 
-fn counted_by_one() -> bytes { flags_saved ++ "\x49\xFF\x45" ++ count_slot.imm8() ++ flags_restored }
+fn inc_slot(slot: i64) -> bytes { "\x49\xFF\x45" ++ slot.imm8() }
 
-fn counted_by_rcx() -> bytes { flags_saved ++ "\x49\x01\x4D" ++ count_slot.imm8() ++ flags_restored }
+fn add_rcx_slot(slot: i64) -> bytes { "\x49\x01\x4D" ++ slot.imm8() }
 
-fn uncounted_by_rcx() -> bytes { flags_saved ++ "\x49\x29\x4D" ++ count_slot.imm8() ++ flags_restored }
+fn sub_rcx_slot(slot: i64) -> bytes { "\x49\x29\x4D" ++ slot.imm8() }
 
-fn count_to_rax() -> code { ("\x49\x8B\x45" ++ count_slot.imm8()).raw() }
+fn counted_by_one() -> bytes { flags_saved ++ inc_slot(count_slot) ++ flags_restored }
+
+fn counted_with_class(slot: i64) -> bytes {
+  flags_saved ++ inc_slot(count_slot) ++ inc_slot(slot) ++ flags_restored
+}
+
+fn counted_by_rcx() -> bytes {
+  flags_saved ++ add_rcx_slot(count_slot) ++ add_rcx_slot(rep_slot) ++ flags_restored
+}
+
+fn uncounted_by_rcx() -> bytes {
+  flags_saved ++ sub_rcx_slot(count_slot) ++ sub_rcx_slot(rep_slot) ++ flags_restored
+}
+
+fn slot_to_rax(slot: i64) -> code { ("\x49\x8B\x45" ++ slot.imm8()).raw() }
+
+fn skip_prefixes(data: bytes, at: i64) -> i64 {
+  if at >= data.len() { at }
+  else {
+    let b = data.byte_at(at);
+    if b == 0x66 or (b >= 0x40 and b <= 0x4F) { skip_prefixes(data, at + 1) }
+    else { at }
+  }
+}
+
+fn has_mem_modrm(data: bytes, modrm_at: i64) -> bool {
+  modrm_at < data.len() and (data.byte_at(modrm_at) & 0xC0) != 0xC0
+}
+
+fn modrm_reg(data: bytes, modrm_at: i64) -> u8 {
+  if modrm_at < data.len() { (data.byte_at(modrm_at) >> 3) & 7 } else { 0 }
+}
+
+fn raw_class_slot(data: bytes) -> i64 {
+  let at = skip_prefixes(data, 0);
+  if at >= data.len() { 0 }
+  else {
+    let op = data.byte_at(at);
+    if (op >= 0x50 and op <= 0x5F) or op == 0x68 or op == 0x6A or op == 0x8F { push_pop_slot }
+    else if op == 0xE8 { call_slot }
+    else if (op >= 0x70 and op <= 0x7F) or op == 0xE9 or op == 0xEB { branch_slot }
+    else if op == 0xF7 {
+      let r = modrm_reg(data, at + 1);
+      if r == 6 or r == 7 { div_slot }
+      else if has_mem_modrm(data, at + 1) { mem_slot }
+      else { 0 }
+    } else if op == 0xFF {
+      let r = modrm_reg(data, at + 1);
+      if r == 2 { call_slot }
+      else if r == 4 { branch_slot }
+      else if r == 6 { push_pop_slot }
+      else if has_mem_modrm(data, at + 1) { mem_slot }
+      else { 0 }
+    } else if op == 0x0F {
+      if at + 1 >= data.len() { 0 }
+      else {
+        let op2 = data.byte_at(at + 1);
+        if op2 >= 0x80 and op2 <= 0x8F { branch_slot }
+        else if (op2 == 0xB6 or op2 == 0xB7 or op2 == 0xBE or op2 == 0xBF or op2 == 0xAF)
+          and has_mem_modrm(data, at + 2) { mem_slot }
+        else { 0 }
+      }
+    } else if op == 0x8D { 0 }
+    else if (op == 0x88 or op == 0x89 or op == 0x8A or op == 0x8B or op == 0xC6 or op == 0xC7 or op == 0x63
+      or op == 0x01 or op == 0x03 or op == 0x09 or op == 0x0B or op == 0x21 or op == 0x23
+      or op == 0x29 or op == 0x2B or op == 0x31 or op == 0x33 or op == 0x39 or op == 0x3B
+      or op == 0x81 or op == 0x83 or op == 0x85) and has_mem_modrm(data, at + 1) { mem_slot }
+    else { 0 }
+  }
+}
 
 fn before_leaf(self: code) -> bytes {
   match self {
     c_empty() | c_data(_) | c_rel64(_) | c_frame_slot(_) => "",
-    c_raw(data) => if data.len() == 0 { "" } else { counted_by_one() },
+    c_raw(data) =>
+      if data.len() == 0 { "" }
+      else {
+        let cls = raw_class_slot(data);
+        if cls == 0 { counted_by_one() } else { counted_with_class(cls) }
+      },
     c_repeat(_) => counted_by_rcx(),
     c_seq(_, _, _) => panic("a sequence is not a leaf"),
-    c_call(_) | c_branch(_, _) | c_rip(_, _) | c_relative(_, _) | c_site(_, _, _, _)
-      | c_jump_to_body_start() => counted_by_one()
+    c_call(_) => counted_with_class(call_slot),
+    c_branch(_, _) | c_relative(_, _) | c_jump_to_body_start() => counted_with_class(branch_slot),
+    c_rip(_, _) | c_site(_, _, _, _) => counted_by_one()
   }
 }
 
@@ -58,8 +145,8 @@ fn new_start(self: map[i64, i64], old: i64) -> i64 {
   }
 }
 
-fn moved_jump(self: map[i64, i64], old: i64, prefix: bytes, old_target: i64) -> code {
-  let jump_end = self.new_start(old) + counted_by_one().len() + prefix.len() + imm32_size;
+fn moved_jump(self: map[i64, i64], old: i64, before_len: i64, prefix: bytes, old_target: i64) -> code {
+  let jump_end = self.new_start(old) + before_len + prefix.len() + imm32_size;
   c_relative(prefix: prefix, distance: self.new_start(old_target) - jump_end)
 }
 
@@ -72,8 +159,8 @@ fn counted_code(self: code, starts: map[i64, i64], old: i64, entry: i64) -> code
     c_seq(_, first, second) => first.counted_code(starts, old, entry)
       .seq(second.counted_code(starts, old + first.size(), entry)),
     c_relative(prefix, distance) =>
-      self.counted_leaf(starts.moved_jump(old, prefix, old + self.size() + distance)),
-    c_jump_to_body_start() => self.counted_leaf(starts.moved_jump(old, "\xE9", entry)),
+      self.counted_leaf(starts.moved_jump(old, self.before_leaf().len(), prefix, old + self.size() + distance)),
+    c_jump_to_body_start() => self.counted_leaf(starts.moved_jump(old, self.before_leaf().len(), "\xE9", entry)),
     c_empty() | c_data(_) | c_rel64(_) | c_frame_slot(_) => self,
     c_raw(_) | c_repeat(_) | c_call(_) | c_branch(_, _) | c_rip(_, _)
       | c_site(_, _, _, _) => self.counted_leaf(self)
@@ -97,8 +184,17 @@ fn counted_if(counting: bool, parts: list[code_part]) -> list[code_part] {
   if counting { parts.counted_parts() } else { parts }
 }
 
+fn count_slot_text(label: bytes, slot: i64) -> code {
+  label.text_to_stderr().seq3(slot_to_rax(slot), c_call(to: to_write_number()))
+}
+
 fn count_report() -> code {
   push_rax()
-    .seq6("instructions ".text_to_stderr(), count_to_rax(),
-    c_call(to: to_write_number()), "\n".text_to_stderr(), pop_rax())
+    .seq7(
+      count_slot_text("instructions ", count_slot),
+      count_slot_text("\n  push_pop ", push_pop_slot),
+      count_slot_text(" mem ", mem_slot),
+      count_slot_text(" branch ", branch_slot),
+      count_slot_text(" call ", call_slot).seq(count_slot_text(" div ", div_slot)),
+      count_slot_text(" rep ", rep_slot).seq("\n".text_to_stderr()).seq(pop_rax()))
 }

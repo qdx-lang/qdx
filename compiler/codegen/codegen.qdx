@@ -156,7 +156,10 @@ fn entry_code(self: bytes, sites: list[bytes], counting: bool) -> code {
     push_r15()
       .seq6(mov_eax_imm32(word * site_counter_count * sites.len()),
       c_call(to: to_alloc()), mov_heap_start_from_r15(), push_rax(), stack_slots)
-  } else if counting { push_r15().seq3(push_zero(), stack_slots).seq(push_zero()) }
+  } else if counting {
+    push_r15().seq7(push_zero(), stack_slots, push_zero(), push_zero(), push_zero(),
+      push_zero().seq4(push_zero(), push_zero(), push_zero()))
+  }
   else { push_r15().seq3(push_zero(), stack_slots) };
   let report = if profiled { push_rax().seq3(sites.profile_report(0), pop_rax()) }
     else if counting { count_report() }
@@ -193,10 +196,24 @@ fn runtime_error_code() -> code {
 
 pub record built_image { code: bytes, symbols: list[elf_symbol@compiler/elf] }
 
-fn program_image(self: shapes@compiler/checked, func_parts: list[code_part], root: bytes, counting: bool, symbols: bool)
-  -> built_image {
+fn seeded_part_key(seed_bytes: bytes, t: target) -> bytes {
+  blake3_start@std/crypto/blake3().mixed_bytes(seed_bytes).mixed_bytes(t.target_key()).finished()
+}
+
+fn laid_out_funcs(self: list[code_part], layout_seed: maybe[i64]) -> list[code_part] {
+  match layout_seed {
+    missing() => self,
+    found(seed) => {
+      let seed_bytes = seed.to_le_bytes();
+      self.sorted_by(|p| seeded_part_key(seed_bytes, p.to))
+    }
+  }
+}
+
+fn program_image(self: shapes@compiler/checked, func_parts: list[code_part], root: bytes, counting: bool,
+  symbols: bool, layout_seed: maybe[i64]) -> built_image {
   let with_bytes = cons(head: code_part(to: to_bytes_order(), body: bytes_order_code()), tail: func_parts);
-  let funcs = self.region_parts(with_bytes).reachable_parts(to_function(name: root));
+  let funcs = self.region_parts(with_bytes).reachable_parts(to_function(name: root)).laid_out_funcs(layout_seed);
   let profiled = funcs.profiled_sites();
   let runtime = [
     code_part(to: to_alloc(), body: alloc_code()),
@@ -207,6 +224,8 @@ fn program_image(self: shapes@compiler/checked, func_parts: list[code_part], roo
   let parts = cons(head: code_part(to: to_entry(), body: root.entry_code(profiled.sites, counting)),
     tail: counted_if(counting, runtime)
       ++ report_parts(profiled.count > 0 or counting, counted_if(counting, funcs ++ stops)));
-  built_image(code: layout(table: parts.addresses(0, empty_map()), sites: profiled.indices).parts_pieces(parts, 0).joined(""),
-    symbols: if symbols { parts.symbols_of(0) } else { [] })
+  built_image(
+    code: layout(table: parts.addresses(0, empty_map(), layout_seed), sites: profiled.indices)
+      .parts_pieces(parts, 0, layout_seed).joined(""),
+    symbols: if symbols { parts.symbols_of(0, layout_seed) } else { [] })
 }

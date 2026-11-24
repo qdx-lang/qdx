@@ -22,13 +22,17 @@ union qdx_command {
     program: maybe[bytes],
     #[short = "o", default = "build/out", help = "Where to write the executable."]
     output: bytes,
-    measure: maybe[build_measure]
+    measure: maybe[build_measure],
+    #[help = "Reorder and pad functions deterministically from this seed."]
+    layout_seed: maybe[i64]
   ),
   #[about = "Compile and run a program from memory."]
   run(
     #[positional, help = "A directory or one .qdx file, named from the workspace. [default: .]"]
     program: maybe[bytes],
     measure: maybe[run_measure],
+    #[help = "Reorder and pad functions deterministically from this seed."]
+    layout_seed: maybe[i64],
     #[after_dash, help = "Arguments passed to the program."]
     arguments: list[bytes]
   ),
@@ -97,7 +101,7 @@ fn check_and_hash(program_path: bytes, root: bytes) -> checked_stage {
 }
 
 fn emitted_from_checked(checked: program@compiler/checked, hashes: function_hashes@compiler/hash,
-  profile: bool, counting: bool, symbols: bool) -> bytes {
+  profile: bool, counting: bool, symbols: bool, layout_seed: maybe[i64]) -> bytes {
   let through_ir = checked.lowered@compiler/ir(hashes)
     .without_unreached()
     .with_known_functions_copied()
@@ -108,20 +112,22 @@ fn emitted_from_checked(checked: program@compiler/checked, hashes: function_hash
     .with_records_unboxed()
     .without_copies()
     .with_stopping_paths_last();
-  let image = through_ir.emitted_program@compiler/codegen(profile, counting, symbols);
+  let image = through_ir.emitted_program@compiler/codegen(profile, counting, symbols, layout_seed);
   image.code.elf_image@compiler/elf(image.symbols)
 }
 
-fn compiled(program_path: bytes, profile: bool, counting: bool, symbols: bool, root: bytes) -> bytes {
+fn compiled(program_path: bytes, profile: bool, counting: bool, symbols: bool,
+  layout_seed: maybe[i64], root: bytes) -> bytes {
   let stage = check_and_hash(program_path, root);
-  emitted_from_checked(stage.checked, stage.hashes, profile, counting, symbols)
+  emitted_from_checked(stage.checked, stage.hashes, profile, counting, symbols, layout_seed)
 }
 
-fn run_command(program: maybe[bytes], measure: maybe[run_measure], arguments: list[bytes]) -> i64 {
+fn run_command(program: maybe[bytes], measure: maybe[run_measure], layout_seed: maybe[i64],
+  arguments: list[bytes]) -> i64 {
   let program_name = program.unwrap_or(".").trimmed_program();
   let profile = measure == found(value: run_profile_regions());
   let counting = measure == found(value: run_count_instructions());
-  let image = compiled(program_name, profile, counting, false, "main");
+  let image = compiled(program_name, profile, counting, false, layout_seed, "main");
   let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx run"), 0, 0);
   if fd < 0 { panic("cannot hold the compiled program in memory") } else {
     write_fully(fd, raw_addr(image), image.len());
@@ -138,11 +144,12 @@ fn ensure_parent_dir(path: bytes) -> i64 {
   else { 0 }
 }
 
-fn build_command(program: maybe[bytes], output: bytes, measure: maybe[build_measure]) -> i64 {
+fn build_command(program: maybe[bytes], output: bytes, measure: maybe[build_measure],
+  layout_seed: maybe[i64]) -> i64 {
   let profile = measure == found(value: profile_regions());
   let counting = measure == found(value: count_instructions());
   let symbols = measure == found(value: symbols());
-  let image = compiled(program.unwrap_or(".").trimmed_program(), profile, counting, symbols, "main");
+  let image = compiled(program.unwrap_or(".").trimmed_program(), profile, counting, symbols, layout_seed, "main");
   ensure_parent_dir(output);
   write_file@std/io(output, image, mode_executable@std/io).unwrap();
   0
@@ -169,8 +176,8 @@ fn clean_command() -> i64 {
 
 fn main() -> i64 {
   match parsed_command@std/cli[qdx_command]("qdx") {
-    build(program, output, measure) => build_command(program, output, measure),
-    run(program, measure, arguments) => run_command(program, measure, arguments),
+    build(program, output, measure, layout_seed) => build_command(program, output, measure, layout_seed),
+    run(program, measure, layout_seed, arguments) => run_command(program, measure, layout_seed, arguments),
     test(program, filter, no_cache, mutants) => test_command(program, filter, no_cache, mutants),
     clean() => clean_command()
   }
