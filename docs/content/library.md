@@ -528,6 +528,7 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 | --- | --- | --- |
 | `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[i64, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
 | `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
+| `run_image_confined@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Like `run_image`, and confines the child process to `directory` with Linux Landlock so any filesystem access outside it fails with `permission_denied`. |
 | `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
 | `items.pointer_array@std/process()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 
@@ -631,14 +632,15 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_prctl`, `sys_landlock_create_ruleset`, `sys_landlock_add_rule`, `sys_landlock_restrict_self`, `sys_sched_setaffinity`, `sys_getcpu`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `x1_needed`, the message a program stops with when the machine is older than x1.
 - **File descriptors:** `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4`:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
 - **File metadata from `stat`:** `stat_size`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
-- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `open_close_on_exec`, `at_empty_path`.
+- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `open_close_on_exec`, `open_path`, `at_empty_path`.
+- **Sandboxing (Landlock):** `pr_set_no_new_privs`, `landlock_rule_path_beneath`, `landlock_fs_v1`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
 - **Permissions:** `mode_directory`.

@@ -218,6 +218,16 @@ fn wait_for_image(path: bytes, pid: i64, signals: i64, mask: bytes)
 
 pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] {
+  run_image_mode(image, arguments, directory, output_path, error_path, false)
+}
+
+pub fn run_image_confined(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
+  error_path: bytes) -> result[run_outcome, io_error@std/io] {
+  run_image_mode(image, arguments, directory, output_path, error_path, true)
+}
+
+fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
+  error_path: bytes, confined: bool) -> result[run_outcome, io_error@std/io] {
   region {
     let mask = watched_signals();
     signal_mask_changed(signal_block@core/sys, mask);
@@ -245,7 +255,7 @@ pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_pa
             close_fd(p.read_fd);
             close_fd(signals);
             signal_mask_changed(signal_unblock@core/sys, mask);
-            image_as_child(p.write_fd, image, argv, directory, output_path, error_path)
+            image_as_child(p.write_fd, image, argv, directory, output_path, error_path, confined)
           } else {
             close_fd(p.write_fd);
             match read_child_error(p.read_fd) {
@@ -253,8 +263,11 @@ pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_pa
                 reap_child(pid);
                 close_fd(signals);
                 signal_mask_changed(signal_unblock@core/sys, mask);
-                err(error: io_error_of@std/io(
-                  target_path(failure.target, directory, output_path, error_path, directory), failure.code))
+                if failure.code == -error_no_such_call@core/sys { panic(x1_needed@core/sys) }
+                else {
+                  err(error: io_error_of@std/io(
+                    target_path(failure.target, directory, output_path, error_path, directory), failure.code))
+                }
               },
               missing() => wait_for_image(directory, pid, signals, mask)
             }
@@ -265,14 +278,40 @@ pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_pa
   }
 }
 
+fn confine_to_current_directory(write_fd: i64) -> i64 {
+  let no_privs = raw_kernel_call(sys_prctl@core/sys, pr_set_no_new_privs@core/sys, 1, 0, 0, 0, 0);
+  if no_privs < 0 { report_child_error(write_fd, child_target_directory, no_privs) } else { 0 };
+  let attr = landlock_fs_v1@core/sys.to_le_bytes();
+  let ruleset = kernel_call@core/sys(sys_landlock_create_ruleset@core/sys, raw_addr(attr), attr.len(), 0);
+  if ruleset < 0 { report_child_error(write_fd, child_target_directory, ruleset) } else { 0 };
+  let dir_fd = kernel_call@core/sys(sys_open@core/sys, raw_addr("."),
+    open_path@core/sys | open_close_on_exec@core/sys, 0);
+  if dir_fd < 0 {
+    close_fd(ruleset);
+    report_child_error(write_fd, child_target_directory, dir_fd)
+  } else { 0 };
+  let rule = landlock_fs_v1@core/sys.to_le_bytes() ++ u32(dir_fd).to_le_bytes();
+  let added = raw_kernel_call(sys_landlock_add_rule@core/sys, ruleset,
+    landlock_rule_path_beneath@core/sys, raw_addr(rule), 0, 0, 0);
+  close_fd(dir_fd);
+  if added < 0 {
+    close_fd(ruleset);
+    report_child_error(write_fd, child_target_directory, added)
+  } else { 0 };
+  let restricted = kernel_call@core/sys(sys_landlock_restrict_self@core/sys, ruleset, 0, 0);
+  close_fd(ruleset);
+  if restricted < 0 { report_child_error(write_fd, child_target_directory, restricted) } else { 0 }
+}
+
 fn image_as_child(write_fd: i64, image: i64, argv: bytes, directory: bytes, output_path: bytes,
-  error_path: bytes) -> never {
+  error_path: bytes, confined: bool) -> never {
   redirect(write_fd, fd_stdout@core/sys, output_path, child_target_stdout);
   redirect(write_fd, fd_stderr@core/sys, error_path, child_target_stderr);
   let changed = kernel_call@core/sys(sys_chdir@core/sys, raw_addr(directory), 0, 0);
   if changed < 0 {
     report_child_error(write_fd, child_target_directory, changed)
   } else {
+    if confined { confine_to_current_directory(write_fd) } else { 0 };
     let no_environment = [].pointer_array();
     let r = raw_kernel_call(sys_execveat@core/sys, image, raw_addr(""), raw_addr(argv),
       raw_addr(no_environment), at_empty_path@core/sys, 0);
