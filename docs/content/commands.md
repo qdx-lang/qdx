@@ -8,7 +8,7 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 ## Compile
 
 ```sh
-bootstrap/qdx build [<program>] [-o <output>]
+bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <N>]
 ```
 
 Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
@@ -26,7 +26,7 @@ Running `qdx` with no arguments or `--help` writes usage and option descriptions
 ## Compile and run
 
 ```sh
-bootstrap/qdx run [<program>] [-- <argument>...]
+bootstrap/qdx run [<program>] [--layout-seed <N>] [-- <argument>...]
 ```
 
 Compiles the program (default `.`) and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
@@ -60,7 +60,10 @@ bootstrap/qdx run <program> --count-instructions [-- <argument>...]
 
 ```text
 instructions 6
+  push_pop 2 mem 0 branch 0 call 0 div 0 rep 0
 ```
+
+The second line breaks the total down by instruction class: `push_pop` (pushes and pops), `mem` (other memory loads and stores), `branch` (jumps and conditional branches), `call` (function calls), `div` (integer divisions) and `rep` (bytes handled by repeated string instructions).
 
 The program does the same as without the flag and gives the same output and exit status, only more slowly. The count is the same on every run with the same arguments and input, and on every machine, so a change to the compiler or the program shows exactly what it saved or cost, however small. It is not a time, because it does not see memory caches, branch prediction or page faults. A program that ends through `halt`, `panic` or a runtime error writes no count.
 

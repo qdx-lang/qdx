@@ -10,7 +10,7 @@ As of the finished register backend, unrolling, matching in place, loop regions 
 
 | ID | Item | Source | Depends on | Enables |
 | --- | --- | --- | --- | --- |
-| `P1a` | Instruction-class counts in `--count-instructions` and seeded layout mode (`--layout-seed`) | `performance.md` | none for class counts; `K1` for `--layout-seed` | Judging changes under 5% without layout noise |
+| `P1a` | Instruction-class counts in `--count-instructions` and seeded layout mode (`--layout-seed`), built | `performance.md` | none for class counts; `K1` (built) for `--layout-seed` | Judging changes under 5% without layout noise |
 | `P7` | Record unboxing, built, with read-only records, worker/wrapper, records returned as fields and union results in registers | `performance.md` | ANF IR (Step 5), `P9` | Closed the `sha256_records` vs `sha256_parameters` gap; a `result` that costs a correct run nothing (`G1`) |
 | `P8` | Reuse and loops, built, with filling cells in place, unrolling over fixed values and written shapes, and loop regions | `performance.md` | `P7`, `P9` | `sha256_records` at 82 instructions a byte and `sha256_lists` at 0.29x CPU time; constant-heap loop state |
 | `P3b` | Region exit with no clearing and 2x scratch, built, clearing moved to `new_bytes` and `raw_alloc` | `performance.md`, `status.md` | `P7` (records built), `P8` (built) | Large and frequent regions are usable |
@@ -52,7 +52,7 @@ Work proceeds in four phases, while steps inside each track follow their numbere
 
 1. **Backend core.** Built: `P7` finished with union results in registers, `D1` (the growing stack and general tail calls) on Linux, and `P3b` (region exit with no clearing and 2x scratch).
 2. **Language core.** Built: `U1` (record updates), `U2` (or-patterns), `G1` (errors as values), `G2` (fixed-width integers), `H2` (BLAKE3), `F1a` (content-addressed function values), `F1b` (closures, reachability-checked capture traits, capture unboxing, and `core` higher-order functions), and `S1` (tests as library code in `core/report.qdx` and `std/testing`). `U3` (nested union patterns) was recounted (118 arms, 116 in `compiler/`) and deferred in favour of Phase 3 (`R1` notes and refusals).
-3. **Tooling and agent infrastructure.** Built: `R1` (notes and refusals), `K1` (`command_line` in `std/cli`, with `compiler/main.qdx` and `tasks/main.qdx` migrated), `T1` (two-tier BLAKE3 test result cache) and `T2` (`qdx test --mutants`). Next: `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), then `P1a`'s `--layout-seed` option and instruction-class breakdown, and `P10` if instruction-class counts justify it.
+3. **Tooling and agent infrastructure.** Built: `R1` (notes and refusals), `K1` (`command_line` in `std/cli`, with `compiler/main.qdx` and `tasks/main.qdx` migrated), `T1` (two-tier BLAKE3 test result cache), `T2` (`qdx test --mutants`, with TCE and non-zero equivalence filtering) and `P1a` (instruction-class breakdown in `--count-instructions` and `--layout-seed`). Next: `L1` (merge sort, `bytes.contains`, `stdin` on `result`, and multiple compiler errors), and `P10` if instruction-class counts justify it.
 4. **Packages, engine and parallelism.** Build `M1` and `M2` on top of `G1` and `G2`. Settle Proposal 4 once `R1` is ready, then build `E1`, `E2`, and `T3`. Finish with `P11` (deterministic fork-join parallelism), with `R2` last of all since nothing waits on it.
 
 ### Track A: compiler and performance (`performance.md`, `stack.md`)
