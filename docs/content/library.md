@@ -537,6 +537,18 @@ fn main() -> i64 {
 7
 ```
 
+## Testing
+
+In `core/report.qdx`, the trait `reported`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `claim_differs(part: bytes, left: T, right: T)` | `outcome` | Failure report for a comparison that did not hold, showing flat values in full and finding the first difference (with `left.txt` and `right.txt`) for larger values. |
+| `claim_untrue(part: bytes, returned: bool)` | `outcome` | Failure report for a call claim that returned `false` (or `true` after `not`). |
+| `stop_missed(returned: T)` | `outcome` | Failure report for a `stops` test whose body returned instead of stopping (with `returned.txt` when non-flat). |
+
+In `std/testing/testing.qdx`, `test_case`, `listing_line@std/testing`, `listing_text@std/testing`, `failure_report@std/testing`, `run_named_test@std/testing` and `run_test_cases@std/testing` list and run tests and write their report files through `std/io`.
+
 ## The raw layer
 
 Provided by the compiler. These work on memory addresses and the operating system directly, and nothing checks their arguments. A wrong address or length ends the program without a message, or corrupts it.
