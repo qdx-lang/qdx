@@ -317,6 +317,13 @@ In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`
 | `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
+| `items.sorted_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "language#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
+| `items.mapped(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack; grows with the length. |
+| `items.filtered(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack; grows with the length. |
+| `items.folded(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack; grows with the length. |
+| `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
+| `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
+| `items.first_where(holds: fn(T) -> bool)` | `maybe[T]` | `found` with the first item for which `holds` is true, or `missing()`. | Grows with the length. |
 | `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
@@ -357,6 +364,8 @@ union result[T, E] { ok(value: T), err(error: E) }
 | `r.is_err()` | `bool` | Whether `r` holds `err`. |
 | `r.unwrap()` | `T` | The value of `ok`, or stops the program showing `E` (`E: shown`). |
 | `r.unwrap_or(fallback: T)` | `T` | The value of `ok`, or `fallback` when `r` holds `err`. |
+| `r.mapped(f: fn(T) -> U)` | `result[U, E]` | `ok` with `f(value)`, or the `err` unchanged. |
+| `r.mapped_err(f: fn(E) -> F)` | `result[T, F]` | `err` with `f(error)`, or the `ok` unchanged. |
 
 ## Maybe
 
@@ -371,6 +380,7 @@ union maybe[T] { missing(), found(value: T) }
 | `m.unwrap()` | `T` | The value of `found`, or stops the program if `m` is `missing`. |
 | `m.unwrap_or(fallback: T)` | `T` | The value of `found`, or `fallback` when `m` is `missing`. |
 | `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `missing`. |
+| `m.mapped(f: fn(T) -> U)` | `maybe[U]` | `found` with `f(value)`, or `missing()`. |
 
 ## Cases
 
