@@ -392,13 +392,96 @@ fn resolved_funcs(self: map[bytes, const_value], funcs: list[func@compiler/ast])
   }
 }
 
+fn evaluated_note_kind(self: map[bytes, const_decl@compiler/ast], n: note_decl@compiler/ast) -> note_kind@compiler/ast {
+  match n.kind {
+    nk_expr(value) => {
+      let synth = const_decl@compiler/ast(at: n.at, name: "note '" ++ n.name ++ "'", value: value);
+      let closed = self.closed_const_expr(synth, value, []);
+      no_context().check_expr(empty_map(), closed);
+      match synth.evaluated(closed) {
+        cv_bytes(text) => nk_text(value: text),
+        cv_bool(b) => nk_bool(value: b),
+        cv_int(v, hex, text) => match v.exact_to_canonical(ik_i64@compiler/ast(), hex) {
+          found(num) => nk_int(value: num),
+          missing() => fail@compiler/report(n.at, "note '" ++ n.name ++ "' integer value does not fit in i64")
+        }
+      }
+    },
+    nk_flag() | nk_text(_) | nk_int(_) | nk_bool(_) => n.kind
+  }
+}
+
+fn evaluated_notes(self: map[bytes, const_decl@compiler/ast], notes: list[note_decl@compiler/ast])
+  -> list[note_decl@compiler/ast] {
+  match notes {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: note_decl@compiler/ast(at: head.at, name: head.name, kind: self.evaluated_note_kind(head)),
+      tail: self.evaluated_notes(tail))
+  }
+}
+
+fn evaluated_field_notes(self: map[bytes, const_decl@compiler/ast], fields: list[param@compiler/ast])
+  -> list[param@compiler/ast] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head.notes.len() == 0 { head } else { head with { notes: self.evaluated_notes(head.notes) } },
+      tail: self.evaluated_field_notes(tail))
+  }
+}
+
+fn evaluated_case_notes(self: map[bytes, const_decl@compiler/ast], cases: list[case_decl@compiler/ast])
+  -> list[case_decl@compiler/ast] {
+  match cases {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: head with {
+        fields: self.evaluated_field_notes(head.fields),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+      },
+      tail: self.evaluated_case_notes(tail))
+  }
+}
+
+fn evaluated_record_notes(self: map[bytes, const_decl@compiler/ast], records: list[record_decl@compiler/ast])
+  -> list[record_decl@compiler/ast] {
+  match records {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: head with {
+        fields: self.evaluated_field_notes(head.fields),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+      },
+      tail: self.evaluated_record_notes(tail))
+  }
+}
+
+fn evaluated_union_notes(self: map[bytes, const_decl@compiler/ast], unions: list[union_decl@compiler/ast])
+  -> list[union_decl@compiler/ast] {
+  match unions {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: head with {
+        cases: self.evaluated_case_notes(head.cases),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+      },
+      tail: self.evaluated_union_notes(tail))
+  }
+}
+
 fn with_constants_resolved(self: program@compiler/ast) -> program@compiler/ast {
-  match self.consts {
-    nil() => self,
+  let table = self.consts.const_table(empty_map());
+  let noted = self with {
+    records: table.evaluated_record_notes(self.records),
+    unions: table.evaluated_union_notes(self.unions)
+  };
+  match noted.consts {
+    nil() => noted,
     cons(_, _) => {
-      let values = self.consts.const_table(empty_map()).folded_constants(self.consts, empty_map());
-      self.with_funcs(values.resolved_funcs(self.funcs))
-        .with_traits(values.resolved_traits(self.traits))
+      let values = table.folded_constants(noted.consts, empty_map());
+      noted.with_funcs(values.resolved_funcs(noted.funcs))
+        .with_traits(values.resolved_traits(noted.traits))
     }
   }
 }

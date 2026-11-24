@@ -163,37 +163,89 @@ fn only_functions_constrain(at: pos@compiler/ast, name: bytes, params: got_type_
   } else { 0 }
 }
 
+const note_open = "#["
+
+fn parse_notes(self: type_names, tokens: list[token@compiler/lex])
+  -> parsed[list[note_decl@compiler/ast]] {
+  if not tokens.is_sym(note_open) { parsed(value: [], rest: tokens) }
+  else {
+    let after_open = tokens.after();
+    if after_open.is_sym("]") {
+      fail@compiler/report(tokens.first().at, "a note list cannot be empty")
+    } else {
+      let group = self.parse_note_items(after_open);
+      let more = self.parse_notes(group.rest);
+      parsed(value: group.value ++ more.value, rest: more.rest)
+    }
+  }
+}
+
+fn parse_note_items(self: type_names, tokens: list[token@compiler/lex])
+  -> parsed[list[note_decl@compiler/ast]] {
+  let at = tokens.first().at;
+  let name = tokens.expect_ident();
+  let item: parsed[note_decl@compiler/ast] = if name.rest.is_sym("=") {
+    let val = self.parse_expr(name.rest.after());
+    parsed(value: note_decl(at: at, name: name.value, kind: nk_expr(value: val.value)), rest: val.rest)
+  } else {
+    parsed(value: note_decl(at: at, name: name.value, kind: nk_flag()), rest: name.rest)
+  };
+  if item.rest.is_sym(",") {
+    let more = self.parse_note_items(item.rest.after());
+    parsed(value: cons(head: item.value, tail: more.value), rest: more.rest)
+  } else {
+    parsed(value: [item.value], rest: item.rest.expect_sym("]"))
+  }
+}
+
+fn refuse_notes_here(notes: list[note_decl@compiler/ast]) -> i64 {
+  match notes {
+    nil() => 0,
+    cons(head, _) => fail@compiler/report(head.at,
+      "notes can only be attached to a record, a union, a union case or a field")
+  }
+}
+
 fn parse_typed_names(self: type_names, tokens: list[token@compiler/lex], closer: bytes)
   -> parsed[list[param@compiler/ast]] {
+  self.parse_typed_names_noted(tokens, closer, false)
+}
+
+fn parse_typed_names_noted(self: type_names, tokens: list[token@compiler/lex], closer: bytes, allow_notes: bool)
+  -> parsed[list[param@compiler/ast]] {
   if tokens.is_sym(closer) { parsed(value: [], rest: tokens.after()) }
-  else { self.typed_names_loop(tokens, closer) }
+  else { self.typed_names_loop(tokens, closer, allow_notes) }
 }
 
 fn starts_untyped_self(self: list[token@compiler/lex]) -> bool {
   self.first().ident_of() == self_param@compiler/ast and not self.after().is_sym(":")
 }
 
-fn typed_name(self: type_names, tokens: list[token@compiler/lex]) -> parsed[param@compiler/ast] {
-  if tokens.starts_untyped_self() {
+fn typed_name(self: type_names, tokens: list[token@compiler/lex], allow_notes: bool) -> parsed[param@compiler/ast] {
+  let notes = self.parse_notes(tokens);
+  if not allow_notes { refuse_notes_here(notes.value) } else { 0 };
+  let rest = notes.rest;
+  if rest.starts_untyped_self() {
     if self.params.contains(self_param@compiler/ast) {
-      parsed(value: param@compiler/ast(name: self_param@compiler/ast, type: t_param(name: self_param@compiler/ast)),
-        rest: tokens.after())
+      parsed(value: param@compiler/ast(at: rest.first().at, name: self_param@compiler/ast,
+        type: t_param(name: self_param@compiler/ast), notes: notes.value), rest: rest.after())
     } else {
-      fail@compiler/report(tokens.first().at, "'self' needs its type, as in 'self: point'; only a function in a trait leaves it out")
+      fail@compiler/report(rest.first().at, "'self' needs its type, as in 'self: point'; only a function in a trait leaves it out")
     }
   } else {
-    let name = tokens.expect_ident();
+    let at = rest.first().at;
+    let name = rest.expect_ident();
     let type = self.parse_type(name.rest.expect_sym(":"));
-    parsed(value: param@compiler/ast(name: name.value, type: type.value), rest: type.rest)
+    parsed(value: param@compiler/ast(at: at, name: name.value, type: type.value, notes: notes.value), rest: type.rest)
   }
 }
 
-fn typed_names_loop(self: type_names, tokens: list[token@compiler/lex], closer: bytes)
+fn typed_names_loop(self: type_names, tokens: list[token@compiler/lex], closer: bytes, allow_notes: bool)
   -> parsed[list[param@compiler/ast]] {
-  let type = self.typed_name(tokens);
+  let type = self.typed_name(tokens, allow_notes);
   let made = type.value;
   if type.rest.is_sym(",") {
-    let more = self.typed_names_loop(type.rest.after(), closer);
+    let more = self.typed_names_loop(type.rest.after(), closer, allow_notes);
     parsed(value: cons(head: made, tail: more.value), rest: more.rest)
   } else {
     parsed(value: [made], rest: type.rest.expect_sym(closer))
@@ -238,7 +290,7 @@ fn parse_view(self: type_names, tokens: list[token@compiler/lex], opaque: bool)
 }
 
 fn parse_record(self: type_names, tokens: list[token@compiler/lex], keyword: bytes, public: bool,
-  opaque: bool) -> parsed[record_decl@compiler/ast] {
+  opaque: bool, notes: list[note_decl@compiler/ast]) -> parsed[record_decl@compiler/ast] {
   let name = tokens.expect_kw(keyword).expect_ident();
   let params = self.parse_type_params(name.rest);
   only_functions_constrain(tokens.first().at, name.value, params);
@@ -247,21 +299,23 @@ fn parse_record(self: type_names, tokens: list[token@compiler/lex], keyword: byt
   } else { 0 };
   let view = self.parse_view(params.rest, opaque);
   let fields = self.with_type_params(params.values)
-    .parse_typed_names(view.rest.expect_sym("{"), "}");
+    .parse_typed_names_noted(view.rest.expect_sym("{"), "}", keyword == "record");
   parsed(
     value: record_decl(at: tokens.first().at, name: self.identity_here(name.value, public),
       params: params.values, fields: fields.value,
-      hidden: hiding@compiler/ast(opaque: opaque, view: view.value)),
+      hidden: hiding@compiler/ast(opaque: opaque, view: view.value), notes: notes),
     rest: fields.rest)
 }
 
 fn parse_case(self: type_names, tokens: list[token@compiler/lex], public: bool)
   -> parsed[case_decl@compiler/ast] {
-  let name = tokens.expect_ident();
-  let fields = self.parse_typed_names(name.rest.expect_sym("("), ")");
+  let notes = self.parse_notes(tokens);
+  let at = notes.rest.first().at;
+  let name = notes.rest.expect_ident();
+  let fields = self.parse_typed_names_noted(name.rest.expect_sym("("), ")", true);
   parsed(
-    value: case_decl(at: tokens.first().at, name: self.identity_here(name.value, public),
-      fields: fields.value),
+    value: case_decl(at: at, name: self.identity_here(name.value, public),
+      fields: fields.value, notes: notes.value),
     rest: fields.rest)
 }
 
@@ -276,8 +330,8 @@ fn cases_loop(self: type_names, tokens: list[token@compiler/lex], public: bool)
   }
 }
 
-fn parse_union(self: type_names, tokens: list[token@compiler/lex], public: bool, opaque: bool)
-  -> parsed[union_decl@compiler/ast] {
+fn parse_union(self: type_names, tokens: list[token@compiler/lex], public: bool, opaque: bool,
+  notes: list[note_decl@compiler/ast]) -> parsed[union_decl@compiler/ast] {
   let name = tokens.expect_kw("union").expect_ident();
   let params = self.parse_type_params(name.rest);
   only_functions_constrain(tokens.first().at, name.value, params);
@@ -288,7 +342,7 @@ fn parse_union(self: type_names, tokens: list[token@compiler/lex], public: bool,
   parsed(
     value: union_decl(at: tokens.first().at, name: self.identity_here(name.value, public),
       params: params.values, cases: cases.value,
-      hidden: hiding@compiler/ast(opaque: opaque, view: view.value)),
+      hidden: hiding@compiler/ast(opaque: opaque, view: view.value), notes: notes),
     rest: cases.rest)
 }
 
@@ -482,7 +536,7 @@ fn with_world_equality(self: program@compiler/ast, names: type_names, w: world_d
         left: expr@compiler/ast(at: w.at, kind: e_var(name: self_param@compiler/ast)),
         right: expr@compiler/ast(at: w.at, kind: e_var(name: other_param))));
       let made = world_impl_func(w.at, label,
-        [param@compiler/ast(name: self_param@compiler/ast, type: version), param@compiler/ast(name: other_param, type: version)],
+        [plain_param@compiler/ast(self_param@compiler/ast, version), plain_param@compiler/ast(other_param, version)],
         t_bool@compiler/ast(), block@compiler/ast(stmts: [], result: body), trait.identity);
       self.with_func(made).with_impl(impl_decl@compiler/ast(at: w.at, trait: trait.identity, type_params: [], constraints: [],
         for_type: version, funcs: [impl_func@compiler/ast(written: written, name: label)]))
@@ -509,7 +563,7 @@ fn with_world_shown(self: program@compiler/ast, names: type_names, w: world_decl
             expr@compiler/ast(at: w.at, kind: e_bytes(text: " with "))),
           count_text),
         expr@compiler/ast(at: w.at, kind: e_bytes(text: " entities")));
-      let made = world_impl_func(w.at, label, [param@compiler/ast(name: self_param@compiler/ast, type: version)],
+      let made = world_impl_func(w.at, label, [plain_param@compiler/ast(self_param@compiler/ast, version)],
         t_bytes@compiler/ast(), block@compiler/ast(stmts: [], result: body), trait.identity);
       self.with_func(made).with_impl(impl_decl@compiler/ast(at: w.at, trait: trait.identity, type_params: [], constraints: [],
         for_type: version, funcs: [impl_func@compiler/ast(written: written, name: label)]))
@@ -525,7 +579,7 @@ fn with_world_reported(self: program@compiler/ast, names: type_names, w: world_d
       found(diff_type) => {
         let version = t_world@compiler/ast(name: w.name);
         let diff_ty = t_union@compiler/ast(name: diff_type.identity, args: []);
-        let one_self = [param@compiler/ast(name: self_param@compiler/ast, type: version)];
+        let one_self = [plain_param@compiler/ast(self_param@compiler/ast, version)];
         let self_var = expr@compiler/ast(at: w.at, kind: e_var(name: self_param@compiler/ast));
         let other_var = expr@compiler/ast(at: w.at, kind: e_var(name: other_param));
         let path_var = expr@compiler/ast(at: w.at, kind: e_var(name: "path"));
@@ -562,9 +616,9 @@ fn with_world_reported(self: program@compiler/ast, names: type_names, w: world_d
           .with_func(world_impl_func(w.at, l_text, one_self, t_bytes@compiler/ast(),
             block@compiler/ast(stmts: [], result: world_append(w.at, show_self, expr@compiler/ast(at: w.at, kind: e_bytes(text: "\n")))), trait.identity))
           .with_func(world_impl_func(w.at, l_diff, [
-            param@compiler/ast(name: self_param@compiler/ast, type: version),
-            param@compiler/ast(name: other_param, type: version),
-            param@compiler/ast(name: "path", type: t_bytes@compiler/ast())
+            plain_param@compiler/ast(self_param@compiler/ast, version),
+            plain_param@compiler/ast(other_param, version),
+            plain_param@compiler/ast("path", t_bytes@compiler/ast())
           ], diff_ty, diff_body, trait.identity))
           .with_impl(impl_decl@compiler/ast(at: w.at, trait: trait.identity, type_params: [], constraints: [],
             for_type: version, funcs: [
@@ -735,44 +789,52 @@ fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[l
       nil() => done.in_source_order(),
       cons(head, tail) => self.in_module_of(head).parse_items(head, tail, done)
     }
-  }
-  else if tokens.is_kw("pub") {
-    if tokens.after().is_word(opaque_word) {
-      let kind = tokens.after().after();
-      if kind.is_kw("record") or kind.is_kw("union") {
-        let one = self.parse_item(kind, done, true, true);
+  } else {
+    let notes = self.parse_notes(tokens);
+    let rest = notes.rest;
+    if rest.is_kw("pub") {
+      if rest.after().is_sym(note_open) {
+        fail@compiler/report(rest.after().first().at, "notes go before 'pub', as in #[...] pub record ...")
+      }
+      else if rest.after().is_word(opaque_word) {
+        let kind = rest.after().after();
+        if kind.is_kw("record") or kind.is_kw("union") {
+          let one = self.parse_item(kind, done, true, true, notes.value);
+          self.parse_items(one.rest, later, one.value)
+        }
+        else { kind.expected("'record' or 'union' after 'opaque'") }
+      }
+      else if rest.after().starts_item() {
+        let one = self.parse_item(rest.after(), done, true, false, notes.value);
         self.parse_items(one.rest, later, one.value)
       }
-      else { kind.expected("'record' or 'union' after 'opaque'") }
+      else if rest.after().is_word(impl_word) {
+        fail@compiler/report(rest.first().at, "an impl takes no 'pub': it is visible wherever its trait and type are")
+      }
+      else {
+        rest.after()
+          .expected("'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after 'pub'")
+      }
     }
-    else if tokens.after().starts_item() {
-      let one = self.parse_item(tokens.after(), done, true, false);
+    else if rest.is_word(impl_word) {
+      refuse_notes_here(notes.value);
+      let one = self.parse_impl(rest);
+      self.parse_items(one.rest, later, done.with_funcs_parsed(one.funcs.reversed()).with_impl(one.decl))
+    }
+    else if rest.is_word(test_word) {
+      refuse_notes_here(notes.value);
+      fail@compiler/report(rest.first().at, "a test follows the function it checks")
+    }
+    else if rest.is_word(opaque_word) {
+      fail@compiler/report(rest.first().at,
+        "'opaque' needs 'pub' before it: a private type is already hidden outside its directory")
+    }
+    else if rest.starts_item() {
+      let one = self.parse_item(rest, done, false, false, notes.value);
       self.parse_items(one.rest, later, one.value)
     }
-    else if tokens.after().is_word(impl_word) {
-      fail@compiler/report(tokens.first().at, "an impl takes no 'pub': it is visible wherever its trait and type are")
-    }
-    else {
-      tokens.after()
-        .expected("'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after 'pub'")
-    }
+    else { rest.expected("'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl'") }
   }
-  else if tokens.is_word(impl_word) {
-    let one = self.parse_impl(tokens);
-    self.parse_items(one.rest, later, done.with_funcs_parsed(one.funcs.reversed()).with_impl(one.decl))
-  }
-  else if tokens.is_word(test_word) {
-    fail@compiler/report(tokens.first().at, "a test follows the function it checks")
-  }
-  else if tokens.is_word(opaque_word) {
-    fail@compiler/report(tokens.first().at,
-      "'opaque' needs 'pub' before it: a private type is already hidden outside its directory")
-  }
-  else if tokens.starts_item() {
-    let one = self.parse_item(tokens, done, false, false);
-    self.parse_items(one.rest, later, one.value)
-  }
-  else { tokens.expected("'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl'") }
 }
 
 fn trait_funcs_marked(self: program@compiler/ast, funcs: list[trait_func@compiler/ast], public: bool)
@@ -786,31 +848,35 @@ fn trait_funcs_marked(self: program@compiler/ast, funcs: list[trait_func@compile
 const opaque_word = "opaque"
 
 fn parse_item(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/ast, public: bool,
-  opaque: bool) -> parsed[program@compiler/ast] {
+  opaque: bool, notes: list[note_decl@compiler/ast]) -> parsed[program@compiler/ast] {
   if tokens.is_kw("fn") {
+    refuse_notes_here(notes);
     let one = self.parse_func(tokens, public);
     let tests = self.parse_tests(one.rest, one.value.name);
     parsed(value: done.with_func(one.value).with_funcs_parsed(tests.value.reversed())
       .marked_public(one.value.name, public), rest: tests.rest)
   }
   else if tokens.is_kw("record") {
-    let one = self.parse_record(tokens, "record", public, opaque);
+    let one = self.parse_record(tokens, "record", public, opaque, notes);
     parsed(value: done.with_record(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_kw("component") {
-    let one = self.parse_record(tokens, "component", public, false);
+    refuse_notes_here(notes);
+    let one = self.parse_record(tokens, "component", public, false, []);
     parsed(value: done.with_component(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_kw("union") {
-    let one = self.parse_union(tokens, public, opaque);
+    let one = self.parse_union(tokens, public, opaque, notes);
     parsed(value: done.with_union(one.value).marked_public(one.value.name, public), rest: one.rest)
   }
   else if tokens.is_word(trait_word) {
+    refuse_notes_here(notes);
     let one = self.parse_trait(tokens, public);
     parsed(value: done.with_trait(one.value).marked_public(one.value.name, public)
       .trait_funcs_marked(one.value.funcs, public), rest: one.rest)
   }
   else if tokens.is_kw("world") {
+    refuse_notes_here(notes);
     let one = self.parse_world(tokens, public);
     parsed(value: done.with_world(one.value).marked_public(one.value.name, public)
       .with_world_equality(self, one.value)
@@ -818,6 +884,7 @@ fn parse_item(self: type_names, tokens: list[token@compiler/lex], done: program@
       .with_world_reported(self, one.value), rest: one.rest)
   }
   else {
+    refuse_notes_here(notes);
     let one = self.parse_const(tokens, public);
     parsed(value: done.with_const(one.value).marked_public(one.value.name, public), rest: one.rest)
   }

@@ -772,7 +772,7 @@ circle(centre: point(x: 1, y: 2), radius: 3)
 
 Inside a derived body, `self` is a value of some record or union whose shape is not known, and these forms work on it.
 
-- **`fold field in value from state = start { body }`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes and `field.index` its position from 0.
+- **`fold field in value from state = start { body }`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes, `field.index` its position from 0 and `field.notes` its [notes](#notes-and-refusals) as a `list[note]`.
 - **`fold field in left, right from state = start { body } else { other }`** goes through two values side by side as `field.left` and `field.right`, and gives `other` when they hold different cases of a union.
 - **`build self from state = start { body }`** makes a record. The body runs once per field and gives a `part(value: ..., state: ...)`, whose value becomes that field and whose state goes on to the next field. The result is a `part[self, S]` with the new record and the last state.
 - **`build self case index from state = start { body } else { other }`** makes the case at `index`, and gives `other` when there is no such case.
@@ -804,7 +804,42 @@ fn main() -> i64 { point(x: 1, y: 2, z: 3).total() }
 6
 ```
 
-The shape functions ask about a type, and work in any function, not only a derived body. `value.case_index()` and `value.case_name()` give the case a value holds. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` gives the name of the case at `index`, or `""` past the last, and `type_name[T]()` gives the type's name without its directory. A type that is not a union has one case, named after the type, so a record gives 0 and its own name. In a generic function each call is worked out for the type it is copied for. On an `opaque` type every shape function but `type_name` is refused, since the cases are hidden. `case_named[T](name)` in `core` finds a case by name as a `maybe[i64]`, written over `case_count` and `case_name_at`.
+The shape functions ask about a type, and work in any function, not only a derived body. `value.case_index()`, `value.case_name()` and `value.case_notes()` give the case a value holds and its notes. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` gives the name of the case at `index` (or `""` past the last), `case_notes_at[T](index)` gives its notes (or `[]` past the last), `type_name[T]()` gives the type's name without its directory, and `type_notes[T]()` gives the notes attached to `T`. A type that is not a union has one case, named after the type, so a record gives 0, its own name and its own notes. In a generic function each call is worked out for the type it is copied for. On an `opaque` type every shape function but `type_name` and `type_notes` is refused, since the cases are hidden. `case_named[T](name)` in `core` finds a case by name as a `maybe[i64]`, written over `case_count` and `case_name_at`.
+
+### Notes and refusals
+
+A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `bytes`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves; reflection reads them as `list[note]` (`core/note.qdx`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
+
+Inside a `derived` body or an `impl`, `refuse(message)` (type `never`) refuses the type at compile time with `message` when it is reachable after constant evaluation of the unrolled body, pointing at the field, case or declaration being expanded. Dead branches eliminated at compile time cost nothing at run time.
+
+```qdx
+#[about = "Server settings"]
+record settings {
+  #[help = "Port number", default = 8080]
+  port: i64
+}
+
+trait documented {
+  fn check_docs(self) -> bool derived {
+    fold field in self from ok = true {
+      if not field.notes.has_note("help") {
+        refuse("field '" ++ field.name ++ "' needs a 'help' note")
+      } else { ok }
+    }
+  }
+}
+
+impl documented for i64 { fn check_docs(self: i64) -> bool { true } }
+
+fn main() -> i64 {
+  let s = settings(port: 8080);
+  if s.check_docs() { type_notes[settings]().len() } else { 0 }
+}
+```
+
+```status
+1
+```
 
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
 
@@ -1034,8 +1069,10 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
-program     = { [ "pub" ] ( function | constant | record | union | component | world | trait )
-              | "pub" "opaque" ( record | union ) | impl } ;
+program     = { notes [ "pub" ] ( function | constant | record | union | component | world | trait )
+              | notes "pub" "opaque" ( record | union ) | impl } ;
+notes       = { "#[" note-item { "," note-item } "]" } ;
+note-item   = name [ "=" expression ] ;
 trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
 trait-function = "fn" name "(" [ trait-params ] ")" "->" type [ "derived" [ "needs" reference { "+" reference } ] block ] ;
 trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
@@ -1046,17 +1083,18 @@ reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
 function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type block { test } ;
 test        = "test" name [ "stops" bytes ] block ;
-record      = "record" name [ type-params ] [ view ] "{" [ typed-names ] "}" ;
+record      = "record" name [ type-params ] [ view ] "{" [ noted-fields ] "}" ;
 union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
 view        = ( "compared" | "ordered" ) "as" name ;
 type-params = "[" name { "," name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
 fn-type-param  = name [ ":" reference { "+" reference } ] ;
 type-args   = "[" type { "," type } "]" ;
-case        = name "(" [ typed-names ] ")" ;
+case        = notes name "(" [ noted-fields ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
+noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | fn-type | reference [ type-args ] ;
 fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 

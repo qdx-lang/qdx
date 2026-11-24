@@ -383,13 +383,23 @@ union maybe[T] { missing(), found(value: T) }
 | `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `missing`. |
 | `m.mapped(f: fn(T) -> U)` | `maybe[U]` | `found` with `f(value)`, or `missing()`. |
 
-## Cases
+## Cases and notes
 
-In `core/cases.qdx`, written over the [shape functions]({{< relref "language#derived-functions" >}}).
+In `core/cases.qdx` and `core/note.qdx`, written over the [shape functions]({{< relref "language#derived-functions" >}}) and [notes]({{< relref "language#notes-and-refusals" >}}).
+
+```text
+pub union note_value { note_flag(), note_text(value: bytes), note_int(value: i64), note_bool(value: bool) }
+pub record note { name: bytes, value: note_value }
+```
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `case_named[T](name: bytes)` | `maybe[i64]` | The number of the case of `T` called `name`, counted from 0, or `missing()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
+| `notes.has_note(name: bytes)` | `bool` | Whether `notes` (`list[note]`) contains a note named `name`. | Grows with the length. |
+| `notes.note_of(name: bytes)` | `maybe[note_value]` | `found` with the first value for `name`, or `missing()`. | Grows with the length. |
+| `notes.note_text_of(name: bytes)` | `maybe[bytes]` | `found` with the text value of the first `note_text` named `name`, or `missing()`. | Grows with the length. |
+| `notes.note_int_of(name: bytes)` | `maybe[i64]` | `found` with the `i64` value of the first `note_int` named `name`, or `missing()`. | Grows with the length. |
+| `notes.note_bool_of(name: bytes)` | `maybe[bool]` | `found` with the `bool` value of the first `note_bool` named `name`, or `missing()`. | Grows with the length. |
 
 ## Maps
 

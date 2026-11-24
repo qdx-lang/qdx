@@ -1574,7 +1574,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'field' here has name, index and value, not 'width'
+'field' here has name, index, notes and value, not 'width'
 ```
 
 A one-value `fold` and a `build like` give `name`, `index` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name` and `index`. `field.type` is a type, written where a type goes.
