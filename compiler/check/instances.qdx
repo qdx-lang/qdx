@@ -102,11 +102,89 @@ fn case_names_bare(self: list[case_decl@compiler/ast]) -> list[bytes] {
   }
 }
 
+fn note_value_checked(at: pos@compiler/ast, kind: note_kind@compiler/ast) -> expr@compiler/checked {
+  expr(at: at, kind: match kind {
+    nk_flag() => k_make(tagged: true, case_index: 0, fields: []),
+    nk_text(v) => k_make(tagged: true, case_index: 1, fields: [placed(slot: 0, value: expr(at: at, kind: k_bytes(text: v)))]),
+    nk_int(v) => k_make(tagged: true, case_index: 2, fields: [placed(slot: 0, value: expr(at: at, kind: k_int(value: v)))]),
+    nk_bool(v) => k_make(tagged: true, case_index: 3, fields: [placed(slot: 0, value: expr(at: at, kind: k_bool(value: v)))]),
+    nk_expr(_) => panic("an unevaluated note reached instantiation")
+  })
+}
+
+fn note_list_checked(at: pos@compiler/ast, notes: list[note_decl@compiler/ast]) -> expr@compiler/checked {
+  match notes {
+    nil() => expr(at: at, kind: k_make(tagged: true, case_index: 0, fields: [])),
+    cons(head, tail) => {
+      let item = expr@compiler/checked(at: at, kind: k_make(tagged: false, case_index: 0, fields: [
+        placed(slot: 0, value: expr(at: at, kind: k_bytes(text: head.name))),
+        placed(slot: 1, value: note_value_checked(at, head.kind))
+      ]));
+      expr(at: at, kind: k_make(tagged: true, case_index: 1, fields: [
+        placed(slot: 0, value: item),
+        placed(slot: 1, value: note_list_checked(at, tail))
+      ]))
+    }
+  }
+}
+
+fn type_notes_of(self: substitution, t: ty@compiler/ast) -> list[note_decl@compiler/ast] {
+  match t {
+    t_record(name, _) => match self.shapes.records.value_of(name) {
+      found(decl) => decl.notes,
+      missing() => []
+    },
+    t_union(name, _) => match self.shapes.unions.value_of(name) {
+      found(decl) => decl.notes,
+      missing() => []
+    },
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) | t_fn(_, _) => []
+  }
+}
+
+fn case_notes_list(self: list[case_decl@compiler/ast]) -> list[list[note_decl@compiler/ast]] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.notes, tail: tail.case_notes_list())
+  }
+}
+
+fn shape_case_notes(self: substitution, t: ty@compiler/ast) -> list[list[note_decl@compiler/ast]] {
+  match t {
+    t_union(name, args) => self.shapes.cases_of(name, args).case_notes_list(),
+    t_record(_, _) => [self.type_notes_of(t)],
+    t_param(_) => panic("a shape call kept a type parameter"),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_fn(_, _) => [[]]
+  }
+}
+
+fn notes_chain(self: list[list[note_decl@compiler/ast]], at: pos@compiler/ast, index: i64) -> expr@compiler/checked {
+  match self {
+    nil() => note_list_checked(at, []),
+    cons(head, tail) => expr(at: at, kind: k_if(
+      cond: expr(at: at, kind: k_compare(op: cmp_eq(), compared: t_i64@compiler/ast(),
+        left: expr(at: at, kind: k_var(name: shape_index_local)), right: expr(at: at, kind: k_int(value: index)))),
+      then_block: block(stmts: [], result: note_list_checked(at, head)),
+      else_block: block(stmts: [], result: tail.notes_chain(at, index + 1))))
+  }
+}
+
+fn shape_notes_arms(self: list[case_decl@compiler/ast], at: pos@compiler/ast, index: i64)
+  -> list[arm@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: only_case@compiler/checked(index, head.fields.ignored_binders(), note_list_checked(at, head.notes)),
+      tail: tail.shape_notes_arms(at, index + 1))
+  }
+}
+
 fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: ty@compiler/ast,
   raw_args: list[expr@compiler/checked]) -> expr_kind@compiler/checked {
   let t = of.substituted(self.types);
   let args = raw_args.exprs_substituted(self);
-  if name == closure_case_shape { k_builtin(which: m_fn_case_of@compiler/builtins(label: args.written_label()), args: []) }
+  if name == refuse_shape { k_shape(name: refuse_shape, of: t_never(), args: args) }
+  else if name == closure_case_shape { k_builtin(which: m_fn_case_of@compiler/builtins(label: args.written_label()), args: []) }
   else if t.is_type_param() { k_shape(name: name, of: t, args: args) }
   else if name == fn_hash_shape or name == fn_at_shape or name == fn_hash_at_shape {
     if not t.is_fn_type() {
@@ -120,14 +198,19 @@ fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: 
   }
   else if t.is_fn_type() {
     if name == type_name_shape { k_bytes(text: t.type_name()) }
+    else if name == type_notes_shape { note_list_checked(at, []).kind }
     else if name == case_index_shape { k_builtin(which: m_fn_case_index@compiler/builtins(), args: args) }
     else if name == case_count_shape { k_builtin(which: m_function_count@compiler/builtins(table: t.type_name()), args: []) }
+    else if name == case_notes_at_shape or name == case_notes_shape {
+      fail@compiler/report(at, "'" ++ name ++ "' reads case notes, and a function type has no declared cases")
+    }
     else {
       fail@compiler/report(at, "'" ++ name ++ "' gives a case's name, and a function value is known by its code"
         ++ " rather than a name, so use 'function_hash' instead")
     }
   }
   else if name == type_name_shape { k_bytes(text: t.bare_type_name()) }
+  else if name == type_notes_shape { note_list_checked(at, self.type_notes_of(t)).kind }
   else if self.shapes.is_opaque(t) {
     fail@compiler/report(at, "'" ++ name ++ "' looks at the cases of '" ++ t.type_name()
       ++ "', which is opaque, so its cases are hidden")
@@ -143,9 +226,20 @@ fn shape_substituted(self: substitution, at: pos@compiler/ast, name: bytes, of: 
       k_block(body: block(stmts: [s_bind(name: shape_index_local, value: first)],
         result: names.name_chain(at, 0)))
     }
+    else if name == case_notes_at_shape {
+      k_block(body: block(stmts: [s_bind(name: shape_index_local, value: first)],
+        result: self.shape_case_notes(t).notes_chain(at, 0)))
+    }
     else if t.is_union_type() {
-      k_switch(scrutinee: first, arms: self.shapes.cases_of(t.base_name(), t.args_of@compiler/checked())
-        .shape_arms(at, 0, name == case_name_shape))
+      let cases = self.shapes.cases_of(t.base_name(), t.args_of@compiler/checked());
+      if name == case_notes_shape {
+        k_switch(scrutinee: first, arms: cases.shape_notes_arms(at, 0))
+      } else {
+        k_switch(scrutinee: first, arms: cases.shape_arms(at, 0, name == case_name_shape))
+      }
+    }
+    else if name == case_notes_shape {
+      k_block(body: block(stmts: [s_run(value: first)], result: note_list_checked(at, self.type_notes_of(t))))
     }
     else {
       k_block(body: block(stmts: [s_run(value: first)],
