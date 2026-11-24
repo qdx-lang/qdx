@@ -1,6 +1,6 @@
-# SHA-256 benchmark (`8fc9b42`, `3eaa2a4`, `56c2c61`)
+# SHA-256 benchmark (`8fc9b42`, `3eaa2a4`, `56c2c61`, `6264cc3`)
 
-This report follows how the compiler's optimisations changed SHA-256 speed and memory use, from the first performance baseline at `8fc9b42` to the register backend at `56c2c61` and its later steps.
+This report follows how the compiler's optimisations changed SHA-256 speed and memory use, from the first performance baseline at `8fc9b42` to the register backend at `56c2c61`, and through the finished backend, `u32` types, loop regions and `P3b` at `6264cc3`.
 
 Every time, instruction count and memory figure below covers the call to `sha256()` alone. The input buffer is made before the clock starts, and the digest is formatted and printed after it stops.
 
@@ -253,7 +253,53 @@ With the loops on a cache line, every frame offset within 128 bytes of `rbp` now
 
 The target in `docs/design/performance.md` is scalar C on this machine, about 38 instructions a byte and 409 MiB/s.
 
-## 6. How it was measured
+## 6. Current state at `6264cc3` (24 Nov)
+
+Between `56c2c61` and `6264cc3`, the compiler landed the rest of the register backend (records returned as fields, masked 32-bit sums, fewer register moves, matching in place, union results in registers, stopping paths last, general tail calls), the third inlining rule, unrolling over fixed values and written shapes, loop regions, `P3b` (no clearing on region exit and 2x scratch), fixed-width `u32` integers with `u32_be_at` and `rotate_right`, and `P1a` instruction-class counts.
+
+### Speed from 64 KiB to 1 GiB
+
+Pure `sha256(data)` wall-clock time on logical processor 0 (`taskset -c 0`), medians of 21 interleaved runs at 64 KiB, 15 at 1 MiB, 7 at 16 MiB, 3 at 128 and 256 MiB, and single runs at 1 GiB.
+
+| Input | `sha256_parameters` | `sha256_records` | `sha256_lists` | `parameters` vs `8fc9b42` | `records` vs `8fc9b42` |
+| --- | --- | --- | --- | --- | --- |
+| 64 KiB | 0.205 ms (304.9 MiB/s) | 0.216 ms (289.2 MiB/s) | 3.088 ms (20.2 MiB/s) | 10.9× | 11.9× |
+| 1 MiB | 3.216 ms (311.0 MiB/s) | 3.365 ms (297.1 MiB/s) | 49.607 ms (20.2 MiB/s) | 10.4× | 11.6× |
+| 16 MiB | 52.527 ms (304.6 MiB/s) | 53.674 ms (298.1 MiB/s) | not run | — | — |
+| 128 MiB | 404.580 ms (316.4 MiB/s) | 425.176 ms (301.1 MiB/s) | not run | 10.4× | 12.2× |
+| 256 MiB | 813.716 ms (314.6 MiB/s) | 839.671 ms (304.9 MiB/s) | not run | 10.8× | 11.9× |
+| 1 GiB | 3.260 s (314.1 MiB/s) | 3.305 s (309.9 MiB/s) | not run | 10.6× | — |
+
+Both `sha256_parameters` (314–316 MiB/s) and `sha256_records` (301–310 MiB/s) now hold flat throughput all the way to 1 GiB, reaching **77% of scalar C** (`408.9 MiB/s` with `gcc -O2 -march=x86-64-v3 -mno-sha`) and over **10× to 12×** faster than the `8fc9b42` baseline. `sha256_lists` jumped 4.6× over `56c2c61` (from 4.4 to 20.2 MiB/s) thanks to unrolling over written shapes and matching in place.
+
+### Pure instruction counts and `P1a` class breakdown
+
+Measured with `--count-instructions`, minus a setup-only binary that only builds the input.
+
+| Input | Variant | Pure instructions | Per byte | `push_pop` | `mem` | `branch` | `call` | `div` | `rep` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | `sha256_parameters` | 3,918,496 | 59.79 | 80,638 | 707,355 | 44,356 | 22,801 | 3 | 139,819 |
+| 64 KiB | `sha256_records` | 3,893,533 | 59.41 | 80,944 | 889,319 | 44,567 | 22,961 | 3 | 141,152 |
+| 64 KiB | `sha256_lists` | 38,793,641 | 591.94 | 1,079,280 | 8,332,842 | 7,147,820 | 351,982 | 2 | 67,288 |
+| 1 MiB | `sha256_parameters` | 62,562,976 | 59.66 | 1,278,718 | 11,290,395 | 704,836 | 360,721 | 3 | 2,228,779 |
+| 1 MiB | `sha256_records` | 62,107,933 | 59.23 | 1,279,024 | 14,191,079 | 705,047 | 360,881 | 3 | 2,230,112 |
+| 1 MiB | `sha256_lists` | 620,000,681 | 591.28 | 17,238,000 | 133,178,922 | 114,253,100 | 5,620,462 | 2 | 1,050,328 |
+| 16 MiB | `sha256_parameters` | 1,000,874,656 | 59.66 | 20,447,998 | 180,619,035 | 11,272,516 | 5,767,441 | 3 | 35,652,139 |
+| 16 MiB | `sha256_records` | 993,538,333 | 59.22 | 20,448,304 | 227,019,239 | 11,272,727 | 5,767,601 | 3 | 35,653,472 |
+
+`sha256_records` now runs **fewer instructions per byte (59.22)** than hand-flattened `sha256_parameters` (**59.66**), meeting requirement 1 of `docs/design/performance.md`. Branches are down to 1.1% of total instructions and divisions to 3 across the entire run.
+
+### Memory at `6264cc3`
+
+Loop regions and `P3b` completely eliminated the linear heap growth and 3× scratch peak of `56c2c61`:
+
+| Variant | Heap kept after `sha256()` (64 KiB → 1 GiB) | Peak inside one 64 B block (`--profile-regions` at 16 MiB) |
+| --- | --- | --- |
+| `sha256_parameters` | **112 B** (constant) | 192 B (outer region: 3,248 B used, 48 B kept) |
+| `sha256_records` | **5,472 B** (constant) | 192 B |
+| `sha256_lists` | 59.1 MiB at 1 MiB (linear, no regions) | — |
+
+## 7. How it was measured
 
 The machine runs Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`) on an Intel Core i7-14650HX with 24 logical processors, 15.5 GiB of RAM and 4.0 GiB of swap that no run used. Every run was pinned to logical processor 0 with `sched_setaffinity`.
 
