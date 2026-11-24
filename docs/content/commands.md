@@ -8,10 +8,19 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 ## Compile
 
 ```sh
-bootstrap/qdx build <program> -o <output>
+bootstrap/qdx build <program> [-o <output>]
 ```
 
-Compiles one program and writes an executable to `output`. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+
+## Help
+
+```sh
+bootstrap/qdx --help
+bootstrap/qdx <subcommand> --help
+```
+
+`--help` writes the tool's or subcommand's usage and option descriptions to standard output and exits with 0.
 
 ## Compile and run
 
@@ -24,11 +33,11 @@ Compiles the program and starts the result at once, from memory, without writing
 ## Profile regions
 
 ```sh
-bootstrap/qdx build --profile-regions <program> -o <output>
-bootstrap/qdx run --profile-regions <program> [-- <argument>...]
+bootstrap/qdx build <program> [-o <output>] --profile-regions
+bootstrap/qdx run <program> --profile-regions [-- <argument>...]
 ```
 
-`--profile-regions` comes right after `qdx build` or `qdx run`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
 
 ```text
 game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
@@ -42,11 +51,11 @@ A region whose "kept" is close to its "bytes used" copies most of what it makes,
 ## Count instructions
 
 ```sh
-bootstrap/qdx build --count-instructions <program> -o <output>
-bootstrap/qdx run --count-instructions <program> [-- <argument>...]
+bootstrap/qdx build <program> [-o <output>] --count-instructions
+bootstrap/qdx run <program> --count-instructions [-- <argument>...]
 ```
 
-`--count-instructions` comes right after `qdx build` or `qdx run`, and cannot be given with `--profile-regions`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
+`--count-instructions` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--symbols`. The program it makes counts every machine instruction it runs from the start of `main` until `main` returns, including the library and the runtime's own routines. A repeated string instruction, which copies, fills, compares or searches bytes, counts once for each byte it handles. When `main` returns, it writes the count to standard error:
 
 ```text
 instructions 6
@@ -57,10 +66,10 @@ The program does the same as without the flag and gives the same output and exit
 ## Name the functions
 
 ```sh
-bootstrap/qdx build --symbols <program> -o <output>
+bootstrap/qdx build <program> [-o <output>] --symbols
 ```
 
-`--symbols` comes right after `qdx build`, and cannot be given with another flag. The program it makes runs exactly as it would without the flag, and its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
+`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--count-instructions`. The program it makes runs exactly as it would without the flag, and its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
 
 ```sh
 bootstrap/qdx build --symbols compiler -o build/qdx_named
@@ -148,12 +157,13 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The command did what it was asked, such as writing the executable or cleaning `build/`. |
-| 1 | An error, with one line on standard error. This covers a mistake in the source, a file that cannot be read or written, and a command line in none of the forms above, after which it prints them all. |
+| 0 | The command did what it was asked, or `--help` was printed. |
+| 1 | An error in the source, a failing test, or a file that cannot be read or written. |
+| 2 | The command line was wrong. Three lines are written to standard error: the error, a suggestion or fix, and the usage line. |
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/testing`, `std/crypto/sha256`, `std/crypto/blake3`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/testing`, `std/cli`, `std/crypto/sha256`, `std/crypto/blake3`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
 
 ## What it writes
 

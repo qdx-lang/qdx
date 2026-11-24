@@ -1,27 +1,46 @@
-fn usage() -> never {
-  panic("usage: qdx build [--profile-regions | --count-instructions | --symbols] <program> -o <output>\n"
-    ++ "       qdx run [--profile-regions | --count-instructions] <program> [-- <argument>...]\n"
-    ++ "       qdx test [<program> [<test or function>]]\n"
-    ++ "       qdx clean\n"
-    ++ "A program is a directory or one .qdx file, named from the workspace.")
+union build_measure {
+  #[help = "Report how much memory each region uses."]
+  profile_regions(),
+  #[help = "Count every instruction the program runs."]
+  count_instructions(),
+  #[help = "Include a symbol table in the executable."]
+  symbols()
 }
 
-const profile_flag = "--profile-regions"
-
-const count_flag = "--count-instructions"
-
-const symbols_flag = "--symbols"
-
-fn flag_at(index: i64) -> bool {
-  index < arg_count() and (arg(index) == profile_flag or arg(index) == count_flag)
+union run_measure {
+  #[long = "profile-regions", help = "Report how much memory each region uses."]
+  run_profile_regions(),
+  #[long = "count-instructions", help = "Count every instruction the program runs."]
+  run_count_instructions()
 }
 
-fn after_flag(index: i64) -> i64 { if flag_at(index) { index + 1 } else { index } }
-
-fn arguments_from(index: i64) -> list[bytes] {
-  if index >= arg_count() { [] } else {
-    cons(head: arg(index), tail: arguments_from(index + 1))
-  }
+#[about = "The qdx compiler and toolchain."]
+union qdx_command {
+  #[about = "Compile a program into an executable."]
+  build(
+    #[positional, help = "A directory or one .qdx file, named from the workspace."]
+    program: bytes,
+    #[short = "o", default = "build/out", help = "Where to write the executable."]
+    output: bytes,
+    measure: maybe[build_measure]
+  ),
+  #[about = "Compile and run a program from memory."]
+  run(
+    #[positional, help = "A directory or one .qdx file, named from the workspace."]
+    program: bytes,
+    measure: maybe[run_measure],
+    #[after_dash, help = "Arguments passed to the program."]
+    arguments: list[bytes]
+  ),
+  #[about = "Run a program's tests, or every directory with tests in the workspace."]
+  test(
+    #[positional, help = "A directory or one .qdx file to test."]
+    program: maybe[bytes],
+    #[positional, help = "A test or function name to select."]
+    filter: maybe[bytes]
+  ),
+  #[about = "Remove everything in build/ except build/libs/."]
+  clean()
 }
 
 const world_runtime_source = embed("runtime/world.qdx")
@@ -31,18 +50,6 @@ fn trimmed_program(self: bytes) -> bytes {
   else if self.len() > 1 and self.ends_with("/") { self.slice(0, self.len() - 1).trimmed_program() }
   else { self }
 }
-
-const run_subcommand = "run"
-
-const build_subcommand = "build"
-
-const clean_subcommand = "clean"
-
-const test_subcommand = "test"
-
-const output_flag = "-o"
-
-const args_separator = "--"
 
 fn tokens_declare_world(self: list[token@compiler/lex]) -> bool {
   match self {
@@ -90,37 +97,29 @@ fn compiled(program_path: bytes, profile: bool, counting: bool, symbols: bool, r
   image.code.elf_image@compiler/elf(image.symbols)
 }
 
-fn run_command() -> i64 {
-  let program_at = after_flag(2);
-  let has_arguments = arg_count() > program_at + 1;
-  if program_at >= arg_count() or (has_arguments and arg(program_at + 1) != args_separator) { usage() }
-  else {
-    let program_name = arg(program_at).trimmed_program();
-    let image = compiled(program_name, flag_at(2) and arg(2) == profile_flag,
-      flag_at(2) and arg(2) == count_flag, false, "main");
-    let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx run"), 0, 0);
-    if fd < 0 { panic("cannot hold the compiled program in memory") } else {
-      write_fully(fd, raw_addr(image), image.len());
-      let argv = cons(head: program_name, tail: arguments_from(program_at + 2))
-        .pointer_array@std/process();
-      raw_kernel_call(sys_execveat@core/sys, fd, raw_addr(""), raw_addr(argv),
-        environment_addr@core/sys(), at_empty_path@core/sys, 0);
-      panic("cannot run the compiled program")
-    }
+fn run_command(program: bytes, measure: maybe[run_measure], arguments: list[bytes]) -> i64 {
+  let program_name = program.trimmed_program();
+  let profile = measure == found(value: run_profile_regions());
+  let counting = measure == found(value: run_count_instructions());
+  let image = compiled(program_name, profile, counting, false, "main");
+  let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx run"), 0, 0);
+  if fd < 0 { panic("cannot hold the compiled program in memory") } else {
+    write_fully(fd, raw_addr(image), image.len());
+    let argv = cons(head: program_name, tail: arguments).pointer_array@std/process();
+    raw_kernel_call(sys_execveat@core/sys, fd, raw_addr(""), raw_addr(argv),
+      environment_addr@core/sys(), at_empty_path@core/sys, 0);
+    panic("cannot run the compiled program")
   }
 }
 
-fn build_command() -> i64 {
-  let flagged = flag_at(2) or (arg_count() > 2 and arg(2) == symbols_flag);
-  let program_at = if flagged { 3 } else { 2 };
-  if arg_count() != program_at + 3 or arg(program_at + 1) != output_flag { usage() } else {
-    let profile = flagged and arg(2) == profile_flag;
-    let counting = flagged and arg(2) == count_flag;
-    write_file@std/io(arg(program_at + 2),
-      compiled(arg(program_at).trimmed_program(), profile, counting, flagged and arg(2) == symbols_flag, "main"),
-      mode_executable@std/io).unwrap();
-    0
-  }
+fn build_command(program: bytes, output: bytes, measure: maybe[build_measure]) -> i64 {
+  let profile = measure == found(value: profile_regions());
+  let counting = measure == found(value: count_instructions());
+  let symbols = measure == found(value: symbols());
+  write_file@std/io(output,
+    compiled(program.trimmed_program(), profile, counting, symbols, "main"),
+    mode_executable@std/io).unwrap();
+  0
 }
 
 const build_directory = "build"
@@ -138,15 +137,15 @@ fn removed_outputs(names: list[bytes]) -> i64 {
 }
 
 fn clean_command() -> i64 {
-  if arg_count() != 2 { usage() }
-  else if is_directory@std/io(build_directory) { removed_outputs(file_names@std/io(build_directory).unwrap()) }
+  if is_directory@std/io(build_directory) { removed_outputs(file_names@std/io(build_directory).unwrap()) }
   else { 0 }
 }
 
 fn main() -> i64 {
-  if arg_count() > 1 and arg(1) == run_subcommand { run_command() }
-  else if arg_count() > 1 and arg(1) == build_subcommand { build_command() }
-  else if arg_count() > 1 and arg(1) == clean_subcommand { clean_command() }
-  else if arg_count() > 1 and arg(1) == test_subcommand { test_command() }
-  else { usage() }
+  match parsed_command@std/cli[qdx_command]("qdx") {
+    build(program, output, measure) => build_command(program, output, measure),
+    run(program, measure, arguments) => run_command(program, measure, arguments),
+    test(program, filter) => test_command(program, filter),
+    clean() => clean_command()
+  }
 }
