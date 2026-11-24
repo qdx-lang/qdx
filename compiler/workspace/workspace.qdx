@@ -42,18 +42,29 @@ fn source_names(self: list[bytes]) -> list[bytes] {
   }
 }
 
-fn module_files(module: bytes, read_from: bytes, names: list[bytes])
-  -> list[list[token@compiler/lex]] {
+record module_loaded {
+  files: list[list[token@compiler/lex]],
+  dirs: list[bytes],
+  file_paths: list[bytes]
+}
+
+fn module_files(module: bytes, read_from: bytes, names: list[bytes]) -> module_loaded {
   match names {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: tokenize@compiler/lex(module ++ "/" ++ head, read_file@std/io(read_from ++ "/" ++ head).unwrap()),
-      tail: module_files(module, read_from, tail))
+    nil() => module_loaded(files: [], dirs: [], file_paths: []),
+    cons(head, tail) => {
+      let full = read_from ++ "/" ++ head;
+      let rest = module_files(module, read_from, tail);
+      module_loaded(
+        files: cons(head: tokenize@compiler/lex(module ++ "/" ++ head, read_file@std/io(full).unwrap()), tail: rest.files),
+        dirs: rest.dirs,
+        file_paths: cons(head: full, tail: rest.file_paths))
+    }
   }
 }
 
-fn module_tokens(module: bytes, read_from: bytes) -> list[list[token@compiler/lex]] {
-  module_files(module, read_from, file_names@std/io(read_from).unwrap().source_names())
+fn module_tokens(module: bytes, read_from: bytes) -> module_loaded {
+  let loaded = module_files(module, read_from, file_names@std/io(read_from).unwrap().source_names());
+  loaded with { dirs: [read_from] }
 }
 
 record address_use { path: bytes, at: pos@compiler/ast }
@@ -93,51 +104,75 @@ fn is_loaded(self: map[bytes, bool], module: bytes) -> bool {
   }
 }
 
-fn reached(self: list[address_use], loaded: map[bytes, bool]) -> list[list[token@compiler/lex]] {
+fn reached(self: list[address_use], loaded: map[bytes, bool]) -> module_loaded {
   match self {
-    nil() => [],
+    nil() => module_loaded(files: [], dirs: [], file_paths: []),
     cons(head, tail) =>
       if loaded.is_loaded(head.path) { tail.reached(loaded) }
       else {
-        let files = module_tokens(head.path, head.checked_directory());
-        files ++ files.addresses_in_files(tail).reached(loaded.with_entry(head.path, true))
+        let one = module_tokens(head.path, head.checked_directory());
+        let rest = one.files.addresses_in_files(tail).reached(loaded.with_entry(head.path, true));
+        module_loaded(
+          files: one.files ++ rest.files,
+          dirs: one.dirs ++ rest.dirs,
+          file_paths: one.file_paths ++ rest.file_paths)
       }
   }
 }
 
-record program_source { module: bytes, files: list[list[token@compiler/lex]] }
+record program_source {
+  module: bytes,
+  files: list[list[token@compiler/lex]],
+  dirs: list[bytes],
+  file_paths: list[bytes]
+}
 
 fn program_source_of(path: bytes) -> program_source {
   if path.ends_with(source_ending) {
     program_source(module: path.module_of@compiler/names(),
-      files: [tokenize@compiler/lex(path, read_file@std/io(path).unwrap())])
+      files: [tokenize@compiler/lex(path, read_file@std/io(path).unwrap())],
+      dirs: [],
+      file_paths: [path])
   } else if is_directory@std/io(path) {
-    program_source(module: path, files: module_tokens(path, path))
+    let loaded = module_tokens(path, path);
+    program_source(module: path, files: loaded.files, dirs: loaded.dirs, file_paths: loaded.file_paths)
   } else {
     fail_program@compiler/report("'" ++ path ++ "' is neither a directory nor a "
       ++ source_ending ++ " file")
   }
 }
 
-fn core_tokens() -> list[list[token@compiler/lex]] {
+fn core_tokens() -> module_loaded {
   module_tokens(core_module@compiler/names, core_module@compiler/names.bundled_directory())
 }
 
-fn libraries_under(program_module: bytes) -> list[list[token@compiler/lex]] {
-  if program_module == core_module@compiler/names { [] } else { core_tokens() }
+fn libraries_under(program_module: bytes) -> module_loaded {
+  if program_module == core_module@compiler/names {
+    module_loaded(files: [], dirs: [], file_paths: [])
+  } else { core_tokens() }
 }
 
-pub record loaded_program { module: bytes, files: list[list[token@compiler/lex]] }
+pub record loaded_program {
+  module: bytes,
+  files: list[list[token@compiler/lex]],
+  dirs: list[bytes],
+  file_paths: list[bytes]
+}
 
 pub fn loaded_program_at(path: bytes, root: bytes) -> loaded_program {
   let source = program_source_of(path);
   let none_loaded: map[bytes, bool] = empty_map();
   let loaded = none_loaded.with_entry(source.module, true)
     .with_entry(core_module@compiler/names, true);
-  let own = libraries_under(source.module) ++ source.files;
+  let libs = libraries_under(source.module);
+  let own_files = libs.files ++ source.files;
   let extra_uses: list[address_use] = if root.has_address@compiler/names() {
     [address_use(path: root.address_part@compiler/names(), at: pos@compiler/ast(file: "", line: 0, col: 0))]
   } else { [] };
-  loaded_program(module: source.module,
-    files: own ++ own.addresses_in_files(extra_uses).reached(loaded))
+  let extra = own_files.addresses_in_files(extra_uses).reached(loaded);
+  loaded_program(
+    module: source.module,
+    files: own_files ++ extra.files,
+    dirs: libs.dirs ++ source.dirs ++ extra.dirs,
+    file_paths: libs.file_paths ++ source.file_paths ++ extra.file_paths)
 }

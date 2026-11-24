@@ -1,5 +1,3 @@
-record listed_test { position: bytes, subject: bytes, name: bytes, stops: maybe[bytes] }
-
 record split { before: bytes, after: bytes }
 
 fn split_at_space(self: bytes) -> split {
@@ -8,55 +6,13 @@ fn split_at_space(self: bytes) -> split {
   else { split(before: self.slice(0, at), after: self.slice(at + 1, self.len())) }
 }
 
-const hex_base = 16
-
-fn unescaped(self: bytes, at: i64, pieces: list[bytes]) -> list[bytes] {
-  if at >= self.len() { pieces }
-  else if self.byte_at(at) != '\\' { self.unescaped(at + 1, cons(head: self.byte_at(at).byte(), tail: pieces)) }
-  else {
-    let kind = self.byte_at(at + 1);
-    if kind == 'n' { self.unescaped(at + 2, cons(head: "\n", tail: pieces)) }
-    else if kind == 't' { self.unescaped(at + 2, cons(head: "\t", tail: pieces)) }
-    else if kind == 'x' {
-      self.unescaped(at + 4, cons(head: u8(self.byte_at(at + 2)
-        .hex_value@compiler/lex() * hex_base
-        + self.byte_at(at + 3).hex_value@compiler/lex())
-        .byte(), tail: pieces))
-    }
-    else { self.unescaped(at + 2, cons(head: kind.byte(), tail: pieces)) }
-  }
-}
-
-fn unquoted(self: bytes) -> bytes {
-  self.slice(1, self.len() - 1).unescaped(0, []).reversed().joined("")
-}
-
-const stops_marker = "stops "
-
-fn listed_test_of(self: bytes) -> listed_test {
-  let position = self.split_at_space();
-  let subject = position.after.split_at_space();
-  let name = subject.after.split_at_space();
-  listed_test(position: position.before, subject: subject.before, name: name.before,
-    stops: if name.after.starts_at(stops_marker, 0) {
-      found(value: name.after.slice(stops_marker.len(), name.after.len()).unquoted())
-    } else { missing() })
-}
-
-fn listed_tests(self: list[bytes]) -> list[listed_test] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: head.listed_test_of(), tail: tail.listed_tests())
-  }
-}
-
-fn selected(self: list[listed_test], wanted: bytes) -> list[listed_test] {
+fn selected_tests(self: list[checked_test@compiler/checked], wanted: bytes) -> list[checked_test@compiler/checked] {
   match self {
     nil() => [],
     cons(head, tail) =>
       if wanted.len() == 0 or head.name == wanted or head.subject == wanted {
-        cons(head: head, tail: tail.selected(wanted))
-      } else { tail.selected(wanted) }
+        cons(head: head, tail: tail.selected_tests(wanted))
+      } else { tail.selected_tests(wanted) }
   }
 }
 
@@ -101,7 +57,9 @@ fn index_after(self: bytes, part: bytes, at: i64) -> i64 {
   if self.starts_at(part, at) { at + part.len() } else { self.index_after(part, at + 1) }
 }
 
-fn header_of(self: listed_test) -> bytes { "FAIL " ++ self.position ++ " " ++ self.subject ++ " " ++ self.name }
+fn header_of(self: checked_test@compiler/checked) -> bytes {
+  "FAIL " ++ self.position ++ " " ++ self.subject ++ " " ++ self.name
+}
 
 fn how_it_stopped(self: i64, written: bytes) -> bytes {
   if self >= status_of_signal_base@core/sys {
@@ -122,7 +80,7 @@ fn prefixed(label: bytes, items: list[bytes]) -> list[bytes] {
   }
 }
 
-fn failure_report(self: listed_test, status: i64, printed: bytes, written: bytes) -> bytes {
+fn failure_report(self: checked_test@compiler/checked, status: i64, printed: bytes, written: bytes) -> bytes {
   if printed.starts_at("FAIL ", 0) { printed ++ indented_lines("stderr", written) }
   else {
     let expectation = match self.stops {
@@ -134,7 +92,7 @@ fn failure_report(self: listed_test, status: i64, printed: bytes, written: bytes
   }
 }
 
-fn passed_test(self: listed_test, status: i64, written: bytes) -> bool {
+fn passed_test(self: checked_test@compiler/checked, status: i64, written: bytes) -> bool {
   match self.stops {
     missing() => status == 0,
     found(message) => status == status_failure and written.stop_message() == message
@@ -143,12 +101,16 @@ fn passed_test(self: listed_test, status: i64, written: bytes) -> bool {
 
 record tally { passed: i64, failed: i64 }
 
+record pending_test { info: checked_test@compiler/checked, key: bytes }
+
+record run_tally { passed: i64, failed: i64, passed_keys: list[bytes] }
+
 fn files_line(directory: bytes) -> bytes {
   if is_directory@std/io(directory) and file_names@std/io(directory).unwrap().len() > 0 { "  files: " ++ directory ++ "\n" }
   else { "" }
 }
 
-fn test_ran_ok(image: i64, base: bytes, t: listed_test) -> bool {
+fn test_ran_ok(image: i64, base: bytes, t: checked_test@compiler/checked) -> bool {
   region {
     let directory = base ++ "/" ++ t.name;
     let printed_path = base ++ "/" ++ t.name ++ ".out";
@@ -174,13 +136,17 @@ fn test_ran_ok(image: i64, base: bytes, t: listed_test) -> bool {
   }
 }
 
-fn ran_tests(image: i64, base: bytes, tests: list[listed_test], so_far: tally) -> tally {
+fn ran_tests(image: i64, base: bytes, tests: list[pending_test], so_far: run_tally) -> run_tally {
   match tests {
     nil() => so_far,
     cons(head, tail) => {
-      let ok = test_ran_ok(image, base, head);
-      let next = if ok { tally(passed: so_far.passed + 1, failed: so_far.failed) }
-        else { tally(passed: so_far.passed, failed: so_far.failed + 1) };
+      let ok = test_ran_ok(image, base, head.info);
+      let next = if ok {
+        let keys = if head.key.len() > 0 { cons(head: head.key, tail: so_far.passed_keys) } else { so_far.passed_keys };
+        run_tally(passed: so_far.passed + 1, failed: so_far.failed, passed_keys: keys)
+      } else {
+        run_tally(passed: so_far.passed, failed: so_far.failed + 1, passed_keys: so_far.passed_keys)
+      };
       ran_tests(image, base, tail, next)
     }
   }
@@ -195,9 +161,9 @@ fn summary_of(self: tally) -> bytes {
   else { self.failed.to_text() ++ " failed, " ++ self.passed.to_text() ++ " passed\n" }
 }
 
-fn compiled_tests_fd(program: bytes) -> i64 {
+fn image_fd_from(checked: program@compiler/checked, hashes: function_hashes@compiler/hash) -> i64 {
   region {
-    let image = compiled(program, false, false, false, "run_tests@std/testing");
+    let image = emitted_from_checked(checked, hashes, false, false, false);
     let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx test"), 0, 0);
     if fd < 0 { panic("cannot hold the compiled tests in memory") } else { 0 };
     write_fully(fd, raw_addr(image), image.len());
@@ -205,22 +171,121 @@ fn compiled_tests_fd(program: bytes) -> i64 {
   }
 }
 
-fn tested(program: bytes, wanted: bytes) -> i64 {
-  let fd = compiled_tests_fd(program);
-  let base = test_output_root ++ program;
-  made_path_from(base, 0);
-  let listing_path = base ++ "/.listing";
-  match run_image@std/process(fd, [], base, listing_path, base ++ "/.listing.err").unwrap() {
-    interrupted() => halt(status_failure),
-    exited(_) => 0
-  };
-  let tests = read_file@std/io(listing_path).unwrap().lines().listed_tests().selected(wanted);
+fn test_fn_names_set(self: list[checked_test@compiler/checked], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.test_fn_names_set(acc.with_entry(head.fn_name, true))
+  }
+}
+
+fn pending_fn_names_set(self: list[pending_test], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.pending_fn_names_set(acc.with_entry(head.info.fn_name, true))
+  }
+}
+
+fn trivial_held_body() -> block@compiler/checked {
+  block@compiler/checked(stmts: [],
+    result: expr@compiler/checked(at: pos@compiler/ast(file: "", line: 0, col: 0),
+      kind: k_make@compiler/checked(tagged: true, case_index: 0, fields: [])))
+}
+
+fn pruned_test_funcs(self: list[func@compiler/checked], all_tests: map[bytes, bool],
+  keep: map[bytes, bool]) -> list[func@compiler/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let next = if all_tests.contains(head.name) and not keep.contains(head.name) {
+        head with { body: trivial_held_body() }
+      } else { head };
+      cons(head: next, tail: tail.pruned_test_funcs(all_tests, keep))
+    }
+  }
+}
+
+record partitioned_tests { cached: i64, missed: list[pending_test] }
+
+fn partition_with_cache(self: list[checked_test@compiler/checked], hashes: function_hashes@compiler/hash,
+  cache: results_cache, no_cache: bool) -> partitioned_tests {
+  match self {
+    nil() => partitioned_tests(cached: 0, missed: []),
+    cons(head, tail) => {
+      let rest = tail.partition_with_cache(hashes, cache, no_cache);
+      if no_cache {
+        partitioned_tests(cached: rest.cached,
+          missed: cons(head: pending_test(info: head, key: ""), tail: rest.missed))
+      } else {
+        match hashes.by_func.value_of(head.fn_name) {
+          missing() => partitioned_tests(cached: rest.cached,
+            missed: cons(head: pending_test(info: head, key: ""), tail: rest.missed)),
+          found(entry) => {
+            let key = test_cache_key(cache.id.hash, entry.hash, head.stops);
+            if cache.has_key(key) {
+              partitioned_tests(cached: rest.cached + 1, missed: rest.missed)
+            } else {
+              partitioned_tests(cached: rest.cached,
+                missed: cons(head: pending_test(info: head, key: key), tail: rest.missed))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn tested(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
+  if not no_cache and wanted.len() == 0 {
+    let dir_hit = region {
+      let dc = load_dirs_cache();
+      match dc.entries.find_manifest(program) {
+        missing() => -1,
+        found(m) => if m.manifest_valid() { m.passed } else { -1 }
+      }
+    };
+    if dir_hit >= 0 {
+      print(tally(passed: dir_hit, failed: 0).summary_of());
+      0
+    } else { tested_compiled(program, wanted, no_cache) }
+  } else { tested_compiled(program, wanted, no_cache) }
+}
+
+fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
+  let stage = check_and_hash(program, "run_tests@std/testing");
+  let tests = stage.checked.tests.selected_tests(wanted);
   if wanted.len() > 0 and tests.len() == 0 {
     panic("no test or function named " ++ wanted ++ " in " ++ program)
   } else { 0 };
-  let result = ran_tests(fd, base, tests, tally(passed: 0, failed: 0));
-  kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
-  print(result.summary_of());
+  let rcache = if no_cache {
+    results_cache(id: compiler_id(exe_stat: file_stat@std/io(size: 0, mtime_sec: 0, mtime_nsec: 0), hash: ""),
+      data: "", count: 0)
+  } else { load_results_cache() };
+  let part = tests.partition_with_cache(stage.hashes, rcache, no_cache);
+  let result = match part.missed {
+    nil() => run_tally(passed: part.cached, failed: 0, passed_keys: []),
+    cons(_, _) => {
+      let all_test_fns = stage.checked.tests.test_fn_names_set(empty_map());
+      let keep_fns = part.missed.pending_fn_names_set(empty_map());
+      let pruned = stage.checked with {
+        funcs: stage.checked.funcs.pruned_test_funcs(all_test_fns, keep_fns)
+      };
+      let fd = image_fd_from(pruned, stage.hashes);
+      let base = test_output_root ++ program;
+      made_path_from(base, 0);
+      let ran = ran_tests(fd, base, part.missed, run_tally(passed: part.cached, failed: 0, passed_keys: []));
+      kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+      ran
+    }
+  };
+  if not no_cache {
+    rcache.save_results_cache(result.passed_keys);
+    if wanted.len() == 0 and result.failed == 0 {
+      save_dir_manifest(rcache.id, program, result.passed,
+        stage.source.dirs, stage.source.file_paths ++ stage.checked.embeds);
+      0
+    } else { 0 }
+  } else { 0 };
+  print(tally(passed: result.passed, failed: result.failed).summary_of());
   if result.failed == 0 { 0 } else { status_failure }
 }
 
@@ -252,18 +317,33 @@ fn declares_tests_in(directory: bytes, names: list[bytes]) -> bool {
 
 const output_directory = "build"
 
-fn test_directories(directory: bytes, names: list[bytes]) -> list[bytes] {
+record workspace_scan { fast_passed: i64, to_run: list[bytes] }
+
+fn scan_test_directories(directory: bytes, names: list[bytes],
+  cached: list[dir_manifest], no_cache: bool) -> workspace_scan {
   match names {
-    nil() => [],
+    nil() => workspace_scan(fast_passed: 0, to_run: []),
     cons(head, tail) => {
       let path = if directory.len() == 0 { head } else { directory ++ "/" ++ head };
-      let here: list[bytes] =
+      let here =
         if head.is_module_name@compiler/lex() and is_directory@std/io(path)
           and not (directory.len() == 0 and head == output_directory) {
-          let below = test_directories(path, file_names@std/io(path).unwrap());
-          if declares_tests_in(path, file_names@std/io(path).unwrap()) { cons(head: path, tail: below) } else { below }
-        } else { [] };
-      here ++ test_directories(directory, tail)
+          let entries = file_names@std/io(path).unwrap();
+          let below = scan_test_directories(path, entries, cached, no_cache);
+          let fast_hit = if no_cache { -1 } else {
+            match cached.find_manifest(path) {
+              missing() => -1,
+              found(m) => if m.manifest_valid() { m.passed } else { -1 }
+            }
+          };
+          if fast_hit >= 0 {
+            workspace_scan(fast_passed: below.fast_passed + fast_hit, to_run: below.to_run)
+          } else if declares_tests_in(path, entries) {
+            workspace_scan(fast_passed: below.fast_passed, to_run: cons(head: path, tail: below.to_run))
+          } else { below }
+        } else { workspace_scan(fast_passed: 0, to_run: []) };
+      let rest = scan_test_directories(directory, tail, cached, no_cache);
+      workspace_scan(fast_passed: here.fast_passed + rest.fast_passed, to_run: here.to_run ++ rest.to_run)
     }
   }
 }
@@ -296,13 +376,14 @@ fn counted(self: bytes, so_far: tally) -> tally {
 
 fn is_counts_line(self: bytes) -> bool { self.ends_with(" passed") }
 
-fn ran_directory(runner: i64, directory: bytes, so_far: tally) -> tally {
+fn ran_directory(runner: i64, directory: bytes, no_cache: bool, so_far: tally) -> tally {
   region {
     let base = test_output_root ++ directory;
     made_path_from(base, 0);
     let printed_path = base ++ "/.directory.out";
     let written_path = base ++ "/.directory.err";
-    match run_image@std/process(runner, [test_subcommand, directory], ".", printed_path, written_path).unwrap() {
+    let args = if no_cache { [test_subcommand, directory, "--no-cache"] } else { [test_subcommand, directory] };
+    match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
       interrupted() => {
         print(read_file@std/io(printed_path).unwrap());
         halt(status_failure)
@@ -322,27 +403,35 @@ fn ran_directory(runner: i64, directory: bytes, so_far: tally) -> tally {
   }
 }
 
-fn ran_directories(runner: i64, directories: list[bytes], so_far: tally) -> tally {
+fn ran_directories(runner: i64, directories: list[bytes], no_cache: bool, so_far: tally) -> tally {
   match directories {
     nil() => so_far,
-    cons(head, tail) => ran_directories(runner, tail, ran_directory(runner, head, so_far))
+    cons(head, tail) => ran_directories(runner, tail, no_cache, ran_directory(runner, head, no_cache, so_far))
   }
 }
 
-fn tested_workspace() -> i64 {
-  let runner = kernel_call@core/sys(sys_open@core/sys, raw_addr("/proc/self/exe"), open_read_only@core/sys, 0);
-  let dirs = region { test_directories("", file_names@std/io(".").unwrap()) };
-  let result = ran_directories(runner, dirs, tally(passed: 0, failed: 0));
-  kernel_call@core/sys(sys_close@core/sys, runner, 0, 0);
+fn tested_workspace(no_cache: bool) -> i64 {
+  let cached: list[dir_manifest] = if no_cache { [] } else { region { load_dirs_cache().entries } };
+  let scanned = region { scan_test_directories("", file_names@std/io(".").unwrap(), cached, no_cache) };
+  let start = tally(passed: scanned.fast_passed, failed: 0);
+  let result = match scanned.to_run {
+    nil() => start,
+    cons(_, _) => {
+      let runner = kernel_call@core/sys(sys_open@core/sys, raw_addr("/proc/self/exe"), open_read_only@core/sys, 0);
+      let r = ran_directories(runner, scanned.to_run, no_cache, start);
+      kernel_call@core/sys(sys_close@core/sys, runner, 0, 0);
+      r
+    }
+  };
   print(result.summary_of());
   if result.failed == 0 { 0 } else { status_failure }
 }
 
 const test_subcommand = "test"
 
-fn test_command(program: maybe[bytes], filter: maybe[bytes]) -> i64 {
+fn test_command(program: maybe[bytes], filter: maybe[bytes], no_cache: bool) -> i64 {
   match program {
-    missing() => tested_workspace(),
-    found(p) => tested(p.trimmed_program(), filter.unwrap_or(""))
+    missing() => tested_workspace(no_cache),
+    found(p) => tested(p.trimmed_program(), filter.unwrap_or(""), no_cache)
   }
 }
