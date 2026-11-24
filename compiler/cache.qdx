@@ -1,0 +1,298 @@
+const results_cache_path = "build/test/results.bin"
+
+const results_cache_tmp = "build/test/results.bin.tmp"
+
+const dirs_cache_path = "build/test/dirs.bin"
+
+const dirs_cache_tmp = "build/test/dirs.bin.tmp"
+
+const results_magic = "QDXTC01\x00"
+
+const dirs_magic = "QDXTD01\x00"
+
+const cache_header_size = 64
+
+const cache_key_size = 32
+
+const test_key_domain = "qdx-test-v1\x00"
+
+record compiler_id { exe_stat: file_stat@std/io, hash: bytes }
+
+fn current_exe_stat() -> file_stat@std/io {
+  stat_file@std/io("/proc/self/exe").unwrap()
+}
+
+fn current_compiler_hash() -> bytes {
+  region { read_file@std/io("/proc/self/exe").unwrap().blake3@std/crypto/blake3() }
+}
+
+fn header_compiler_hash(buf: bytes, magic: bytes, st: file_stat@std/io) -> maybe[bytes] {
+  if buf.len() < cache_header_size or not buf.starts_at(magic, 0) { missing() }
+  else {
+    let exe_size = i64(buf.u64_le_at(8));
+    let sec = i64(buf.u64_le_at(16));
+    let nsec = i64(buf.u64_le_at(24));
+    let stored = buf.slice(32, cache_header_size);
+    if exe_size == st.size and sec == st.mtime_sec and nsec == st.mtime_nsec {
+      found(value: stored)
+    } else {
+      let actual = current_compiler_hash();
+      if actual == stored { found(value: actual) } else { missing() }
+    }
+  }
+}
+
+fn encode_cache_header(magic: bytes, id: compiler_id) -> bytes {
+  magic
+    ++ id.exe_stat.size.to_le_bytes()
+    ++ id.exe_stat.mtime_sec.to_le_bytes()
+    ++ id.exe_stat.mtime_nsec.to_le_bytes()
+    ++ id.hash
+}
+
+fn atomic_write_cache(tmp_path: bytes, final_path: bytes, content: bytes) -> i64 {
+  made_path_from(test_output_root.slice(0, test_output_root.len() - 1), 0);
+  match write_file@std/io(tmp_path, content, mode_plain@std/io) {
+    err(_) => 0,
+    ok(_) => {
+      rename_file@std/io(tmp_path, final_path);
+      0
+    }
+  }
+}
+
+record results_cache { id: compiler_id, data: bytes, count: i64 }
+
+fn load_results_cache() -> results_cache {
+  let st = current_exe_stat();
+  match read_file@std/io(results_cache_path) {
+    ok(buf) => match header_compiler_hash(buf, results_magic, st) {
+      found(h) => {
+        let body_len = buf.len() - cache_header_size;
+        if body_len % cache_key_size == 0 {
+          results_cache(id: compiler_id(exe_stat: st, hash: h),
+            data: buf.slice(cache_header_size, buf.len()),
+            count: body_len / cache_key_size)
+        } else {
+          results_cache(id: compiler_id(exe_stat: st, hash: h), data: "", count: 0)
+        }
+      },
+      missing() => results_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), data: "", count: 0)
+    },
+    err(_) => results_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), data: "", count: 0)
+  }
+}
+
+fn binary_search_key(data: bytes, key: bytes, lo: i64, hi: i64) -> bool {
+  if lo >= hi { false }
+  else {
+    let mid = lo + (hi - lo) / 2;
+    let at = mid * cache_key_size;
+    let entry = data.slice(at, at + cache_key_size);
+    if entry == key { true }
+    else if entry < key { binary_search_key(data, key, mid + 1, hi) }
+    else { binary_search_key(data, key, lo, mid) }
+  }
+}
+
+fn has_key(self: results_cache, key: bytes) -> bool {
+  binary_search_key(self.data, key, 0, self.count)
+}
+
+fn test_cache_key(compiler_hash: bytes, fn_hash: bytes, stops: maybe[bytes]) -> bytes {
+  let base = blake3_start@std/crypto/blake3()
+    .mixed_bytes(test_key_domain)
+    .mixed_bytes(compiler_hash)
+    .mixed_bytes(fn_hash);
+  match stops {
+    missing() => base.mixed(0).finished(),
+    found(msg) => base.mixed(1).mixed_bytes(msg).finished()
+  }
+}
+
+fn merge_sorted_keys(existing: bytes, idx: i64, count: i64, added: list[bytes], out: list[bytes]) -> list[bytes] {
+  match added {
+    nil() =>
+      if idx >= count { out.reversed() }
+      else {
+        let rest = existing.slice(idx * cache_key_size, count * cache_key_size);
+        cons(head: rest, tail: out).reversed()
+      },
+    cons(head, tail) =>
+      if idx >= count {
+        merge_sorted_keys(existing, idx, count, tail, cons(head: head, tail: out))
+      } else {
+        let at = idx * cache_key_size;
+        let cur = existing.slice(at, at + cache_key_size);
+        if cur < head {
+          merge_sorted_keys(existing, idx + 1, count, added, cons(head: cur, tail: out))
+        } else if head < cur {
+          merge_sorted_keys(existing, idx, count, tail, cons(head: head, tail: out))
+        } else {
+          merge_sorted_keys(existing, idx + 1, count, tail, cons(head: cur, tail: out))
+        }
+      }
+  }
+}
+
+fn dedup_sorted_bytes(self: list[bytes], prev: maybe[bytes]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if found(value: head) == prev { tail.dedup_sorted_bytes(prev) }
+      else { cons(head: head, tail: tail.dedup_sorted_bytes(found(value: head))) }
+  }
+}
+
+fn save_results_cache(self: results_cache, new_keys: list[bytes]) -> i64 {
+  match new_keys {
+    nil() => 0,
+    cons(_, _) => region {
+      let sorted_new = new_keys.sorted_by(|k| k).dedup_sorted_bytes(missing());
+      let merged = merge_sorted_keys(self.data, 0, self.count, sorted_new, []).joined("");
+      let content = encode_cache_header(results_magic, self.id) ++ merged;
+      atomic_write_cache(results_cache_tmp, results_cache_path, content)
+    }
+  }
+}
+
+record dir_fingerprint { path: bytes, mtime_sec: i64, mtime_nsec: i64 }
+
+record file_fingerprint { path: bytes, size: i64, mtime_sec: i64, mtime_nsec: i64, hash: bytes }
+
+record dir_manifest {
+  program: bytes,
+  passed: i64,
+  dirs: list[dir_fingerprint],
+  files: list[file_fingerprint]
+}
+
+record dirs_cache { id: compiler_id, entries: list[dir_manifest] }
+
+fn load_dirs_cache() -> dirs_cache {
+  let st = current_exe_stat();
+  match read_file@std/io(dirs_cache_path) {
+    ok(buf) => match header_compiler_hash(buf, dirs_magic, st) {
+      found(h) => match buf.slice(cache_header_size, buf.len()).decoded_value[list[dir_manifest]]() {
+        ok(entries) => dirs_cache(id: compiler_id(exe_stat: st, hash: h), entries: entries),
+        err(_) => dirs_cache(id: compiler_id(exe_stat: st, hash: h), entries: [])
+      },
+      missing() => dirs_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), entries: [])
+    },
+    err(_) => dirs_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), entries: [])
+  }
+}
+
+fn dirs_valid(self: list[dir_fingerprint]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match stat_file@std/io(head.path) {
+      err(_) => false,
+      ok(st) => st.mtime_sec == head.mtime_sec and st.mtime_nsec == head.mtime_nsec and tail.dirs_valid()
+    }
+  }
+}
+
+fn files_valid(self: list[file_fingerprint]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match stat_file@std/io(head.path) {
+      err(_) => false,
+      ok(st) =>
+        if st.size != head.size { false }
+        else if st.mtime_sec == head.mtime_sec and st.mtime_nsec == head.mtime_nsec { tail.files_valid() }
+        else {
+          let same = region {
+            match read_file@std/io(head.path) {
+              err(_) => false,
+              ok(content) => content.blake3@std/crypto/blake3() == head.hash
+            }
+          };
+          same and tail.files_valid()
+        }
+    }
+  }
+}
+
+fn manifest_valid(self: dir_manifest) -> bool {
+  self.dirs.dirs_valid() and self.files.files_valid()
+}
+
+fn find_manifest(self: list[dir_manifest], program: bytes) -> maybe[dir_manifest] {
+  self.first_where(|m| m.program == program)
+}
+
+fn dir_fingerprints_of(self: list[bytes]) -> list[dir_fingerprint] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match stat_file@std/io(head) {
+      err(_) => tail.dir_fingerprints_of(),
+      ok(st) => cons(
+        head: dir_fingerprint(path: head, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec),
+        tail: tail.dir_fingerprints_of())
+    }
+  }
+}
+
+fn collect_known_files(self: list[dir_manifest], acc: map[bytes, file_fingerprint]) -> map[bytes, file_fingerprint] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.collect_known_files(head.files.insert_file_fps(acc))
+  }
+}
+
+fn insert_file_fps(self: list[file_fingerprint], acc: map[bytes, file_fingerprint]) -> map[bytes, file_fingerprint] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.insert_file_fps(acc.with_entry(head.path, head))
+  }
+}
+
+fn file_fingerprints_of(self: list[bytes], known: map[bytes, file_fingerprint]) -> list[file_fingerprint] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match stat_file@std/io(head) {
+      err(_) => tail.file_fingerprints_of(known),
+      ok(st) => {
+        let reused: maybe[bytes] = match known.value_of(head) {
+          missing() => missing(),
+          found(prev) =>
+            if prev.size == st.size and prev.mtime_sec == st.mtime_sec and prev.mtime_nsec == st.mtime_nsec {
+              found(value: prev.hash)
+            } else { missing() }
+        };
+        let h = match reused {
+          found(prev_h) => prev_h,
+          missing() => region {
+            match read_file@std/io(head) {
+              err(_) => "",
+              ok(content) => content.blake3@std/crypto/blake3()
+            }
+          }
+        };
+        cons(
+          head: file_fingerprint(path: head, size: st.size, mtime_sec: st.mtime_sec, mtime_nsec: st.mtime_nsec, hash: h),
+          tail: tail.file_fingerprints_of(known))
+      }
+    }
+  }
+}
+
+fn without_manifest(self: list[dir_manifest], program: bytes) -> list[dir_manifest] {
+  self.filtered(|m| m.program != program)
+}
+
+fn save_dir_manifest(id: compiler_id, program: bytes, passed: i64, dirs: list[bytes], files: list[bytes]) -> i64 {
+  region {
+    let existing = load_dirs_cache();
+    let known = existing.entries.collect_known_files(empty_map());
+    let manifest = dir_manifest(
+      program: program,
+      passed: passed,
+      dirs: dirs.dir_fingerprints_of(),
+      files: files.file_fingerprints_of(known));
+    let updated = cons(head: manifest, tail: existing.entries.without_manifest(program));
+    let content = encode_cache_header(dirs_magic, id) ++ updated.encoded_value();
+    atomic_write_cache(dirs_cache_tmp, dirs_cache_path, content)
+  }
+}

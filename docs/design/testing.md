@@ -1,6 +1,6 @@
 # Testing
 
-Status: partly built, 24 November 2026. `test` declarations, tests as library code (`core/report.qdx`, `std/testing`, `program_tests()`), test reports and `qdx test` are built and documented in `docs/content/language.md` under Tests, `docs/content/library.md` under Testing, `docs/content/commands.md` and `docs/content/internals.md`. What remains is cached results (`T1`), mutation runs (`T2`) and generated inputs (`T3`) below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: mostly built, 24 November 2026. `test` declarations, tests as library code (`core/report.qdx`, `std/testing`, `program_tests()`), test reports, `qdx test` and cached test results (`T1`, two-tier BLAKE3 semantic cache + stat manifest under `build/test/`, with `--no-cache`) are built and documented in `docs/content/language.md` under Tests, `docs/content/library.md` under Testing, `docs/content/commands.md` and `docs/content/internals.md`. What remains is mutation runs (`T2`) and generated inputs (`T3`) below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements still to meet
 
