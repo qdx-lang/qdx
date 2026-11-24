@@ -23,7 +23,7 @@ Status: mostly built, 17 November 2026. `test` declarations, the test executable
 
 ## Tests as library code
 
-Decided 20 November 2026, not built. It is the last step of splitting the library into `core` and `std`.
+Built 24 November 2026. It is the last step of splitting the library into `core` and `std`.
 
 The compiler holds three parts of testing that are not primitives. It writes a printer for each type a report shows (`compiler/check/runner.qdx`), it rewrites each claim into calls that build a report, and it adds `compiler/runtime/tests.qdx`, 255 lines that flatten values, walk them to their first difference and write the report. Under the rule that the compiler knows only primitives, what a test does when it runs is library code, and the compiler keeps only what is syntax or needs the compiler.
 
