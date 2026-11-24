@@ -97,8 +97,6 @@ Measured on hashing alone, with the input made before the clock starts, `sha256_
 
 **Reusing a dead record in place (step 8)** was built and dropped. A loop that passes itself a record made from its old one, as `sha256_rounds` does with its state, got a twin with one more parameter saying whether the record it holds was made by the loop and so held by nothing else; when it was, the new fields were written over the old ones, after every value that reads the old fields had been worked out into a `let`. `sha256_records` ran 0.839 of the instructions, because its block region used 128 bytes at most instead of 4,160 and so had less to zero, but 1.209 (1.150 to 1.243) of the CPU time; `sha256_lists` ran 1.055 of the instructions and 0.965 (0.949 to 0.974) of the time, with a seventh fewer page faults. The count charges the zeroing once per byte, which overstates it, while the values that must be worked out before the first write each cost a push and a load in the old stack emitter. It returned as step 7 of the register backend and was dropped again once unboxing and unrolling had removed the record it reused.
 
-**Zeroing on region exit** stays for now. Without it `sha256_records` counted half as many instructions but ran only about 10% faster, since `rep stosb` clears many bytes per cycle, and the other benchmarks did not move.
-
 ## Order of work
 
 Each step is its own set of commits, measured on every benchmark, with the full suite run and the compiler reseeded at the end. Steps 4 to 9 are built.

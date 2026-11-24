@@ -138,7 +138,7 @@ u32_be_at: 16909060
 
 ## Comparison
 
-In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. `i64`, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -165,7 +165,7 @@ pub trait hashed {
 }
 ```
 
-`i64`, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+Every integer type, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 
@@ -226,7 +226,7 @@ fn main() -> i64 {
 
 ## Showing
 
-In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. `i64`, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -248,7 +248,7 @@ fn main() -> i64 {
 
 ## Encoding
 
-In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. An `i64` is 8 bytes, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
 
 ```text
 pub trait encoded {
@@ -284,12 +284,13 @@ fn main() -> i64 {
 
 In `core/function.qdx`. The record `function` stands for every function type in an `impl`, so `impl shown for function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "language#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.
 
-| Trait | For a function value |
+| Trait | For a function value or closure |
 | --- | --- |
-| `equatable`, `ordered` | Compares the values' places among the program's functions of their type, which follow the order of their hashes, so two values are equal when their code is. |
-| `hashed` | Mixes the 32-byte hash of the code. |
-| `shown` | `fn#` and the first 8 bytes of the hash in hex, as `fn#332ae74088cee6e2`. |
-| `encoded`, `decoded` | Writes the 32-byte hash. Reading finds the function with that hash by a binary search over the program's functions of that type, and gives `unknown_function(hash)` when there is none. |
+| `equatable`, `ordered` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
+| `hashed` | Mixes the 32-byte hash of the code, then hashes any captured values in order. |
+| `shown` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#332ae74088cee6e2`, or `closure#` with the hash and captured values in parentheses for a closure. |
+| `encoded`, `decoded` | Writes the 32-byte hash followed by any captured values. Reading finds the function or closure with that hash by a binary search over the program's functions of that type, rebuilds any captures, and gives `unknown_function(hash)` when there is none. |
+| `reported` | Reports differences by code hash and captured values, treating a plain function as flat and walking a closure's captures when they differ. |
 
 ```qdx
 fn double(n: i64) -> i64 { n * 2 }

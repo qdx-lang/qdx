@@ -27,7 +27,7 @@ fn main() -> i64 { 1 # 2 }
 unexpected character '#'
 ```
 
-The character is not part of the language. Common causes are `!`, `#`, `$` and `?`. See [coming from other languages]({{< relref "differences" >}}).
+The character is not part of the language. Common causes are `!`, `#` and `$`. See [coming from other languages]({{< relref "differences" >}}).
 
 ### '&&' is written 'and'
 
@@ -39,7 +39,7 @@ fn main() -> i64 { if true && false { 1 } else { 0 } }
 '&&' is written 'and'
 ```
 
-The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "language#operators" >}}) and take `i64`.
+The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "language#operators" >}}) and take two integers of one type.
 
 ### a number cannot be followed directly by a letter
 
@@ -75,7 +75,7 @@ fn main() -> i64 { 0x10000000000000000 }
 number 0x10000000000000000 has more than 16 hexadecimal digits and does not fit in 64 bits
 ```
 
-A hexadecimal literal gives the 64 bits of an `i64`, so it holds at most 16 digits. Leading zeros count too.
+A hexadecimal literal gives the bits of its integer type (up to 64 bits), so it holds at most 16 digits. Leading zeros count too.
 
 ### number does not fit in 64 bits
 

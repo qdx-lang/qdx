@@ -109,8 +109,8 @@ arena/                 a program
 ```
 
 - An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
-- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of `i64`, `bool` and `bytes` for [dot calls](#calls-with-self).
-- The standard libraries under `std` (`std/io`, `std/process`, `std/crypto/sha256`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
+- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of the integer types, `bool` and `bytes` for [dot calls](#calls-with-self).
+- The standard libraries under `std` (`std/io`, `std/process`, `std/testing`, `std/crypto/sha256`, `std/crypto/blake3`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
@@ -177,7 +177,7 @@ fn main() -> i64 {
 
 - **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> i64`.
 - **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
-- **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of `i64`, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of the integer types, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
 - **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then `core`, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`. If the directory found declares the name for more than one type, nothing gives the value a type, so it needs its address in the same way.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
 - **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
@@ -219,7 +219,7 @@ rule(name: "a", apply: fn#332ae74088cee6e2) true 42
 - **Naming one.** A generic function takes its type arguments, written as `first[i64]` or worked out from the type expected where it is used. A `self` function is named the same way, and when its name belongs to several types the expected type's first parameter chooses, so `let size_of: fn(box) -> i64 = size` picks the `size` for `box`. A name that still matches more than one function is refused. A test cannot be taken as a value.
 - **Calling one.** `f(a, b)` calls the value `f`. A field holding a function is called through brackets, as in `(self.apply)(value)`, because `self.apply(value)` is a dot call, and a dot call finds its function by the type of the value before the dot. A parameter or `let` of a function type hides a function of the same name, as any later name hides an earlier one.
 - **What a value is.** A function value is its code. Two functions with the same parameter types, result and body are the same value whatever they and their parameters are called, which is why `first == second` above, and renaming a function never changes its value while editing its body does. The code is known by its BLAKE3 hash, worked out from the checked body, so the hash is the same in every build and on every machine.
-- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded` and `decoded` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code. A closure that captures values goes through them as well, after its code, as described below.
+- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code. A closure that captures values goes through them as well, after its code, as described below.
 - **Shape functions.** The functions and closures of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_hash_at[F](index)` gives the 32-byte hash at a place, and `f.function_hash()` gives a value's own. `function_at[F](index)` gives the function at a place, and stops the program outside them or at a closure, which cannot be made without its captured values. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` walks a closure's captured values in order, with no names, and finds none in a plain function, and `build self case` makes the function at that place, or the closure there from the values its body builds.
 - **Where they cannot go.** A world's component holds only `i64`, `bool` and `entity`, so it cannot hold a function.
 
@@ -418,7 +418,7 @@ fn main() -> i64 {
 
 | Type | Same when | Order |
 | --- | --- | --- |
-| `i64` | Same number | By value |
+| an integer type | Same number | By value (unsigned for `u8` to `u64`) |
 | `bool` | Same value | None |
 | `entity` | Same entity | None |
 | `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
@@ -429,7 +429,7 @@ fn main() -> i64 {
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by where it is in memory: two records made apart with the same fields are the same. Comparing two values takes time that grows with the part they share.
 
-`i64`, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in the same stack, as the `tail` of a list, and any other such field in a deeper stack, which [a known problem]({{< relref "status#known-problems" >}}) limits.
+Integer types, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
 
 ```qdx
 record point { x: i64, y: i64 }
@@ -710,7 +710,7 @@ fn main() -> i64 { print(twice(point(x: 1, y: 2)) ++ "\n") }
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it. A world declaration gives its world `equatable` itself, comparing versions by contents.
+`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it. A world declaration gives its world `equatable`, `shown` and `reported` itself, comparing versions by contents.
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
@@ -956,9 +956,9 @@ fn main() -> i64 {
 
 The region made 100,004 list cells. Only the four that make up its value are kept: three cells of 24 bytes and the end of the list, 8 bytes.
 
-- The value can have any type. A value of type `i64`, `bool`, `never`, `entity` or a world keeps nothing.
+- The value can have any type. A value of an integer type, `bool`, `never`, `entity` or a world keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
-- Leaving a region zeroes the space the region used. When the value stays on the heap, it reserves scratch memory of three times what the region used, copies the kept part once, and zeroes the temporary space; when it stays off the heap, such as an `i64` or a world, it reserves nothing.
+- Leaving a region does not clear the space the region used. When the value stays on the heap, it reserves scratch memory of twice what the region used (plus a bitmap of one bit per word), copies the kept part once, and moves it down to the mark; when it stays off the heap, such as an `i64` or a world, it reserves nothing.
 - Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "commands#profile-regions" >}}).
 - Nothing made before a region and still in use is freed. When a function calling itself last passes a `region`'s value directly as an argument and its other arguments hold only numbers or comparisons, each round's new state replaces the last round's instead of accumulating. A value replaced outside any region still stays on the heap for the rest of the run, or can live in the [engine's world]({{< relref "engine" >}}).
 - An address held as an `i64`, such as one from `raw_addr`, is not moved. If it points into the region, it is wrong after the region ends.
@@ -1011,7 +1011,7 @@ fn main() -> i64 {
 3
 ```
 
-**Values.** Every value is one 64-bit word. An `i64` is the number and a `bool` is 0 or 1. An `entity` and a world version are numbers that the world's storage looks up; that storage is outside the heap. Bytes, records and union values are the address of a block of memory, so passing one to a function copies nothing.
+**Values.** Every value is one 64-bit word. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. An `entity` and a world version are numbers that the world's storage looks up; that storage is outside the heap. Bytes, records, union values and closures are the address of a block of memory, so passing one to a function copies nothing.
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region](#regions) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
@@ -1057,7 +1057,8 @@ case        = name "(" [ typed-names ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
-type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | reference [ type-args ] ;
+type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | fn-type | reference [ type-args ] ;
+fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 
 block     = "{" { statement } expression "}" ;
 statement = "let" name [ ":" type ] "=" expression ";"
@@ -1077,8 +1078,9 @@ unary          = ( "-" | "~" ) unary | update ;
 update         = access { "with" "{" name ":" expression { "," name ":" expression } "}" } ;
 access         = primary { "." ( call | name ) | "?" } ;
 primary        = integer | bytes | character | "true" | "false" | reference
-               | call | make | if | match | region | block | list | fold | build
+               | call | make | closure | if | match | region | block | list | fold | build
                | "(" expression ")" ;
+closure        = ( "|" [ name { "," name } ] "|" | "||" ) expression ;
 fold           = "fold" name "in" expression [ "," expression ] from [ "else" block ] ;
 build          = "build" ( "self" [ "case" expression ] | "like" expression ) from [ "else" block ] ;
 from           = "from" name "=" expression block ;

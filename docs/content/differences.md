@@ -152,15 +152,14 @@ fn main() -> i64 { share(12, 0) + share(12, 4) }
 
 ## A default case in match
 
-There is no `_` or `default` arm. A `match` names every case. When several cases share an answer, each still gets an arm.
+There is no `_` or `default` arm. A `match` names every case, and cases that share an answer can be joined with `|` in one arm.
 
 ```qdx
 union light { red(), amber(), green() }
 
 fn may_go(self: light) -> bool {
   match self {
-    red() => false,
-    amber() => false,
+    red() | amber() => false,
     green() => true
   }
 }
@@ -182,7 +181,7 @@ There is no value that means "nothing". A function that may have nothing to retu
 
 ## Exceptions
 
-There is no `try`, `catch` or `throw`. For a failure the caller should handle, return a union. For one that means the program cannot go on, call `panic`, which writes a message and stops.
+There is no `try`, `catch` or `throw`. For a failure the caller should handle, return `result[T, E]` (or a union of your own) and propagate errors with `?`. See [errors and `?`]({{< relref "language#errors-and-" >}}). For a failure that means the program cannot go on, call `panic`, which writes a message and stops.
 
 ```qdx
 fn main() -> i64 { panic("the score sheet is empty") }
@@ -267,11 +266,11 @@ The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `
 
 ## Bit operators and their order
 
-`&`, `|`, `^`, `~`, `<<` and `>>` are the usual bit operators on `i64`, and `>>>` moves bits right with zeros coming in, as in Java. Languages disagree on where these go among the other operators: `a + b << c` is `(a + b) << c` in C and Rust but `a + (b << c)` in Go. qdx gives them no order with arithmetic or with each other, so `x >> 4 & 15` is refused and written `(x >> 4) & 15`. Unlike C, `x & 1 == 0` means `(x & 1) == 0`. A shift by 64 or more gives 0 instead of being undefined or using only the low bits.
+`&`, `|`, `^`, `~`, `<<` and `>>` are the usual bit operators on any integer type, and `>>>` moves bits right with zeros coming in, as in Java. Languages disagree on where these go among the other operators: `a + b << c` is `(a + b) << c` in C and Rust but `a + (b << c)` in Go. qdx gives them no order with arithmetic or with each other, so `x >> 4 & 15` is refused and written `(x >> 4) & 15`. Unlike C, `x & 1 == 0` means `(x & 1) == 0`. A shift by the type's width or more gives 0 (or -1 for a negative signed value under `>>`) instead of being undefined or using only the low bits.
 
 ## Hexadecimal, fractions and digit separators
 
-Numbers are whole numbers, written in decimal or as `0xFF`. A hexadecimal literal gives all 64 bits, so `0xFFFFFFFFFFFFFFFF` is -1, as in Java. There is no `1.5`, no `0b101` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
+Numbers are whole numbers, written in decimal or as `0xFF`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5`, no `0b101` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
 
 ## import, modules and private
 
@@ -321,8 +320,8 @@ a block must end with a result expression
 
 ## A function that returns nothing
 
-Every function returns a value. There is no `void`. A function called only for what it does usually returns `i64`, with 0 for "done", as `print` does.
+Every function returns a value. There is no `void`. A function called only for what it does usually returns `i64` (with 0 for "done", as `print` does) or `result[unit, E]` when it can fail.
 
 ## main with parameters
 
-`main` is always `fn main() -> i64`. Command-line arguments come from `arg_count()` and `arg(index)`.
+`main` takes no parameters and returns `i64` or `result[i64, E]`. Command-line arguments come from `arg_count()` and `arg(index)`.
