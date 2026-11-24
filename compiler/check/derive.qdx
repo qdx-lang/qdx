@@ -217,18 +217,39 @@ fn args_blocker(self: context, t: trait_decl@compiler/ast, args: list[ty@compile
   }
 }
 
-fn named_blocker(self: context, t: trait_decl@compiler/ast, wanted: ty@compiler/ast, name: bytes,
-  args: list[ty@compiler/ast], visiting: list[bytes]) -> maybe[bytes] {
-  if self.impls.contains(t.name.impl_key(wanted)) or visiting.contains(name) { self.args_blocker(t, args, visiting) }
-  else if not t.is_derived_trait() { found(value: wanted.no_trait_text(t.name)) }
-  else {
-    match self.shape_decl_named(name) {
-      missing() => found(value: wanted.no_trait_text(t.name)),
-      found(decl) => match self.decl_blocker(t, decl, cons(head: name, tail: visiting)) {
-        found(reason) => found(value: reason),
-        missing() => self.args_blocker(t, args, visiting)
+fn impl_constraints_blocker(self: context, constraints: list[type_constraint@compiler/ast],
+  bindings: map[bytes, ty@compiler/ast], visiting: list[bytes]) -> maybe[bytes] {
+  match constraints {
+    nil() => missing(),
+    cons(head, tail) => match bindings.value_of(head.param) {
+      missing() => self.impl_constraints_blocker(tail, bindings, visiting),
+      found(bound) => match self.trait_decl_named(head.trait) {
+        missing() => found(value: bound.no_trait_text(head.trait)),
+        found(req) => match self.derive_blocker(req, bound, visiting) {
+          found(reason) => found(value: reason),
+          missing() => self.impl_constraints_blocker(tail, bindings, visiting)
+        }
       }
     }
+  }
+}
+
+fn named_blocker(self: context, t: trait_decl@compiler/ast, wanted: ty@compiler/ast, name: bytes,
+  args: list[ty@compiler/ast], visiting: list[bytes]) -> maybe[bytes] {
+  match self.impls.value_of(t.name.impl_key(wanted)) {
+    found(i) => self.impl_constraints_blocker(i.constraints, i.type_params.bindings_of@compiler/ast(args), visiting),
+    missing() =>
+      if visiting.contains(name) { self.args_blocker(t, args, visiting) }
+      else if not t.is_derived_trait() { found(value: wanted.no_trait_text(t.name)) }
+      else {
+        match self.shape_decl_named(name) {
+          missing() => found(value: wanted.no_trait_text(t.name)),
+          found(decl) => match self.decl_blocker(t, decl, cons(head: name, tail: visiting)) {
+            found(reason) => found(value: reason),
+            missing() => self.args_blocker(t, args, visiting)
+          }
+        }
+      }
   }
 }
 
@@ -1306,14 +1327,16 @@ fn wanted_for(self: context, trait: bytes, t: ty@compiler/ast, acc: list[wanted]
 }
 
 fn wanted_in(self: context, trait: bytes, t: ty@compiler/ast, args: list[ty@compiler/ast], acc: list[wanted]) -> list[wanted] {
-  let inner = self.wanted_in_args(trait, args, acc);
-  if self.impls.contains(trait.impl_key(t)) { inner }
-  else {
-    match self.derivable_for(trait, t) {
-      can_derive(found_trait, decl) =>
-        self.wanted_in_needs(found_trait.funcs.trait_needs(), args,
-          cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(t), written: []), tail: inner)),
-      cannot_derive(_) | not_derived() => inner
+  match self.impls.value_of(trait.impl_key(t)) {
+    found(i) => self.wanted_by_constraints(i.constraints, i.type_params.bindings_of@compiler/ast(args), acc),
+    missing() => {
+      let inner = self.wanted_in_args(trait, args, acc);
+      match self.derivable_for(trait, t) {
+        can_derive(found_trait, decl) =>
+          self.wanted_in_needs(found_trait.funcs.trait_needs(), args,
+            cons(head: wanted(t: found_trait, decl: decl, key: trait.impl_key(t), written: []), tail: inner)),
+        cannot_derive(_) | not_derived() => inner
+      }
     }
   }
 }

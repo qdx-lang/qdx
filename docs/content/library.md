@@ -548,6 +548,21 @@ fn main() -> i64 {
 7
 ```
 
+## Command lines
+
+In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]` and `#[default = ...]`.
+
+```text
+pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `parsed_command@std/cli[T](program_name: bytes)` | `T` | Parses `arg(1)` onward into `T`; prints `--help` and exits with 0, or prints an error and exits with 2. |
+| `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools; returns the parsed command or `cli_help` / `cli_error`. |
+| `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
+| `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
+
 ## Testing
 
 In `core/report.qdx`, the trait `reported`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
