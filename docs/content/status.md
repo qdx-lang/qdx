@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 22 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 24 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -65,7 +65,6 @@ These are intended, and nothing below works today.
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
 - Copying a function for a closure its caller passes, so a closure written at a call is never made.
-- Asking a closure's captured values for a trait only when the closure can reach a value the trait is used on. Today a trait used anywhere on a function type is needed of every closure of that type.
 
 **The toolchain**
 
@@ -113,6 +112,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**24 November 2026**
+
+- A trait used on a function type now asks a closure's captured values for that trait only when the closure can reach the trait's use, worked out by a deterministic whole-program flow analysis during checking (`compiler/check/flow.qdx`) across calls, indirect calls, records, unions, captures and `?`, while variants that take no function value (such as `decode`) still cover every closure of that type. Variants leave out closures that cannot reach them, so a closure capturing a value without `==` or `<` (such as a `world`) can be called, passed and kept even in a program that compares, orders, hashes, shows or encodes other closures of the same type. Programs with no capturing closures skip the analysis, so every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`), with `compiler_builds_tasks` in 0.996 of the time (95%: 0.985 to 1.003).
 
 **22 November 2026**
 
