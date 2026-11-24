@@ -90,71 +90,188 @@ fn with_site_descs(self: collected_mutants, at: pos@compiler/ast, descs: list[by
   }
 }
 
-fn collect_in_expr(self: expr@compiler/checked, acc: collected_mutants) -> collected_mutants {
+fn var_compared_to_zero(left: expr@compiler/checked, right: expr@compiler/checked) -> maybe[bytes] {
+  match left.kind {
+    k_var(name) => match right.kind {
+      k_int(v) => if v == 0 { found(value: name) } else { missing() },
+      k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _)
+        | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+        | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+        | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => missing()
+    },
+    k_int(v) => if v != 0 { missing() } else {
+      match right.kind {
+        k_var(name) => found(value: name),
+        k_int(_) | k_bool(_) | k_bytes(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _)
+          | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+          | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+          | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => missing()
+      }
+    },
+    k_bool(_) | k_bytes(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _)
+      | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+      | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+      | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => missing()
+  }
+}
+
+fn with_nonzero(self: list[bytes], name: bytes) -> list[bytes] {
+  if self.contains(name) { self } else { cons(head: name, tail: self) }
+}
+
+fn nonzero_from_true(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[bytes] {
+  match cond.kind {
+    k_compare(op, _, left, right) => match op {
+      cmp_ne() => match var_compared_to_zero(left, right) {
+        missing() => nonzero,
+        found(name) => nonzero.with_nonzero(name)
+      },
+      cmp_eq() | cmp_lt() | cmp_le() | cmp_gt() | cmp_ge() => nonzero
+    },
+    k_binary(op, _, _, left, right) => match op {
+      arith_and() => nonzero_from_true(right, nonzero_from_true(left, nonzero)),
+      arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_append()
+        | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+        | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => nonzero
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+      | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _)
+      | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _) | k_region(_, _)
+      | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => nonzero
+  }
+}
+
+fn nonzero_from_false(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[bytes] {
+  match cond.kind {
+    k_compare(op, _, left, right) => match op {
+      cmp_eq() => match var_compared_to_zero(left, right) {
+        missing() => nonzero,
+        found(name) => nonzero.with_nonzero(name)
+      },
+      cmp_ne() | cmp_lt() | cmp_le() | cmp_gt() | cmp_ge() => nonzero
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+      | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+      | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _)
+      | k_region(_, _) | k_switch(_, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => nonzero
+  }
+}
+
+fn with_compare_site(self: collected_mutants, at: pos@compiler/ast, op: compare_op@compiler/checked,
+  skip_boundary: bool) -> collected_mutants {
+  if at.line == 0 { self }
+  else {
+    let descs = compare_mutant_descs(op);
+    if not skip_boundary {
+      self.with_site_descs(at, descs)
+    } else {
+      match descs {
+        nil() => self,
+        cons(_, rest) => collected_mutants(
+          next_site: self.next_site + 1,
+          items: add_specs_from(self.next_site, position_text@compiler/report(at), rest, 1, self.items))
+      }
+    }
+  }
+}
+
+fn is_ordering_op(op: compare_op@compiler/checked) -> bool {
+  match op {
+    cmp_lt() | cmp_le() | cmp_gt() | cmp_ge() => true,
+    cmp_eq() | cmp_ne() => false
+  }
+}
+
+fn collect_in_expr(self: expr@compiler/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self.kind {
     k_int(_) | k_bytes(_) | k_var(_) => acc,
     k_bool(value) => acc.with_site_descs(self.at, [if value { "'true' -> 'false'" } else { "'false' -> 'true'" }]),
-    k_neg(_, operand) => operand.collect_in_expr(acc.with_site_descs(self.at, ["'-x' -> 'x'"])),
-    k_not(operand) => operand.collect_in_expr(acc.with_site_descs(self.at, ["'not x' -> 'x'"])),
-    k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) => operand.collect_in_expr(acc),
+    k_neg(_, operand) => operand.collect_in_expr(nonzero, acc.with_site_descs(self.at, ["'-x' -> 'x'"])),
+    k_not(operand) => operand.collect_in_expr(nonzero, acc.with_site_descs(self.at, ["'not x' -> 'x'"])),
+    k_cast(_, _, operand) | k_get(operand, _) | k_try(operand, _) => operand.collect_in_expr(nonzero, acc),
     k_binary(op, _, _, left, right) => {
       let here = match binary_mutant_desc(op) {
         missing() => acc,
         found(d) => acc.with_site_descs(self.at, [d])
       };
-      right.collect_in_expr(left.collect_in_expr(here))
+      let right_nz = match op {
+        arith_and() => nonzero_from_true(left, nonzero),
+        arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_append()
+          | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+          | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => nonzero
+      };
+      right.collect_in_expr(right_nz, left.collect_in_expr(nonzero, here))
     },
     k_compare(op, _, left, right) => {
-      let here = acc.with_site_descs(self.at, compare_mutant_descs(op));
-      right.collect_in_expr(left.collect_in_expr(here))
+      let skip_boundary = is_ordering_op(op) and match var_compared_to_zero(left, right) {
+        missing() => false,
+        found(name) => nonzero.contains(name)
+      };
+      let here = acc.with_compare_site(self.at, op, skip_boundary);
+      right.collect_in_expr(nonzero, left.collect_in_expr(nonzero, here))
     },
     k_if(cond, then_block, else_block) => {
       let here = acc.with_site_descs(self.at, ["'if' -> always then", "'if' -> always else"]);
-      else_block.collect_in_block(then_block.collect_in_block(cond.collect_in_expr(here)))
+      let then_nz = nonzero_from_true(cond, nonzero);
+      let else_nz = nonzero_from_false(cond, nonzero);
+      else_block.collect_in_block(else_nz, then_block.collect_in_block(then_nz, cond.collect_in_expr(nonzero, here)))
     },
-    k_fn(_, _, _, captures) => captures.capture_values@compiler/checked().collect_in_exprs(acc),
+    k_fn(_, _, _, captures) => captures.capture_values@compiler/checked().collect_in_exprs(nonzero, acc),
     k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      args.collect_in_exprs(acc),
-    k_call_indirect(callee, args) => args.collect_in_exprs(callee.collect_in_expr(acc)),
-    k_make(_, _, fields) => fields.collect_in_placed(acc),
-    k_block(body) | k_region(body, _) => body.collect_in_block(acc),
-    k_switch(scrutinee, arms) => arms.collect_in_arms(scrutinee.collect_in_expr(acc)),
-    k_by_type(_, machine, other) => other.collect_in_expr(machine.collect_in_expr(acc))
+      args.collect_in_exprs(nonzero, acc),
+    k_call_indirect(callee, args) => args.collect_in_exprs(nonzero, callee.collect_in_expr(nonzero, acc)),
+    k_make(_, _, fields) => fields.collect_in_placed(nonzero, acc),
+    k_block(body) | k_region(body, _) => body.collect_in_block(nonzero, acc),
+    k_switch(scrutinee, arms) => arms.collect_in_arms(nonzero, scrutinee.collect_in_expr(nonzero, acc)),
+    k_by_type(_, machine, other) => other.collect_in_expr(nonzero, machine.collect_in_expr(nonzero, acc))
   }
 }
 
-fn collect_in_exprs(self: list[expr@compiler/checked], acc: collected_mutants) -> collected_mutants {
+fn collect_in_exprs(self: list[expr@compiler/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.collect_in_exprs(head.collect_in_expr(acc))
+    cons(head, tail) => tail.collect_in_exprs(nonzero, head.collect_in_expr(nonzero, acc))
   }
 }
 
-fn collect_in_placed(self: list[placed@compiler/checked], acc: collected_mutants) -> collected_mutants {
+fn collect_in_placed(self: list[placed@compiler/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.collect_in_placed(head.value.collect_in_expr(acc))
+    cons(head, tail) => tail.collect_in_placed(nonzero, head.value.collect_in_expr(nonzero, acc))
   }
 }
 
-fn collect_in_arms(self: list[arm@compiler/checked], acc: collected_mutants) -> collected_mutants {
+fn collect_in_arms(self: list[arm@compiler/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.collect_in_arms(head.body.collect_in_expr(acc))
+    cons(head, tail) => tail.collect_in_arms(nonzero, head.body.collect_in_expr(nonzero, acc))
   }
 }
 
-fn collect_in_stmts(self: list[stmt@compiler/checked], acc: collected_mutants) -> collected_mutants {
+fn collect_in_stmts(self: list[stmt@compiler/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.collect_in_stmts(match head {
-      s_bind(_, value) | s_run(value) => value.collect_in_expr(acc)
-    })
+    cons(head, tail) => match head {
+      s_bind(name, value) =>
+        tail.collect_in_stmts(nonzero.filtered(|n| n != name), value.collect_in_expr(nonzero, acc)),
+      s_run(value) => tail.collect_in_stmts(nonzero, value.collect_in_expr(nonzero, acc))
+    }
   }
 }
 
-fn collect_in_block(self: block@compiler/checked, acc: collected_mutants) -> collected_mutants {
-  self.result.collect_in_expr(self.stmts.collect_in_stmts(acc))
+fn collect_in_block(self: block@compiler/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
+  let final_nz = self.stmts.shadowed_nonzero(nonzero);
+  self.result.collect_in_expr(final_nz, self.stmts.collect_in_stmts(nonzero, acc))
+}
+
+fn shadowed_nonzero(self: list[stmt@compiler/checked], nonzero: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => nonzero,
+    cons(head, tail) => match head {
+      s_bind(name, _) => tail.shadowed_nonzero(nonzero.filtered(|n| n != name)),
+      s_run(_) => tail.shadowed_nonzero(nonzero)
+    }
+  }
 }
 
 record applied_expr { next_site: i64, value: expr@compiler/checked }
@@ -474,8 +591,14 @@ fn run_mutant_test(image: i64, base: bytes, t: checked_test@compiler/checked) ->
   }
 }
 
+union mutant_status {
+  ms_killed(),
+  ms_survived(),
+  ms_equivalent()
+}
+
 record mutant_eval {
-  killed: bool,
+  status: mutant_status,
   passed_keys: list[bytes],
   killed_keys: list[bytes]
 }
@@ -483,11 +606,11 @@ record mutant_eval {
 fn run_mutant_tests(image: i64, base: bytes, tests: list[pending_test],
   passed_keys: list[bytes]) -> mutant_eval {
   match tests {
-    nil() => mutant_eval(killed: false, passed_keys: passed_keys, killed_keys: []),
+    nil() => mutant_eval(status: ms_survived(), passed_keys: passed_keys, killed_keys: []),
     cons(head, tail) => match run_mutant_test(image, base, head.info) {
       mt_interrupted() => halt(status_failure),
       mt_killed() => mutant_eval(
-        killed: true,
+        status: ms_killed(),
         passed_keys: passed_keys,
         killed_keys: if head.key.len() > 0 { [head.key] } else { [] }),
       mt_passed() => {
@@ -505,8 +628,17 @@ record mutant_tally {
   killed_keys: list[bytes]
 }
 
-fn eval_mutants(checked: program@compiler/checked, all_test_fns: map[bytes, bool], target_name: bytes,
-  tests: list[checked_test@compiler/checked], specs: list[mutant_spec], base: bytes,
+fn tce_image_hash(checked: program@compiler/checked, all_test_fns: map[bytes, bool],
+  subject_keep: map[bytes, bool], base_hashes: function_hashes@compiler/hash) -> bytes {
+  region {
+    let pruned = checked with { funcs: checked.funcs.pruned_test_funcs(all_test_fns, subject_keep) };
+    emitted_from_checked(pruned, base_hashes, false, false, false).blake3@std/crypto/blake3()
+  }
+}
+
+fn eval_mutants(checked: program@compiler/checked, base_hashes: function_hashes@compiler/hash,
+  all_test_fns: map[bytes, bool], subject_keep: map[bytes, bool], base_tce_hash: bytes,
+  target_name: bytes, tests: list[checked_test@compiler/checked], specs: list[mutant_spec], base: bytes,
   rcache: results_cache, mcache: results_cache, no_cache: bool, so_far: mutant_tally) -> mutant_tally {
   match specs {
     nil() => so_far,
@@ -516,10 +648,12 @@ fn eval_mutants(checked: program@compiler/checked, all_test_fns: map[bytes, bool
         let hashes = mutated.hash_functions@compiler/hash();
         let cc = check_mutant_caches(tests, hashes, rcache, mcache, no_cache);
         if cc.killed {
-          mutant_eval(killed: true, passed_keys: [], killed_keys: [])
+          mutant_eval(status: ms_killed(), passed_keys: [], killed_keys: [])
+        } else if tce_image_hash(mutated, all_test_fns, subject_keep, base_hashes) == base_tce_hash {
+          mutant_eval(status: ms_equivalent(), passed_keys: [], killed_keys: [])
         } else {
           match cc.to_run {
-            nil() => mutant_eval(killed: false, passed_keys: [], killed_keys: []),
+            nil() => mutant_eval(status: ms_survived(), passed_keys: [], killed_keys: []),
             cons(_, _) => {
               let keep_fns = cc.to_run.pending_fn_names_set(empty_map());
               let pruned = mutated with { funcs: mutated.funcs.pruned_test_funcs(all_test_fns, keep_fns) };
@@ -531,16 +665,24 @@ fn eval_mutants(checked: program@compiler/checked, all_test_fns: map[bytes, bool
           }
         }
       };
-      if not ev.killed {
-        print("SURVIVED " ++ head.position ++ " " ++ head.description ++ "\n");
-        0
-      } else { 0 };
-      let next = mutant_tally(
-        killed: if ev.killed { so_far.killed + 1 } else { so_far.killed },
-        survived: if ev.killed { so_far.survived } else { so_far.survived + 1 },
-        passed_keys: ev.passed_keys ++ so_far.passed_keys,
-        killed_keys: ev.killed_keys ++ so_far.killed_keys);
-      eval_mutants(checked, all_test_fns, target_name, tests, tail, base, rcache, mcache, no_cache, next)
+      let next = match ev.status {
+        ms_equivalent() => so_far,
+        ms_killed() => mutant_tally(
+          killed: so_far.killed + 1,
+          survived: so_far.survived,
+          passed_keys: ev.passed_keys ++ so_far.passed_keys,
+          killed_keys: ev.killed_keys ++ so_far.killed_keys),
+        ms_survived() => {
+          print("SURVIVED " ++ head.position ++ " " ++ head.description ++ "\n");
+          mutant_tally(
+            killed: so_far.killed,
+            survived: so_far.survived + 1,
+            passed_keys: ev.passed_keys ++ so_far.passed_keys,
+            killed_keys: ev.killed_keys ++ so_far.killed_keys)
+        }
+      };
+      eval_mutants(checked, base_hashes, all_test_fns, subject_keep, base_tce_hash,
+        target_name, tests, tail, base, rcache, mcache, no_cache, next)
     }
   }
 }
@@ -554,9 +696,9 @@ fn unique_subjects(self: list[checked_test@compiler/checked], seen: list[bytes])
   }
 }
 
-fn eval_mutants_for_subjects(checked: program@compiler/checked, all_test_fns: map[bytes, bool],
-  subjects: list[bytes], base: bytes, rcache: results_cache, mcache: results_cache,
-  no_cache: bool, so_far: mutant_tally) -> mutant_tally {
+fn eval_mutants_for_subjects(checked: program@compiler/checked, base_hashes: function_hashes@compiler/hash,
+  all_test_fns: map[bytes, bool], subjects: list[bytes], base: bytes, rcache: results_cache,
+  mcache: results_cache, no_cache: bool, so_far: mutant_tally) -> mutant_tally {
   match subjects {
     nil() => so_far,
     cons(fn_name, tail) => {
@@ -564,11 +706,14 @@ fn eval_mutants_for_subjects(checked: program@compiler/checked, all_test_fns: ma
         missing() => so_far,
         found(target) => {
           let tests = checked.tests.subject_tests(fn_name);
-          let specs = target.body.collect_in_block(collected_mutants(next_site: 0, items: [])).items.reversed();
-          eval_mutants(checked, all_test_fns, fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
+          let subject_keep = tests.test_fn_names_set(empty_map());
+          let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
+          let specs = target.body.collect_in_block([], collected_mutants(next_site: 0, items: [])).items.reversed();
+          eval_mutants(checked, base_hashes, all_test_fns, subject_keep, base_tce_hash,
+            fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
         }
       };
-      eval_mutants_for_subjects(checked, all_test_fns, tail, base, rcache, mcache, no_cache, next)
+      eval_mutants_for_subjects(checked, base_hashes, all_test_fns, tail, base, rcache, mcache, no_cache, next)
     }
   }
 }
@@ -617,7 +762,7 @@ fn run_mutants_command(program: bytes, fn_name: bytes, no_cache: bool) -> i64 {
       } else {
         let mcache = if no_cache { rcache } else { load_mutants_cache() };
         let final_rcache = if no_cache { rcache } else { load_results_cache() };
-        let res = eval_mutants_for_subjects(stage.checked, all_test_fns, subjects, base,
+        let res = eval_mutants_for_subjects(stage.checked, stage.hashes, all_test_fns, subjects, base,
           final_rcache, mcache, no_cache, mutant_tally(killed: 0, survived: 0, passed_keys: [], killed_keys: []));
         if not no_cache {
           final_rcache.save_results_cache(res.passed_keys);
