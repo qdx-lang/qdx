@@ -1490,7 +1490,7 @@ fn main() -> i64 {
 this closure captures 's', a 'secret' with no 'equatable', and 'equatable' is used on 'fn(i64) -> i64' at
 ```
 
-A trait used on a function type goes through every value each closure of that type captures, since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Give the captured type the trait, or capture a value that has it, as `let v = s.value;` before the closure lets it use `v` instead of `s`, or keep such closures out of comparisons, since calling, passing and keeping one needs nothing of what it captures.
+A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Give the captured type the trait, or capture a value that has it, as `let v = s.value;` before the closure lets it use `v` instead of `s`, or keep such closures out of values that reach the trait, since calling, passing and keeping one needs nothing of what it captures.
 
 ### ... takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
 
