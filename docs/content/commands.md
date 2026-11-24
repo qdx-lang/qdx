@@ -129,10 +129,12 @@ The runner below builds this executable itself; it is shown here because its rep
 ## Run the tests
 
 ```sh
-bootstrap/qdx test [<program> [<test or function>]] [--no-cache]
+bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants]
 ```
 
 Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/` (keyed by the compiler binary's BLAKE3 hash, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory); failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
+
+With `--mutants <program> <function>`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>`, runs that function's tests against each mutant (caching both passing and killed outcomes by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and killing infinite-loop mutants on timeout), prints each surviving mutant with its source position, and exits with 0 only when every mutant is killed.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 

@@ -146,6 +146,8 @@ fn redirect(write_fd: i64, fd: i64, path: bytes, target: i64) -> i64 {
 
 pub union run_outcome { exited(status: i64), interrupted() }
 
+pub union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
+
 const signal_set_size = 8
 
 const first_signal = 1
@@ -184,8 +186,8 @@ fn became_readable(self: bytes, index: i64) -> bool {
   raw_peek(raw_addr(self) + index * poll_entry_size + poll_returned_offset) != 0
 }
 
-fn wait_for_image(path: bytes, pid: i64, signals: i64, mask: bytes)
-  -> result[run_outcome, io_error@std/io] {
+fn wait_for_image_timed(path: bytes, pid: i64, signals: i64, mask: bytes, timeout_ms: i64)
+  -> result[timed_outcome, io_error@std/io] {
   let process = kernel_call@core/sys(sys_pidfd_open@core/sys, pid, 0, 0);
   if process < 0 {
     kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
@@ -196,7 +198,7 @@ fn wait_for_image(path: bytes, pid: i64, signals: i64, mask: bytes)
     else { err(error: io_error_of@std/io(path, process)) }
   } else {
     let entries = poll_entries(process, signals);
-    let polled = raw_kernel_call(sys_poll@core/sys, raw_addr(entries), 2, wait_forever, 0, 0, 0);
+    let polled = raw_kernel_call(sys_poll@core/sys, raw_addr(entries), 2, timeout_ms, 0, 0, 0);
     if polled < 0 {
       kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
       reap_child(pid);
@@ -204,6 +206,13 @@ fn wait_for_image(path: bytes, pid: i64, signals: i64, mask: bytes)
       close_fd(signals);
       signal_mask_changed(signal_unblock@core/sys, mask);
       err(error: io_error_of@std/io(path, polled))
+    } else if polled == 0 {
+      kernel_call@core/sys(sys_kill@core/sys, pid, signal_kill@core/sys, 0);
+      reap_child(pid);
+      close_fd(process);
+      close_fd(signals);
+      signal_mask_changed(signal_unblock@core/sys, mask);
+      ok(value: timed_out())
     } else {
       let stopped_early = entries.became_readable(1);
       if stopped_early { kernel_call@core/sys(sys_kill@core/sys, pid, signal_terminate@core/sys, 0) } else { 0 };
@@ -211,23 +220,36 @@ fn wait_for_image(path: bytes, pid: i64, signals: i64, mask: bytes)
       close_fd(process);
       close_fd(signals);
       signal_mask_changed(signal_unblock@core/sys, mask);
-      if stopped_early { ok(value: interrupted()) } else { ok(value: exited(status: status?)) }
+      if stopped_early { ok(value: timed_interrupted()) } else { ok(value: timed_exited(status: status?)) }
     }
   }
 }
 
 pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] {
-  run_image_mode(image, arguments, directory, output_path, error_path, false)
+  match run_image_mode(image, arguments, directory, output_path, error_path, false, wait_forever)? {
+    timed_exited(status) => ok(value: exited(status: status)),
+    timed_interrupted() => ok(value: interrupted()),
+    timed_out() => ok(value: interrupted())
+  }
 }
 
 pub fn run_image_confined(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] {
-  run_image_mode(image, arguments, directory, output_path, error_path, true)
+  match run_image_mode(image, arguments, directory, output_path, error_path, true, wait_forever)? {
+    timed_exited(status) => ok(value: exited(status: status)),
+    timed_interrupted() => ok(value: interrupted()),
+    timed_out() => ok(value: interrupted())
+  }
+}
+
+pub fn run_image_confined_timeout(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
+  error_path: bytes, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] {
+  run_image_mode(image, arguments, directory, output_path, error_path, true, timeout_ms)
 }
 
 fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
-  error_path: bytes, confined: bool) -> result[run_outcome, io_error@std/io] {
+  error_path: bytes, confined: bool, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] {
   region {
     let mask = watched_signals();
     signal_mask_changed(signal_block@core/sys, mask);
@@ -269,7 +291,7 @@ fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_p
                     target_path(failure.target, directory, output_path, error_path, directory), failure.code))
                 }
               },
-              missing() => wait_for_image(directory, pid, signals, mask)
+              missing() => wait_for_image_timed(directory, pid, signals, mask, timeout_ms)
             }
           }
         }
