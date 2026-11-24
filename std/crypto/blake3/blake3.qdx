@@ -50,10 +50,10 @@ fn g(a: u32, b: u32, c: u32, d: u32, mx: u32, my: u32) -> quad {
   quad(a: a2, b: b2, c: c2, d: d2)
 }
 
-fn compress_block(
+fn compress_words(
   cw01: u64, cw23: u64, cw45: u64, cw67: u64,
-  data: bytes,
-  offset: i64,
+  mw01: u64, mw23: u64, mw45: u64, mw67: u64,
+  mw89: u64, mw1011: u64, mw1213: u64, mw1415: u64,
   counter: u64,
   len_and_flags: u64
 ) -> cv4 {
@@ -73,15 +73,6 @@ fn compress_block(
   let v13 = u32(counter >> 32);
   let v14 = pair_lo(len_and_flags);
   let v15 = pair_hi(len_and_flags);
-
-  let mw01 = data.u64_le_at(offset);
-  let mw23 = data.u64_le_at(offset + 8);
-  let mw45 = data.u64_le_at(offset + 16);
-  let mw67 = data.u64_le_at(offset + 24);
-  let mw89 = data.u64_le_at(offset + 32);
-  let mw1011 = data.u64_le_at(offset + 40);
-  let mw1213 = data.u64_le_at(offset + 48);
-  let mw1415 = data.u64_le_at(offset + 56);
 
   let m0 = pair_lo(mw01);
   let m1 = pair_hi(mw01);
@@ -171,6 +162,28 @@ fn compress_block(
   )
 }
 
+fn compress_block(
+  cw01: u64, cw23: u64, cw45: u64, cw67: u64,
+  data: bytes,
+  offset: i64,
+  counter: u64,
+  len_and_flags: u64
+) -> cv4 {
+  compress_words(
+    cw01, cw23, cw45, cw67,
+    data.u64_le_at(offset),
+    data.u64_le_at(offset + 8),
+    data.u64_le_at(offset + 16),
+    data.u64_le_at(offset + 24),
+    data.u64_le_at(offset + 32),
+    data.u64_le_at(offset + 40),
+    data.u64_le_at(offset + 48),
+    data.u64_le_at(offset + 56),
+    counter,
+    len_and_flags
+  )
+}
+
 fn compress_short_block(
   cw01: u64, cw23: u64, cw45: u64, cw67: u64,
   data: bytes,
@@ -182,26 +195,21 @@ fn compress_short_block(
   if block_len == block_bytes {
     compress_block(cw01, cw23, cw45, cw67, data, offset, counter, pack_pair(block_bytes, flags))
   } else {
-    region {
-      let padded = data.slice(offset, offset + block_len) ++ zero64().slice(0, block_bytes - block_len);
-      compress_block(cw01, cw23, cw45, cw67, padded, 0, counter, pack_pair(u32(block_len), flags))
-    }
+    let padded = region {
+      data.slice(offset, offset + block_len) ++ zero64().slice(0, block_bytes - block_len)
+    };
+    compress_block(cw01, cw23, cw45, cw67, padded, 0, counter, pack_pair(u32(block_len), flags))
   }
 }
 
 fn parent_cv(left: cv4, right: cv4, is_root: bool) -> cv4 {
   let flags: u32 = if is_root { flag_parent | flag_root } else { flag_parent };
-  region {
-    let block = left.w01.to_le_bytes()
-      ++ left.w23.to_le_bytes()
-      ++ left.w45.to_le_bytes()
-      ++ left.w67.to_le_bytes()
-      ++ right.w01.to_le_bytes()
-      ++ right.w23.to_le_bytes()
-      ++ right.w45.to_le_bytes()
-      ++ right.w67.to_le_bytes();
-    compress_block(iv_w01(), iv_w23(), iv_w45(), iv_w67(), block, 0, 0, pack_pair(block_bytes, flags))
-  }
+  compress_words(
+    iv_w01(), iv_w23(), iv_w45(), iv_w67(),
+    left.w01, left.w23, left.w45, left.w67,
+    right.w01, right.w23, right.w45, right.w67,
+    0, pack_pair(block_bytes, flags)
+  )
 }
 
 fn cv4_to_bytes(cv: cv4) -> bytes {
@@ -233,16 +241,41 @@ fn hash_chunk_blocks(
   }
 }
 
+fn hash_full_chunk_tail(
+  cw01: u64, cw23: u64, cw45: u64, cw67: u64,
+  data: bytes,
+  offset: i64,
+  end_offset: i64,
+  counter: u64,
+  end_flags: u64
+) -> cv4 {
+  if offset == end_offset {
+    compress_block(cw01, cw23, cw45, cw67, data, offset, counter, end_flags)
+  } else {
+    let next = compress_block(cw01, cw23, cw45, cw67, data, offset, counter, pack_pair(block_bytes, 0));
+    hash_full_chunk_tail(next.w01, next.w23, next.w45, next.w67, data, offset + block_bytes, end_offset, counter, end_flags)
+  }
+}
+
+fn hash_full_chunk(data: bytes, start: i64, counter: u64, is_root: bool) -> cv4 {
+  let first = compress_block(iv_w01(), iv_w23(), iv_w45(), iv_w67(), data, start, counter,
+    pack_pair(block_bytes, flag_chunk_start));
+  let end_flags = pack_pair(block_bytes, if is_root { flag_chunk_end | flag_root } else { flag_chunk_end });
+  hash_full_chunk_tail(first.w01, first.w23, first.w45, first.w67, data,
+    start + block_bytes, start + chunk_bytes - block_bytes, counter, end_flags)
+}
+
 fn split_power_of_two(len: i64, acc: i64) -> i64 {
-  let next = acc * 2;
+  let next = acc << 1;
   if next >= len { acc } else { split_power_of_two(len, next) }
 }
 
 fn tree_cv(data: bytes, start: i64, end: i64, is_root: bool) -> cv4 {
   let len = end - start;
-  if len <= chunk_bytes {
-    let counter = u64(start / chunk_bytes);
-    hash_chunk_blocks(iv_w01(), iv_w23(), iv_w45(), iv_w67(), data, start, len, 0, counter, is_root)
+  if len == chunk_bytes {
+    hash_full_chunk(data, start, u64(start >> 10), is_root)
+  } else if len < chunk_bytes {
+    hash_chunk_blocks(iv_w01(), iv_w23(), iv_w45(), iv_w67(), data, start, len, 0, u64(start >> 10), is_root)
   } else {
     let left_len = split_power_of_two(len, chunk_bytes);
     let left = tree_cv(data, start, start + left_len, false);
