@@ -2,16 +2,22 @@ const vec_hdr = vec_header_bytes@compiler/checked
 
 const vec_cap_disp = vec_cap_offset@compiler/checked
 
+const simd_shift = 5
+
+fn vec_elem_shift(elem: ty@compiler/ast) -> i64 {
+  if elem.is_simd_type() { simd_shift } else { word_shift }
+}
+
 fn gen_vec_empty() -> code {
   let data = (0.imm64() ++ 0.imm64()).inline_data();
   let load_size = lea_rax_rip_plus(0).size();
   jmp_over(data.size()).seq3(data, lea_rax_rip_plus(-(data.size() + load_size)))
 }
 
-fn gen_vec_with_capacity(at: pos@compiler/ast) -> code {
+fn gen_vec_with_capacity(at: pos@compiler/ast, shift: i64) -> code {
   let empty_path = gen_vec_empty();
   let alloc_path = push_rcx()
-    .seq6(moved(register_rax, register_rcx), shifted_into(register_rax, shift_left_kind, word_shift),
+    .seq6(moved(register_rax, register_rcx), shifted_into(register_rax, shift_left_kind, shift),
       add_rax_imm8(vec_hdr), c_call(to: to_alloc()), pop_rcx())
     .seq4(mov_rax_plus_from_rcx(vec_cap_disp), mov_ecx_imm32(0), mov_rax_plus_from_rcx(0))
     .seq(jmp_over(empty_path.size()));
@@ -65,11 +71,11 @@ fn gen_vec_pushed() -> code {
     .seq(stored(register_rax, 0, register_rcx).seq(stored(register_rax, vec_cap_disp, register_rdx)))
 }
 
-fn gen_vec_truncated(at: pos@compiler/ast) -> code {
+fn gen_vec_truncated(at: pos@compiler/ast, shift: i64) -> code {
   let empty_path = gen_vec_empty();
   let copy_path = push_rax()
     .seq7(push_rcx(), moved(register_rax, register_rcx),
-      shifted_into(register_rax, shift_left_kind, word_shift), add_rax_imm8(vec_hdr),
+      shifted_into(register_rax, shift_left_kind, shift), add_rax_imm8(vec_hdr),
       push_rax(), c_call(to: to_alloc()))
     .seq7(pop_rcx(), pop_rdx(), pop_rsi(), push_rax(), push_rdx(), mov_rdi_rax())
     .seq6(rep_movsb(), pop_rcx(), pop_rax(), stored(register_rax, 0, register_rcx),
@@ -109,4 +115,83 @@ fn gen_vec_truncated_in_place(at: pos@compiler/ast) -> code {
     .seq6(pop_rax(), cmp_rcx_length_at_rax(),
       stop_unless(if_below_or_equal, at, "truncated: length is outside the vec"),
       jump_over(if_zero, store_len.size()), store_len)
+}
+
+fn gen_vec_at_ymm(env: map[bytes, place], at: pos@compiler/ast, dst: i64,
+  vec_arg: atom@compiler/ir, idx_arg: atom@compiler/ir) -> code {
+  env.loaded_operands(vec_arg, idx_arg)
+    .seq5(cmp_rcx_length_at_rax(),
+      stop_unless(if_below, at, "at: index is outside the vec"),
+      shifted_into(register_rcx, shift_left_kind, simd_shift),
+      add_rax_rcx())
+    .seq(vmovdqu_load_mem(dst, register_rax, vec_hdr))
+}
+
+fn gen_vec_with_at_ymm(env: map[bytes, place], at: pos@compiler/ast,
+  vec_arg: atom@compiler/ir, idx_arg: atom@compiler/ir, val_arg: atom@compiler/ir) -> code {
+  let src = env.ymm_src_reg(val_arg, ymm_acc);
+  let alloc_and_copy = push_rcx()
+    .seq7(push_rax(), mov_rax_from_rax_plus(0), push_rax(),
+      shifted_into(register_rax, shift_left_kind, simd_shift), add_rax_imm8(vec_hdr), push_rax())
+    .seq7(c_call(to: to_alloc()), pop_rcx(), pop_rdx(), pop_rsi(), mov_rdi_rax(), push_rax())
+    .seq7(push_rdx(), rep_movsb(), pop_rcx(), pop_rax(), mov_rax_plus_from_rcx(vec_cap_disp), pop_rcx())
+    .seq5(shifted_into(register_rcx, shift_left_kind, simd_shift), moved(register_rsi, register_rax),
+      plus(register_rsi, register_rcx), vmovdqu_store_mem(register_rsi, vec_hdr, src.reg));
+  src.load
+    .seq5(env.loaded_operands(vec_arg, idx_arg), cmp_rcx_length_at_rax(),
+      stop_unless(if_below, at, "with_at: index is outside the vec"),
+      alloc_and_copy)
+}
+
+fn gen_vec_with_at_in_place_ymm(env: map[bytes, place], at: pos@compiler/ast,
+  vec_arg: atom@compiler/ir, idx_arg: atom@compiler/ir, val_arg: atom@compiler/ir) -> code {
+  let src = env.ymm_src_reg(val_arg, ymm_acc);
+  src.load
+    .seq7(env.loaded_operands(vec_arg, idx_arg), cmp_rcx_length_at_rax(),
+      stop_unless(if_below, at, "with_at: index is outside the vec"),
+      shifted_into(register_rcx, shift_left_kind, simd_shift), moved(register_rsi, register_rax),
+      plus(register_rsi, register_rcx))
+    .seq(vmovdqu_store_mem(register_rsi, vec_hdr, src.reg))
+}
+
+fn gen_vec_pushed_ymm_body(src_reg: i64) -> code {
+  let set_one = mov_ecx_imm32(1);
+  let double_cap = shifted_into(register_rcx, shift_left_kind, 1).seq(jmp_over(set_one.size()));
+  let grow_cap = test_rcx_rcx().seq4(jump_over(if_zero, double_cap.size()), double_cap, set_one);
+  let choose_cap = cmp_rcx_rdx().seq(jump_over(if_above_or_equal, grow_cap.size())).seq(grow_cap);
+  push_rax()
+    .seq7(loaded(register_rdx, register_rax, 0), push_rdx(),
+      loaded(register_rcx, register_rax, vec_cap_disp),
+      plus_number(register_rdx, 1), choose_cap, push_rcx())
+    .seq7(moved(register_rax, register_rcx),
+      shifted_into(register_rax, shift_left_kind, simd_shift), add_rax_imm8(vec_hdr),
+      c_call(to: to_alloc()), pop_rdx(), pop_rcx())
+    .seq7(pop_rsi(), mov_rdi_rax(), push_rax(), push_rcx(), push_rdx(),
+      shifted_into(register_rcx, shift_left_kind, simd_shift).seq(plus_number(register_rcx, vec_hdr)))
+    .seq7(rep_movsb(), pop_rdx(), pop_rcx(), pop_rax(),
+      moved(register_rdi, register_rcx).seq3(shifted_into(register_rdi, shift_left_kind, simd_shift),
+        plus(register_rdi, register_rax)),
+      vmovdqu_store_mem(register_rdi, vec_hdr, src_reg))
+    .seq4(plus_number(register_rcx, 1),
+      stored(register_rax, 0, register_rcx),
+      stored(register_rax, vec_cap_disp, register_rdx))
+}
+
+fn gen_vec_pushed_ymm(env: map[bytes, place], vec_arg: atom@compiler/ir, val_arg: atom@compiler/ir) -> code {
+  let src = env.ymm_src_reg(val_arg, ymm_acc);
+  src.load.seq3(env.load_rax(vec_arg), gen_vec_pushed_ymm_body(src.reg))
+}
+
+fn gen_vec_pushed_in_place_ymm(env: map[bytes, place], vec_arg: atom@compiler/ir, val_arg: atom@compiler/ir) -> code {
+  let src = env.ymm_src_reg(val_arg, ymm_acc);
+  let fast_path = moved(register_rdi, register_rcx)
+    .seq6(shifted_into(register_rdi, shift_left_kind, simd_shift), plus(register_rdi, register_rax),
+      vmovdqu_store_mem(register_rdi, vec_hdr, src.reg), plus_number(register_rcx, 1),
+      stored(register_rax, 0, register_rcx));
+  let slow_path = gen_vec_pushed_ymm_body(src.reg).seq(jmp_over(fast_path.size()));
+  src.load
+    .seq6(env.load_rax(vec_arg), loaded(register_rcx, register_rax, 0),
+      loaded(register_rsi, register_rax, vec_cap_disp),
+      "\x48\x39\xF1".raw(), jump_over(if_below, slow_path.size()))
+    .seq(slow_path.seq(fast_path))
 }

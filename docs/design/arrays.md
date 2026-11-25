@@ -1,6 +1,6 @@
 # Fixed-size value arrays and in-place updates (`A1`)
 
-Status: draft proposal, 24 November 2026. Not yet approved or scheduled. Depends on multi-word value layout from `simd.md` (`S2`) and motivates const generics + compile-time uniqueness analysis.
+Status: draft proposal, 24 November 2026. Not yet approved or scheduled. Builds on multi-word value layout (`S2`, built) and motivates const generics + compile-time uniqueness analysis.
 
 ## Motivation
 
@@ -24,7 +24,7 @@ In order of importance:
 
 Two language/compiler features are required before `[T; N]` can be built cleanly:
 
-1. **Multi-word value layout (`simd.md`, `S2`):** Records, stack frames, calling conventions and monomorphized generics must support values larger than 1 word (8 bytes).
+1. **Multi-word value layout (`S2`, built):** Records, stack frames, calling conventions and monomorphized generics support values larger than 1 word (8 bytes).
 2. **Const generic length parameters:** A type such as `array[T, N]` (or `[T; N]`) requires integer constants `N` as type parameters, checked at compile time and specialized during monomorphization alongside type parameters.
 3. **Static uniqueness / linear-use analysis (for `with_at`):** A lightweight IR pass over ANF (`compiler/ir/`) that marks an array `with_at(arr, idx, val)` as in-place when `arr` has no subsequent reads on any control-flow path and does not escape to an outer scope. When uniqueness cannot be proved, `with_at` falls back to copying `N * size_of(T)` bytes.
 
@@ -36,7 +36,7 @@ Two language/compiler features are required before `[T; N]` can be built cleanly
 
 ## Order of work (when approved)
 
-1. **Built (`a5961b3`).** Land multi-word value layout (`simd.md` step 1, `compiler/checked/layout.qdx`).
+1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/ast`, `compiler/parse` and `compiler/check`.
 3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`).
 4. Add static uniqueness in-place lowering for `with_at` in `compiler/ir/`, and measure on `sha256` and `gzip`.
