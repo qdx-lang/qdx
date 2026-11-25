@@ -1,0 +1,311 @@
+const vex3_lead = "\xC4"
+
+const vex_map_0f = 1
+
+const vex_map_0f38_code = 2
+
+const vex_map_0f3a_code = 3
+
+const vex_pp_none = 0
+
+const vex_pp_66 = 1
+
+const vex_pp_f3 = 2
+
+const vex_pp_f2 = 3
+
+const vex_l_128 = 0
+
+const vex_l_256 = 4
+
+const vex_w_0 = 0
+
+const vex_w_1 = 0x80
+
+const vex_r_bit = 0x80
+
+const vex_x_bit = 0x40
+
+const vex_b_bit = 0x20
+
+fn vex3(reg: i64, index: i64, rm: i64, map: i64, w: i64, vvvv: i64, l: i64, pp: i64) -> bytes {
+  let r_bit = if reg >= first_extended_register { 0 } else { vex_r_bit };
+  let x_bit = if index >= first_extended_register { 0 } else { vex_x_bit };
+  let b_bit = if rm >= first_extended_register { 0 } else { vex_b_bit };
+  let byte1 = r_bit | x_bit | b_bit | map;
+  let byte2 = w | ((~vvvv & 0xF) << 3) | l | pp;
+  vex3_lead ++ u8(byte1).byte() ++ u8(byte2).byte()
+}
+
+fn vex_rr(map: i64, pp: i64, w: i64, l: i64, vvvv: i64, op: bytes, reg: i64, rm: i64) -> code {
+  (vex3(reg, 0, rm, map, w, vvvv, l, pp) ++ op ++ u8(direct_modrm(reg, rm)).byte()).raw()
+}
+
+fn vex_rr_imm8(map: i64, pp: i64, w: i64, l: i64, vvvv: i64, op: bytes, reg: i64, rm: i64, imm: i64) -> code {
+  (vex3(reg, 0, rm, map, w, vvvv, l, pp) ++ op ++ u8(direct_modrm(reg, rm)).byte() ++ imm.imm8()).raw()
+}
+
+fn vex_mem_disp(map: i64, pp: i64, w: i64, l: i64, vvvv: i64, op: bytes, reg: i64, base: i64, disp: i64) -> code {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  let modrm = if disp == 0 and (base & register_low_bits) != rm_frame_register {
+    reg_bits(reg) | (base & register_low_bits)
+  } else if disp >= imm8_lowest and disp <= imm8_highest {
+    0x40 | reg_bits(reg) | (base & register_low_bits)
+  } else {
+    rm_frame_base | reg_bits(reg) | (base & register_low_bits)
+  };
+  let disp_bytes = if disp == 0 and (base & register_low_bits) != rm_frame_register { "" }
+    else if disp >= imm8_lowest and disp <= imm8_highest { disp.imm8() }
+    else { disp.imm32() };
+  (vex3(reg, 0, base, map, w, vvvv, l, pp) ++ op ++ u8(modrm).byte() ++ sib ++ disp_bytes).raw()
+}
+
+fn vex_frame(map: i64, pp: i64, w: i64, l: i64, op: bytes, reg: i64, disp: i64) -> code {
+  (vex3(reg, 0, rm_frame_register, map, w, 0, l, pp) ++ op ++ frame_operand(reg, disp)).raw()
+}
+
+fn vmovdqa_ymm(dst: i64, src: i64) -> code {
+  if dst == src { c_empty() }
+  else { vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, 0, "\x6F", dst, src) }
+}
+
+fn vmovdqu_load_frame(dst: i64, disp: i64) -> code {
+  vex_frame(vex_map_0f, vex_pp_f3, vex_w_0, vex_l_256, "\x6F", dst, disp)
+}
+
+fn vmovdqu_store_frame(disp: i64, src: i64) -> code {
+  vex_frame(vex_map_0f, vex_pp_f3, vex_w_0, vex_l_256, "\x7F", src, disp)
+}
+
+fn vmovdqu_load_mem(dst: i64, base: i64, disp: i64) -> code {
+  vex_mem_disp(vex_map_0f, vex_pp_f3, vex_w_0, vex_l_256, 0, "\x6F", dst, base, disp)
+}
+
+fn vmovdqu_store_mem(base: i64, disp: i64, src: i64) -> code {
+  vex_mem_disp(vex_map_0f, vex_pp_f3, vex_w_0, vex_l_256, 0, "\x7F", src, base, disp)
+}
+
+fn vmovd_xmm_from_gpr(xmm: i64, gpr: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_128, 0, "\x6E", xmm, gpr)
+}
+
+fn vmovq_xmm_from_gpr(xmm: i64, gpr: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_1, vex_l_128, 0, "\x6E", xmm, gpr)
+}
+
+fn vmovd_gpr_from_xmm(gpr: i64, xmm: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_128, 0, "\x7E", xmm, gpr)
+}
+
+fn vmovq_gpr_from_xmm(gpr: i64, xmm: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_1, vex_l_128, 0, "\x7E", xmm, gpr)
+}
+
+fn vpbroadcast(kind: int_kind@compiler/ast, dst: i64, src_xmm: i64) -> code {
+  let op = match kind {
+    ik_u8() | ik_i8() => "\x78",
+    ik_u16() | ik_i16() => "\x79",
+    ik_u32() | ik_i32() => "\x58",
+    ik_u64() | ik_i64() => "\x59"
+  };
+  vex_rr(vex_map_0f38_code, vex_pp_66, vex_w_0, vex_l_256, 0, op, dst, src_xmm)
+}
+
+fn vpadd(kind: int_kind@compiler/ast, dst: i64, src1: i64, src2: i64) -> code {
+  let op = match kind {
+    ik_u8() | ik_i8() => "\xFC",
+    ik_u16() | ik_i16() => "\xFD",
+    ik_u32() | ik_i32() => "\xFE",
+    ik_u64() | ik_i64() => "\xD4"
+  };
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, op, dst, src2)
+}
+
+fn vpsub(kind: int_kind@compiler/ast, dst: i64, src1: i64, src2: i64) -> code {
+  let op = match kind {
+    ik_u8() | ik_i8() => "\xF8",
+    ik_u16() | ik_i16() => "\xF9",
+    ik_u32() | ik_i32() => "\xFA",
+    ik_u64() | ik_i64() => "\xFB"
+  };
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, op, dst, src2)
+}
+
+fn vpmullw(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\xD5", dst, src2)
+}
+
+fn vpmulld(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f38_code, vex_pp_66, vex_w_0, vex_l_256, src1, "\x40", dst, src2)
+}
+
+fn vpand(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\xDB", dst, src2)
+}
+
+fn vpor(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\xEB", dst, src2)
+}
+
+fn vpxor(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\xEF", dst, src2)
+}
+
+fn vpxor_frame(dst: i64, src1: i64, disp: i64) -> code {
+  (vex3(dst, 0, rm_frame_register, vex_map_0f, vex_w_0, src1, vex_l_256, vex_pp_66)
+    ++ "\xEF" ++ frame_operand(dst, disp)).raw()
+}
+
+fn vpandn(dst: i64, inverted: i64, kept: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, inverted, "\xDF", dst, kept)
+}
+
+fn vpsll_imm(kind: int_kind@compiler/ast, dst: i64, src: i64, count: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\x71",
+    ik_u32() | ik_i32() => "\x72",
+    ik_u64() | ik_i64() => "\x73",
+    ik_u8() | ik_i8() => panic("vpsll_imm does not support 8-bit lanes")
+  };
+  vex_rr_imm8(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, dst, op, 6, src, count)
+}
+
+fn vpsrl_imm(kind: int_kind@compiler/ast, dst: i64, src: i64, count: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\x71",
+    ik_u32() | ik_i32() => "\x72",
+    ik_u64() | ik_i64() => "\x73",
+    ik_u8() | ik_i8() => panic("vpsrl_imm does not support 8-bit lanes")
+  };
+  vex_rr_imm8(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, dst, op, 2, src, count)
+}
+
+fn vpsra_imm(kind: int_kind@compiler/ast, dst: i64, src: i64, count: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\x71",
+    ik_u32() | ik_i32() => "\x72",
+    ik_u8() | ik_i8() | ik_u64() | ik_i64() => panic("vpsra_imm supports only 16-bit and 32-bit lanes")
+  };
+  vex_rr_imm8(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, dst, op, 4, src, count)
+}
+
+fn vpsll_xmm(kind: int_kind@compiler/ast, dst: i64, src: i64, count_xmm: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\xF1",
+    ik_u32() | ik_i32() => "\xF2",
+    ik_u64() | ik_i64() => "\xF3",
+    ik_u8() | ik_i8() => panic("vpsll_xmm does not support 8-bit lanes")
+  };
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src, op, dst, count_xmm)
+}
+
+fn vpsrl_xmm(kind: int_kind@compiler/ast, dst: i64, src: i64, count_xmm: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\xD1",
+    ik_u32() | ik_i32() => "\xD2",
+    ik_u64() | ik_i64() => "\xD3",
+    ik_u8() | ik_i8() => panic("vpsrl_xmm does not support 8-bit lanes")
+  };
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src, op, dst, count_xmm)
+}
+
+fn vpsra_xmm(kind: int_kind@compiler/ast, dst: i64, src: i64, count_xmm: i64) -> code {
+  let op = match kind {
+    ik_u16() | ik_i16() => "\xE1",
+    ik_u32() | ik_i32() => "\xE2",
+    ik_u8() | ik_i8() | ik_u64() | ik_i64() => panic("vpsra_xmm supports only 16-bit and 32-bit lanes")
+  };
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src, op, dst, count_xmm)
+}
+
+fn vpcmpeq(kind: int_kind@compiler/ast, dst: i64, src1: i64, src2: i64) -> code {
+  match kind {
+    ik_u8() | ik_i8() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x74", dst, src2),
+    ik_u16() | ik_i16() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x75", dst, src2),
+    ik_u32() | ik_i32() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x76", dst, src2),
+    ik_u64() | ik_i64() => vex_rr(vex_map_0f38_code, vex_pp_66, vex_w_0, vex_l_256, src1, "\x29", dst, src2)
+  }
+}
+
+fn vpcmpgt(kind: int_kind@compiler/ast, dst: i64, src1: i64, src2: i64) -> code {
+  match kind {
+    ik_u8() | ik_i8() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x64", dst, src2),
+    ik_u16() | ik_i16() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x65", dst, src2),
+    ik_u32() | ik_i32() => vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x66", dst, src2),
+    ik_u64() | ik_i64() => vex_rr(vex_map_0f38_code, vex_pp_66, vex_w_0, vex_l_256, src1, "\x37", dst, src2)
+  }
+}
+
+fn vpmovmskb(gpr_dst: i64, ymm_src: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, 0, "\xD7", gpr_dst, ymm_src)
+}
+
+fn vpshufb(dst: i64, src: i64, mask: i64) -> code {
+  vex_rr(vex_map_0f38_code, vex_pp_66, vex_w_0, vex_l_256, src, "\x00", dst, mask)
+}
+
+fn vpunpckldq(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x62", dst, src2)
+}
+
+fn vpunpckhdq(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x6A", dst, src2)
+}
+
+fn vpunpcklqdq(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x6C", dst, src2)
+}
+
+fn vpunpckhqdq(dst: i64, src1: i64, src2: i64) -> code {
+  vex_rr(vex_map_0f, vex_pp_66, vex_w_0, vex_l_256, src1, "\x6D", dst, src2)
+}
+
+fn vperm2i128(dst: i64, src1: i64, src2: i64, imm: i64) -> code {
+  vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_0, vex_l_256, src1, "\x46", dst, src2, imm)
+}
+
+fn vextracti128(dst_xmm: i64, src_ymm: i64, lane: i64) -> code {
+  vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_0, vex_l_256, 0, "\x39", src_ymm, dst_xmm, lane)
+}
+
+fn vpextr(kind: int_kind@compiler/ast, gpr_dst: i64, xmm_src: i64, lane: i64) -> code {
+  match kind {
+    ik_u8() | ik_i8() => vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_0, vex_l_128, 0, "\x14", xmm_src, gpr_dst, lane),
+    ik_u16() | ik_i16() => vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_0, vex_l_128, 0, "\x15", xmm_src, gpr_dst, lane),
+    ik_u32() | ik_i32() => vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_0, vex_l_128, 0, "\x16", xmm_src, gpr_dst, lane),
+    ik_u64() | ik_i64() => vex_rr_imm8(vex_map_0f3a_code, vex_pp_66, vex_w_1, vex_l_128, 0, "\x16", xmm_src, gpr_dst, lane)
+  }
+}
+
+fn vmovdqu_rip(dst: i64, dist: i64) -> code {
+  c_relative(prefix: vex3(dst, 0, 0, vex_map_0f, vex_w_0, 0, vex_l_256, vex_pp_f3)
+    ++ "\x6F" ++ u8(reg_bits(dst) | rm_rip_relative).byte(), distance: dist)
+}
+
+fn raw_bytes_of(self: code) -> bytes {
+  match self {
+    c_raw(data) => data,
+    c_empty() | c_data(_) | c_repeat(_) | c_seq(_, _, _) | c_call(_) | c_branch(_, _)
+      | c_rip(_, _) | c_rel64(_) | c_relative(_, _) | c_site(_, _, _, _)
+      | c_jump_to_body_start() | c_frame_slot(_) => ""
+  }
+}
+
+test vex_encodes_avx2_instructions {
+  let add_d = vpadd(ik_u32@compiler/ast(), 1, 2, 3).raw_bytes_of();
+  let xor_hi = vpxor(15, 14, 13).raw_bytes_of();
+  let shl_d = vpsll_imm(ik_u32@compiler/ast(), 0, 1, 16).raw_bytes_of();
+  let movmsk = vpmovmskb(0, 9).raw_bytes_of();
+  let bcast = vpbroadcast(ik_u32@compiler/ast(), 10, 0).raw_bytes_of();
+  let load_sp = vmovdqu_load_mem(2, 4, 32).raw_bytes_of();
+  let store_rbp = vmovdqu_store_frame(-32, 8).raw_bytes_of();
+  let perm = vperm2i128(3, 4, 5, 0x20).raw_bytes_of();
+  add_d == "\xC4\xE1\x6D\xFE\xCB"
+    and xor_hi == "\xC4\x41\x0D\xEF\xFD"
+    and shl_d == "\xC4\xE1\x7D\x72\xF1\x10"
+    and movmsk == "\xC4\xC1\x7D\xD7\xC1"
+    and bcast == "\xC4\x62\x7D\x58\xD0"
+    and load_sp == "\xC4\xE1\x7E\x6F\x54\x24\x20"
+    and store_rbp == "\xC4\x61\x7E\x7F\x45\xE0"
+    and perm == "\xC4\xE3\x5D\x46\xDD\x20"
+}

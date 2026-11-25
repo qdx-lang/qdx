@@ -15,7 +15,38 @@ pub union machine_op {
   m_function_hash(), m_fn_case_index(), m_function_count(table: bytes), m_function_at(table: bytes, entries: list[bytes]),
   m_function_hash_at(table: bytes, entries: list[bytes]), m_closure(label: bytes), m_fn_case_of(label: bytes),
   m_vec_empty(), m_vec_with_capacity(), m_vec_at(), m_vec_with_at(), m_vec_pushed(), m_vec_truncated(),
-  m_vec_with_at_in_place(), m_vec_pushed_in_place(), m_vec_truncated_in_place()
+  m_vec_with_at_in_place(), m_vec_pushed_in_place(), m_vec_truncated_in_place(),
+  m_simd_splat(elem: int_kind@compiler/ast), m_simd_load_le(elem: int_kind@compiler/ast),
+  m_simd_to_bytes(), m_simd_lane(elem: int_kind@compiler/ast), m_simd_bitcast(),
+  m_simd_add(elem: int_kind@compiler/ast), m_simd_sub(elem: int_kind@compiler/ast),
+  m_simd_mul(elem: int_kind@compiler/ast), m_simd_and(), m_simd_or(), m_simd_xor(), m_simd_andn(), m_simd_not(),
+  m_simd_shl(elem: int_kind@compiler/ast), m_simd_shr(elem: int_kind@compiler/ast),
+  m_simd_shr_zero(elem: int_kind@compiler/ast), m_simd_ror(elem: int_kind@compiler/ast),
+  m_simd_cmpeq(elem: int_kind@compiler/ast), m_simd_cmpgt(elem: int_kind@compiler/ast),
+  m_simd_movemask(), m_simd_eq(), m_simd_ne(), m_simd_shuffle_bytes(),
+  m_simd_unpack_lo32(), m_simd_unpack_hi32(), m_simd_unpack_lo64(), m_simd_unpack_hi64(),
+  m_simd_permute_lo128(), m_simd_permute_hi128()
+}
+
+pub fn returns_ymm(self: machine_op) -> bool {
+  match self {
+    m_simd_splat(_) | m_simd_load_le(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_)
+      | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+      | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_)
+      | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_shuffle_bytes()
+      | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
+      | m_simd_permute_lo128() | m_simd_permute_hi128() => true,
+    m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity() | m_vec_at() | m_vec_with_at()
+      | m_vec_pushed() | m_vec_truncated() | m_vec_with_at_in_place() | m_vec_pushed_in_place()
+      | m_vec_truncated_in_place() | m_simd_to_bytes() | m_simd_lane(_) | m_simd_movemask()
+      | m_simd_eq() | m_simd_ne() => false
+  }
 }
 
 pub union overflow_op { ov_add(), ov_sub(), ov_mul() }
@@ -137,6 +168,71 @@ fn vec_signatures(later: list[signature]) -> list[signature] {
   ] ++ later
 }
 
+fn simd_bitcast_name(kind: int_kind@compiler/ast) -> bytes {
+  match kind {
+    ik_u8() => "as_u8x32",
+    ik_u16() => "as_u16x16",
+    ik_u32() => "as_u32x8",
+    ik_u64() => "as_u64x4",
+    ik_i8() => "as_i8x32",
+    ik_i16() => "as_i16x16",
+    ik_i32() => "as_i32x8",
+    ik_i64() => "as_i64x4"
+  }
+}
+
+fn simd_bitcasts(from: ty@compiler/ast, targets: list[int_kind@compiler/ast]) -> list[signature] {
+  match targets {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: self_builtin_signature(simd_bitcast_name(head),
+        m_simd_bitcast().code(), [from], t_simd@compiler/ast(elem: head)),
+      tail: simd_bitcasts(from, tail))
+  }
+}
+
+fn simd_signatures(self: list[int_kind@compiler/ast], later: list[signature]) -> list[signature] {
+  let int64 = t_i64@compiler/ast();
+  let u32_t = t_int@compiler/ast(kind: ik_u32@compiler/ast());
+  match self {
+    nil() => later,
+    cons(head, tail) => {
+      let own = t_simd@compiler/ast(elem: head);
+      let scalar = t_int@compiler/ast(kind: head);
+      let name = head.simd_kind_name();
+      let bits = head.int_bits();
+      let common = [
+        builtin_signature(name ++ "_splat", m_simd_splat(elem: head).code(), [scalar], own),
+        self_builtin_signature(name ++ "_le_at", m_simd_load_le(elem: head).code(), [t_bytes(), int64], own),
+        self_builtin_signature("to_bytes", m_simd_to_bytes().code(), [own], t_bytes()),
+        self_builtin_signature("lane", m_simd_lane(elem: head).code(), [own, int64], scalar),
+        self_builtin_signature("andn", m_simd_andn().code(), [own, own], own),
+        self_builtin_signature("cmpeq", m_simd_cmpeq(elem: head).code(), [own, own], own),
+        self_builtin_signature("cmpgt", m_simd_cmpgt(elem: head).code(), [own, own], own),
+        self_builtin_signature("movemask", m_simd_movemask().code(), [own], u32_t),
+        self_builtin_signature("shuffle_bytes", m_simd_shuffle_bytes().code(), [own, own], own),
+        self_builtin_signature("unpack_lo32", m_simd_unpack_lo32().code(), [own, own], own),
+        self_builtin_signature("unpack_hi32", m_simd_unpack_hi32().code(), [own, own], own),
+        self_builtin_signature("unpack_lo64", m_simd_unpack_lo64().code(), [own, own], own),
+        self_builtin_signature("unpack_hi64", m_simd_unpack_hi64().code(), [own, own], own),
+        self_builtin_signature("permute_lo128", m_simd_permute_lo128().code(), [own, own], own),
+        self_builtin_signature("permute_hi128", m_simd_permute_hi128().code(), [own, own], own)
+      ];
+      let shifts = if bits == 8 { [] } else {
+        [
+          self_builtin_signature("simd_shl", m_simd_shl(elem: head).code(), [own, int64], own),
+          self_builtin_signature("simd_shr", m_simd_shr(elem: head).code(), [own, int64], own),
+          self_builtin_signature("simd_shr_zero", m_simd_shr_zero(elem: head).code(), [own, int64], own)
+        ]
+      };
+      let rots = if bits == 32 or bits == 64 {
+        [self_builtin_signature("rotate_right", m_simd_ror(elem: head).code(), [own, int64], own)]
+      } else { [] };
+      common ++ shifts ++ rots ++ simd_bitcasts(own, all_int_kinds()) ++ tail.simd_signatures(later)
+    }
+  }
+}
+
 fn bytes_signatures(later: list[signature]) -> list[signature] {
   let int64 = t_i64@compiler/ast();
   let one_byte = t_int@compiler/ast(kind: ik_u8@compiler/ast());
@@ -152,7 +248,7 @@ fn bytes_signatures(later: list[signature]) -> list[signature] {
     builtin_signature("arg", m_arg().code(), [int64], t_bytes()),
     builtin_signature("no_entity", m_no_entity().code(), [], t_entity()),
     builtin_signature("embed", b_embed(), [t_bytes()], t_bytes())
-  ] ++ vec_signatures(later)
+  ] ++ vec_signatures(all_int_kinds().simd_signatures(later))
 }
 
 fn world_name_of(self: world_decl@compiler/ast, suffix: bytes) -> bytes {

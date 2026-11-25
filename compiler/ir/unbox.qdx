@@ -895,6 +895,26 @@ fn needs_rewrite(self: ir_func, plans: map[bytes, list[param_plan]], forwarding:
   plans.contains(self.name) or forwarding.contains(self.name) or self.body.calls_any_of(plans)
 }
 
+fn planned_param_ymm(self: list[bool], plans: list[param_plan]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match plans {
+      nil() => self,
+      cons(plan, later) => match plan {
+        p_kept() => cons(head: head, tail: tail.planned_param_ymm(later)),
+        p_split(fields) => fields.split_false_bools() ++ tail.planned_param_ymm(later)
+      }
+    }
+  }
+}
+
+fn split_false_bools(self: list[i64]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: false, tail: tail.split_false_bools())
+  }
+}
+
 fn unboxed_func(self: ir_func, plans: map[bytes, list[param_plan]]) -> ir_func {
   let own: list[param_plan] = match plans.value_of(self.name) {
     found(planned) => planned,
@@ -904,13 +924,17 @@ fn unboxed_func(self: ir_func, plans: map[bytes, list[param_plan]]) -> ir_func {
     found(planned) => self.params.planned_params(planned),
     missing() => self.params
   };
+  let param_ymm = match plans.value_of(self.name) {
+    found(planned) => self.param_ymm.planned_param_ymm(planned),
+    missing() => self.param_ymm
+  };
   let context = rewriting(plans: plans, split: self.params.split_names(own));
   let body = context.rewritten_term(self.body, [], 0, []);
   let used = body.term.term_named(empty_map());
   let pinned = body.term.dead_pins(used, body.pinned.as_set(empty_map()));
   let pruned = body.term.pruned_term(pruning(used: used, pinned: empty_map(), removing: true));
-  ir_func(name: self.name, params: params,
-    body: pruned.pruned_term(pruning(used: pruned.term_named(empty_map()), pinned: pinned, removing: false)))
+  self with { params: params, param_ymm: param_ymm,
+    body: pruned.pruned_term(pruning(used: pruned.term_named(empty_map()), pinned: pinned, removing: false)) }
 }
 
 fn unboxed_funcs(self: list[ir_func], plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool])
@@ -927,7 +951,7 @@ fn flattened_funcs(self: list[ir_func]) -> list[ir_func] {
     nil() => [],
     cons(head, tail) => cons(
       head: if head.body.has_record_block() {
-        ir_func(name: head.name, params: head.params, body: head.body.flattened_term(0).term)
+        head with { body: head.body.flattened_term(0).term }
       } else { head },
       tail: tail.flattened_funcs())
   }

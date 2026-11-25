@@ -42,6 +42,18 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
 | `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
+| `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
+| `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
+| `v.to_bytes()` | `bytes` | A 32-byte `bytes` copy of `v` in little-endian lane order. | One 32-byte allocation. |
+| `v.lane(index: i64)` | lane type | The scalar element at `index`. Stops if `index` is outside the vector. | |
+| `v.as_u8x32()` .. `v.as_i64x4()` | target vector type | Zero-cost `as_` bitcast between any two 256-bit SIMD vector types (`as_u8x32`, `as_i8x32`, `as_u16x16`, `as_i16x16`, `as_u32x8`, `as_i32x8`, `as_u64x4`, `as_i64x4`). | Zero instructions. |
+| `a.andn(b)` | same vector | Bitwise `(~a) & b` across all 256 bits. | One `vpandn`. |
+| `a.cmpeq(b)`, `a.cmpgt(b)` | same vector | Lane-wise equality or greater-than mask (all 1s per true lane, 0 per false lane). | |
+| `v.movemask()` | `u32` | 32-bit mask built from the most significant bit of each byte of `v`. | One `vpmovmskb`. |
+| `v.simd_shl(n)`, `v.simd_shr(n)`, `v.simd_shr_zero(n)` | same vector | Lane-wise shifts on 16/32/64-bit SIMD vectors (also written `<<`, `>>`, `>>>`). | |
+| `v.shuffle_bytes(mask)` | same vector | In-lane 16-byte lookup/shuffle using `mask` (`vpshufb`). | One `vpshufb`. |
+| `a.unpack_lo32(b)`, `a.unpack_hi32(b)`, `a.unpack_lo64(b)`, `a.unpack_hi64(b)` | same vector | Interleave low or high 32-bit or 64-bit lanes within each 128-bit half. | One `vpunpck*`. |
+| `a.permute_lo128(b)`, `a.permute_hi128(b)` | same vector | Combine the low (`0x20`) or high (`0x31`) 128-bit halves of `a` and `b`. | One `vperm2i128`. |
 
 ```qdx
 fn main() -> i64 { i64("abc".byte_at(3)) }

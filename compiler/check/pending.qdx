@@ -211,7 +211,11 @@ fn finalize_compare(self: solver, at: pos@compiler/ast, ctx: context, kind: comp
   let t = self.concrete_ty(compared);
   let l = self.finalize_expr(left);
   let r = self.finalize_expr(right);
-  if t.is_never() or (if kind.is_equality() { t.compared_by_machine() } else { t.ordered_by_machine() }) {
+  if t.is_simd_type() and kind.is_equality() {
+    expr@compiler/checked(at: at, kind: k_builtin(
+      which: if kind == c_eq@compiler/ast() { m_simd_eq@compiler/builtins() } else { m_simd_ne@compiler/builtins() },
+      args: [l, r]))
+  } else if t.is_never() or (if kind.is_equality() { t.compared_by_machine() } else { t.ordered_by_machine() }) {
     expr@compiler/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r))
   } else if t.compared_by_machine() and not kind.is_equality() {
     fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
@@ -283,7 +287,7 @@ fn concrete_int_kind(self: solver, t: itype) -> int_kind@compiler/ast {
     t_int(kind) => kind,
     t_never() => ik_i64@compiler/ast(),
     t_bool() | t_bytes() | t_entity() | t_record(_, _) | t_union(_, _)
-      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) => panic("expected an integer type in finalize")
+      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => panic("expected an integer type in finalize")
   }
 }
 
@@ -340,22 +344,42 @@ fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
     pe_closure(name, type_args, fn_type, captures) => k_fn(name: name, type_args: type_args,
       fn_type: self.concrete_ty(fn_type), captures: self.finalized_captures(captures)),
     pe_neg(operand, of) => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand)),
-    pe_complement(operand, of) => {
-      let kind = self.concrete_int_kind(of);
-      k_binary(op: arith_bit_xor@compiler/checked(), kind: kind, shift_signed: false,
-        left: self.finalize_expr(operand),
-        right: expr@compiler/checked(at: e.at, kind: k_int(value: kind.complement_mask())))
+    pe_complement(operand, of) => match self.concrete_ty(of) {
+      t_simd(_) => k_builtin(which: m_simd_not@compiler/builtins(), args: [self.finalize_expr(operand)]),
+      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) => {
+        let kind = self.concrete_int_kind(of);
+        k_binary(op: arith_bit_xor@compiler/checked(), kind: kind, shift_signed: false,
+          left: self.finalize_expr(operand),
+          right: expr@compiler/checked(at: e.at, kind: k_int(value: kind.complement_mask())))
+      }
     },
     pe_not(operand) => k_not(operand: self.finalize_expr(operand)),
-    pe_binary(op, of, right_of, left, right) =>
-      if op.is_bool_or_append_arith() {
-        k_binary(op: op, kind: ik_i64@compiler/ast(), shift_signed: false,
-          left: self.finalize_expr(left), right: self.finalize_expr(right))
-      } else {
-        k_binary(op: op, kind: self.concrete_int_kind(of),
-          shift_signed: if op.is_shift_arith() { self.concrete_int_kind(right_of).int_signed() } else { false },
-          left: self.finalize_expr(left), right: self.finalize_expr(right))
-      },
+    pe_binary(op, of, right_of, left, right) => match self.concrete_ty(of) {
+      t_simd(elem) => k_builtin(which: match op {
+        arith_add() => m_simd_add@compiler/builtins(elem: elem),
+        arith_sub() => m_simd_sub@compiler/builtins(elem: elem),
+        arith_mul() => m_simd_mul@compiler/builtins(elem: elem),
+        arith_bit_and() => m_simd_and@compiler/builtins(),
+        arith_bit_or() => m_simd_or@compiler/builtins(),
+        arith_bit_xor() => m_simd_xor@compiler/builtins(),
+        arith_shift_left() => m_simd_shl@compiler/builtins(elem: elem),
+        arith_shift_right() => m_simd_shr@compiler/builtins(elem: elem),
+        arith_shift_right_zero() => m_simd_shr_zero@compiler/builtins(elem: elem),
+        arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() =>
+          panic("unsupported simd binary operator in finalize")
+      }, args: [self.finalize_expr(left), self.finalize_expr(right)]),
+      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) =>
+        if op.is_bool_or_append_arith() {
+          k_binary(op: op, kind: ik_i64@compiler/ast(), shift_signed: false,
+            left: self.finalize_expr(left), right: self.finalize_expr(right))
+        } else {
+          k_binary(op: op, kind: self.concrete_int_kind(of),
+            shift_signed: if op.is_shift_arith() { self.concrete_int_kind(right_of).int_signed() } else { false },
+            left: self.finalize_expr(left), right: self.finalize_expr(right))
+        }
+    },
     pe_cast(from, to, operand) =>
       k_cast(from: self.concrete_int_kind(from), to: to, operand: self.finalize_expr(operand)),
     pe_compare(ctx, kind, by, left_at, right_at, compared, left, right) =>
