@@ -1,0 +1,853 @@
+const ymm_acc = 0
+
+const ymm_scratch = 15
+
+const simd_bytes = 32
+
+const simd_words = 4
+
+fn ymm_value_registers() -> list[i64] {
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+}
+
+fn ymm_argument_registers() -> list[i64] {
+  [0, 1, 2, 3, 4, 5, 6, 7]
+}
+
+fn ymm_register_count() -> i64 { 8 }
+
+fn ymm_local_disp(depth: i64) -> i64 { -(word * (depth + simd_words)) }
+
+fn ymm_slot_stored(depth: i64, reg: i64) -> code {
+  c_frame_slot(index: depth + simd_words - 1).seq(vmovdqu_store_frame(ymm_local_disp(depth), reg))
+}
+
+fn is_in_ymm0(self: map[bytes, place], a: atom@compiler/ir) -> bool {
+  match a.kind {
+    a_var(name) => match self.place_of(name) {
+      in_ymm0() => true,
+      in_frame(_) | in_register(_) | in_rax() | in_ymm_frame(_) | in_ymm(_) => false
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+  }
+}
+
+fn load_ymm(self: map[bytes, place], dst: i64, a: atom@compiler/ir) -> code {
+  match a.kind {
+    a_var(name) => match self.place_of(name) {
+      in_ymm(number) => vmovdqa_ymm(dst, number),
+      in_ymm0() => vmovdqa_ymm(dst, ymm_acc),
+      in_ymm_frame(disp) => vmovdqu_load_frame(dst, disp),
+      in_frame(_) | in_register(_) | in_rax() => panic("expected a ymm place when loading a vector")
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => panic("expected a vector variable")
+  }
+}
+
+record ymm_src { load: code, reg: i64 }
+
+fn ymm_src_reg(self: map[bytes, place], a: atom@compiler/ir, scratch: i64) -> ymm_src {
+  match a.kind {
+    a_var(name) => match self.place_of(name) {
+      in_ymm(number) => ymm_src(load: c_empty(), reg: number),
+      in_ymm0() => ymm_src(load: c_empty(), reg: ymm_acc),
+      in_ymm_frame(disp) => ymm_src(load: vmovdqu_load_frame(scratch, disp), reg: scratch),
+      in_frame(_) | in_register(_) | in_rax() => panic("expected a ymm place for vector operand")
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => panic("expected a vector variable")
+  }
+}
+
+record ymm_two { load: code, r1: i64, r2: i64 }
+
+fn ymm_pair(self: map[bytes, place], a: atom@compiler/ir, b: atom@compiler/ir) -> ymm_two {
+  if self.is_in_ymm0(b) {
+    let s1 = self.ymm_src_reg(a, ymm_scratch);
+    ymm_two(load: s1.load, r1: s1.reg, r2: ymm_acc)
+  } else {
+    let s1 = self.ymm_src_reg(a, ymm_acc);
+    let s2 = self.ymm_src_reg(b, ymm_scratch);
+    ymm_two(load: s1.load.seq(s2.load), r1: s1.reg, r2: s2.reg)
+  }
+}
+
+fn simd_const_32(dst: i64, data_bytes: bytes) -> code {
+  let data = data_bytes.inline_data();
+  let load_size = vmovdqu_rip(dst, 0).size();
+  jmp_over(data.size()).seq3(data, vmovdqu_rip(dst, -(data.size() + load_size)))
+}
+
+const rot16_u32x8_mask = "\x02\x03\x00\x01\x06\x07\x04\x05\x0A\x0B\x08\x09\x0E\x0F\x0C\x0D\x02\x03\x00\x01\x06\x07\x04\x05\x0A\x0B\x08\x09\x0E\x0F\x0C\x0D"
+
+const rot8_u32x8_mask = "\x01\x02\x03\x00\x05\x06\x07\x04\x09\x0A\x0B\x08\x0D\x0E\x0F\x0C\x01\x02\x03\x00\x05\x06\x07\x04\x09\x0A\x0B\x08\x0D\x0E\x0F\x0C"
+
+fn simd_sign_bit(elem: int_kind@compiler/ast) -> i64 {
+  match elem {
+    ik_u8() | ik_i8() => 0x80,
+    ik_u16() | ik_i16() => 0x8000,
+    ik_u32() | ik_i32() => 0x80000000,
+    ik_u64() | ik_i64() => 1 << 63
+  }
+}
+
+fn simd_broadcast_const(dst: i64, elem: int_kind@compiler/ast, value: i64) -> code {
+  let load_gpr = mov_register_number(register_rax, value);
+  let to_xmm = if elem.int_bits() == 64 { vmovq_xmm_from_gpr(dst, register_rax) }
+    else { vmovd_xmm_from_gpr(dst, register_rax) };
+  load_gpr.seq3(to_xmm, vpbroadcast(elem, dst, dst))
+}
+
+fn gen_simd_cmpgt_unsigned(env: map[bytes, place], elem: int_kind@compiler/ast, dst: i64,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+  let mask = simd_broadcast_const(ymm_scratch, elem, simd_sign_bit(elem));
+  if env.is_in_ymm0(right) {
+    let flip_r = vpxor(ymm_acc, ymm_acc, ymm_scratch);
+    let flip_l = match left.kind {
+      a_var(name) => match env.place_of(name) {
+        in_ymm(n) => vpxor(ymm_scratch, n, ymm_scratch),
+        in_ymm0() => vmovdqa_ymm(ymm_scratch, ymm_acc),
+        in_ymm_frame(disp) => vpxor_frame(ymm_scratch, ymm_scratch, disp),
+        in_frame(_) | in_register(_) | in_rax() => panic("expected a ymm place")
+      },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => panic("expected a vector variable")
+    };
+    mask.seq4(flip_r, flip_l, vpcmpgt(elem, dst, ymm_scratch, ymm_acc))
+  } else {
+    let flip_l = env.load_ymm(ymm_acc, left).seq(vpxor(ymm_acc, ymm_acc, ymm_scratch));
+    let flip_r = match right.kind {
+      a_var(name) => match env.place_of(name) {
+        in_ymm(n) => vpxor(ymm_scratch, n, ymm_scratch),
+        in_ymm0() => vpxor(ymm_scratch, ymm_acc, ymm_scratch),
+        in_ymm_frame(disp) => vpxor_frame(ymm_scratch, ymm_scratch, disp),
+        in_frame(_) | in_register(_) | in_rax() => panic("expected a ymm place")
+      },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => panic("expected a vector variable")
+    };
+    mask.seq4(flip_l, flip_r, vpcmpgt(elem, dst, ymm_acc, ymm_scratch))
+  }
+}
+
+fn gen_simd_load_le(env: map[bytes, place], at: pos@compiler/ast, dst: i64,
+  buf: atom@compiler/ir, offset: atom@compiler/ir) -> code {
+  env.loaded_operands(buf, offset)
+    .seq7(test_rcx_rcx(), stop_when(if_negative, stop_message(at, "simd_le_at: offset is outside the bytes")),
+      moved(register_rdx, register_rcx), plus_number(register_rdx, simd_bytes),
+      cmp_rdx_length_at_rax(), stop_unless(if_below_or_equal, at, "simd_le_at: offset is outside the bytes"))
+    .seq(add_rax_rcx().seq(vmovdqu_load_mem(dst, register_rax, bytes_length_size)))
+}
+
+fn gen_simd_to_bytes(env: map[bytes, place], vec_arg: atom@compiler/ir) -> code {
+  env.load_ymm(ymm_acc, vec_arg)
+    .seq7(mov_eax_imm32(bytes_length_size + simd_bytes + word), c_call(to: to_alloc()),
+      mov_ecx_imm32(simd_bytes), mov_rax_plus_from_rcx(0),
+      mov_ecx_imm32(0), mov_rax_plus_from_rcx(bytes_length_size + simd_bytes))
+    .seq(vmovdqu_store_mem(register_rax, bytes_length_size, ymm_acc))
+}
+
+fn load_lane_from_rcx(elem: int_kind@compiler/ast) -> code {
+  match elem {
+    ik_u8() => "\x0F\xB6\x01".raw(),
+    ik_i8() => "\x48\x0F\xBE\x01".raw(),
+    ik_u16() => "\x0F\xB7\x01".raw(),
+    ik_i16() => "\x48\x0F\xBF\x01".raw(),
+    ik_u32() => "\x8B\x01".raw(),
+    ik_i32() => "\x48\x63\x01".raw(),
+    ik_u64() | ik_i64() => "\x48\x8B\x01".raw()
+  }
+}
+
+fn lane_scale_shift(elem: int_kind@compiler/ast) -> i64 {
+  match elem {
+    ik_u8() | ik_i8() => 0,
+    ik_u16() | ik_i16() => 1,
+    ik_u32() | ik_i32() => 2,
+    ik_u64() | ik_i64() => 3
+  }
+}
+
+fn gen_simd_lane(env: map[bytes, place], at: pos@compiler/ast, elem: int_kind@compiler/ast,
+  vec_arg: atom@compiler/ir, idx_arg: atom@compiler/ir) -> code {
+  let lanes = elem.simd_lanes();
+  let src = env.ymm_src_reg(vec_arg, ymm_acc);
+  match idx_arg.written_int() {
+    found(idx) => if idx >= 0 and idx < lanes {
+      let half_lanes = lanes / 2;
+      let ext = if idx >= half_lanes {
+        vextracti128(ymm_scratch, src.reg, 1).seq(vpextr(elem, register_rax, ymm_scratch, idx - half_lanes))
+      } else {
+        vpextr(elem, register_rax, src.reg, idx)
+      };
+      src.load.seq3(ext, if elem.int_signed() { canonicalize_into(register_rax, elem) } else { c_empty() })
+    } else {
+      gen_simd_lane_dynamic(env, at, elem, src, idx_arg)
+    },
+    missing() => gen_simd_lane_dynamic(env, at, elem, src, idx_arg)
+  }
+}
+
+fn gen_simd_lane_dynamic(env: map[bytes, place], at: pos@compiler/ast, elem: int_kind@compiler/ast,
+  src: ymm_src, idx_arg: atom@compiler/ir) -> code {
+  let lanes = elem.simd_lanes();
+  let shift = lane_scale_shift(elem);
+  let scaled = if shift == 0 { c_empty() } else { shifted_into(register_rcx, shift_left_kind, shift) };
+  src.load
+    .seq7(env.load_rcx(idx_arg), cmp_rcx_imm8(lanes),
+      stop_unless(if_below, at, "lane: index is outside the vector"),
+      sub_rsp_imm32(simd_bytes), vmovdqu_store_mem(4, 0, src.reg), scaled)
+    .seq4("\x48\x01\xE1".raw(), load_lane_from_rcx(elem), add_rsp_imm8(simd_bytes))
+}
+
+fn gen_simd_shift(env: map[bytes, place], at: pos@compiler/ast, elem: int_kind@compiler/ast,
+  kind: i64, dst: i64, vec_arg: atom@compiler/ir, count_arg: atom@compiler/ir) -> code {
+  let src = env.ymm_src_reg(vec_arg, ymm_acc);
+  let bits = elem.int_bits();
+  let is_arith_i64 = kind == 2 and elem == ik_i64@compiler/ast();
+  match count_arg.written_int() {
+    found(c) => if c >= 0 and not is_arith_i64 {
+      let clamped = if c >= bits { bits } else { c };
+      if c == 0 { src.load.seq(vmovdqa_ymm(dst, src.reg)) }
+      else if kind == 0 { src.load.seq(vpsll_imm(elem, dst, src.reg, clamped)) }
+      else if kind == 1 { src.load.seq(vpsrl_imm(elem, dst, src.reg, clamped)) }
+      else { src.load.seq(vpsra_imm(elem, dst, src.reg, clamped)) }
+    } else if c >= 0 and is_arith_i64 {
+      if c == 0 { src.load.seq(vmovdqa_ymm(dst, src.reg)) }
+      else if c >= 64 {
+        src.load.seq3(vpxor(ymm_scratch, ymm_scratch, ymm_scratch), vpcmpgt(ik_i64@compiler/ast(), dst, ymm_scratch, src.reg))
+      } else {
+        src.load.seq6(
+          vpxor(ymm_scratch, ymm_scratch, ymm_scratch),
+          vpcmpgt(ik_i64@compiler/ast(), ymm_scratch, ymm_scratch, src.reg),
+          vpsll_imm(ik_u64@compiler/ast(), ymm_scratch, ymm_scratch, 64 - c),
+          vpsrl_imm(ik_u64@compiler/ast(), dst, src.reg, c),
+          vpor(dst, dst, ymm_scratch))
+      }
+    } else {
+      gen_simd_shift_dynamic(env, at, elem, kind, dst, src, count_arg)
+    },
+    missing() => gen_simd_shift_dynamic(env, at, elem, kind, dst, src, count_arg)
+  }
+}
+
+fn gen_simd_shift_dynamic(env: map[bytes, place], at: pos@compiler/ast, elem: int_kind@compiler/ast,
+  kind: i64, dst: i64, src: ymm_src, count_arg: atom@compiler/ir) -> code {
+  let is_arith_i64 = kind == 2 and elem == ik_i64@compiler/ast();
+  let check = env.load_rcx(count_arg)
+    .seq3(test_rcx_rcx(), stop_when(if_negative, stop_message(at, "shift: count is negative")));
+  if not is_arith_i64 {
+    let op = if kind == 0 { vpsll_xmm(elem, dst, src.reg, ymm_scratch) }
+      else if kind == 1 { vpsrl_xmm(elem, dst, src.reg, ymm_scratch) }
+      else { vpsra_xmm(elem, dst, src.reg, ymm_scratch) };
+    src.load.seq3(check, vmovq_xmm_from_gpr(ymm_scratch, register_rcx)).seq(op)
+  } else {
+    let neg_c = mov_register_number(register_rax, 64).seq(minus(register_rax, register_rcx));
+    let zero_clamped = cmp_rcx_imm8(64).seq(jump_over(if_below, mov_eax_imm32(0).size())).seq(mov_eax_imm32(0));
+    let save_src = if dst == src.reg { vmovdqa_ymm(ymm_acc, src.reg) } else { c_empty() };
+    let src_r = if dst == src.reg { ymm_acc } else { src.reg };
+    src.load.seq7(save_src, check, vmovq_xmm_from_gpr(ymm_scratch, register_rcx),
+      vpsrl_xmm(ik_u64@compiler/ast(), dst, src_r, ymm_scratch),
+      neg_c, zero_clamped)
+      .seq6(vmovq_xmm_from_gpr(ymm_scratch, register_rax),
+        vpxor(ymm_acc, ymm_acc, ymm_acc),
+        vpcmpgt(ik_i64@compiler/ast(), ymm_acc, ymm_acc, src_r),
+        vpsll_xmm(ik_u64@compiler/ast(), ymm_acc, ymm_acc, ymm_scratch),
+        vpor(dst, dst, ymm_acc))
+  }
+}
+
+fn gen_simd_ror(env: map[bytes, place], elem: int_kind@compiler/ast, dst: i64,
+  vec_arg: atom@compiler/ir, count_arg: atom@compiler/ir) -> code {
+  let bits = elem.int_bits();
+  let src = env.ymm_src_reg(vec_arg, ymm_acc);
+  match count_arg.written_int() {
+    found(raw_c) => {
+      let c = raw_c & (bits - 1);
+      if c == 0 { src.load.seq(vmovdqa_ymm(dst, src.reg)) }
+      else if bits == 32 and c == 16 {
+        src.load.seq3(simd_const_32(ymm_scratch, rot16_u32x8_mask), vpshufb(dst, src.reg, ymm_scratch))
+      } else if bits == 32 and c == 8 {
+        src.load.seq3(simd_const_32(ymm_scratch, rot8_u32x8_mask), vpshufb(dst, src.reg, ymm_scratch))
+      } else {
+        src.load.seq4(
+          vpsrl_imm(elem, ymm_scratch, src.reg, c),
+          vpsll_imm(elem, ymm_acc, src.reg, bits - c),
+          vpor(dst, ymm_scratch, ymm_acc))
+      }
+    },
+    missing() => {
+      let mask_c = env.load_rcx(count_arg).seq(and_rcx_imm8(bits - 1));
+      let inv_c = mov_register_number(register_rax, bits).seq(minus(register_rax, register_rcx));
+      if src.reg == ymm_acc {
+        src.load.seq7(mask_c, vmovq_xmm_from_gpr(ymm_scratch, register_rcx),
+          vpsrl_xmm(elem, ymm_scratch, ymm_acc, ymm_scratch),
+          sub_rsp_imm32(simd_bytes), vmovdqu_store_mem(4, 0, ymm_scratch),
+          inv_c)
+          .seq6(vmovq_xmm_from_gpr(ymm_scratch, register_rax),
+            vpsll_xmm(elem, ymm_acc, ymm_acc, ymm_scratch),
+            vmovdqu_load_mem(ymm_scratch, 4, 0),
+            add_rsp_imm8(simd_bytes),
+            vpor(dst, ymm_scratch, ymm_acc))
+      } else {
+        src.load.seq7(mask_c, vmovq_xmm_from_gpr(ymm_scratch, register_rcx),
+          vpsrl_xmm(elem, ymm_scratch, src.reg, ymm_scratch),
+          inv_c, vmovq_xmm_from_gpr(ymm_acc, register_rax),
+          vpsll_xmm(elem, ymm_acc, src.reg, ymm_acc))
+          .seq(vpor(dst, ymm_scratch, ymm_acc))
+      }
+    }
+  }
+}
+
+fn gen_simd_eq(env: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir, invert: bool) -> code {
+  let pair = env.ymm_pair(left, right);
+  let cmp_all = "\x83\xF8\xFF".raw();
+  let flag = if invert { if_not_equal } else { if_equal };
+  pair.load.seq5(vpcmpeq(ik_u8@compiler/ast(), ymm_acc, pair.r1, pair.r2),
+    vpmovmskb(register_rax, ymm_acc), cmp_all, flag_value(flag))
+}
+
+fn emitted_simd_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine_op@compiler/builtins,
+  args: list[atom@compiler/ir], dst: i64) -> code {
+  match which {
+    m_simd_splat(elem) => {
+      let to_xmm = if elem.int_bits() == 64 { vmovq_xmm_from_gpr(ymm_acc, register_rax) }
+        else { vmovd_xmm_from_gpr(ymm_acc, register_rax) };
+      self.load_rax(args.atom_at(0)).seq3(to_xmm, vpbroadcast(elem, dst, ymm_acc))
+    },
+    m_simd_load_le(_) => gen_simd_load_le(self, at, dst, args.atom_at(0), args.atom_at(1)),
+    m_simd_to_bytes() => gen_simd_to_bytes(self, args.atom_at(0)),
+    m_simd_lane(elem) => gen_simd_lane(self, at, elem, args.atom_at(0), args.atom_at(1)),
+    m_simd_bitcast() => self.load_ymm(dst, args.atom_at(0)),
+    m_simd_add(elem) => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpadd(elem, dst, p.r1, p.r2))
+    },
+    m_simd_sub(elem) => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpsub(elem, dst, p.r1, p.r2))
+    },
+    m_simd_mul(elem) => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(if elem.int_bits() == 16 { vpmullw(dst, p.r1, p.r2) } else { vpmulld(dst, p.r1, p.r2) })
+    },
+    m_simd_and() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpand(dst, p.r1, p.r2))
+    },
+    m_simd_or() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpor(dst, p.r1, p.r2))
+    },
+    m_simd_xor() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpxor(dst, p.r1, p.r2))
+    },
+    m_simd_andn() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpandn(dst, p.r1, p.r2))
+    },
+    m_simd_not() => {
+      let s = self.ymm_src_reg(args.atom_at(0), ymm_acc);
+      s.load.seq3(vpcmpeq(ik_u32@compiler/ast(), ymm_scratch, ymm_scratch, ymm_scratch),
+        vpxor(dst, s.reg, ymm_scratch))
+    },
+    m_simd_shl(elem) => gen_simd_shift(self, at, elem, 0, dst, args.atom_at(0), args.atom_at(1)),
+    m_simd_shr(elem) => gen_simd_shift(self, at, elem, if elem.int_signed() { 2 } else { 1 }, dst, args.atom_at(0), args.atom_at(1)),
+    m_simd_shr_zero(elem) => gen_simd_shift(self, at, elem, 1, dst, args.atom_at(0), args.atom_at(1)),
+    m_simd_ror(elem) => gen_simd_ror(self, elem, dst, args.atom_at(0), args.atom_at(1)),
+    m_simd_cmpeq(elem) => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpcmpeq(elem, dst, p.r1, p.r2))
+    },
+    m_simd_cmpgt(elem) =>
+      if elem.int_signed() {
+        let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+        p.load.seq(vpcmpgt(elem, dst, p.r1, p.r2))
+      } else {
+        gen_simd_cmpgt_unsigned(self, elem, dst, args.atom_at(0), args.atom_at(1))
+      },
+    m_simd_movemask() => {
+      let s = self.ymm_src_reg(args.atom_at(0), ymm_acc);
+      s.load.seq(vpmovmskb(register_rax, s.reg))
+    },
+    m_simd_eq() => gen_simd_eq(self, args.atom_at(0), args.atom_at(1), false),
+    m_simd_ne() => gen_simd_eq(self, args.atom_at(0), args.atom_at(1), true),
+    m_simd_shuffle_bytes() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpshufb(dst, p.r1, p.r2))
+    },
+    m_simd_unpack_lo32() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpunpckldq(dst, p.r1, p.r2))
+    },
+    m_simd_unpack_hi32() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpunpckhdq(dst, p.r1, p.r2))
+    },
+    m_simd_unpack_lo64() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpunpcklqdq(dst, p.r1, p.r2))
+    },
+    m_simd_unpack_hi64() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vpunpckhqdq(dst, p.r1, p.r2))
+    },
+    m_simd_permute_lo128() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vperm2i128(dst, p.r1, p.r2, 0x20))
+    },
+    m_simd_permute_hi128() => {
+      let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
+      p.load.seq(vperm2i128(dst, p.r1, p.r2, 0x31))
+    },
+    m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity() | m_vec_at() | m_vec_with_at()
+      | m_vec_pushed() | m_vec_truncated() | m_vec_with_at_in_place() | m_vec_pushed_in_place()
+      | m_vec_truncated_in_place() => panic("non-simd builtin reached emitted_simd_builtin")
+  }
+}
+
+fn is_simd_builtin(self: machine_op@compiler/builtins) -> bool {
+  match self {
+    m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => true,
+    m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity() | m_vec_at() | m_vec_with_at()
+      | m_vec_pushed() | m_vec_truncated() | m_vec_with_at_in_place() | m_vec_pushed_in_place()
+      | m_vec_truncated_in_place() => false
+  }
+}
+
+fn ymm_moves_sequenced(self: list[reg_move]) -> code {
+  match self {
+    nil() => c_empty(),
+    cons(_, _) => match self.free_move(self) {
+      found(free) => vmovdqa_ymm(free.target, free.source).seq(self.without_move(free).ymm_moves_sequenced()),
+      missing() => match self {
+        nil() => c_empty(),
+        cons(first, _) => vmovdqa_ymm(ymm_scratch, first.source)
+          .seq3(vmovdqa_ymm(first.source, first.target),
+            vmovdqa_ymm(first.target, ymm_scratch))
+          .seq(self.after_swap(first.target, first.source).ymm_moves_sequenced())
+      }
+    }
+  }
+}
+
+fn is_ymm_atom(self: map[bytes, place], a: atom@compiler/ir) -> bool {
+  match a.atom_name() {
+    missing() => false,
+    found(name) => match self.value_of(name) {
+      found(where) => match where {
+        in_ymm(_) | in_ymm0() | in_ymm_frame(_) => true,
+        in_frame(_) | in_register(_) | in_rax() => false
+      },
+      missing() => false
+    }
+  }
+}
+
+fn empty_simd_sigs() -> simd_sigs {
+  simd_sigs(param_ymm: empty_map(), ret_ymm: empty_map())
+}
+
+fn any_ymm(self: list[bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head or tail.any_ymm()
+  }
+}
+
+fn collect_simd_sigs(self: list[ir_func@compiler/ir], acc: simd_sigs) -> simd_sigs {
+  match self {
+    nil() => acc,
+    cons(head, tail) => {
+      let next = if head.has_ymm_sig() {
+        simd_sigs(
+          param_ymm: if head.param_ymm.any_ymm() { acc.param_ymm.with_entry(head.name, head.param_ymm) } else { acc.param_ymm },
+          ret_ymm: if head.ret_ymm { acc.ret_ymm.with_entry(head.name, true) } else { acc.ret_ymm }
+        )
+      } else { acc };
+      tail.collect_simd_sigs(next)
+    }
+  }
+}
+
+fn uses_simd_value(self: value@compiler/ir, sigs: simd_sigs) -> bool {
+  match self.kind {
+    v_builtin(which, _) => which.is_simd_builtin(),
+    v_call(name, type_args, _) => {
+      let label = name.instance_label@compiler/ast(type_args);
+      sigs.ret_ymm.contains(label) or sigs.param_ymm.contains(label)
+    },
+    v_if(_, then_t, else_t) => then_t.uses_simd_term(sigs) or else_t.uses_simd_term(sigs),
+    v_short(_, _, right) => right.uses_simd_term(sigs),
+    v_block(body) | v_region(body, _) => body.uses_simd_term(sigs),
+    v_switch(_, arms) => arms.uses_simd_arms(sigs),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _) => false
+  }
+}
+
+fn uses_simd_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.uses_simd_term(sigs) or tail.uses_simd_arms(sigs)
+  }
+}
+
+fn uses_simd_steps(self: list[step@compiler/ir], sigs: simd_sigs) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match head {
+      st_let(_, _, v) | st_run(v) | st_fields(_, v) => v.uses_simd_value(sigs) or tail.uses_simd_steps(sigs)
+    }
+  }
+}
+
+fn uses_simd_term(self: term@compiler/ir, sigs: simd_sigs) -> bool {
+  self.steps.uses_simd_steps(sigs) or self.result.uses_simd_value(sigs)
+}
+
+fn param_ymm_map(params: list[bytes], flags: list[bool], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match params {
+    nil() => acc,
+    cons(p, pt) => match flags {
+      nil() => acc,
+      cons(f, ft) => param_ymm_map(pt, ft, if f { acc.with_entry(p, true) } else { acc })
+    }
+  }
+}
+
+fn value_returns_ymm(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> bool {
+  match self.kind {
+    v_atom(a) => match a.atom_name() {
+      found(name) => vars.contains(name),
+      missing() => false
+    },
+    v_builtin(which, _) => which.returns_ymm(),
+    v_call(name, type_args, _) => sigs.ret_ymm.contains(name.instance_label@compiler/ast(type_args)),
+    v_if(_, then_t, else_t) => then_t.term_returns_ymm(sigs, vars) or else_t.term_returns_ymm(sigs, vars),
+    v_block(body) | v_region(body, _) => body.term_returns_ymm(sigs, vars),
+    v_switch(_, arms) => arms.arms_return_ymm(sigs, vars),
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _) => false
+  }
+}
+
+fn arms_return_ymm(self: list[ir_arm@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.body.term_returns_ymm(sigs, vars) or tail.arms_return_ymm(sigs, vars)
+  }
+}
+
+fn term_returns_ymm(self: term@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> bool {
+  let inner = self.steps.collect_ymm_steps(sigs, vars);
+  self.result.value_returns_ymm(sigs, inner)
+}
+
+fn collect_ymm_value(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_if(_, then_t, else_t) => else_t.collect_ymm_term(sigs, then_t.collect_ymm_term(sigs, vars)),
+    v_short(_, _, right) => right.collect_ymm_term(sigs, vars),
+    v_block(body) | v_region(body, _) => body.collect_ymm_term(sigs, vars),
+    v_switch(_, arms) => arms.collect_ymm_arms(sigs, vars),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => vars
+  }
+}
+
+fn collect_ymm_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => vars,
+    cons(head, tail) => tail.collect_ymm_arms(sigs, head.body.collect_ymm_term(sigs, vars))
+  }
+}
+
+fn collect_ymm_steps(self: list[step@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => vars,
+    cons(head, tail) => match head {
+      st_let(name, _, v) => {
+        let v_vars = v.collect_ymm_value(sigs, vars);
+        let next = if v.value_returns_ymm(sigs, v_vars) { v_vars.with_entry(name, true) } else { v_vars };
+        tail.collect_ymm_steps(sigs, next)
+      },
+      st_run(v) | st_fields(_, v) => tail.collect_ymm_steps(sigs, v.collect_ymm_value(sigs, vars))
+    }
+  }
+}
+
+fn collect_ymm_term(self: term@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  self.result.collect_ymm_value(sigs, self.steps.collect_ymm_steps(sigs, vars))
+}
+
+fn ymm_vars_of(f: ir_func@compiler/ir, sigs: simd_sigs) -> map[bytes, bool] {
+  if not f.has_ymm_sig() and not f.body.uses_simd_term(sigs) { empty_map() }
+  else {
+    let start = param_ymm_map(f.params, f.param_ymm, empty_map());
+    f.body.collect_ymm_term(sigs, start)
+  }
+}
+
+fn filter_defs(self: list[defined], ymm_vars: map[bytes, bool], want_ymm: bool) -> list[defined] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if ymm_vars.contains(head.name) == want_ymm {
+        cons(head: head, tail: tail.filter_defs(ymm_vars, want_ymm))
+      } else { tail.filter_defs(ymm_vars, want_ymm) }
+  }
+}
+
+fn mixed_param_defs(params: list[bytes], flags: list[bool], gpr_idx: i64, ymm_idx: i64, done: list[defined]) -> list[defined] {
+  match params {
+    nil() => done,
+    cons(p, pt) => match flags {
+      nil() => done,
+      cons(is_ymm, ft) =>
+        if is_ymm {
+          let next = if ymm_idx < ymm_register_count() { cons(head: defined(name: p, at: before_body, made: false), tail: done) } else { done };
+          mixed_param_defs(pt, ft, gpr_idx, ymm_idx + 1, next)
+        } else {
+          let next = if gpr_idx < register_count() { cons(head: defined(name: p, at: before_body, made: false), tail: done) } else { done };
+          mixed_param_defs(pt, ft, gpr_idx + 1, ymm_idx, next)
+        }
+    }
+  }
+}
+
+fn mixed_param_hints(params: list[bytes], flags: list[bool], want_ymm: bool, regs: list[i64], hints: map[bytes, i64]) -> map[bytes, i64] {
+  match params {
+    nil() => hints,
+    cons(p, pt) => match flags {
+      nil() => hints,
+      cons(is_ymm, ft) =>
+        if is_ymm == want_ymm {
+          match regs {
+            nil() => hints,
+            cons(r, rt) => mixed_param_hints(pt, ft, want_ymm, rt,
+              if want_ymm and r == ymm_acc { hints } else { hints.with_entry(p, r) })
+          }
+        } else { mixed_param_hints(pt, ft, want_ymm, regs, hints) }
+    }
+  }
+}
+
+record mixed_stack_info { disps: list[i64], total_bytes: i64 }
+
+fn mixed_stack_sizes(flags: list[bool], gpr_idx: i64, ymm_idx: i64) -> list[i64] {
+  match flags {
+    nil() => [],
+    cons(is_ymm, ft) =>
+      if is_ymm {
+        let sz = if ymm_idx >= ymm_register_count() { simd_bytes } else { 0 };
+        cons(head: sz, tail: mixed_stack_sizes(ft, gpr_idx, ymm_idx + 1))
+      } else {
+        let sz = if gpr_idx >= register_count() { word } else { 0 };
+        cons(head: sz, tail: mixed_stack_sizes(ft, gpr_idx + 1, ymm_idx))
+      }
+  }
+}
+
+fn sum_ints(self: list[i64]) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => head + tail.sum_ints()
+  }
+}
+
+fn disps_from_sizes(self: list[i64], remaining_bytes: i64) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(sz, tail) =>
+      if sz == 0 { cons(head: 0, tail: tail.disps_from_sizes(remaining_bytes)) }
+      else {
+        let after = remaining_bytes - sz;
+        cons(head: word * saved_words_above_frame_base + after, tail: tail.disps_from_sizes(after))
+      }
+  }
+}
+
+fn mixed_param_stack(flags: list[bool]) -> mixed_stack_info {
+  let sizes = mixed_stack_sizes(flags, 0, 0);
+  let total = sizes.sum_ints();
+  mixed_stack_info(disps: sizes.disps_from_sizes(total), total_bytes: total)
+}
+
+record mixed_entry {
+  code: code, env: map[bytes, place], pushed: i64,
+  gpr_moves: list[reg_move], ymm_moves: list[reg_move]
+}
+
+fn entered_mixed(params: list[bytes], flags: list[bool], gpr_regs: map[bytes, i64], ymm_regs: map[bytes, i64],
+  disps: list[i64], gpr_idx: i64, ymm_idx: i64, e: mixed_entry) -> mixed_entry {
+  match params {
+    nil() => e,
+    cons(head, tail) => match flags {
+      nil() => e,
+      cons(is_ymm, ft) => match disps {
+        nil() => e,
+        cons(disp, dt) =>
+          if is_ymm {
+            if ymm_idx >= ymm_register_count() {
+              entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1,
+                e with { env: e.env.with_entry(head, in_ymm_frame(disp: disp)) })
+            } else {
+              let arrival = ymm_argument_registers().int_at(ymm_idx);
+              match ymm_regs.value_of(head) {
+                found(number) => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, e with {
+                  env: e.env.with_entry(head, in_ymm(number: number)),
+                  ymm_moves: if number == arrival { e.ymm_moves }
+                    else { cons(head: reg_move(target: number, source: arrival), tail: e.ymm_moves) }
+                }),
+                missing() => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, e with {
+                  code: e.code.seq(ymm_slot_stored(e.pushed, arrival)),
+                  env: e.env.with_entry(head, in_ymm_frame(disp: ymm_local_disp(e.pushed))),
+                  pushed: e.pushed + simd_words
+                })
+              }
+            }
+          } else {
+            if gpr_idx >= register_count() {
+              entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx,
+                e with { env: e.env.with_entry(head, in_frame(disp: disp)) })
+            } else {
+              let arrival = argument_registers().int_at(gpr_idx);
+              match gpr_regs.value_of(head) {
+                found(number) => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, e with {
+                  env: e.env.with_entry(head, in_register(number: number)),
+                  gpr_moves: if number == arrival { e.gpr_moves }
+                    else { cons(head: reg_move(target: number, source: arrival), tail: e.gpr_moves) }
+                }),
+                missing() => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, e with {
+                  code: e.code.seq(slot_stored(e.pushed, arrival)),
+                  env: e.env.with_entry(head, in_frame(disp: local_disp(e.pushed))),
+                  pushed: e.pushed + 1
+                })
+              }
+            }
+          }
+      }
+    }
+  }
+}
+
+fn ret_removing_bytes(bytes_count: i64) -> code {
+  if bytes_count == 0 { ret() }
+  else { (ret_removing ++ bytes_count.imm16()).raw() }
+}
+
+fn arranged_ymm_args(self: map[bytes, place], args: list[atom@compiler/ir], index: i64, done: arranged) -> arranged {
+  match args {
+    nil() => done,
+    cons(head, tail) => if index >= ymm_register_count() { done } else {
+      let target = ymm_argument_registers().int_at(index);
+      let source: maybe[i64] = match head.atom_name() {
+        missing() => missing(),
+        found(name) => match self.place_of(name) {
+          in_ymm(number) => found(value: number),
+          in_ymm0() => found(value: ymm_acc),
+          in_ymm_frame(_) | in_frame(_) | in_register(_) | in_rax() => missing()
+        }
+      };
+      let next = match source {
+        found(number) => if number == target { done }
+          else { arranged(moves: cons(head: reg_move(target: target, source: number), tail: done.moves), loads: done.loads) },
+        missing() => arranged(moves: done.moves, loads: cons(head: load_move(target: target, source: head), tail: done.loads))
+      };
+      self.arranged_ymm_args(tail, index + 1, next)
+    }
+  }
+}
+
+fn performed_ymm(self: map[bytes, place], loads: list[load_move]) -> code {
+  match loads {
+    nil() => c_empty(),
+    cons(head, tail) => self.load_ymm(head.target, head.source).seq(self.performed_ymm(tail))
+  }
+}
+
+fn ymm_args_in_registers(self: map[bytes, place], args: list[atom@compiler/ir]) -> code {
+  let placed = self.arranged_ymm_args(args, 0, arranged(moves: [], loads: []));
+  placed.moves.ymm_moves_sequenced().seq(self.performed_ymm(placed.loads))
+}
+
+record split_call_args {
+  gpr_regs: list[atom@compiler/ir],
+  ymm_regs: list[atom@compiler/ir],
+  stack_push: code,
+  stack_bytes: i64
+}
+
+fn split_mixed_args(env: map[bytes, place], args: list[atom@compiler/ir], flags: list[bool],
+  gpr_idx: i64, ymm_idx: i64) -> split_call_args {
+  match args {
+    nil() => split_call_args(gpr_regs: [], ymm_regs: [], stack_push: c_empty(), stack_bytes: 0),
+    cons(head, tail) => match flags {
+      nil() => split_call_args(gpr_regs: [], ymm_regs: [], stack_push: c_empty(), stack_bytes: 0),
+      cons(is_ymm, ft) =>
+        if is_ymm {
+          let rest = split_mixed_args(env, tail, ft, gpr_idx, ymm_idx + 1);
+          if ymm_idx < ymm_register_count() {
+            rest with { ymm_regs: cons(head: head, tail: rest.ymm_regs) }
+          } else {
+            let src = env.ymm_src_reg(head, ymm_scratch);
+            let push_ymm = src.load.seq3(sub_rsp_imm32(simd_bytes), vmovdqu_store_mem(4, 0, src.reg));
+            rest with { stack_push: push_ymm.seq(rest.stack_push), stack_bytes: rest.stack_bytes + simd_bytes }
+          }
+        } else {
+          let rest = split_mixed_args(env, tail, ft, gpr_idx + 1, ymm_idx);
+          if gpr_idx < register_count() {
+            rest with { gpr_regs: cons(head: head, tail: rest.gpr_regs) }
+          } else {
+            rest with { stack_push: env.pushed_atom(head).seq(rest.stack_push), stack_bytes: rest.stack_bytes + word }
+          }
+        }
+    }
+  }
+}
+
+fn emitted_mixed_call(self: fn_info, env: map[bytes, place], tail: bool, label: bytes,
+  args: list[atom@compiler/ir], callee_ymm: list[bool]) -> code {
+  let split = split_mixed_args(env, args, callee_ymm, 0, 0);
+  let load_regs = env.ymm_args_in_registers(split.ymm_regs).seq(env.args_in_registers(split.gpr_regs));
+  if tail and label == self.self_name and split.stack_bytes == 0 {
+    load_regs.seq(c_jump_to_body_start())
+  } else if tail and split.stack_bytes == 0 and mixed_param_stack(self.self_param_ymm).total_bytes == 0 {
+    load_regs.seq4(mov_rsp_rbp(), pop_rbp(), c_branch(condition: jump_opcode, to: to_function(name: label)))
+  } else {
+    split.stack_push.seq3(load_regs, c_call(to: to_function(name: label)))
+  }
+}
+
+fn value_to_ymm(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code {
+  match v.kind {
+    v_atom(a) => env.load_ymm(target, a),
+    v_builtin(which, args) =>
+      if which.returns_ymm() { env.emitted_simd_builtin(v.at, which, args, target) }
+      else { self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm(target, ymm_acc)) },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
+      | v_region(_, _) | v_switch(_, _) =>
+      self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm(target, ymm_acc))
+  }
+}

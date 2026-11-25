@@ -67,7 +67,7 @@ fn operator_candidates(self: context, t: ty@compiler/ast, op_name: bytes) -> lis
   let constrained = match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) => []
+      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => []
   };
   constrained
     ++ self.home_candidates(t, op_name)
@@ -79,7 +79,7 @@ fn operator_homes(self: context, t: ty@compiler/ast, op_name: bytes) -> list[byt
   match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) => self.home_candidates(t, op_name)
+      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => self.home_candidates(t, op_name)
   }
 }
 
@@ -104,6 +104,11 @@ fn typed_unary_op(self: context, env: map[bytes, itype], e: expr@compiler/ast,
     missing() =>
       if is_complement and rt == iv_fixed(t: t_bool()) {
         fail@compiler/report(operand.at, "'~' works on i64, not bool: for truth values write 'not'")
+      } else if is_complement and match rt {
+        iv_fixed(t) => t.is_simd_type(),
+        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) => false
+      } {
+        typed(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
       } else {
         let next = o.state.require_int(operand.at, "operand of '" ++ sym ++ "'", rt);
         let final_t = next.resolve(rt);
@@ -239,7 +244,7 @@ fn named_as_expected(self: context, name: bytes, expected: maybe[itype], st: sol
           t_union(union_name, _) =>
             self.union_named(union_name).cases.case_identity(name.bare_name@compiler/names(), name),
           t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
-            | t_fn(_, _) | t_vec(_) => name
+            | t_fn(_, _) | t_vec(_) | t_simd(_) => name
         },
         iv_var(_) | iv_fn(_, _) | iv_vec(_) => name
       }
@@ -277,7 +282,7 @@ fn head_param_name(self: list_names) -> bytes {
   match self.head {
     t_param(name) => name,
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) => ""
+      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => ""
   }
 }
 
@@ -475,20 +480,51 @@ fn typed_binary(self: context, env: map[bytes, itype], e: expr@compiler/ast,
           match bool_handled {
             found(res) => res,
             missing() => {
-              let next1 = l.state.require_int(left.at, "left operand", lr);
-              let right_exp: maybe[itype] = if shift or next1.resolve(l.type).is_never_itype() { missing() }
-                else { next1.resolve(l.type).i_expecting() };
-              let r = self.typed_expr(env, right, right_exp, next1);
-              let next2 = r.state.require_int(right.at, "right operand", r.type);
-              let next3 = if shift or next2.resolve(l.type).is_never_itype() { next2 }
-                else { next2.unify_assign(right.at, "right operand", l.type, r.type) };
-              let left_res = next3.resolve(l.type);
-              let right_res = next3.resolve(r.type);
-              let res_ty = if left_res.is_never_itype() {
-                if shift { iv_fixed(t: t_never()) } else { right_res }
-              } else { left_res };
-              typed(type: res_ty, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
-                of: res_ty, right_of: right_res, left: l.value, right: r.value)), state: next3)
+              let simd_elem: maybe[int_kind@compiler/ast] = match lr {
+                iv_fixed(t) => t.simd_elem_of(),
+                iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) => missing()
+              };
+              match simd_elem {
+                found(elem) => {
+                  let allowed = match op {
+                    op_add() | op_sub() | op_bit_and() | op_bit_or() | op_bit_xor() => true,
+                    op_mul() => elem.int_bits() == 16 or elem.int_bits() == 32,
+                    op_shift_left() | op_shift_right() | op_shift_right_zero() => elem.int_bits() >= 16,
+                    op_div() | op_mod() | op_append(_) | op_compare(_, _) | op_and() | op_or() => false
+                  };
+                  if not allowed {
+                    fail@compiler/report(left.at, "values of type '" ++ elem.simd_kind_name()
+                      ++ "' do not support '" ++ op.op_symbol() ++ "'")
+                  } else if shift {
+                    let i64_t = iv_fixed(t: t_i64@compiler/ast());
+                    let r = self.typed_expr(env, right, i64_t.i_expecting(), l.state);
+                    let next = r.state.unify_assign(right.at, "right operand", i64_t, r.type);
+                    typed(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
+                      of: lr, right_of: i64_t, left: l.value, right: r.value)), state: next)
+                  } else {
+                    let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
+                    let next = r.state.unify_assign(right.at, "right operand", lr, r.type);
+                    typed(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
+                      of: lr, right_of: lr, left: l.value, right: r.value)), state: next)
+                  }
+                },
+                missing() => {
+                  let next1 = l.state.require_int(left.at, "left operand", lr);
+                  let right_exp: maybe[itype] = if shift or next1.resolve(l.type).is_never_itype() { missing() }
+                    else { next1.resolve(l.type).i_expecting() };
+                  let r = self.typed_expr(env, right, right_exp, next1);
+                  let next2 = r.state.require_int(right.at, "right operand", r.type);
+                  let next3 = if shift or next2.resolve(l.type).is_never_itype() { next2 }
+                    else { next2.unify_assign(right.at, "right operand", l.type, r.type) };
+                  let left_res = next3.resolve(l.type);
+                  let right_res = next3.resolve(r.type);
+                  let res_ty = if left_res.is_never_itype() {
+                    if shift { iv_fixed(t: t_never()) } else { right_res }
+                  } else { left_res };
+                  typed(type: res_ty, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
+                    of: res_ty, right_of: right_res, left: l.value, right: r.value)), state: next3)
+                }
+              }
             }
           }
         }
@@ -540,7 +576,7 @@ fn compare_op(self: comparison@compiler/ast) -> compare_op@compiler/checked {
 fn compared_by_machine(self: ty@compiler/ast) -> bool {
   match self {
     t_record(_, _) | t_union(_, _) | t_param(_) | t_fn(_, _) | t_vec(_) => false,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) => true
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_simd(_) => true
   }
 }
 
