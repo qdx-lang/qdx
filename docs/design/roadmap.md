@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `P7b` | Open | Pointer-free records returned in registers out of `region` (zero evacuation) | `performance.md` | none | Removes the `region` vs register-return barrier in `sha256`, `blake3` and `engine` |
+| `P7b` | Partial | Pointer-free records returned in registers out of `region` (flat bodies built in `bb3fd32`; `v_if`/`v_switch` arms still box before joining) | `performance.md` | none | Removes the `region` vs register-return barrier in `sha256`, `blake3` and `engine` |
 | `L1` | Open | `stdin` reading in `std/io` and reporting multiple compiler errors | `status.md` | none | Interactive CLI tools; faster error feedback |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `core/sys` sockets | Remote `qdx get`; drives streaming byte/hash traits |
@@ -24,7 +24,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 ## Suggested order
 
-1. **Quick wins (`P7b`, `L1`).** Zero-evacuation scalar record returns out of `region`, `stdin` in `std/io`, and multi-error compiler reporting.
+1. **Quick wins (`P7b` branched arms, `L1`).** Join `v_if`/`v_switch` loose scalar record arms in registers without boxing (`compiler/ir/fields.qdx`, `compiler/ir/unbox.qdx` so `blake3` `compress_short_block`/`finished` avoid `@evacuate`), `stdin` in `std/io`, and multi-error compiler reporting.
 2. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
 3. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
 4. **Parallelism (`D1` worker stacks -> `P11`).** Per-worker stacks and deterministic fork-join `join(f, g)`.
