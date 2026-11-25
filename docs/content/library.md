@@ -91,6 +91,15 @@ In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with $O(1)$ indexin
 | `v.first_where(holds: fn(T) -> bool)` | `maybe[T]` | The first item satisfying `holds`, or `missing()`. | |
 | `v.sorted()`, `v.sorted_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | $O(n \log n)$. |
 
+## SIMD vectors
+
+In `core/simd.qdx`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `u32x8_from(a0..a7)`, `i32x8_from(a0..a7)` | `u32x8`, `i32x8` | Pack 8 scalar 32-bit lanes into a 256-bit vector. |
+| `u64x4_from(a0..a3)`, `i64x4_from(a0..a3)` | `u64x4`, `i64x4` | Pack 4 scalar 64-bit lanes into a 256-bit vector. |
+
 ## Bytes
 
 In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.

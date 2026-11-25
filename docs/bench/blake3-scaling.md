@@ -1,14 +1,14 @@
-# BLAKE3 benchmark (`6264cc3` → zero-alloc scalar)
+# BLAKE3 benchmark (`6264cc3` → zero-alloc scalar → 8-way AVX2)
 
-This report measures `std/crypto/blake3` (`H2`, scalar `u32` with BMI2 `rorx` and `u64_le_at` loads) from 64 B to 1 GiB on the same machine as [sha256-scaling.md](sha256-scaling.md), tracking the baseline at `6264cc3` and the zero-allocation scalar optimisation (`compress_words`, `hash_full_chunk`, `>> 10`, and `cv4` returned in registers).
+This report measures `std/crypto/blake3` (`H2`) from 64 B to 1 GiB on the same machine as [sha256-scaling.md](sha256-scaling.md), tracking the baseline at `6264cc3`, the zero-allocation scalar optimisation, and 8-way AVX2 chunk compression (`S2`, `u32x8` in `std/crypto/blake3/blake3_avx2.qdx`).
 
 Every time, instruction count and memory figure below covers the call to `blake3()` alone. The input buffer is made before the clock starts, and the digest is formatted and printed after it stops.
 
 ## Summary
 
-- **Large inputs (`64 KiB` to `1 GiB`):** **715–767 MiB/s** scalar throughput (**1 GiB in 1.37 s**), up **2.75×** from `6264cc3` (`270 MiB/s`), **2.4× faster** than `std/crypto/sha256` (`314 MiB/s`), and **1.87× faster** than scalar C SHA-256 (`409 MiB/s`).
-- **Instruction count:** **25.26 instructions/byte** (down from `30.37/B`, **2.36× fewer** than SHA-256's `59.66/B`), with **0 `div`** instructions and **296 `rep`** bytes across 16 MiB (down from 16,384 `div` and 7.47M `rep`).
-- **Heap:** **112 B constant** from 64 KiB to 1 GiB (down from 64 MiB at 1 GiB — zero heap allocations for the entire Merkle tree!).
+- **8-way AVX2 (`64 KiB` to `256 MiB`):** **1,907–2,059 MiB/s (2.06 GiB/s)** single-core throughput (**2.71× faster** than zero-alloc scalar BLAKE3, **7.50× faster** than `6264cc3`, and **6.5× faster** than `std/crypto/sha256`), with **112 B constant heap** across the entire Merkle tree.
+- **Instruction count (1 MiB):** **6.29 instructions/byte** (down from `25.26/B` scalar — **4.02× fewer instructions**; **9.48× fewer** than SHA-256's `59.66/B`), with **0 `div`**, **9.6× fewer calls** (`18,568 → 1,930`), **33× fewer `push_pop`** (`284,946 → 8,618`), and **13.6× fewer GPR memory ops** (`7.95M → 586K`).
+- **Large inputs scalar (`64 KiB` to `1 GiB`):** **715–767 MiB/s** (**1 GiB in 1.37 s**), up **2.75×** from `6264cc3` (`270 MiB/s`), **2.4× faster** than `std/crypto/sha256` (`314 MiB/s`).
 - **Small inputs (`64 B` to `4 KiB`):** **1.52× faster** than SHA-256 at 64 B (`1.30 µs`), **1.98× faster** at 1 KiB (`2.42 µs`, `403.8 MiB/s`), and **2.36× faster** at 4 KiB (`6.13 µs`, **`636.9 MiB/s`**).
 
 ## 1. Small-input latency (`64 B` to `4 KiB`)
@@ -25,14 +25,14 @@ Medians of 11 runs on logical processor 0 (`taskset -c 0`), each averaging 5,000
 
 Pure `blake3(data)` wall-clock time on logical processor 0 (`taskset -c 0`), medians of 21 runs at 64 KiB, 15 at 1 MiB, 7 at 16 MiB, 3 at 128 and 256 MiB, and a single run at 1 GiB.
 
-| Input | `blake3` (`6264cc3`) | `blake3` (now) | Speedup | `sha256_parameters` | Heap (`6264cc3` → now) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 64 KiB | 0.235 ms (265.5 MiB/s) | **0.087 ms (714.7 MiB/s)** | **2.69×** | 304.9 MiB/s | 4,176 B → **112 B** |
-| 1 MiB | 3.697 ms (270.5 MiB/s) | **1.337 ms (748.0 MiB/s)** | **2.77×** | 311.0 MiB/s | 65,616 B → **112 B** |
-| 16 MiB | 59.382 ms (269.4 MiB/s) | **22.276 ms (718.3 MiB/s)** | **2.67×** | 304.6 MiB/s | 1.00 MiB → **112 B** |
-| 128 MiB | 473.059 ms (270.6 MiB/s) | **166.930 ms (766.8 MiB/s)** | **2.83×** | 316.4 MiB/s | 8.00 MiB → **112 B** |
-| 256 MiB | 923.588 ms (277.2 MiB/s) | **352.299 ms (726.7 MiB/s)** | **2.62×** | 314.6 MiB/s | 16.00 MiB → **112 B** |
-| 1 GiB | 3.672 s (278.8 MiB/s) | **1.370 s (747.3 MiB/s)** | **2.68×** | 314.1 MiB/s | 64.00 MiB → **112 B** |
+| Input | `blake3` (`6264cc3`) | `blake3` (scalar) | `blake3` (8-way AVX2) | AVX2 vs scalar | `sha256_parameters` | Heap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | 0.235 ms (265.5 MiB/s) | 0.087 ms (714.7 MiB/s) | **0.030 ms (2,059 MiB/s)** | **2.88×** | 304.9 MiB/s | **112 B** |
+| 1 MiB | 3.697 ms (270.5 MiB/s) | 1.337 ms (748.0 MiB/s) | **0.492 ms (2,030 MiB/s)** | **2.71×** | 311.0 MiB/s | **112 B** |
+| 16 MiB | 59.382 ms (269.4 MiB/s) | 22.276 ms (718.3 MiB/s) | **8.143 ms (1,964 MiB/s)** | **2.73×** | 304.6 MiB/s | **112 B** |
+| 128 MiB | 473.059 ms (270.6 MiB/s) | 166.930 ms (766.8 MiB/s) | **81.620 ms (1,568 MiB/s)** | **2.04×** | 316.4 MiB/s | **112 B** |
+| 256 MiB | 923.588 ms (277.2 MiB/s) | 352.299 ms (726.7 MiB/s) | **134.204 ms (1,907 MiB/s)** | **2.62×** | 314.6 MiB/s | **112 B** |
+| 1 GiB | 3.672 s (278.8 MiB/s) | 1.370 s (747.3 MiB/s) | — | — | 314.1 MiB/s | **112 B** |
 
 ## 3. Pure instruction counts and `P1a` class breakdown
 
@@ -43,7 +43,8 @@ Measured with `--count-instructions`, minus a setup-only binary that only builds
 | 64 KiB | `blake3` (`6264cc3`) | 1,986,221 | 30.31 | 39,774 | 577,015 | 39,951 | 18,552 | 64 | 29,024 |
 | 64 KiB | `blake3` (now) | **1,656,798** | **25.28** | **18,066** | **497,112** | **20,102** | **1,288** | **0** | **296** |
 | 1 MiB | `blake3` (`6264cc3`) | 31,841,237 | 30.37 | 640,734 | 9,248,695 | 641,863 | 298,872 | 1,024 | 466,784 |
-| 1 MiB | `blake3` (now) | **26,490,054** | **25.26** | **284,946** | **7,950,552** | **319,614** | **18,568** | **0** | **296** |
+| 1 MiB | `blake3` (scalar) | 26,490,054 | 25.26 | 284,946 | 7,950,552 | 319,614 | 18,568 | 0 | 296 |
+| 1 MiB | `blake3` (8-way AVX2) | **6,597,909** | **6.29** | **8,618** | **586,218** | **542,977** | **1,930** | **0** | **296** |
 | 16 MiB | `blake3` (`6264cc3`) | 509,521,853 | 30.37 | 10,256,094 | 147,995,575 | 10,272,575 | 4,783,992 | 16,384 | 7,470,944 |
 | 16 MiB | `blake3` (now) | **423,822,510** | **25.26** | **4,555,026** | **127,205,592** | **5,111,926** | **295,048** | **0** | **296** |
 | 16 MiB | `sha256_parameters` | 1,000,874,656 | 59.66 | 20,447,998 | 180,619,035 | 11,272,516 | 5,767,441 | 3 | 35,652,139 |

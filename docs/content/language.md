@@ -26,6 +26,7 @@ fn main() -> i64 { 42 }
 | --- | --- |
 | `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
 | `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
+| `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors](#simd-vectors) holding 32, 16, 8 or 4 integer lanes. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
 | `never` | No values. The type of an expression that does not finish. |
@@ -930,6 +931,10 @@ The brackets and `++` stand for ordinary names, looked up from the file where th
 
 A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `core/vec.qdx` provides `at`, `with_at`, `pushed`, `truncated`, `pop` (returning `vec_pop[T]` with `vec_empty()` and `vec_item(value, rest)`), `++` (via `appended`), `sorted_by` and the rest on [the library page]({{< relref "library#vectors" >}}). `v.len()` gives the number of items, and `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` over its items when `T` does.
 
+## SIMD vectors
+
+The eight 256-bit integer vector types `u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4` and `i64x4` hold fixed-width integer lanes directly in `ymm` registers. `+`, `-`, `&`, `|`, `^`, `~`, `==` and `!=` work on all eight types, `*` works on 16-bit and 32-bit lanes, and `<<`, `>>` and `>>>` work on 16-bit, 32-bit and 64-bit lanes. Lane-wise comparisons (`cmpeq`, `cmpgt`, `movemask`), rotations (`rotate_right`), shuffles (`shuffle_bytes`, `unpack_*`, `permute_*`), zero-cost bitcasts (`as_u8x32`..`as_i64x4`) and unaligned 32-byte `bytes` loads (`u8x32_le_at`..`i64x4_le_at`) are listed on [the library page]({{< relref "library#simd-vectors" >}}). The closed trait `simd` in `core/simd.qdx` covers all eight types and implements `equatable`, `shown`, `hashed` and `reported`.
+
 ## never
 
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
@@ -1102,7 +1107,9 @@ component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
-type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | "vec" "[" type "]" | fn-type | reference [ type-args ] ;
+type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
+            | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"
+            | "bool" | "bytes" | "never" | "entity" | "vec" "[" type "]" | fn-type | reference [ type-args ] ;
 fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 
 block     = "{" { statement } expression "}" ;

@@ -19,10 +19,17 @@ test ends_with_checks_suffix {
   "game.qdx".ends_with(".qdx") and ".qdx".ends_with(".qdx") and not "qdx".ends_with(".qdx")
 }
 
-pub fn contains(self: bytes, part: bytes) -> bool { self.contains_from(part, 0) }
+pub fn contains(self: bytes, part: bytes) -> bool {
+  if part.len() == 0 { true }
+  else if part.len() > self.len() { false }
+  else if self.len() - part.len() < 32 { self.contains_from(part, 0) }
+  else { self.contains_simd(part, part.byte_at(0), u8x32_splat(part.byte_at(0)), 0) }
+}
 test contains_finds_a_part_anywhere {
+  let long_hay = "0123456789abcdef0123456789abcdef0123456789abcdefTARGET_TAIL_XYZ!";
   "hello".contains("ell") and not "hello".contains("elo") and "hello".contains("hello")
-    and not "hello".contains("hello!")
+    and not "hello".contains("hello!") and long_hay.contains("TARGET_TAIL")
+    and not long_hay.contains("MISSING_NEEDLE")
 }
 
 fn contains_from(self: bytes, part: bytes, at: i64) -> bool {
@@ -31,14 +38,50 @@ fn contains_from(self: bytes, part: bytes, at: i64) -> bool {
   else { self.contains_from(part, at + 1) }
 }
 
-pub fn index_of_byte(self: bytes, wanted: u8, from: i64) -> i64 {
+fn contains_simd(self: bytes, part: bytes, first: u8, needle: u8x32, at: i64) -> bool {
+  let hit = self.index_of_byte_simd(first, needle, at);
+  if hit + part.len() > self.len() { false }
+  else if self.starts_at(part, hit) { true }
+  else { self.contains_simd(part, first, needle, hit + 1) }
+}
+
+fn lowest_set_bit_u32(mask: u32) -> i64 {
+  let n0 = 0;
+  let m1 = if (mask & 0xFFFF) == 0 { mask >> 16 } else { mask };
+  let n1 = if (mask & 0xFFFF) == 0 { n0 + 16 } else { n0 };
+  let m2 = if (m1 & 0xFF) == 0 { m1 >> 8 } else { m1 };
+  let n2 = if (m1 & 0xFF) == 0 { n1 + 8 } else { n1 };
+  let m3 = if (m2 & 0xF) == 0 { m2 >> 4 } else { m2 };
+  let n3 = if (m2 & 0xF) == 0 { n2 + 4 } else { n2 };
+  let m4 = if (m3 & 0x3) == 0 { m3 >> 2 } else { m3 };
+  let n4 = if (m3 & 0x3) == 0 { n3 + 2 } else { n3 };
+  if (m4 & 0x1) == 0 { n4 + 1 } else { n4 }
+}
+
+fn index_of_byte_scalar(self: bytes, wanted: u8, from: i64) -> i64 {
   if from >= self.len() { self.len() }
   else if self.byte_at(from) == wanted { from }
-  else { self.index_of_byte(wanted, from + 1) }
+  else { self.index_of_byte_scalar(wanted, from + 1) }
+}
+
+fn index_of_byte_simd(self: bytes, wanted: u8, needle: u8x32, from: i64) -> i64 {
+  if from + 32 > self.len() { self.index_of_byte_scalar(wanted, from) }
+  else {
+    let mask = self.u8x32_le_at(from).cmpeq(needle).movemask();
+    if mask != 0 { from + lowest_set_bit_u32(mask) }
+    else { self.index_of_byte_simd(wanted, needle, from + 32) }
+  }
+}
+
+pub fn index_of_byte(self: bytes, wanted: u8, from: i64) -> i64 {
+  if from + 32 > self.len() { self.index_of_byte_scalar(wanted, from) }
+  else { self.index_of_byte_simd(wanted, u8x32_splat(wanted), from) }
 }
 test index_of_byte_finds_first_match_or_length {
+  let long_buf = "0123456789abcdef0123456789abcdef0123456789=tail";
   "a=b=c".index_of_byte('=', 0) == 1 and "a=b=c".index_of_byte('=', 2) == 3
-    and "abc".index_of_byte('=', 0) == 3
+    and "abc".index_of_byte('=', 0) == 3 and long_buf.index_of_byte('=', 0) == 42
+    and long_buf.index_of_byte('?', 0) == long_buf.len()
 }
 
 pub fn with_byte_replaced(self: bytes, old: u8, new: u8) -> bytes {
