@@ -34,6 +34,7 @@ fn main() -> i64 { 42 }
 | a union | One of its declared cases, with that case's fields. |
 | `name[type, ...]` | A record or union with [type parameters](#type-parameters), given its type arguments. |
 | `list[T]` | A [list](#lists) of values of type `T`. |
+| `vec[T]` | A [vector](#vectors) (contiguous growable array) of values of type `T`. |
 | `fn(A, B) -> R` | A [function value](#function-values) taking an `A` and a `B` and giving an `R`. |
 | a world | One version of that world. See [the engine]({{< relref "engine#worlds" >}}). |
 
@@ -923,6 +924,12 @@ fn main() -> i64 {
 
 The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sorted` changes `sorted`.
 
+## Vectors
+
+`vec[T]` is an immutable contiguous array of values of type `T` with $O(1)$ indexing. Like every other value in qdx, updating a vector produces a new vector and leaves any earlier binding unchanged; when the compiler proves a vector is not read again after `pushed`, `with_at` or `truncated`, it performs the update in place with no runtime reference counting.
+
+A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `core/vec.qdx` provides `at`, `with_at`, `pushed`, `truncated`, `pop` (returning `vec_pop[T]` with `vec_empty()` and `vec_item(value, rest)`), `++` (via `appended`), `sorted_by` and the rest on [the library page]({{< relref "library#vectors" >}}). `v.len()` gives the number of items, and `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` over its items when `T` does.
+
 ## never
 
 A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
@@ -1095,7 +1102,7 @@ component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
-type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | fn-type | reference [ type-args ] ;
+type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "bool" | "bytes" | "never" | "entity" | "vec" "[" type "]" | fn-type | reference [ type-args ] ;
 fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 
 block     = "{" { statement } expression "}" ;
