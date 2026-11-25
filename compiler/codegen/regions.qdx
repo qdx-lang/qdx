@@ -22,7 +22,7 @@ fn mov_at_rax_from_rdx() -> code { "\x48\x89\x10".raw() }
 
 fn moves_blocks(self: shapes@compiler/checked, t: ty@compiler/ast) -> bool {
   match t {
-    t_bytes() | t_union(_, _) => true,
+    t_bytes() | t_union(_, _) | t_vec(_) => true,
     t_record(name, args) => self.record_block_layout(name, args).size > 0,
     t_fn(_, _) => true,
     t_param(_) => panic("a type parameter reached a region copy"),
@@ -34,7 +34,15 @@ fn is_fn_copy(self: ty@compiler/ast) -> bool {
   match self {
     t_fn(_, _) => true,
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _) | t_world(_)
-      | t_param(_) => false
+      | t_param(_) | t_vec(_) => false
+  }
+}
+
+fn is_vec_copy(self: ty@compiler/ast) -> bool {
+  match self {
+    t_vec(_) => true,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _) | t_world(_)
+      | t_param(_) | t_fn(_, _) => false
   }
 }
 
@@ -74,8 +82,11 @@ fn copy_routine(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
     mov_r9_plus_rdx_from_rsi(), add_rdx_rbx(), mov_at_rax_from_rdx(), mov_rsi_rax())
     .seq4(minus(register_rsi, register_rbx), shifted_into(register_rsi, shift_right_zero_kind, word_shift),
     bit_set_at_r8_rsi());
+  let trim_cap = if t.is_vec_copy() {
+    loaded(register_rdx, register_r11, 0).seq(stored(register_r11, vec_cap_disp, register_rdx))
+  } else { c_empty() };
   let fresh = if t.is_fn_copy() { closure_fresh() } else {
-    self.block_size_in_rcx(t).seq4(copy_block, record_block, add_r11_rcx().seq(mov_rax_rdx()))
+    self.block_size_in_rcx(t).seq5(copy_block, trim_cap, record_block, add_r11_rcx().seq(mov_rax_rdx()))
   };
   let found = mov_rax_at_rax().seq(ret());
   let inside = mov_rdx_rax()
@@ -95,6 +106,9 @@ fn block_size_in_rcx(self: shapes@compiler/checked, t: ty@compiler/ast) -> code 
     t_bytes() => mov_rcx_at_rax()
       .seq3(add_rcx_imm8(bytes_block_rounding),
       and_rcx_imm8(-word)),
+    t_vec(_) => mov_rcx_at_rax()
+      .seq3(shifted_into(register_rcx, shift_left_kind, word_shift),
+      plus_number(register_rcx, vec_hdr)),
     t_never() => panic("never reached a region copy"),
     t_entity() => panic("an entity reached a region copy"),
     t_record(name, args) => mov_ecx_imm32(self.record_block_layout(name, args).size),
@@ -133,6 +147,7 @@ fn scan_body(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
     t_bytes() => mov_rdx_at_rsp()
       .seq4(mov_rax_at_rdx(), add_rax_imm8(bytes_block_rounding),
       and_rax_imm8(-word)),
+    t_vec(elem) => self.scan_vec_body(elem),
     t_never() => panic("never reached a region scan"),
     t_entity() => panic("an entity reached a region scan"),
     t_world(_) => panic("a world version reached a region scan"),
@@ -297,11 +312,39 @@ fn case_fields(self: list[case_decl@compiler/ast]) -> list[list[param@compiler/a
   }
 }
 
+fn scan_vec_body(self: shapes@compiler/checked, elem: ty@compiler/ast) -> code {
+  if not self.moves_blocks(elem) {
+    mov_rdx_at_rsp()
+      .seq4(loaded(register_rax, register_rdx, 0),
+        shifted_into(register_rax, shift_left_kind, word_shift),
+        plus_number(register_rax, vec_hdr))
+  } else {
+    let setup = mov_rdx_at_rsp()
+      .seq6(loaded(register_rax, register_rdx, 0),
+        shifted_into(register_rax, shift_left_kind, word_shift),
+        plus_number(register_rax, vec_hdr), push_rax(),
+        mov_ecx_imm32(vec_hdr))
+      .seq(push_rcx().seq(push_rdx()));
+    let body = push_rdx()
+      .seq7(push_rcx(), push_rsi(), plus(register_rsi, register_rcx),
+        loaded(register_rax, register_rsi, 0), c_call(to: to_copy(type: elem)), pop_rsi())
+      .seq7(pop_rcx(), moved(register_rdi, register_rsi), plus(register_rdi, register_rcx),
+        stored(register_rdi, 0, register_rax), plus_number(register_rcx, word), push_rcx())
+      .seq(push_rsi());
+    let head = pop_rsi()
+      .seq4(pop_rcx(), pop_rdx(), cmp_rcx_rdx())
+      .seq(jump_over(if_above_or_equal, body.size() + jump_size));
+    setup.seq4(head, body, jmp_over(-(head.size() + body.size() + jump_size)))
+      .seq(moved(register_rax, register_rdx))
+  }
+}
+
 fn shape_of(self: shapes@compiler/checked, t: ty@compiler/ast) -> list[list[param@compiler/ast]] {
   match t {
     t_param(_) => panic("a type parameter reached a region shape"),
     t_record(name, args) => [self.fields_of(name, args)],
     t_union(name, args) => self.cases_of(name, args).case_fields(),
+    t_vec(elem) => [[plain_param@compiler/ast("", elem)]],
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_fn(_, _) => []
   }
 }

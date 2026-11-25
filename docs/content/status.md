@@ -23,7 +23,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
-- Lists of any type, with literals and `++`.
+- Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with $O(1)$ indexing, `pushed`, `with_at`, `truncated`, `pop` (`vec_pop[T]`) and `++`.
 - Function values, `fn(A) -> B`, and closures (`|a, b| ...`) that capture values, known by the BLAKE3 hash of their code, so equal code and captures are an equal value, and compared, ordered, hashed, shown, encoded, decoded and reported like any other value.
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
@@ -115,6 +115,7 @@ Newest first. A change that can break an existing program is marked.
 
 **25 November 2026**
 
+- Added dynamic contiguous arrays `vec[T]` (`V1` step 1): `t_vec(elem)` type with inference (`iv_vec`), 7 machine primitives (`empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed`, `vec_truncated`), region evacuation with capacity trimming and pointer-aware scanning in `compiler/codegen/regions.qdx`, and `core/vec.qdx` (`vec_pop[T]`, `pop`, `at`, `with_at`, `pushed`, `truncated`, `get`, `last`, `sliced`, `appended`/`++`, `to_vec`, `to_list`, `reversed`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`, `sorted`, `sorted_by`, and `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded`, `reported` `impl`s). Every benchmark runs `1.000` of its previous instructions.
 - Added centralized multi-word value layout (`size_of`, `align_of`, `reg_class`, `type_layout`, `field_layout`, `block_layout` and aligned byte-offset helpers) in `compiler/checked/layout.qdx` and wired `compiler/codegen/regions.qdx`, `compiler/codegen/emit.qdx`, `compiler/codegen/direct.qdx` and `compiler/ir/trmc.qdx` through it (`S2`/`A1` step 1). Every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`).
 
 **24 November 2026**

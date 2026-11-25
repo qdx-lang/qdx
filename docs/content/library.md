@@ -20,7 +20,13 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | --- | --- | --- | --- |
 | `halt(status: i64)` | `never` | Ends the program with that exit status. | |
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
-| `b.len()` | `i64` | The number of bytes in `b`. Given a list, the number of its items. | For a list, grows with its length. |
+| `b.len()` | `i64` | The number of bytes in `b`. Given a `vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
+| `empty_vec[T]()` | `vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
+| `vec_with_capacity[T](cap: i64)` | `vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative. | One allocation. |
+| `v.vec_at(index: i64)` | `T` | The item of `v` at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
+| `v.vec_with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
+| `v.vec_pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
+| `v.vec_truncated(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
 | `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
@@ -44,6 +50,34 @@ fn main() -> i64 { i64("abc".byte_at(3)) }
 ```stops
 1:30: error: byte_at: index is outside the bytes
 ```
+
+## Dynamic arrays
+
+In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with $O(1)$ indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `v.at(index: i64)` | `T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
+| `v.get(index: i64)` | `maybe[T]` | `found` with the item at `index`, or `missing()` outside `v`. | |
+| `v.with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
+| `v.pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
+| `v.truncated(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
+| `v.pop()` | `vec_pop[T]` | `vec_empty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `vec`. | |
+| `v.last()` | `maybe[T]` | `found` with the last item, or `missing()` when empty. | |
+| `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
+| `v.cleared()` | `vec[T]` | An empty `vec` (`v.truncated(0)`). | |
+| `v.without_last()` | `vec[T]` | `v` without its last item. Stops when empty. | |
+| `v.sliced(start: i64, end: i64)` | `vec[T]` | A new `vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
+| `v.appended(back: vec[T])` | `vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
+| `items.to_vec()`, `v.to_list()` | `vec[T]`, `list[T]` | Convert between `list[T]` and `vec[T]`. | Linear. |
+| `v.reversed()` | `vec[T]` | The items of `v` in reverse order. | |
+| `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: equatable`. | |
+| `v.mapped(f: fn(T) -> U)` | `vec[U]` | Each item transformed by `f`. | |
+| `v.filtered(keep: fn(T) -> bool)` | `vec[T]` | Items for which `keep` is true. | |
+| `v.folded(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
+| `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
+| `v.first_where(holds: fn(T) -> bool)` | `maybe[T]` | The first item satisfying `holds`, or `missing()`. | |
+| `v.sorted()`, `v.sorted_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | $O(n \log n)$. |
 
 ## Bytes
 
