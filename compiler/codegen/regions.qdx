@@ -23,7 +23,7 @@ fn mov_at_rax_from_rdx() -> code { "\x48\x89\x10".raw() }
 fn moves_blocks(self: shapes@compiler/checked, t: ty@compiler/ast) -> bool {
   match t {
     t_bytes() | t_union(_, _) => true,
-    t_record(_, _) => self.shape_of(t).fields_count() > 0,
+    t_record(name, args) => self.record_block_layout(name, args).size > 0,
     t_fn(_, _) => true,
     t_param(_) => panic("a type parameter reached a region copy"),
     t_int(_) | t_bool() | t_never() | t_entity() | t_world(_) => false
@@ -58,23 +58,9 @@ fn closure_fresh() -> code {
 }
 
 fn closure_scan_routine(self: shapes@compiler/checked, captures: list[ty@compiler/ast]) -> code {
-  let fields = captures.capture_fields();
-  push_rdx().seq4(self.scanned_fields(fields, closure_header_words, 0)
-    .seq(mov_eax_imm32(word * (closure_header_words + fields.len()))), pop_rdx(), ret())
-}
-
-fn capture_fields(self: list[ty@compiler/ast]) -> list[param@compiler/ast] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: plain_param@compiler/ast("", head), tail: tail.capture_fields())
-  }
-}
-
-fn fields_count(self: list[list[param@compiler/ast]]) -> i64 {
-  match self {
-    nil() => 0,
-    cons(head, tail) => head.len() + tail.fields_count()
-  }
+  let layout = self.closure_block_layout(captures);
+  push_rdx().seq4(self.scanned_layout_fields(layout.fields)
+    .seq(mov_eax_imm32(layout.size)), pop_rdx(), ret())
 }
 
 const bytes_block_rounding = bytes_length_size + bytes_terminator_size + (word - 1)
@@ -111,23 +97,23 @@ fn block_size_in_rcx(self: shapes@compiler/checked, t: ty@compiler/ast) -> code 
       and_rcx_imm8(-word)),
     t_never() => panic("never reached a region copy"),
     t_entity() => panic("an entity reached a region copy"),
-    t_record(_, _) => mov_ecx_imm32(word * self.shape_of(t).fields_count()),
+    t_record(name, args) => mov_ecx_imm32(self.record_block_layout(name, args).size),
     t_world(_) => panic("a world version reached a region copy"),
     t_param(_) => panic("a type parameter reached a region copy"),
     t_fn(_, _) => panic("a function reached a region copy"),
-    t_union(name, args) => mov_rdx_at_rax().seq(self.cases_of(name, args).case_sizes_in_rcx(0))
+    t_union(name, args) => mov_rdx_at_rax().seq(self.case_sizes_in_rcx(self.cases_of(name, args), 0))
   }
 }
 
-fn case_sizes_in_rcx(self: list[case_decl@compiler/ast], index: i64) -> code {
-  match self {
+fn case_sizes_in_rcx(self: shapes@compiler/checked, cases: list[case_decl@compiler/ast], index: i64) -> code {
+  match cases {
     nil() => c_empty(),
     cons(head, tail) => {
-      let set_size = mov_ecx_imm32(word * (union_tag_words + head.fields.len()));
+      let set_size = mov_ecx_imm32(self.case_block_layout(head.fields).size);
       match tail {
         nil() => set_size,
         cons(_, _) => {
-          let rest = tail.case_sizes_in_rcx(index + 1);
+          let rest = self.case_sizes_in_rcx(tail, index + 1);
           let this_case = set_size.seq(jmp_over(rest.size()));
           cmp_rdx_imm32(index).seq4(jump_over(if_not_zero, this_case.size()), this_case, rest)
         }
@@ -152,10 +138,10 @@ fn scan_body(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
     t_world(_) => panic("a world version reached a region scan"),
     t_param(_) => panic("a type parameter reached a region scan"),
     t_fn(_, _) => panic("a function reached a region scan"),
-    t_record(_, _) => {
-      let fields = self.shape_of(t);
-      self.scan_fields_of(fields, record_tag_words)
-        .seq(mov_eax_imm32(word * fields.fields_count()))
+    t_record(name, args) => {
+      let layout = self.record_block_layout(name, args);
+      self.scanned_layout_fields(layout.fields)
+        .seq(mov_eax_imm32(layout.size))
     },
     t_union(name, args) => mov_rdx_at_rsp()
       .seq3(mov_rax_at_rdx(),
@@ -163,19 +149,13 @@ fn scan_body(self: shapes@compiler/checked, t: ty@compiler/ast) -> code {
   }
 }
 
-fn scan_fields_of(self: shapes@compiler/checked, shape: list[list[param@compiler/ast]], tag_words: i64) -> code {
-  match shape {
-    nil() => c_empty(),
-    cons(head, _) => self.scanned_fields(head, tag_words, 0)
-  }
-}
-
 fn case_scans(self: shapes@compiler/checked, cases: list[case_decl@compiler/ast], index: i64) -> code {
   match cases {
     nil() => c_empty(),
     cons(head, tail) => {
-      let this_scan = self.scanned_fields(head.fields, union_tag_words, 0)
-        .seq(mov_eax_imm32(word * (union_tag_words + head.fields.len())));
+      let layout = self.case_block_layout(head.fields);
+      let this_scan = self.scanned_layout_fields(layout.fields)
+        .seq(mov_eax_imm32(layout.size));
       match tail {
         nil() => this_scan,
         cons(_, _) => {
@@ -188,11 +168,11 @@ fn case_scans(self: shapes@compiler/checked, cases: list[case_decl@compiler/ast]
   }
 }
 
-fn scanned_fields(self: shapes@compiler/checked, fields: list[param@compiler/ast], tag_words: i64, index: i64) -> code {
+fn scanned_layout_fields(self: shapes@compiler/checked, fields: list[field_layout@compiler/checked]) -> code {
   match fields {
     nil() => c_empty(),
     cons(head, tail) => {
-      let disp = word * (tag_words + index);
+      let disp = head.offset;
       let this_field = if self.moves_blocks(head.type) {
         mov_rdx_at_rsp()
           .seq5(mov_rax_from_rdx_plus(disp),
@@ -201,7 +181,7 @@ fn scanned_fields(self: shapes@compiler/checked, fields: list[param@compiler/ast
       } else {
         c_empty()
       };
-      this_field.seq(self.scanned_fields(tail, tag_words, index + 1))
+      this_field.seq(self.scanned_layout_fields(tail))
     }
   }
 }

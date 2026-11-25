@@ -1,0 +1,172 @@
+pub const union_tag_bytes = word_size@core/sys * union_tag_words
+
+pub const record_tag_bytes = word_size@core/sys * record_tag_words
+
+pub const closure_header_bytes = word_size@core/sys * closure_header_words
+
+pub fn tag_bytes(tagged: bool) -> i64 { if tagged { union_tag_bytes } else { record_tag_bytes } }
+
+pub union reg_class { rc_gpr(), rc_ymm(), rc_mem() }
+
+pub record type_layout {
+  size: i64,
+  align: i64,
+  class: reg_class
+}
+
+pub record field_spec {
+  type: ty@compiler/ast,
+  layout: type_layout
+}
+
+pub record field_layout {
+  index: i64,
+  offset: i64,
+  type: ty@compiler/ast,
+  layout: type_layout
+}
+
+pub record block_layout {
+  size: i64,
+  align: i64,
+  fields: list[field_layout]
+}
+
+pub fn aligned_up(self: i64, align: i64) -> i64 {
+  (self + align - 1) & (~(align - 1))
+}
+test aligned_up_rounds_to_power_of_two {
+  0.aligned_up(8) == 0
+    and 1.aligned_up(8) == 8
+    and 8.aligned_up(8) == 8
+    and 9.aligned_up(8) == 16
+    and 8.aligned_up(32) == 32
+    and 32.aligned_up(32) == 32
+    and 33.aligned_up(32) == 64
+}
+
+pub fn gpr_layout() -> type_layout {
+  type_layout(size: word_size@core/sys, align: word_size@core/sys, class: rc_gpr())
+}
+
+pub fn layout_of(self: shapes, t: ty@compiler/ast) -> type_layout {
+  match t {
+    t_param(_) => panic("a type parameter reached layout"),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_)
+      | t_record(_, _) | t_union(_, _) | t_fn(_, _) => gpr_layout()
+  }
+}
+
+pub fn size_of(self: shapes, t: ty@compiler/ast) -> i64 { self.layout_of(t).size }
+
+pub fn align_of(self: shapes, t: ty@compiler/ast) -> i64 { self.layout_of(t).align }
+
+fn max_align(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+
+fn place_specs(specs: list[field_spec], index: i64, offset: i64, align: i64,
+  done: list[field_layout]) -> block_layout {
+  match specs {
+    nil() => block_layout(
+      size: if offset == 0 { 0 } else { offset.aligned_up(align) },
+      align: align,
+      fields: done.reversed()
+    ),
+    cons(head, tail) => {
+      let off = offset.aligned_up(head.layout.align);
+      let next_align = max_align(align, head.layout.align);
+      let placed = field_layout(index: index, offset: off, type: head.type, layout: head.layout);
+      place_specs(tail, index + 1, off + head.layout.size, next_align, cons(head: placed, tail: done))
+    }
+  }
+}
+
+pub fn layout_from_specs(specs: list[field_spec], start_offset: i64, start_align: i64) -> block_layout {
+  place_specs(specs, 0, start_offset, start_align, [])
+}
+test layout_from_specs_pads_multi_word_fields {
+  let gpr = gpr_layout();
+  let ymm = type_layout(size: 32, align: 32, class: rc_ymm());
+  let t = t_i64@compiler/ast();
+  let empty = layout_from_specs([], 0, 8);
+  let mixed = layout_from_specs([
+    field_spec(type: t, layout: gpr),
+    field_spec(type: t, layout: ymm),
+    field_spec(type: t, layout: gpr)
+  ], 0, 8);
+  let tagged_mixed = layout_from_specs([
+    field_spec(type: t, layout: ymm)
+  ], union_tag_bytes, 8);
+  empty.size == 0
+    and empty.align == 8
+    and mixed.size == 96
+    and mixed.align == 32
+    and mixed.field_offset(0) == 0
+    and mixed.field_offset(1) == 32
+    and mixed.field_offset(2) == 64
+    and tagged_mixed.size == 64
+    and tagged_mixed.align == 32
+    and tagged_mixed.field_offset(0) == 32
+}
+
+fn param_specs(self: shapes, fields: list[param@compiler/ast]) -> list[field_spec] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: field_spec(type: head.type, layout: self.layout_of(head.type)),
+      tail: self.param_specs(tail)
+    )
+  }
+}
+
+fn type_specs(self: shapes, types: list[ty@compiler/ast]) -> list[field_spec] {
+  match types {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: field_spec(type: head, layout: self.layout_of(head)),
+      tail: self.type_specs(tail)
+    )
+  }
+}
+
+pub fn record_block_layout(self: shapes, name: bytes, args: list[ty@compiler/ast]) -> block_layout {
+  layout_from_specs(self.param_specs(self.fields_of(name, args)), record_tag_bytes, word_size@core/sys)
+}
+
+pub fn case_block_layout(self: shapes, fields: list[param@compiler/ast]) -> block_layout {
+  layout_from_specs(self.param_specs(fields), union_tag_bytes, word_size@core/sys)
+}
+
+pub fn closure_block_layout(self: shapes, captures: list[ty@compiler/ast]) -> block_layout {
+  layout_from_specs(self.type_specs(captures), closure_header_bytes, word_size@core/sys)
+}
+
+fn offset_in(fields: list[field_layout], index: i64) -> i64 {
+  match fields {
+    nil() => panic("field index out of range in block layout"),
+    cons(head, tail) => if head.index == index { head.offset } else { offset_in(tail, index) }
+  }
+}
+
+pub fn field_offset(self: block_layout, index: i64) -> i64 { offset_in(self.fields, index) }
+
+pub fn scalar_field_offset(tagged: bool, slot: i64) -> i64 {
+  tag_bytes(tagged) + slot * word_size@core/sys
+}
+test scalar_field_offset_matches_word_slots {
+  scalar_field_offset(false, 0) == 0
+    and scalar_field_offset(false, 3) == 24
+    and scalar_field_offset(true, 0) == 8
+    and scalar_field_offset(true, 2) == 24
+}
+
+pub fn scalar_block_size(tagged: bool, count: i64) -> i64 {
+  tag_bytes(tagged) + count * word_size@core/sys
+}
+
+pub fn closure_capture_offset(index: i64) -> i64 {
+  closure_header_bytes + index * word_size@core/sys
+}
+
+pub fn closure_block_size(captures: i64) -> i64 {
+  closure_header_bytes + captures * word_size@core/sys
+}
