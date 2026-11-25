@@ -1,6 +1,6 @@
 # First-class 256-bit SIMD vector family (`S2`) and multi-word values
 
-Status: started 25 November 2026 (step 1 — `size_of`, `align_of` and `block_layout` — built at `a5961b3`). Targets `x1` (`x86-64-v3`, which guarantees AVX2 and 16 256-bit `ymm0..ymm15` registers). Adds the full 8-type 256-bit integer SIMD family at once (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`) and lays the multi-word value foundation needed by fixed-size value arrays (`arrays.md`).
+Status: core built 25 November 2026 (`layout.qdx` at `a5961b3`, 8-type 256-bit family + VEX encoder + `ymm` register allocation/ABI at `677c81b`, `core/simd.qdx`, `u8x32` `bytes.contains`/`index_of_byte`, and 8-way AVX2 BLAKE3 at **2.03 GiB/s** / `6.29 insn/B` / `112 B` heap). Remaining follow-up: multi-word `ymm` fields stored inline in heap records, unions, lists and `vec[T]` (also serving `arrays.md`), plus deferred 128-bit vectors and float vectors awaiting deterministic scalar floats.
 
 ## Requirements
 
@@ -81,6 +81,7 @@ General AVX2 primitive set across the 8-type family:
 ## Order of work
 
 1. **Built (`a5961b3`).** Generalize `size_of`, `align_of` and field byte offsets in `compiler/checked/layout.qdx`, `compiler/ir/trmc.qdx` and `compiler/codegen/` (`regions.qdx`, `emit.qdx`, `direct.qdx`), keeping 8-byte scalar layout bit-identical and verified `1.000` on all benchmarks.
-2. Add `ymm` register class, VEX instruction encoding, 32-byte aligned spills and `ymm0..ymm7` calling convention to `compiler/codegen/`.
-3. Add `t_simd(elem: int_kind)` (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`) and AVX2 machine ops across `compiler/ast`, `compiler/parse`, `compiler/builtins`, `compiler/check`, `compiler/ir` and `compiler/codegen`, plus `core/simd.qdx` helpers and tests.
-4. Write 8-way AVX2 chunk compression in `std/crypto/blake3` (verified against all official vectors and benchmarked in `docs/bench/blake3-scaling.md`) and `u8x32` fast path in `core/bytes.qdx:contains`.
+2. **Built (`677c81b`).** Add `ymm` register class (`ymm1..ymm14`, `ymm0` accumulator, `ymm15` scratch), VEX instruction encoding (`compiler/codegen/vex.qdx`), 32-byte spills and `ymm0..ymm7` calling convention to `compiler/codegen/`.
+3. **Built (`677c81b` + `core/simd.qdx`).** Add `t_simd(elem: int_kind)` (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`) and 29 AVX2 machine ops across `compiler/ast`, `compiler/parse`, `compiler/builtins`, `compiler/check`, `compiler/ir` and `compiler/codegen`, plus `core/simd.qdx` closed trait `simd`, helpers and tests.
+4. **Built.** Write 8-way AVX2 chunk compression in `std/crypto/blake3/blake3_avx2.qdx` (**2,030 MiB/s**, `6.29 insn/B`, `112 B` heap, verified against official vectors and documented in `docs/bench/blake3-scaling.md`) and `u8x32` fast paths in `core/bytes.qdx` (`index_of_byte`, `contains`).
+5. **Remaining follow-up.** Propagate `layout.qdx` byte offsets and `ymm` flags into `v_make`, `v_get`, `v_switch` and `vec[T]` so 256-bit vectors can also be stored inline as fields of heap records, unions, lists and `vec[T]`.
