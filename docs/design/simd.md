@@ -1,6 +1,6 @@
 # First-class SIMD vectors (`u32x8`) and multi-word values (`S2`)
 
-Status: decided 24 November 2026, not yet built. Targets `x1` (`x86-64-v3`, which guarantees AVX2 and 16 256-bit `ymm0..ymm15` registers). Also lays the multi-word value foundation needed by fixed-size value arrays (`arrays.md`).
+Status: started 25 November 2026 (step 1 — `size_of`, `align_of` and `block_layout` — built at `a5961b3`). Targets `x1` (`x86-64-v3`, which guarantees AVX2 and 16 256-bit `ymm0..ymm15` registers). Also lays the multi-word value foundation needed by fixed-size value arrays (`arrays.md`).
 
 ## Requirements
 
@@ -65,7 +65,7 @@ Minimal AVX2 primitive set on `u32x8`:
 
 ## Order of work
 
-1. Generalize `size_of`, `align_of` and field byte offsets across `compiler/checked/`, `compiler/ir/` and `compiler/codegen/` (keeping 8-byte scalar layout bit-identical and verifying `1.000` on all existing benchmarks).
+1. **Built (`a5961b3`).** Generalize `size_of`, `align_of` and field byte offsets in `compiler/checked/layout.qdx`, `compiler/ir/trmc.qdx` and `compiler/codegen/` (`regions.qdx`, `emit.qdx`, `direct.qdx`), keeping 8-byte scalar layout bit-identical and verified `1.000` on all benchmarks.
 2. Add `ymm` register class, 32-byte aligned spills and `ymm0..ymm7` calling convention to `compiler/codegen/`.
 3. Add `u32x8` type and AVX2 machine ops to `compiler/ast`, `compiler/builtins`, `compiler/check`, `compiler/ir` and `compiler/codegen`.
 4. Write 8-way AVX2 chunk compression in `std/crypto/blake3` (verified against all official vectors and benchmarked in `docs/bench/blake3-scaling.md`).

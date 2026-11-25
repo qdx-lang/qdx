@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 24 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 25 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -112,6 +112,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**25 November 2026**
+
+- Added centralized multi-word value layout (`size_of`, `align_of`, `reg_class`, `type_layout`, `field_layout`, `block_layout` and aligned byte-offset helpers) in `compiler/checked/layout.qdx` and wired `compiler/codegen/regions.qdx`, `compiler/codegen/emit.qdx`, `compiler/codegen/direct.qdx` and `compiler/ir/trmc.qdx` through it (`S2`/`A1` step 1). Every benchmark and `compiler_builds_tasks` run the exact same number of instructions (`1.000`).
 
 **24 November 2026**
 
