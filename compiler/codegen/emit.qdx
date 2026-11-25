@@ -1160,12 +1160,12 @@ fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine
 }
 
 fn captures_stored(index: i64) -> code {
-  if index == 0 { c_empty() } else { pop_rcx().seq3(mov_rax_plus_from_rcx(word * index), captures_stored(index - 1)) }
+  if index == 0 { c_empty() } else { pop_rcx().seq3(mov_rax_plus_from_rcx(closure_capture_offset@compiler/checked(index - 1)), captures_stored(index - 1)) }
 }
 
 fn emitted_closure(self: map[bytes, place], label: bytes, captures: list[atom@compiler/ir]) -> code {
   self.pushed_atoms(captures)
-    .seq7(mov_eax_imm32(word * (closure_header_words + captures.len())), c_call(to: to_alloc()),
+    .seq7(mov_eax_imm32(closure_block_size@compiler/checked(captures.len())), c_call(to: to_alloc()),
       captures_stored(captures.len()), lea_rcx_to(to_fn_desc(name: label)), minus(register_rcx, register_rax),
       mov_rax_plus_from_rcx(0))
 }
@@ -1177,20 +1177,20 @@ fn placed_atoms(self: list[placed_atom@compiler/ir]) -> list[atom@compiler/ir] {
   }
 }
 
-fn stored_placed(first_slot: i64, last_first: list[placed_atom@compiler/ir]) -> code {
+fn stored_placed(tagged: bool, last_first: list[placed_atom@compiler/ir]) -> code {
   match last_first {
     nil() => c_empty(),
     cons(head, tail) => pop_rcx()
-      .seq3(mov_rax_plus_from_rcx(word * (first_slot + head.slot)), stored_placed(first_slot, tail))
+      .seq3(mov_rax_plus_from_rcx(scalar_field_offset@compiler/checked(tagged, head.slot)), stored_placed(tagged, tail))
   }
 }
 
 fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code {
   if not tagged and fields.len() == 0 { mov_eax_imm32(0) } else {
     self.pushed_atoms(fields.placed_atoms())
-      .seq5(mov_eax_imm32(word * (tag_words@compiler/checked(tagged) + fields.len())),
+      .seq5(mov_eax_imm32(scalar_block_size@compiler/checked(tagged, fields.len())),
       c_call(to: to_alloc()),
-      stored_placed(tag_words@compiler/checked(tagged), fields.reversed()),
+      stored_placed(tagged, fields.reversed()),
       store_tag(tagged, case_index))
   }
 }
@@ -1932,7 +1932,7 @@ fn fields_bound(self: fn_info, binders: list[bytes], from: subject, index: i64, 
   match binders {
     nil() => done,
     cons(head, tail) => {
-      let disp = word * (union_tag_words + index);
+      let disp = scalar_field_offset@compiler/checked(true, index);
       let next = if head == ignored_field@compiler/ast { done } else {
         match self.registers.value_of(head) {
           found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
@@ -2019,7 +2019,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
       if tail and self.returns_fields and not tagged { env.fields_returned(fields) }
       else { env.emitted_make(tagged, case_index, fields) },
     v_block(body) => self.emitted_term(env, depth, tail, body),
-    v_get(target, index) => env.load_rax(target).seq(mov_rax_from_rax_plus(word * index)),
+    v_get(target, index) => env.load_rax(target).seq(mov_rax_from_rax_plus(scalar_field_offset@compiler/checked(false, index))),
     v_region(body, kept) => self.emitted_region(env, depth, v.at, body, kept),
     v_switch(scrutinee, arms) => self.switched(env, depth, tail, scrutinee, arms, missing())
   }
@@ -3020,7 +3020,7 @@ fn descriptor_body(entry: target, case_index: i64, block: code, hash: bytes) -> 
 fn plain_block() -> code { (0.imm64() ++ 0.imm64() ++ 0.imm64()).inline_data() }
 
 fn closure_block(name: bytes, captures: i64) -> code {
-  (word * (closure_header_words + captures)).imm64().inline_data()
+  closure_block_size@compiler/checked(captures).imm64().inline_data()
     .seq3(c_rel64(to: to_closure_scan(name: name)), 0.imm64().inline_data())
 }
 
@@ -3052,7 +3052,7 @@ fn shared_register_count() -> i64 { argument_registers().shared_prefix(indirect_
 
 record closure_shape { explicit: i64, total: i64 }
 
-fn capture_disp(self: closure_shape, position: i64) -> i64 { word * (closure_header_words + position - self.explicit) }
+fn capture_disp(self: closure_shape, position: i64) -> i64 { closure_capture_offset@compiler/checked(position - self.explicit) }
 
 fn register_at(self: list[i64], position: i64) -> i64 {
   match self {
