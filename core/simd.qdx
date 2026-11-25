@@ -136,3 +136,89 @@ test simd_unpack_and_permute_transpose_lanes {
   let col0 = simd_test_transpose_row0();
   col0 == u32x8_from(0, 10, 20, 30, 40, 50, 60, 70)
 }
+
+record simd_test_mix { a: i64, v: u32x8, b: i64, w: u8x32 }
+
+union simd_test_tagged {
+  st_none(),
+  st_one(x: u32x8),
+  st_two(k: i64, x: u32x8, m: i64)
+}
+
+fn simd_test_try_maybe(m: maybe[u32x8]) -> maybe[u32x8] {
+  let v = m?;
+  found(value: v + u32x8_splat(1))
+}
+
+fn simd_test_try_result(r: result[u32x8, bytes]) -> result[u32x8, bytes] {
+  let v = r?;
+  ok(value: v + u32x8_splat(2))
+}
+
+fn simd_test_sum_list(xs: list[u32x8], acc: u32x8) -> u32x8 {
+  match xs {
+    nil() => acc,
+    cons(head, tail) => simd_test_sum_list(tail, acc + head)
+  }
+}
+test simd_inline_records_unions_lists_and_regions {
+  let v1 = u32x8_from(1, 2, 3, 4, 5, 6, 7, 8);
+  let v2 = u32x8_from(10, 20, 30, 40, 50, 60, 70, 80);
+  let w1 = u8x32_splat(0x5A);
+  let m = simd_test_mix(a: 42, v: v1, b: 99, w: w1);
+  let m_reg = region {
+    let tmp = simd_test_mix(a: 7, v: v2, b: 13, w: w1);
+    simd_test_mix(a: tmp.a + 1, v: tmp.v + v1, b: tmp.b + 2, w: tmp.w)
+  };
+  let u1: simd_test_tagged = st_one(x: v1);
+  let u2: simd_test_tagged = st_two(k: 5, x: v2, m: 9);
+  let r1 = match u1 {
+    st_none() => u32x8_splat(0),
+    st_one(x) | st_two(_, x, _) => x
+  };
+  let r2 = match u2 {
+    st_none() => u32x8_splat(0),
+    st_one(x) | st_two(_, x, _) => x
+  };
+  let tm_reg: simd_test_tagged = region { st_two(k: 11, x: v1 + v2, m: 22) };
+  let ok_tm = match tm_reg {
+    st_two(k, x, m) => k == 11 and m == 22 and x == (v1 + v2),
+    st_none() | st_one(_) => false
+  };
+  let ok_try = simd_test_try_maybe(found(value: v1)) == found(value: v1 + u32x8_splat(1))
+    and simd_test_try_result(ok(value: v2)) == ok(value: v2 + u32x8_splat(2));
+  let xs: list[u32x8] = region { [v1, v2, v1 + v2] };
+  m.a == 42 and m.b == 99 and m.v == v1 and m.w == w1
+    and m_reg.a == 8 and m_reg.b == 15 and m_reg.v == (v2 + v1) and m_reg.w == w1
+    and r1 == v1 and r2 == v2 and ok_tm == true and ok_try == true
+    and simd_test_sum_list(xs, u32x8_splat(0)) == (v1 + v2 + v1 + v2)
+}
+
+fn simd_test_build_vec(n: i64, acc: vec[u32x8]) -> vec[u32x8] {
+  if n == 0 { acc }
+  else { simd_test_build_vec(n - 1, acc.pushed(u32x8_splat(u32(n)))) }
+}
+test simd_vec_operations_and_region_evacuation {
+  let v1 = u32x8_from(1, 2, 3, 4, 5, 6, 7, 8);
+  let v2 = u32x8_from(10, 20, 30, 40, 50, 60, 70, 80);
+  let v3 = u32x8_from(100, 200, 300, 400, 500, 600, 700, 800);
+  let a: vec[u32x8] = empty_vec();
+  let d = a.pushed(v1).pushed(v2).pushed(v3);
+  let e = d.with_at(1, v1 + v3);
+  let f = d.truncated(2);
+  let built = simd_test_build_vec(10, vec_with_capacity(4));
+  let ok_pop = match built.pop() {
+    vec_empty() => false,
+    vec_item(last, rest) => last == u32x8_splat(1) and rest.len() == 9 and rest.at(8) == u32x8_splat(2)
+  };
+  let reg_vec: vec[u32x8] = region {
+    let tmp = simd_test_build_vec(5, empty_vec());
+    tmp.with_at(2, v2)
+  };
+  d.len() == 3 and d.at(0) == v1 and d.at(1) == v2 and d.at(2) == v3
+    and e.at(1) == (v1 + v3) and d.at(1) == v2
+    and f.len() == 2 and f == empty_vec().pushed(v1).pushed(v2) and f != d
+    and built.len() == 10 and built.at(0) == u32x8_splat(10) and built.at(9) == u32x8_splat(1)
+    and ok_pop == true
+    and reg_vec.len() == 5 and reg_vec.at(0) == u32x8_splat(5) and reg_vec.at(2) == v2 and reg_vec.at(4) == u32x8_splat(1)
+}

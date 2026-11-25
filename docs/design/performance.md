@@ -112,7 +112,7 @@ Each step is its own set of commits, measured on every benchmark, with the full 
 9. **Registers.** Built, as Generated code in `docs/content/internals.md` describes, with the numbers of each of its eight steps above.
 10. **Checks (`P10`).** A check that an enclosing condition already proves is removed, but only if the counts show that checks matter. `P1a` measurements at `6264cc3` showed `div` is 0.003% of `compiler_builds_tasks` and 3 instructions in `sha256_records`, and all branches in `sha256_records` are 1.1%, so `P10` is deferred until byte-heavy codecs (`M2`) or fixed arrays (`arrays.md`) make bounds-check elimination pay.
 11. **Parallelism (`P11`, designed in `parallelism.md`).** Deterministic fork-join (`join(f, g)`) over shared atomic heap chunks (zero-copy on join) and per-worker growing stacks (`stack.md`).
-12. **SIMD vectors (`S2`, designed in `simd.md`).** First-class 256-bit `u32x8` AVX2 value types over a generalized multi-word value layout and `ymm0..ymm15` register class.
+12. **SIMD vectors (`S2`, built).** First-class 256-bit integer SIMD family (`u8x32`..`i64x4`) over a generalized multi-word value layout and `ymm0..ymm15` register class.
 
 ## Rejected
 

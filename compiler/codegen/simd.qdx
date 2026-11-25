@@ -399,15 +399,17 @@ fn emitted_simd_builtin(self: map[bytes, place], at: pos@compiler/ast, which: ma
       let p = self.ymm_pair(args.atom_at(0), args.atom_at(1));
       p.load.seq(vperm2i128(dst, p.r1, p.r2, 0x31))
     },
+    m_vec_at(elem) => if elem.is_simd_type() { gen_vec_at_ymm(self, at, dst, args.atom_at(0), args.atom_at(1)) }
+      else { panic("scalar m_vec_at reached emitted_simd_builtin") },
     m_halt() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
       | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
       | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
       | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
       | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
       | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
-      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity() | m_vec_at() | m_vec_with_at()
-      | m_vec_pushed() | m_vec_truncated() | m_vec_with_at_in_place() | m_vec_pushed_in_place()
-      | m_vec_truncated_in_place() => panic("non-simd builtin reached emitted_simd_builtin")
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+      | m_vec_truncated_in_place(_) => panic("non-simd builtin reached emitted_simd_builtin")
   }
 }
 
@@ -425,9 +427,9 @@ fn is_simd_builtin(self: machine_op@compiler/builtins) -> bool {
       | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
       | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
       | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
-      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity() | m_vec_at() | m_vec_with_at()
-      | m_vec_pushed() | m_vec_truncated() | m_vec_with_at_in_place() | m_vec_pushed_in_place()
-      | m_vec_truncated_in_place() => false
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+      | m_vec_truncated_in_place(_) => false
   }
 }
 
@@ -486,27 +488,35 @@ fn collect_simd_sigs(self: list[ir_func@compiler/ir], acc: simd_sigs) -> simd_si
   }
 }
 
+fn cases_have_ymm(self: list[ir_case@compiler/ir]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.ymm.any_ymm() or tail.cases_have_ymm()
+  }
+}
+
 fn uses_simd_value(self: value@compiler/ir, sigs: simd_sigs) -> bool {
   match self.kind {
-    v_builtin(which, _) => which.is_simd_builtin(),
+    v_builtin(which, _) => which.is_simd_builtin() or which.is_wide_vec_builtin(),
     v_call(name, type_args, _) => {
       let label = name.instance_label@compiler/ast(type_args);
       sigs.ret_ymm.contains(label) or sigs.param_ymm.contains(label)
     },
+    v_get(_, _, _, is_ymm) => is_ymm,
     v_if(_, then_t, else_t) => then_t.uses_simd_term(sigs) or else_t.uses_simd_term(sigs),
     v_short(_, _, right) => right.uses_simd_term(sigs),
     v_block(body) | v_region(body, _) => body.uses_simd_term(sigs),
     v_switch(_, arms) => arms.uses_simd_arms(sigs),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _) => false
+      | v_make(_, _, _) => false
   }
 }
 
 fn uses_simd_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs) -> bool {
   match self {
     nil() => false,
-    cons(head, tail) => head.body.uses_simd_term(sigs) or tail.uses_simd_arms(sigs)
+    cons(head, tail) => head.cases.cases_have_ymm() or head.body.uses_simd_term(sigs) or tail.uses_simd_arms(sigs)
   }
 }
 
@@ -533,6 +543,25 @@ fn param_ymm_map(params: list[bytes], flags: list[bool], acc: map[bytes, bool]) 
   }
 }
 
+fn bind_case_ymm(binders: list[bytes], flags: list[bool], vars: map[bytes, bool]) -> map[bytes, bool] {
+  match binders {
+    nil() => vars,
+    cons(b, bt) => match flags {
+      nil() => vars,
+      cons(f, ft) =>
+        if f and b != ignored_field@compiler/ast { bind_case_ymm(bt, ft, vars.with_entry(b, true)) }
+        else { bind_case_ymm(bt, ft, vars) }
+    }
+  }
+}
+
+fn bind_cases_ymm(self: list[ir_case@compiler/ir], vars: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => vars,
+    cons(head, tail) => tail.bind_cases_ymm(bind_case_ymm(head.binders, head.ymm, vars))
+  }
+}
+
 fn value_returns_ymm(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> bool {
   match self.kind {
     v_atom(a) => match a.atom_name() {
@@ -541,19 +570,21 @@ fn value_returns_ymm(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, 
     },
     v_builtin(which, _) => which.returns_ymm(),
     v_call(name, type_args, _) => sigs.ret_ymm.contains(name.instance_label@compiler/ast(type_args)),
+    v_get(_, _, _, is_ymm) => is_ymm,
     v_if(_, then_t, else_t) => then_t.term_returns_ymm(sigs, vars) or else_t.term_returns_ymm(sigs, vars),
     v_block(body) | v_region(body, _) => body.term_returns_ymm(sigs, vars),
     v_switch(_, arms) => arms.arms_return_ymm(sigs, vars),
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _) => false
+      | v_make(_, _, _) => false
   }
 }
 
 fn arms_return_ymm(self: list[ir_arm@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> bool {
   match self {
     nil() => false,
-    cons(head, tail) => head.body.term_returns_ymm(sigs, vars) or tail.arms_return_ymm(sigs, vars)
+    cons(head, tail) =>
+      head.body.term_returns_ymm(sigs, head.cases.bind_cases_ymm(vars)) or tail.arms_return_ymm(sigs, vars)
   }
 }
 
@@ -570,14 +601,39 @@ fn collect_ymm_value(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, 
     v_switch(_, arms) => arms.collect_ymm_arms(sigs, vars),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
       | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _) => vars
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => vars
   }
 }
 
 fn collect_ymm_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
   match self {
     nil() => vars,
-    cons(head, tail) => tail.collect_ymm_arms(sigs, head.body.collect_ymm_term(sigs, vars))
+    cons(head, tail) =>
+      tail.collect_ymm_arms(sigs, head.body.collect_ymm_term(sigs, head.cases.bind_cases_ymm(vars)))
+  }
+}
+
+fn env_as_ymm_vars(self: list[map_entry[bytes, place]], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.env_as_ymm_vars(match head.value {
+      in_ymm(_) | in_ymm0() | in_ymm_frame(_) => acc.with_entry(head.key, true),
+      in_frame(_) | in_register(_) | in_rax() => acc
+    })
+  }
+}
+
+fn value_returns_ymm_in(self: value@compiler/ir, sigs: simd_sigs, env: map[bytes, place]) -> bool {
+  match self.kind {
+    v_atom(a) => env.is_ymm_atom(a),
+    v_builtin(which, _) => which.returns_ymm(),
+    v_call(name, type_args, _) => sigs.ret_ymm.contains(name.instance_label@compiler/ast(type_args)),
+    v_get(_, _, _, is_ymm) => is_ymm,
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) => false,
+    v_if(_, _, _) | v_block(_) | v_region(_, _) | v_switch(_, _) =>
+      self.value_returns_ymm(sigs, env.map_entries().env_as_ymm_vars(empty_map()))
   }
 }
 
@@ -838,15 +894,100 @@ fn emitted_mixed_call(self: fn_info, env: map[bytes, place], tail: bool, label: 
   }
 }
 
+fn any_ymm_placed(self: list[placed_atom@compiler/ir], env: map[bytes, place]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => env.is_ymm_atom(head.value) or tail.any_ymm_placed(env)
+  }
+}
+
+fn make_field_specs(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> list[field_spec@compiler/checked] {
+  match atoms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: field_spec@compiler/checked(type: t_never@compiler/ast(),
+        layout: if self.is_ymm_atom(head) { ymm_layout@compiler/checked() } else { gpr_layout@compiler/checked() }),
+      tail: self.make_field_specs(tail))
+  }
+}
+
+fn push_gpr_make_fields(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> code {
+  match atoms {
+    nil() => c_empty(),
+    cons(head, tail) =>
+      if self.is_ymm_atom(head) { self.push_gpr_make_fields(tail) }
+      else { self.pushed_atom(head).seq(self.push_gpr_make_fields(tail)) }
+  }
+}
+
+record gpr_field_off { atom: atom@compiler/ir, offset: i64 }
+
+fn collect_gpr_offs(self: map[bytes, place], atoms: list[atom@compiler/ir],
+  fields: list[field_layout@compiler/checked]) -> list[gpr_field_off] {
+  match atoms {
+    nil() => [],
+    cons(a, at) => match fields {
+      nil() => [],
+      cons(fl, ft) =>
+        if self.is_ymm_atom(a) { self.collect_gpr_offs(at, ft) }
+        else { cons(head: gpr_field_off(atom: a, offset: fl.offset), tail: self.collect_gpr_offs(at, ft)) }
+    }
+  }
+}
+
+fn store_gpr_offs_rev(offs: list[gpr_field_off]) -> code {
+  match offs {
+    nil() => c_empty(),
+    cons(head, tail) => pop_rcx().seq3(mov_rax_plus_from_rcx(head.offset), store_gpr_offs_rev(tail))
+  }
+}
+
+fn store_ymm_make_fields(self: map[bytes, place], atoms: list[atom@compiler/ir],
+  fields: list[field_layout@compiler/checked]) -> code {
+  match atoms {
+    nil() => c_empty(),
+    cons(a, at) => match fields {
+      nil() => c_empty(),
+      cons(fl, ft) =>
+        if self.is_ymm_atom(a) {
+          let src = self.ymm_src_reg(a, ymm_scratch);
+          src.load.seq3(vmovdqu_store_mem(register_rax, fl.offset, src.reg), self.store_ymm_make_fields(at, ft))
+        } else {
+          self.store_ymm_make_fields(at, ft)
+        }
+    }
+  }
+}
+
+fn emitted_mixed_make(self: map[bytes, place], tagged: bool, case_index: i64,
+  fields: list[placed_atom@compiler/ir]) -> code {
+  let ordered = fields.in_slot_order(0);
+  let specs = self.make_field_specs(ordered);
+  let layout = layout_from_specs@compiler/checked(specs, tag_bytes@compiler/checked(tagged), word);
+  let gpr_offs = self.collect_gpr_offs(ordered, layout.fields);
+  self.push_gpr_make_fields(ordered)
+    .seq6(mov_eax_imm32(layout.size), c_call(to: to_alloc()),
+      store_gpr_offs_rev(gpr_offs.reversed()),
+      self.store_ymm_make_fields(ordered, layout.fields),
+      store_tag(tagged, case_index))
+}
+
 fn value_to_ymm(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code {
   match v.kind {
     v_atom(a) => env.load_ymm(target, a),
+    v_get(subject, _, offset, _) => match env.source_of(subject) {
+      found(s) => match s {
+        from_register(number) => vmovdqu_load_mem(target, number, offset),
+        from_frame(_) | from_immediate(_) => env.load_rax(subject).seq(vmovdqu_load_mem(target, register_rax, offset))
+      },
+      missing() => env.load_rax(subject).seq(vmovdqu_load_mem(target, register_rax, offset))
+    },
     v_builtin(which, args) =>
       if which.returns_ymm() { env.emitted_simd_builtin(v.at, which, args, target) }
       else { self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm(target, ymm_acc)) },
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
       | v_region(_, _) | v_switch(_, _) =>
       self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm(target, ymm_acc))
   }
