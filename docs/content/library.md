@@ -372,7 +372,7 @@ In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`
 | `items.len()` | `i64` | The number of items. | Grows with the length. |
 | `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
-| `items.sorted()` | `list[T]` | The items ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows with the square of the length. |
+| `items.sorted()` | `list[T]` | The items stably ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows as $n \log n$. |
 | `items.sorted_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "language#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
 | `items.mapped(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack; grows with the length. |
 | `items.filtered(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack; grows with the length. |
