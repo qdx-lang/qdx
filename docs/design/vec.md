@@ -1,6 +1,6 @@
 # Dynamic contiguous arrays (`vec[T]`, `V1`)
 
-Status: started 25 November 2026 (step 1 — `t_vec`, 7 primitives, region evacuation/scanning and `core/vec.qdx` — built). Depends on `compiler/checked/layout.qdx` (`a5961b3`, built). Enables `Proposal 4` (moving worlds out of the compiler into `engine/`), `M2` codecs (`gzip`, `tar`, TLS), and $O(1)$-split parallel `par_mapped` / `par_folded` (`P11`).
+Status: built 25 November 2026 (`t_vec`, 7 primitives, region evacuation/scanning, `core/vec.qdx`, `compiler/ir/unique.qdx` static uniqueness in-place updates, and `docs/bench/vec-scaling.md`). Depends on `compiler/checked/layout.qdx` (`a5961b3`, built). Enables `Proposal 4` (moving worlds out of the compiler into `engine/`), `M2` codecs (`gzip`, `tar`, TLS), and $O(1)$-split parallel `par_mapped` / `par_folded` (`P11`).
 
 ## Requirements
 
@@ -53,5 +53,5 @@ Runs after `P7` unboxing (`compiler/ir/unbox.qdx`) so loop state records (`state
 ## Order of work
 
 1. **Built.** **Type, safe-copy primitives, regions and `core/vec.qdx`:** Added `t_vec(elem)`, the 7 primitives (`empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed`, `vec_truncated`), `regions.qdx` evacuation/scanning (with capacity trimming), `core/vec.qdx` (`vec_pop`, `pop`, `at`, `with_at`, `pushed`, `truncated`, `get`, `last`, `sliced`, `appended`/`++`, `to_vec`, `to_list`, `reversed`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`, `sorted`, `sorted_by`, and all 7 trait `impl`s) and inline tests, verified `1.000` on all benchmarks.
-2. **Static uniqueness (`compiler/ir/unique.qdx`):** Lower unique `pushed`, `with_at` and `truncated` to in-place operations (with `region` boundary protection and interprocedural parameter uniqueness).
-3. **Benchmarks and adoption:** Measure 1,000,000-element `vec` push/index/pop/sort, confirm amortized $O(1)$ zero-copy behaviour, and reseed.
+2. **Built.** **Static uniqueness (`compiler/ir/unique.qdx`):** Interprocedural optimistic fixed-point uniqueness analysis with `region` boundary protection, `st_fields` return tracking, and inlined union-case ownership propagation, lowering unique `vec_pushed`, `vec_with_at` and `vec_truncated` to in-place machine operations.
+3. **Built.** **Benchmarks (`docs/bench/vec-scaling.md`):** Measured `push`, `with_at`, `pop`, `sort_vec` and `sort_list` up to 1,000,000 elements (`3,906×` faster `push`, `14,775×` faster zero-alloc `with_at`, `2,551×` faster `pop`, `394×` faster `sort_vec` beating `sort_list` by `2.07×` with `4.60×` less heap at `256,000`), and reseeded.
