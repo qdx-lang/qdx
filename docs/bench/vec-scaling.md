@@ -68,12 +68,61 @@ The `P1a` breakdown makes the bottleneck unmistakable:
   - `sort_vec` already makes **41% fewer function calls** (`67,901` vs `114,306`) and **9% fewer branches** (`466,076` vs `512,024`) than `sort_list`, because `vec_sort_range` splits by index (`mid = start + n / 2`) in $O(1)$ instead of walking half the linked list (`take_split`).
   - Once Step 2 removes the `128.6M` `rep` copies in `vec_merged_by` and `sliced`, `sort_vec` will run in $O(N \log N)$ with contiguous cache-friendly blocks and ~3× less heap than `sort_list`.
 
-## 2. Step 2 (static uniqueness — pending)
+## 2. Step 2: static uniqueness (`compiler/ir/unique.qdx`)
 
-*To be filled in after `compiler/ir/unique.qdx` lands, comparing the exact same `N = 1,000 .. 16,000` workloads plus `N = 64,000`, `256,000` and `1,000,000`.*
+`compiler/ir/unique.qdx` runs after `P7` unboxing and copy elimination (`without_copies`), performs interprocedural optimistic fixed-point uniqueness analysis (with `region` boundary protection, `st_fields` return tracking, and inlined union-case ownership propagation), and lowers unique `vec_pushed`, `vec_with_at` and `vec_truncated` calls to in-place machine operations.
 
-Expected impact at `N = 16,000`:
-- `push`: **1.29 GiB → ~256 KiB** heap (~5,000× less), **~285 ms → < 0.2 ms** (> 1,000× faster)
-- `with_at`: **1.91 GiB → 0 B** heap, **~561 ms → < 0.2 ms** (> 2,500× faster)
-- `pop`: **977 MiB → 0 B** heap, **~273 ms → < 0.1 ms** (> 2,500× faster)
-- `sort_vec`: **3.82 GiB → ~2 MiB** heap (~1,900× less), **~775 ms → < 2.5 ms** (> 300× faster, beating `sort_list`'s 3.98 ms)
+### Direct comparison at `N = 16,000` (Step 1 safe-copy vs Step 2 static uniqueness)
+
+| Workload | Step 1 time | Step 2 time | Speedup | Step 1 heap | Step 2 heap | Heap reduction |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `push` | 285.174 ms | **0.073 ms** | **3,906×** | 1.29 GiB | **256 KiB** | **5,264×** |
+| `with_at` | 561.459 ms | **0.038 ms** | **14,775×** | 1.91 GiB | **0 B** *(64 B timer)* | **∞ (zero alloc)** |
+| `pop` | 273.008 ms | **0.107 ms** | **2,551×** | 977.11 MiB | **375 KiB** | **2,668×** |
+| `sort_vec` | 774.683 ms | **1.964 ms** | **394×** | 3.82 GiB | **2.32 MiB** | **1,689×** |
+| `sort_list` *(ref)* | 3.977 ms | 3.850 ms | 1.03× | 9.97 MiB | 9.97 MiB | 1.00× |
+
+### Scaling from `N = 1,000` to `1,000,000` (Step 2)
+
+| Workload | `N` | Wall time | `ns / op` | Heap allocated | Complexity observed |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `push` | 1,000 | 0.006 ms | 6.2 | 16.2 KiB | Amortized $O(N)$ |
+| `push` | 4,000 | 0.021 ms | 5.1 | 64.3 KiB | Amortized $O(N)$ |
+| `push` | 16,000 | 0.073 ms | 4.5 | 256.3 KiB | Amortized $O(N)$ |
+| `push` | 64,000 | 0.273 ms | 4.3 | 1.00 MiB | Amortized $O(N)$ |
+| `push` | 256,000 | 1.077 ms | 4.2 | 4.00 MiB | Amortized $O(N)$ |
+| `push` | 1,000,000 | **4.770 ms** | **4.8** | **16.00 MiB** | **210M pushes/s**, exact 2× doubling |
+| `with_at` | 1,000 | 0.003 ms | 2.6 | 0 B *(64 B timer)* | $O(N)$, zero allocation |
+| `with_at` | 16,000 | 0.038 ms | 2.4 | 0 B *(64 B timer)* | $O(N)$, zero allocation |
+| `with_at` | 64,000 | 0.149 ms | 2.3 | 0 B *(64 B timer)* | $O(N)$, zero allocation |
+| `with_at` | 256,000 | 0.682 ms | 2.7 | 0 B *(64 B timer)* | $O(N)$, zero allocation |
+| `with_at` | 1,000,000 | **4.896 ms** | **4.9** | **0 B** *(64 B timer)* | **204M random updates/s** |
+| `pop` | 1,000 | 0.007 ms | 6.9 | 23.5 KiB | $O(N)$ |
+| `pop` | 16,000 | 0.107 ms | 6.7 | 375.1 KiB | $O(N)$ |
+| `pop` | 64,000 | 0.422 ms | 6.6 | 1.46 MiB | $O(N)$ |
+| `pop` | 256,000 | 2.000 ms | 7.8 | 5.86 MiB | $O(N)$ |
+| `pop` | 1,000,000 | **8.013 ms** | **8.0** | **22.89 MiB** | **125M pops/s** *(24 B/iter inlined `vec_item`)* |
+| `sort_vec` | 1,000 | 0.095 ms | 94.6 | 117.0 KiB | $O(N \log N)$ (**1.71× faster** than `sort_list`) |
+| `sort_vec` | 4,000 | 0.428 ms | 106.9 | 530.5 KiB | $O(N \log N)$ (**1.80× faster** than `sort_list`) |
+| `sort_vec` | 16,000 | 1.964 ms | 122.8 | 2.32 MiB | $O(N \log N)$ (**1.96× faster** than `sort_list`) |
+| `sort_vec` | 64,000 | 8.977 ms | 140.3 | 10.24 MiB | $O(N \log N)$ (**2.09× faster** than `sort_list`) |
+| `sort_vec` | 256,000 | **40.459 ms** | **158.0** | **44.87 MiB** | $O(N \log N)$ (**2.07× faster**, **4.60× less heap** than `sort_list`) |
+| `sort_list` | 64,000 | 18.729 ms | 292.6 | 45.75 MiB | $O(N \log N)$ reference |
+| `sort_list` | 256,000 | 83.835 ms | 327.5 | 206.46 MiB | $O(N \log N)$ reference |
+
+### `P1a` instruction-class comparison at `N = 4,000` (Step 1 → Step 2)
+
+| Workload | Total inst (Step 1 → Step 2) | `inst / op` | `call` | `rep` (Step 1 → Step 2) |
+| --- | ---: | ---: | ---: | ---: |
+| `push` | 64,352,705 → **223,860** (**287× fewer**) | 16,088 → **56.0** | 4,008 → **103** | 64,048,018 → **33,117** |
+| `with_at` | 128,399,935 → **232,897** (**551× fewer**) | 32,100 → **58.2** | 4,000 → **42** | 128,063,988 → **58** |
+| `pop` | 64,395,948 → **253,450** (**254× fewer**) | 16,099 → **63.4** | 7,999 → **4,067** | 64,047,972 → **94** |
+| `sort_vec` | 134,159,955 → **4,211,237** (**31.9× fewer**) | 33,540 → **1,052.8** | 67,901 → **16,048** | 128,608,628 → **77** |
+| `sort_list` | 4,673,691 → 4,702,803 | 1,175.7 | 114,359 | 85 |
+
+### Takeaways
+
+1. **Zero-copy `with_at` and `sort_vec`:** At `N = 4,000`, `rep` dropped from `128.1M` to `58` (`with_at`) and from `128.6M` to `77` (`sort_vec`) — confirming that `vec_merged_by` and `copy_range` write every merged element directly into the pre-allocated `vec_with_capacity(n)` buffer with zero reallocations.
+2. **`vec` merge sort beats `list` merge sort decisively:** At `N = 256,000`, `sort_vec` runs in **40.5 ms** vs `sort_list`'s **83.8 ms** (**2.07× faster**), allocates **4.60× less heap** (`44.9 MiB` vs `206.5 MiB`), and makes **7.1× fewer calls** (`16,048` vs `114,359` at `N = 4,000`).
+3. **Remaining `pop` observation:** In `drain_vec`, `pop` was single-call inlined into `drain_vec`, so `vec_item(top, rest)` was constructed and immediately matched inside `drain_vec` (costing 24 B per pop, `22.9 MiB` at `1M` pops, while `truncated` itself ran 100% in-place with zero array copies). Eliminating short-lived matched union allocations inside a single function (union unboxing of `let x = make_case(...); match x { ... }`) would drop `pop`'s heap to `0 B` as well.
+4. **Zero regression on existing benchmarks:** Because `with_unique_vecs_in_place()` fast-paths out when a program has no `vec` updates, all 5 existing benchmarks and `compiler_builds_tasks` remain at `1.000`.
