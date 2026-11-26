@@ -40,9 +40,9 @@ test benchmarks_lists_sha256_and_allocation {
 
 fn counted_build(compiler: bytes, program: bytes, output: bytes) -> i64 {
   region {
-    if run_program@std/process(compiler, ["build", "--count-instructions", program, "-o", output], "", "").unwrap() != 0 {
-      panic(compiler ++ " could not build " ++ program ++ " with --count-instructions")
-    } else { 0 }
+    panic_if_error(status_error(
+      run_program@std/process(compiler, ["build", "--count-instructions", program, "-o", output], "", "").unwrap(),
+      compiler ++ " could not build " ++ program ++ " with --count-instructions"))
   }
 }
 
@@ -64,45 +64,69 @@ test count_in_reads_instruction_count {
     and "wrong 42\n".count_in() == missing()
 }
 
+fn checked_count(executable: bytes, status: i64, out: bytes, err: bytes, expected: bytes) -> result[i64, bytes] {
+  if status != 0 { err(error: executable ++ " failed: " ++ err) }
+  else if out != expected { err(error: executable ++ " printed " ++ out.quoted() ++ ", not " ++ expected.quoted()) }
+  else {
+    match err.count_in() {
+      found(n) => ok(value: n),
+      missing() => err(error: executable ++ " did not end with an instruction count: " ++ err)
+    }
+  }
+}
+test checked_count_validates_status_output_and_count {
+  checked_count("prog", 0, "ok\n", "instructions 99\n", "ok\n") == ok(value: 99)
+    and checked_count("prog", 1, "", "boom", "ok\n") == err(error: "prog failed: boom")
+    and checked_count("prog", 0, "no\n", "instructions 99\n", "ok\n")
+      == err(error: "prog printed \"no\\n\", not \"ok\\n\"")
+    and checked_count("prog", 0, "ok\n", "nope", "ok\n")
+      == err(error: "prog did not end with an instruction count: nope")
+}
+
+fn unwrap_count(res: result[i64, bytes]) -> i64 {
+  match res {
+    ok(n) => n,
+    err(msg) => panic(msg)
+  }
+}
+test unwrap_count_returns_ok_value {
+  unwrap_count(ok(value: 7)) == 7
+}
+
 fn count_of(executable: bytes, arguments: list[bytes], expected: bytes) -> i64 {
   region {
     let output_path = executable ++ ".out";
     let error_path = executable ++ ".err";
-    if run_program@std/process(executable, arguments, output_path, error_path).unwrap() != 0 {
-      panic(executable ++ " failed: " ++ read_file@std/io(error_path).unwrap())
-    } else if read_file@std/io(output_path).unwrap() != expected {
-      panic(executable ++ " printed " ++ read_file@std/io(output_path).unwrap().quoted() ++ ", not " ++ expected.quoted())
-    } else {
-      let err = read_file@std/io(error_path).unwrap();
-      match err.count_in() {
-        found(n) => n,
-        missing() => panic(executable ++ " did not end with an instruction count: " ++ err)
-      }
-    }
+    let status = run_program@std/process(executable, arguments, output_path, error_path).unwrap();
+    unwrap_count(checked_count(executable, status, read_file@std/io(output_path).unwrap(),
+      read_file@std/io(error_path).unwrap(), expected))
   }
+}
+
+fn report_line(name: bytes, old_count: i64, new_count: i64) -> bytes {
+  name ++ " old " ++ old_count.to_text() ++ " new " ++ new_count.to_text()
+    ++ " new/old " ++ (new_count * parts_per_unit / old_count).ratio_text() ++ "\n"
+}
+test report_line_formats_counts_and_ratio {
+  report_line("bench", 200, 150) == "bench old 200 new 150 new/old 0.750\n"
 }
 
 fn reported(name: bytes, old_count: i64, new_count: i64) -> i64 {
   region {
-    print(name ++ " old " ++ old_count.to_text() ++ " new " ++ new_count.to_text()
-      ++ " new/old " ++ (new_count * parts_per_unit / old_count).ratio_text() ++ "\n");
+    print(report_line(name, old_count, new_count));
     new_count
   }
 }
 
 fn measured_programs(self: list[benchmark]) -> i64 {
-  match self {
-    nil() => 0,
-    cons(head, tail) => {
-      let old = benchmark_directory ++ "/" ++ head.name ++ ".old";
-      let new = benchmark_directory ++ "/" ++ head.name ++ ".new";
-      counted_build(committed_compiler, head.program, old);
-      counted_build(built_compiler, head.program, new);
-      reported(head.name, count_of(old, head.arguments, head.expected),
-        count_of(new, head.arguments, head.expected));
-      tail.measured_programs()
-    }
-  }
+  self.folded(0, |_, head| {
+    let old = benchmark_directory ++ "/" ++ head.name ++ ".old";
+    let new = benchmark_directory ++ "/" ++ head.name ++ ".new";
+    counted_build(committed_compiler, head.program, old);
+    counted_build(built_compiler, head.program, new);
+    reported(head.name, count_of(old, head.arguments, head.expected),
+      count_of(new, head.arguments, head.expected))
+  })
 }
 
 fn measured_compiler() -> i64 {

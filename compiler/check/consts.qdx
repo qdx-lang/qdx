@@ -24,24 +24,25 @@ fn located(at: pos@compiler/ast, v: const_value) -> expr@compiler/ast {
   }
 }
 
-fn closed_const_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, e: expr@compiler/ast, visiting: list[bytes]) -> expr@compiler/ast {
+fn closed_const_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, e: expr@compiler/ast,
+  visiting: list[bytes], load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> expr@compiler/ast {
   match e.kind {
     e_int(_, _, _) | e_bool(_) | e_bytes(_) => e,
     e_var(name) => match self.value_of(name) {
       missing() => e,
-      found(found) => located(e.at, self.const_value_of(found, visiting))
+      found(found) => located(e.at, self.const_value_of(found, visiting, load_embed))
     },
-    e_neg(operand) => expr(at: e.at, kind: e_neg(operand: self.closed_const_expr(c, operand, visiting))),
+    e_neg(operand) => expr(at: e.at, kind: e_neg(operand: self.closed_const_expr(c, operand, visiting, load_embed))),
     e_complement(operand) =>
-      expr(at: e.at, kind: e_complement(operand: self.closed_const_expr(c, operand, visiting))),
-    e_not(operand) => expr(at: e.at, kind: e_not(operand: self.closed_const_expr(c, operand, visiting))),
+      expr(at: e.at, kind: e_complement(operand: self.closed_const_expr(c, operand, visiting, load_embed))),
+    e_not(operand) => expr(at: e.at, kind: e_not(operand: self.closed_const_expr(c, operand, visiting, load_embed))),
     e_binary(op, left, right) => expr(at: e.at, kind: e_binary(op: op,
-      left: self.closed_const_expr(c, left, visiting),
-      right: self.closed_const_expr(c, right, visiting))),
+      left: self.closed_const_expr(c, left, visiting, load_embed),
+      right: self.closed_const_expr(c, right, visiting, load_embed))),
     e_call(name, type_args, args, dotted, _) =>
       if name == embed_function and dotted { plain_called_with_a_dot(e.at, name) }
       else if name == embed_function and type_args.len() == 0 {
-        c.embedded(e, self.closed_const_args(c, args, visiting))
+        c.embedded(e, self.closed_const_args(c, args, visiting, load_embed), load_embed)
       } else { c.not_constant_part(e.at) },
     e_if(_, _, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _)
       | e_block(_) | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _)
@@ -50,11 +51,11 @@ fn closed_const_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@co
 }
 
 fn closed_const_args(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, args: list[expr@compiler/ast],
-  visiting: list[bytes]) -> list[expr@compiler/ast] {
+  visiting: list[bytes], load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[expr@compiler/ast] {
   match args {
     nil() => [],
-    cons(head, tail) => cons(head: self.closed_const_expr(c, head, visiting),
-      tail: self.closed_const_args(c, tail, visiting))
+    cons(head, tail) => cons(head: self.closed_const_expr(c, head, visiting, load_embed),
+      tail: self.closed_const_args(c, tail, visiting, load_embed))
   }
 }
 
@@ -62,7 +63,8 @@ const embed_function = "embed"
 
 const embed_path_error = "embed takes one bytes value made of literals and constants: the file's path"
 
-fn embedded(self: const_decl@compiler/ast, e: expr@compiler/ast, args: list[expr@compiler/ast]) -> expr@compiler/ast {
+fn embedded(self: const_decl@compiler/ast, e: expr@compiler/ast, args: list[expr@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> expr@compiler/ast {
   match args {
     nil() => fail@compiler/report(e.at, embed_path_error),
     cons(head, tail) =>
@@ -70,27 +72,70 @@ fn embedded(self: const_decl@compiler/ast, e: expr@compiler/ast, args: list[expr
         fail@compiler/report(e.at, embed_path_error)
       } else {
         let path = self.evaluated(head).bytes_of();
-        expr(at: e.at, kind: e_bytes(text: embedded_file(e.at, path)))
+        expr(at: e.at, kind: e_bytes(text: load_embed(e.at, path)))
       }
   }
 }
 
-fn embedded_file(at: pos@compiler/ast, path: bytes) -> bytes {
+fn checked_embed_path(dir: bytes, path: bytes) -> result[bytes, bytes] {
   if path.len() == 0 or path.byte_at(0) == '/' or ("/" ++ path ++ "/").contains("/../") {
-    fail@compiler/report(at, "embed path must stay inside the directory of its file, but is '" ++ path ++ "'")
+    err(error: "embed path must stay inside the directory of its file, but is '" ++ path ++ "'")
   } else {
-    let full = at.file.source_directory() ++ path;
-    if is_directory@std/io(full) {
-      fail@compiler/report(at, "cannot embed '" ++ path ++ "': it is a directory")
-    } else if not is_file@std/io(full) {
-      fail@compiler/report(at, "cannot embed '" ++ path ++ "': no such file")
-    } else {
-      match read_file@std/io(full) {
-        ok(content) => content,
-        err(e) => fail@compiler/report(at, "cannot embed '" ++ path ++ "': " ++ e.show())
-      }
+    ok(value: dir ++ path)
+  }
+}
+test checked_embed_path_rejects_empty_absolute_and_parent_paths {
+  checked_embed_path("app/", "data.txt") == ok(value: "app/data.txt")
+    and checked_embed_path("app/", "") == err(error: "embed path must stay inside the directory of its file, but is ''")
+    and checked_embed_path("app/", "/etc/passwd")
+      == err(error: "embed path must stay inside the directory of its file, but is '/etc/passwd'")
+    and checked_embed_path("app/", "../secret")
+      == err(error: "embed path must stay inside the directory of its file, but is '../secret'")
+}
+
+fn validated_embed_path(at: pos@compiler/ast, dir: bytes, path: bytes) -> bytes {
+  match checked_embed_path(dir, path) {
+    ok(full) => full,
+    err(msg) => fail@compiler/report(at, msg)
+  }
+}
+test validated_embed_path_returns_valid_path {
+  validated_embed_path(pos@compiler/ast(file: "a.qdx", line: 1, col: 1), "app/", "x.txt") == "app/x.txt"
+}
+
+fn embed_read_outcome(path: bytes, loaded: result[bytes, io_error@std/io]) -> result[bytes, bytes] {
+  match loaded {
+    ok(content) => ok(value: content),
+    err(e) => match e {
+      is_a_directory(_) => err(error: "cannot embed '" ++ path ++ "': it is a directory"),
+      not_found(_) => err(error: "cannot embed '" ++ path ++ "': no such file"),
+      permission_denied(_) | already_exists(_) | not_a_directory(_) | no_space(_) | other(_, _) =>
+        err(error: "cannot embed '" ++ path ++ "': " ++ e.show())
     }
   }
+}
+test embed_read_outcome_formats_directory_missing_and_other_errors {
+  embed_read_outcome("a.txt", ok(value: "hi")) == ok(value: "hi")
+    and embed_read_outcome("dir", err(error: is_a_directory@std/io(path: "dir")))
+      == err(error: "cannot embed 'dir': it is a directory")
+    and embed_read_outcome("no", err(error: not_found@std/io(path: "no")))
+      == err(error: "cannot embed 'no': no such file")
+    and embed_read_outcome("x", err(error: permission_denied@std/io(path: "x")))
+      == err(error: "cannot embed 'x': " ++ permission_denied@std/io(path: "x").show())
+}
+
+fn embed_content_or_fail(at: pos@compiler/ast, path: bytes, loaded: result[bytes, io_error@std/io]) -> bytes {
+  match embed_read_outcome(path, loaded) {
+    ok(content) => content,
+    err(msg) => fail@compiler/report(at, msg)
+  }
+}
+test embed_content_or_fail_returns_loaded_bytes {
+  embed_content_or_fail(pos@compiler/ast(file: "a.qdx", line: 1, col: 1), "x.txt", ok(value: "hi")) == "hi"
+}
+
+fn embedded_file(at: pos@compiler/ast, path: bytes) -> bytes {
+  embed_content_or_fail(at, path, read_file@std/io(validated_embed_path(at, at.file.source_directory(), path)))
 }
 
 fn source_directory(self: bytes) -> bytes {
@@ -104,11 +149,12 @@ fn no_context() -> context {
     owner: no_owner())
 }
 
-fn const_value_of(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, visiting: list[bytes]) -> const_value {
+fn const_value_of(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast, visiting: list[bytes],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> const_value {
   if visiting.contains(c.name) {
     fail@compiler/report(c.at, "constant '" ++ c.name ++ "' is defined in terms of itself")
   } else {
-    let closed = self.closed_const_expr(c, c.value, cons(head: c.name, tail: visiting));
+    let closed = self.closed_const_expr(c, c.value, cons(head: c.name, tail: visiting), load_embed);
     no_context().check_expr(empty_map(), closed);
     c.evaluated(closed)
   }
@@ -273,11 +319,11 @@ test evaluated_folds_constant_expressions {
 }
 
 fn folded_constants(self: map[bytes, const_decl@compiler/ast], remaining: list[const_decl@compiler/ast],
-  folded: map[bytes, const_value]) -> map[bytes, const_value] {
+  folded: map[bytes, const_value], load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> map[bytes, const_value] {
   match remaining {
     nil() => folded,
     cons(head, tail) => self.folded_constants(tail,
-      folded.with_first_entry(head.name, self.const_value_of(head, [])))
+      folded.with_first_entry(head.name, self.const_value_of(head, [], load_embed)), load_embed)
   }
 }
 
@@ -410,11 +456,12 @@ fn resolved_funcs(self: map[bytes, const_value], funcs: list[func@compiler/ast])
   }
 }
 
-fn evaluated_note_kind(self: map[bytes, const_decl@compiler/ast], n: note_decl@compiler/ast) -> note_kind@compiler/ast {
+fn evaluated_note_kind(self: map[bytes, const_decl@compiler/ast], n: note_decl@compiler/ast,
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> note_kind@compiler/ast {
   match n.kind {
     nk_expr(value) => {
       let synth = const_decl@compiler/ast(at: n.at, name: "note '" ++ n.name ++ "'", value: value);
-      let closed = self.closed_const_expr(synth, value, []);
+      let closed = self.closed_const_expr(synth, value, [], load_embed);
       no_context().check_expr(empty_map(), closed);
       match synth.evaluated(closed) {
         cv_bytes(text) => nk_text(value: text),
@@ -429,80 +476,83 @@ fn evaluated_note_kind(self: map[bytes, const_decl@compiler/ast], n: note_decl@c
   }
 }
 
-fn evaluated_notes(self: map[bytes, const_decl@compiler/ast], notes: list[note_decl@compiler/ast])
-  -> list[note_decl@compiler/ast] {
+fn evaluated_notes(self: map[bytes, const_decl@compiler/ast], notes: list[note_decl@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[note_decl@compiler/ast] {
   match notes {
     nil() => [],
     cons(head, tail) => cons(
-      head: note_decl@compiler/ast(at: head.at, name: head.name, kind: self.evaluated_note_kind(head)),
-      tail: self.evaluated_notes(tail))
+      head: note_decl@compiler/ast(at: head.at, name: head.name, kind: self.evaluated_note_kind(head, load_embed)),
+      tail: self.evaluated_notes(tail, load_embed))
   }
 }
 
-fn evaluated_field_notes(self: map[bytes, const_decl@compiler/ast], fields: list[param@compiler/ast])
-  -> list[param@compiler/ast] {
+fn evaluated_field_notes(self: map[bytes, const_decl@compiler/ast], fields: list[param@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[param@compiler/ast] {
   match fields {
     nil() => [],
     cons(head, tail) => cons(
-      head: if head.notes.len() == 0 { head } else { head with { notes: self.evaluated_notes(head.notes) } },
-      tail: self.evaluated_field_notes(tail))
+      head: if head.notes.len() == 0 { head } else { head with { notes: self.evaluated_notes(head.notes, load_embed) } },
+      tail: self.evaluated_field_notes(tail, load_embed))
   }
 }
 
-fn evaluated_case_notes(self: map[bytes, const_decl@compiler/ast], cases: list[case_decl@compiler/ast])
-  -> list[case_decl@compiler/ast] {
+fn evaluated_case_notes(self: map[bytes, const_decl@compiler/ast], cases: list[case_decl@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[case_decl@compiler/ast] {
   match cases {
     nil() => [],
     cons(head, tail) => cons(
       head: head with {
-        fields: self.evaluated_field_notes(head.fields),
-        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+        fields: self.evaluated_field_notes(head.fields, load_embed),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes, load_embed) }
       },
-      tail: self.evaluated_case_notes(tail))
+      tail: self.evaluated_case_notes(tail, load_embed))
   }
 }
 
-fn evaluated_record_notes(self: map[bytes, const_decl@compiler/ast], records: list[record_decl@compiler/ast])
-  -> list[record_decl@compiler/ast] {
+fn evaluated_record_notes(self: map[bytes, const_decl@compiler/ast], records: list[record_decl@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[record_decl@compiler/ast] {
   match records {
     nil() => [],
     cons(head, tail) => cons(
       head: head with {
-        fields: self.evaluated_field_notes(head.fields),
-        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+        fields: self.evaluated_field_notes(head.fields, load_embed),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes, load_embed) }
       },
-      tail: self.evaluated_record_notes(tail))
+      tail: self.evaluated_record_notes(tail, load_embed))
   }
 }
 
-fn evaluated_union_notes(self: map[bytes, const_decl@compiler/ast], unions: list[union_decl@compiler/ast])
-  -> list[union_decl@compiler/ast] {
+fn evaluated_union_notes(self: map[bytes, const_decl@compiler/ast], unions: list[union_decl@compiler/ast],
+  load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> list[union_decl@compiler/ast] {
   match unions {
     nil() => [],
     cons(head, tail) => cons(
       head: head with {
-        cases: self.evaluated_case_notes(head.cases),
-        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes) }
+        cases: self.evaluated_case_notes(head.cases, load_embed),
+        notes: if head.notes.len() == 0 { head.notes } else { self.evaluated_notes(head.notes, load_embed) }
       },
-      tail: self.evaluated_union_notes(tail))
+      tail: self.evaluated_union_notes(tail, load_embed))
   }
 }
 
 fn embed_paths_in_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@compiler/ast,
-  e: expr@compiler/ast, acc: list[bytes]) -> list[bytes] {
+  e: expr@compiler/ast, acc: list[bytes], load_embed: fn(pos@compiler/ast, bytes) -> bytes,
+  dir_of: fn(bytes) -> bytes) -> list[bytes] {
   match e.kind {
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => acc,
-    e_neg(operand) | e_complement(operand) | e_not(operand) => self.embed_paths_in_expr(c, operand, acc),
-    e_binary(_, left, right) => self.embed_paths_in_expr(c, right, self.embed_paths_in_expr(c, left, acc)),
+    e_neg(operand) | e_complement(operand) | e_not(operand) =>
+      self.embed_paths_in_expr(c, operand, acc, load_embed, dir_of),
+    e_binary(_, left, right) =>
+      self.embed_paths_in_expr(c, right, self.embed_paths_in_expr(c, left, acc, load_embed, dir_of), load_embed, dir_of),
     e_call(name, type_args, args, dotted, _) =>
       if name == embed_function and not dotted and type_args.len() == 0 {
         match args {
           nil() => acc,
           cons(head, tail) => match tail {
             nil() => {
-              let closed = self.closed_const_expr(c, head, [c.name]);
+              let closed = self.closed_const_expr(c, head, [c.name], load_embed);
               let path = c.evaluated(closed).bytes_of();
-              let full = e.at.file.source_directory() ++ path;
+              let full = dir_of(e.at.file) ++ path;
               if acc.contains(full) { acc } else { cons(head: full, tail: acc) }
             },
             cons(_, _) => acc
@@ -516,30 +566,41 @@ fn embed_paths_in_expr(self: map[bytes, const_decl@compiler/ast], c: const_decl@
 }
 
 fn embed_paths_in_consts(self: map[bytes, const_decl@compiler/ast], consts: list[const_decl@compiler/ast],
-  acc: list[bytes]) -> list[bytes] {
+  acc: list[bytes], load_embed: fn(pos@compiler/ast, bytes) -> bytes, dir_of: fn(bytes) -> bytes) -> list[bytes] {
   match consts {
     nil() => acc,
-    cons(head, tail) => self.embed_paths_in_consts(tail, self.embed_paths_in_expr(head, head.value, acc))
+    cons(head, tail) => self.embed_paths_in_consts(tail,
+      self.embed_paths_in_expr(head, head.value, acc, load_embed, dir_of), load_embed, dir_of)
   }
 }
 
-fn collect_embed_paths(self: list[const_decl@compiler/ast]) -> list[bytes] {
+fn collect_embed_paths(self: list[const_decl@compiler/ast], load_embed: fn(pos@compiler/ast, bytes) -> bytes,
+  dir_of: fn(bytes) -> bytes) -> list[bytes] {
   match self {
     nil() => [],
-    cons(_, _) => self.const_table(empty_map()).embed_paths_in_consts(self, [])
+    cons(_, _) => self.const_table(empty_map()).embed_paths_in_consts(self, [], load_embed, dir_of)
   }
 }
+test collect_embed_paths_and_with_constants_resolved_work_purely {
+  let src = "const p = \"data.txt\"\nconst raw = embed(p)\n#[tag = p]\nrecord box { #[n = 1 + 2] x: i64 }\n#[u = true]\nunion kind { #[c = \"ok\"] a() }\nfn main() -> bytes { raw }\n";
+  let parsed = [tokenize@compiler/lex("app/main.qdx", src)].parse_program@compiler/parse("app");
+  let fake: fn(pos@compiler/ast, bytes) -> bytes = |_, path| "loaded:" ++ path;
+  let fake_dir: fn(bytes) -> bytes = |_| "app/";
+  let paths = parsed.consts.collect_embed_paths(fake, fake_dir);
+  let resolved = parsed.with_constants_resolved(fake);
+  paths == ["app/data.txt"] and resolved.funcs.len() == 1
+}
 
-fn with_constants_resolved(self: program@compiler/ast) -> program@compiler/ast {
+fn with_constants_resolved(self: program@compiler/ast, load_embed: fn(pos@compiler/ast, bytes) -> bytes) -> program@compiler/ast {
   let table = self.consts.const_table(empty_map());
   let noted = self with {
-    records: table.evaluated_record_notes(self.records),
-    unions: table.evaluated_union_notes(self.unions)
+    records: table.evaluated_record_notes(self.records, load_embed),
+    unions: table.evaluated_union_notes(self.unions, load_embed)
   };
   match noted.consts {
     nil() => noted,
     cons(_, _) => {
-      let values = table.folded_constants(noted.consts, empty_map());
+      let values = table.folded_constants(noted.consts, empty_map(), load_embed);
       noted.with_funcs(values.resolved_funcs(noted.funcs))
         .with_traits(values.resolved_traits(noted.traits))
     }

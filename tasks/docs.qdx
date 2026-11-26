@@ -108,6 +108,31 @@ test first_line_stops_at_newline {
     and "only".first_line() == "only"
 }
 
+fn doc_run_error(status: i64, output: bytes, errors: bytes, expected: doc_block) -> maybe[bytes] {
+  let seen = "status " ++ status.to_text() ++ ", printed: " ++ output ++ errors;
+  if expected.kind == "output" {
+    if status == 0 and output == expected.body { missing() } else { found(value: seen) }
+  }
+  else if expected.kind == "status" {
+    if status == expected.body.first_line().parse().unwrap() { missing() } else { found(value: seen) }
+  }
+  else if status == status_failure and errors.has_every_line(expected.body.lines()) { missing() }
+  else { found(value: seen) }
+}
+test doc_run_error_checks_output_status_and_stops {
+  let out_b = doc_block(kind: "output", body: "hi\n");
+  let st_b = doc_block(kind: "status", body: "3\n");
+  let stop_b = doc_block(kind: "stops", body: "boom\n");
+  doc_run_error(0, "hi\n", "", out_b) == missing()
+    and doc_run_error(1, "hi\n", "", out_b) == found(value: "status 1, printed: hi\n")
+    and doc_run_error(0, "no\n", "", out_b) == found(value: "status 0, printed: no\n")
+    and doc_run_error(3, "", "", st_b) == missing()
+    and doc_run_error(2, "", "", st_b) == found(value: "status 2, printed: ")
+    and doc_run_error(status_failure, "", "boom\n", stop_b) == missing()
+    and doc_run_error(0, "", "boom\n", stop_b) == found(value: "status 0, printed: boom\n")
+    and doc_run_error(status_failure, "", "other\n", stop_b) == found(value: "status 1, printed: other\n")
+}
+
 fn doc_run_passes(label: bytes, program: bytes, expected_block: maybe[doc_block]) -> bool {
   match expected_block {
     missing() => true,
@@ -115,19 +140,7 @@ fn doc_run_passes(label: bytes, program: bytes, expected_block: maybe[doc_block]
       let status = run_program@std/process(program, [], program ++ ".out", program ++ ".stderr").unwrap();
       let output = read_file@std/io(program ++ ".out").unwrap();
       let errors = read_file@std/io(program ++ ".stderr").unwrap();
-      let seen = "status " ++ status.to_text() ++ ", printed: " ++ output ++ errors;
-      if expected.kind == "output" {
-        if status == 0 and output == expected.body { true }
-        else { report_failure(label, seen) }
-      }
-      else if expected.kind == "status" {
-        if status == expected.body.first_line().parse().unwrap() { true }
-        else { report_failure(label, seen) }
-      }
-      else if status == status_failure and errors.has_every_line(expected.body.lines()) {
-        true
-      }
-      else { report_failure(label, seen) }
+      report_outcome(label, doc_run_error(status, output, errors, expected))
     }
   }
 }
@@ -164,28 +177,46 @@ fn doc_program_passes(page: bytes, number: i64, written: doc_block,
   }
 }
 
-fn check_doc_blocks(self: bytes, blocks: list[doc_block], number: i64, t: tally) -> tally {
-  match blocks {
-    nil() => t,
+record doc_program { number: i64, written: doc_block, expected: maybe[doc_block] }
+
+fn doc_programs_in(self: list[doc_block], number: i64) -> list[doc_program] {
+  match self {
+    nil() => [],
     cons(first, rest) =>
       if first.kind.is_doc_program() {
-        let ok = doc_program_passes(self, number, first, rest.expectation_after());
-        self.check_doc_blocks(rest, number + 1, t.tallied(ok))
+        cons(head: doc_program(number: number, written: first, expected: rest.expectation_after()),
+          tail: rest.doc_programs_in(number + 1))
       } else {
-        self.check_doc_blocks(rest, number, t)
+        rest.doc_programs_in(number)
       }
   }
 }
+test doc_programs_in_numbers_qdx_blocks_with_expectations {
+  let p1 = doc_block(kind: "qdx", body: "a");
+  let o1 = doc_block(kind: "output", body: "1\n");
+  let p2 = doc_block(kind: "qdx", body: "b");
+  [p1, o1, p2].doc_programs_in(1)
+    == [doc_program(number: 1, written: p1, expected: found(value: o1)),
+        doc_program(number: 2, written: p2, expected: missing())]
+}
+
+fn check_doc_blocks(self: bytes, blocks: list[doc_block], t: tally) -> tally {
+  blocks.doc_programs_in(1).folded(t, |acc, p|
+    acc.tallied(doc_program_passes(self, p.number, p.written, p.expected)))
+}
+
+fn doc_page_names(self: list[bytes]) -> list[bytes] {
+  self.filtered(|h| h.ends_with(page_ending))
+}
+test doc_page_names_filters_markdown_files {
+  ["a.md", "b.txt", "c.md"].doc_page_names() == ["a.md", "c.md"]
+}
 
 fn check_doc_pages(self: list[bytes], t: tally) -> tally {
-  match self {
-    nil() => t,
-    cons(head, tail) =>
-      if not head.ends_with(page_ending) { tail.check_doc_pages(t) } else {
-        let blocks = region { read_file@std/io(pages_directory ++ "/" ++ head).unwrap().lines().doc_blocks_in([]) };
-        tail.check_doc_pages(head.check_doc_blocks(blocks, 1, t))
-      }
-  }
+  self.doc_page_names().folded(t, |acc, head| {
+    let blocks = region { read_file@std/io(pages_directory ++ "/" ++ head).unwrap().lines().doc_blocks_in([]) };
+    head.check_doc_blocks(blocks, acc)
+  })
 }
 
 fn functions_missing_from(self: bytes, source: list[bytes], missing: list[bytes]) -> list[bytes] {
@@ -257,13 +288,21 @@ fn library_functions_missing(self: bytes, files: list[bytes], missing: list[byte
   files.folded(missing, |acc, f| self.functions_missing_from(read_file@std/io(f).unwrap().lines(), acc))
 }
 
+fn undocumented_names_error(names: list[bytes]) -> maybe[bytes] {
+  if names.len() == 0 { missing() }
+  else { found(value: "does not name: " ++ names.sorted().joined(", ")) }
+}
+test undocumented_names_error_sorts_and_joins_missing {
+  undocumented_names_error([]) == missing()
+    and undocumented_names_error(["z", "a"]) == found(value: "does not name: a, z")
+}
+
 fn check_names_are_documented(self: tally) -> tally {
   let ok = region {
     let page = read_file@std/io(pages_directory ++ "/library.md").unwrap();
     let missing = page.builtins_missing_from(read_file@std/io("compiler/builtins/builtins.qdx").unwrap().lines(),
       page.library_functions_missing(library_sources(), []));
-    if missing.len() == 0 { true }
-    else { report_failure("library.md", "does not name: " ++ missing.sorted().joined(", ")) }
+    report_outcome("library.md", undocumented_names_error(missing))
   };
   self.tallied(ok)
 }

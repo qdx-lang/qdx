@@ -16,20 +16,42 @@ record round_result { old: program_usage@std/process, new: program_usage@std/pro
 
 fn plain_build(compiler: bytes, program: bytes, output: bytes) -> i64 {
   region {
-    if run_program@std/process(compiler, ["build", program, "-o", output], "", "").unwrap() != 0 {
-      panic(compiler ++ " could not build " ++ program)
-    } else { 0 }
+    panic_if_error(status_error(
+      run_program@std/process(compiler, ["build", program, "-o", output], "", "").unwrap(),
+      compiler ++ " could not build " ++ program))
   }
+}
+
+fn checked_timed(executable: bytes, usage: program_usage@std/process, printed: bytes, expected: bytes)
+  -> result[program_usage@std/process, bytes] {
+  if usage.status != 0 { err(error: executable ++ " failed with status " ++ usage.status.to_text()) }
+  else if printed != expected { err(error: executable ++ " printed " ++ printed.quoted() ++ ", not " ++ expected.quoted()) }
+  else { ok(value: usage) }
+}
+test checked_timed_validates_status_and_output {
+  let ok_u = program_usage@std/process(status: 0, cpu_microseconds: 10, minor_faults: 1);
+  let bad_u = program_usage@std/process(status: 2, cpu_microseconds: 10, minor_faults: 1);
+  checked_timed("p", ok_u, "hi", "hi") == ok(value: ok_u)
+    and checked_timed("p", bad_u, "hi", "hi") == err(error: "p failed with status 2")
+    and checked_timed("p", ok_u, "no", "hi") == err(error: "p printed \"no\", not \"hi\"")
+}
+
+fn unwrap_usage(res: result[program_usage@std/process, bytes]) -> program_usage@std/process {
+  match res {
+    ok(u) => u,
+    err(msg) => panic(msg)
+  }
+}
+test unwrap_usage_returns_ok_usage {
+  let u = program_usage@std/process(status: 0, cpu_microseconds: 10, minor_faults: 1);
+  unwrap_usage(ok(value: u)) == u
 }
 
 fn timed(name: bytes, c: contestant, expected: bytes) -> program_usage@std/process {
   region {
     let output_path = compare_directory ++ "/" ++ name ++ ".out";
     let usage = run_program_measured@std/process(c.executable, c.arguments, output_path, "").unwrap();
-    if usage.status != 0 { panic(c.executable ++ " failed with status " ++ usage.status.to_text()) }
-    else if read_file@std/io(output_path).unwrap() != expected {
-      panic(c.executable ++ " printed " ++ read_file@std/io(output_path).unwrap().quoted() ++ ", not " ++ expected.quoted())
-    } else { usage }
+    unwrap_usage(checked_timed(c.executable, usage, read_file@std/io(output_path).unwrap(), expected))
   }
 }
 
@@ -44,12 +66,17 @@ fn paired(name: bytes, old: contestant, new: contestant, expected: bytes, old_fi
   }
 }
 
-fn rounds_from(name: bytes, old: contestant, new: contestant, expected: bytes, index: i64,
-  done: list[round_result]) -> list[round_result] {
-  if index == timed_rounds { done } else {
-    rounds_from(name, old, new, expected, index + 1,
-      cons(head: paired(name, old, new, expected, index % 2 == 0), tail: done))
-  }
+fn round_orders(count: i64, index: i64) -> list[bool] {
+  if index == count { [] } else { cons(head: index % 2 == 0, tail: round_orders(count, index + 1)) }
+}
+test round_orders_alternates_starting_with_true {
+  round_orders(4, 0) == [true, false, true, false]
+    and round_orders(0, 0) == []
+}
+
+fn rounds_from(name: bytes, old: contestant, new: contestant, expected: bytes) -> list[round_result] {
+  round_orders(timed_rounds, 0).folded([], |done, old_first|
+    cons(head: paired(name, old, new, expected, old_first), tail: done))
 }
 
 fn ratio_of(self: round_result) -> maybe[i64] {
@@ -127,43 +154,52 @@ test milliseconds_text_formats_microseconds {
     and 50.milliseconds_text() == "0.050 ms"
 }
 
+fn comparison_line(name: bytes, results: list[round_result]) -> bytes {
+  let ordered = results.mapped(|r| match r.ratio_of() {
+    found(v) => v,
+    missing() => panic("a run took less CPU time than the kernel measures")
+  }).to_vec().sorted();
+  let count = results.len();
+  let rank = match count.interval_rank() {
+    found(v) => v,
+    missing() => panic("too few rounds for an interval")
+  };
+  name ++ " new/old " ++ median_of_sorted(ordered).ratio_text() ++ " (95%: "
+    ++ ordered.at(rank - 1).ratio_text() ++ " to "
+    ++ ordered.at(count - rank).ratio_text() ++ "), old "
+    ++ results.mapped(|r| r.old.cpu_microseconds).median().milliseconds_text() ++ " "
+    ++ results.mapped(|r| r.old.minor_faults).median().to_text() ++ " faults, new "
+    ++ results.mapped(|r| r.new.cpu_microseconds).median().milliseconds_text() ++ " "
+    ++ results.mapped(|r| r.new.minor_faults).median().to_text() ++ " faults\n"
+}
+test comparison_line_formats_medians_and_interval {
+  let u: fn(i64, i64) -> program_usage@std/process = |cpu, faults| program_usage@std/process(status: 0, cpu_microseconds: cpu, minor_faults: faults);
+  let r1 = round_result(old: u(1000, 10), new: u(500, 8));
+  let r2 = round_result(old: u(1000, 10), new: u(1000, 8));
+  let r3 = round_result(old: u(1000, 10), new: u(2000, 8));
+  comparison_line("demo", [r1, r2, r2, r2, r2, r3])
+    == "demo new/old 1.000 (95%: 0.500 to 2.000), old 1.000 ms 10 faults, new 1.000 ms 8 faults\n"
+}
+
 fn compared(name: bytes, old: contestant, new: contestant, expected: bytes) -> i64 {
   region {
     timed(name, old, expected);
     timed(name, new, expected);
-    let results = rounds_from(name, old, new, expected, 0, []);
-    let ordered = results.mapped(|r| match r.ratio_of() {
-      found(v) => v,
-      missing() => panic("a run took less CPU time than the kernel measures")
-    }).to_vec().sorted();
-    let rank = match timed_rounds.interval_rank() {
-      found(v) => v,
-      missing() => panic("too few rounds for an interval")
-    };
-    print(name ++ " new/old " ++ median_of_sorted(ordered).ratio_text() ++ " (95%: "
-      ++ ordered.at(rank - 1).ratio_text() ++ " to "
-      ++ ordered.at(timed_rounds - rank).ratio_text() ++ "), old "
-      ++ results.mapped(|r| r.old.cpu_microseconds).median().milliseconds_text() ++ " "
-      ++ results.mapped(|r| r.old.minor_faults).median().to_text() ++ " faults, new "
-      ++ results.mapped(|r| r.new.cpu_microseconds).median().milliseconds_text() ++ " "
-      ++ results.mapped(|r| r.new.minor_faults).median().to_text() ++ " faults\n");
+    let results = rounds_from(name, old, new, expected);
+    print(comparison_line(name, results));
     0
   }
 }
 
 fn compared_programs(self: list[benchmark]) -> i64 {
-  match self {
-    nil() => 0,
-    cons(head, tail) => {
-      let old = compare_directory ++ "/" ++ head.name ++ ".old";
-      let new = compare_directory ++ "/" ++ head.name ++ ".new";
-      plain_build(committed_compiler, head.program, old);
-      plain_build(built_compiler, head.program, new);
-      compared(head.name, contestant(executable: old, arguments: head.arguments),
-        contestant(executable: new, arguments: head.arguments), head.expected);
-      tail.compared_programs()
-    }
-  }
+  self.folded(0, |_, head| {
+    let old = compare_directory ++ "/" ++ head.name ++ ".old";
+    let new = compare_directory ++ "/" ++ head.name ++ ".new";
+    plain_build(committed_compiler, head.program, old);
+    plain_build(built_compiler, head.program, new);
+    compared(head.name, contestant(executable: old, arguments: head.arguments),
+      contestant(executable: new, arguments: head.arguments), head.expected)
+  })
 }
 
 fn compared_compilers() -> i64 {
@@ -174,17 +210,38 @@ fn compared_compilers() -> i64 {
       arguments: ["build", "tasks", "-o", compare_directory ++ "/tasks.new"]), "")
 }
 
+fn cpu_affinity_mask(cpu: i64) -> bytes {
+  let mask = raw_alloc((cpu / word_bits@core/sys + 1) * word_size@core/sys);
+  raw_store(raw_addr(mask) + cpu / word_bits@core/sys * word_size@core/sys,
+    1 << (cpu % word_bits@core/sys));
+  mask
+}
+test cpu_affinity_mask_sets_single_cpu_bit {
+  let m0 = cpu_affinity_mask(0);
+  let m66 = cpu_affinity_mask(66);
+  m0.len() == word_size@core/sys
+    and raw_word(raw_addr(m0)) == 1
+    and m66.len() == 2 * word_size@core/sys
+    and raw_word(raw_addr(m66)) == 0
+    and raw_word(raw_addr(m66) + word_size@core/sys) == 4
+}
+
+fn pin_error(r: i64) -> maybe[bytes] {
+  if r < 0 { found(value: "cannot keep this program on one processor") } else { missing() }
+}
+test pin_error_reports_negative_result {
+  pin_error(0) == missing()
+    and pin_error(-1) == found(value: "cannot keep this program on one processor")
+}
+
 fn pinned_to_this_cpu() -> i64 {
   region {
     let found_cpu = raw_alloc(word_size@core/sys);
     kernel_call@core/sys(sys_getcpu@core/sys, raw_addr(found_cpu), 0, 0);
     let cpu = raw_word(raw_addr(found_cpu));
-    let mask = raw_alloc((cpu / word_bits@core/sys + 1) * word_size@core/sys);
-    raw_store(raw_addr(mask) + cpu / word_bits@core/sys * word_size@core/sys,
-      1 << (cpu % word_bits@core/sys));
-    if kernel_call@core/sys(sys_sched_setaffinity@core/sys, 0, mask.len(), raw_addr(mask)) < 0 {
-      panic("cannot keep this program on one processor")
-    } else { cpu }
+    let mask = cpu_affinity_mask(cpu);
+    panic_if_error(pin_error(kernel_call@core/sys(sys_sched_setaffinity@core/sys, 0, mask.len(), raw_addr(mask))));
+    cpu
   }
 }
 

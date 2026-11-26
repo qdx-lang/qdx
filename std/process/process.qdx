@@ -56,13 +56,21 @@ test int32_at_reads_little_endian_word {
 
 fn close_fd(fd: i64) -> i64 { kernel_call@core/sys(sys_close@core/sys, fd, 0, 0) }
 
-fn open_error_pipe() -> result[pipe_fds, io_error@std/io] {
-  let buf = raw_alloc(pipe_fd_pair_size);
-  let r = kernel_call@core/sys(sys_pipe2@core/sys, raw_addr(buf), open_close_on_exec@core/sys, 0);
+fn pipe_fds_from(r: i64, buf: bytes) -> result[pipe_fds, io_error@std/io] {
   if r < 0 { err(error: io_error_of@std/io("", r)) }
   else {
     ok(value: pipe_fds(read_fd: buf.int32_at(0), write_fd: buf.int32_at(second_pipe_fd_offset)))
   }
+}
+test pipe_fds_from_decodes_pair_or_error {
+  let buf = "\x03\x00\x00\x00\x04\x00\x00\x00";
+  pipe_fds_from(0, buf) == ok(value: pipe_fds(read_fd: 3, write_fd: 4))
+    and pipe_fds_from(-error_access@core/sys, buf) == err(error: permission_denied@std/io(path: ""))
+}
+
+fn open_error_pipe() -> result[pipe_fds, io_error@std/io] {
+  let buf = raw_alloc(pipe_fd_pair_size);
+  pipe_fds_from(kernel_call@core/sys(sys_pipe2@core/sys, raw_addr(buf), open_close_on_exec@core/sys, 0), buf)
 }
 
 fn report_child_error(write_fd: i64, target: i64, kernel_result: i64) -> never {
@@ -79,13 +87,22 @@ fn read_child_packet(read_fd: i64, addr: i64, offset: i64) -> i64 {
   }
 }
 
+fn child_failure_from(got: i64, buf: bytes) -> maybe[child_failure] {
+  if got == child_packet_size {
+    found(value: child_failure(target: raw_word(raw_addr(buf)), code: raw_word(raw_addr(buf) + word_size@core/sys)))
+  } else { missing() }
+}
+test child_failure_from_decodes_full_packet_only {
+  let buf = child_target_stderr.to_le_bytes() ++ (-2).to_le_bytes();
+  child_failure_from(child_packet_size, buf) == found(value: child_failure(target: child_target_stderr, code: -2))
+    and child_failure_from(0, buf) == missing()
+}
+
 fn read_child_error(read_fd: i64) -> maybe[child_failure] {
   let buf = raw_alloc(child_packet_size);
   let got = read_child_packet(read_fd, raw_addr(buf), 0);
   close_fd(read_fd);
-  if got == child_packet_size {
-    found(value: child_failure(target: raw_word(raw_addr(buf)), code: raw_word(raw_addr(buf) + word_size@core/sys)))
-  } else { missing() }
+  child_failure_from(got, buf)
 }
 
 fn target_path(target: i64, program: bytes, output_path: bytes, error_path: bytes, directory: bytes) -> bytes {
@@ -253,20 +270,26 @@ fn wait_for_image_timed(path: bytes, pid: i64, signals: i64, mask: bytes, timeou
   }
 }
 
+fn run_outcome_of(t: timed_outcome) -> run_outcome {
+  match t {
+    timed_exited(status) => exited(status: status),
+    timed_interrupted() | timed_out() => interrupted()
+  }
+}
+test run_outcome_of_maps_timed_outcomes {
+  run_outcome_of(timed_exited(status: 7)) == exited(status: 7)
+    and run_outcome_of(timed_interrupted()) == interrupted()
+    and run_outcome_of(timed_out()) == interrupted()
+}
+
 pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] {
-  match run_image_mode(image, arguments, directory, output_path, error_path, false, wait_forever)? {
-    timed_exited(status) => ok(value: exited(status: status)),
-    timed_interrupted() | timed_out() => ok(value: interrupted())
-  }
+  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, false, wait_forever)?))
 }
 
 pub fn run_image_confined(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] {
-  match run_image_mode(image, arguments, directory, output_path, error_path, true, wait_forever)? {
-    timed_exited(status) => ok(value: exited(status: status)),
-    timed_interrupted() | timed_out() => ok(value: interrupted())
-  }
+  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, true, wait_forever)?))
 }
 
 pub fn run_image_confined_timeout(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
@@ -374,12 +397,19 @@ fn reap_child(pid: i64) -> i64 {
   }
 }
 
+fn exit_status_from(path: bytes, r: i64, status: bytes) -> result[i64, io_error@std/io] {
+  if r < 0 { err(error: io_error_of@std/io(path, r)) }
+  else { ok(value: status.status_in()) }
+}
+test exit_status_from_decodes_status_or_error {
+  exit_status_from("p", 0, 5.status_word(0)) == ok(value: 5)
+    and exit_status_from("p", -error_no_entry@core/sys, 0.status_word(0)) == err(error: not_found@std/io(path: "p"))
+}
+
 fn exit_status_of(path: bytes, pid: i64) -> result[i64, io_error@std/io] {
   region {
     let status = raw_alloc(word_size@core/sys);
-    let r = kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0);
-    if r < 0 { err(error: io_error_of@std/io(path, r)) }
-    else { ok(value: status.status_in()) }
+    exit_status_from(path, kernel_call@core/sys(sys_wait4@core/sys, pid, raw_addr(status), 0), status)
   }
 }
 
@@ -407,17 +437,32 @@ test status_in_decodes_exit_codes_and_signals {
   42.status_word(0).status_in() == 42 and 0.status_word(15).status_in() == 143
 }
 
+fn usage_from(path: bytes, r: i64, status: bytes, usage: bytes) -> result[program_usage, io_error@std/io] {
+  if r < 0 { err(error: io_error_of@std/io(path, r)) } else {
+    ok(value: program_usage(status: status.status_in(),
+      cpu_microseconds: usage.microseconds_at(usage_user_time_offset@core/sys)
+        + usage.microseconds_at(usage_system_time_offset@core/sys),
+      minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@core/sys)))
+  }
+}
+test usage_from_decodes_cpu_time_and_faults {
+  let u = raw_alloc(usage_size@core/sys);
+  raw_store(raw_addr(u) + usage_user_time_offset@core/sys, 1);
+  raw_store(raw_addr(u) + usage_user_time_offset@core/sys + time_value_microseconds_offset@core/sys, 200);
+  raw_store(raw_addr(u) + usage_system_time_offset@core/sys, 2);
+  raw_store(raw_addr(u) + usage_system_time_offset@core/sys + time_value_microseconds_offset@core/sys, 300);
+  raw_store(raw_addr(u) + usage_minor_faults_offset@core/sys, 9);
+  usage_from("p", 0, 3.status_word(0), u)
+    == ok(value: program_usage(status: 3, cpu_microseconds: 3000500, minor_faults: 9))
+    and usage_from("p", -error_access@core/sys, 0.status_word(0), u)
+      == err(error: permission_denied@std/io(path: "p"))
+}
+
 fn usage_of(path: bytes, pid: i64) -> result[program_usage, io_error@std/io] {
   region {
     let status = raw_alloc(word_size@core/sys);
     let usage = raw_alloc(usage_size@core/sys);
-    let r = raw_kernel_call(sys_wait4@core/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0);
-    if r < 0 { err(error: io_error_of@std/io(path, r)) } else {
-      ok(value: program_usage(status: status.status_in(),
-        cpu_microseconds: usage.microseconds_at(usage_user_time_offset@core/sys)
-          + usage.microseconds_at(usage_system_time_offset@core/sys),
-        minor_faults: raw_word(raw_addr(usage) + usage_minor_faults_offset@core/sys)))
-    }
+    usage_from(path, raw_kernel_call(sys_wait4@core/sys, pid, raw_addr(status), 0, raw_addr(usage), 0, 0), status, usage)
   }
 }
 
