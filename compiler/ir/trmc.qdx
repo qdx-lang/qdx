@@ -19,9 +19,13 @@ record site { before: list[step], at: pos@compiler/ast, tagged: bool, case_index
 
 record filling { label: bytes, fill: bytes, dest: atom, first: atom }
 
-record got_filled { next: i64, term: term }
+ambient mut trmc_next: i64
 
-record got_filled_arms { next: i64, arms: list[ir_arm] }
+fn fresh_trmc_id() -> i64 {
+  let n = trmc_next;
+  trmc_next = n + 1;
+  n
+}
 
 fn slot_holding(self: list[placed_atom], name: bytes) -> maybe[i64] {
   match self {
@@ -175,38 +179,32 @@ fn with_result(self: term, kind: value_kind) -> term {
   term(steps: self.steps, result: value(at: self.result.at, kind: kind))
 }
 
-fn filled_arms(self: filling, arms: list[ir_arm], next: i64, done: list[ir_arm]) -> got_filled_arms {
+fn filled_arms(self: filling, arms: list[ir_arm], done: list[ir_arm]) -> list[ir_arm] {
   match arms {
-    nil() => got_filled_arms(next: next, arms: done.reversed()),
+    nil() => done.reversed(),
     cons(head, tail) => {
-      let b = self.filled_term(head.body, next);
-      self.filled_arms(tail, b.next,
-        cons(head: ir_arm(cases: head.cases, body: b.term), tail: done))
+      let b = self.filled_term(head.body);
+      self.filled_arms(tail, cons(head: ir_arm(cases: head.cases, body: b), tail: done))
     }
   }
 }
 
-fn filled_term(self: filling, t: term, next: i64) -> got_filled {
+fn filled_term(self: filling, t: term) -> term {
   match t.site_of(self.label) {
-    found(s) => got_filled(next: next + 1, term: self.site_filled(s, next)),
+    found(s) => self.site_filled(s, fresh_trmc_id()),
     missing() => match t.result.kind {
       v_if(cond, then_term, else_term) => {
-        let a = self.filled_term(then_term, next);
-        let b = self.filled_term(else_term, a.next);
-        got_filled(next: b.next, term: t.with_result(v_if(cond: cond, then_term: a.term, else_term: b.term)))
+        let a = self.filled_term(then_term);
+        let b = self.filled_term(else_term);
+        t.with_result(v_if(cond: cond, then_term: a, else_term: b))
       },
-      v_switch(scrutinee, arms) => {
-        let a = self.filled_arms(arms, next, []);
-        got_filled(next: a.next, term: t.with_result(v_switch(scrutinee: scrutinee, arms: a.arms)))
-      },
-      v_block(body) => {
-        let b = self.filled_term(body, next);
-        got_filled(next: b.next, term: t.with_result(v_block(body: b.term)))
-      },
+      v_switch(scrutinee, arms) =>
+        t.with_result(v_switch(scrutinee: scrutinee, arms: self.filled_arms(arms, []))),
+      v_block(body) => t.with_result(v_block(body: self.filled_term(body))),
       v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
         | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) =>
-        got_filled(next: next + 1, term: self.leaf_filled(t, next))
+        self.leaf_filled(t, fresh_trmc_id())
     }
   }
 }
@@ -229,10 +227,11 @@ fn filled_funcs(self: list[ir_func]) -> list[ir_func] {
           first: var_atom(at, first_param));
         let forwarded = term(steps: [], result: value(at: at,
           kind: v_call(name: context.fill, type_args: [], args: head.params.param_atoms(at) ++ [zero, zero])));
+        let filled = with mut trmc_next = 0 { context.filled_term(head.body) };
         cons(head: head with { body: forwarded },
           tail: cons(head: ir_func(name: context.fill, params: head.params ++ [dest_param, first_param],
             param_ymm: head.param_ymm ++ [false, false], ret_ymm: head.ret_ymm,
-            body: context.filled_term(head.body, 0).term), tail: tail.filled_funcs()))
+            body: filled), tail: tail.filled_funcs()))
       } else { cons(head: head, tail: tail.filled_funcs()) }
   }
 }
