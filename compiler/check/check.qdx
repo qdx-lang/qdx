@@ -119,7 +119,10 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
     e_bytes(text) => typed(type: iv_fixed(t: t_bytes()), value: e.p_rebuilt(pe_bytes(text: text)), state: st),
     e_var(name) => match env.value_of(name) {
       found(value) => typed(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: name)), state: st),
-      missing() => self.typed_fn_value(e, name, [], expected, st)
+      missing() => match self.ambient_named(name) {
+        found(decl) => typed(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
+        missing() => self.typed_fn_value(e, name, [], expected, st)
+      }
     },
     e_fn_ref(name, type_args) => match env.value_of(name) {
       found(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/names()
@@ -139,7 +142,7 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
         | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
-        | e_try(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
+        | e_try(_, _) | e_with(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
     },
     e_complement(operand) => self.typed_unary_op(env, e, operand, "bit_not", "~", true, expected, st),
     e_not(operand) => {
@@ -169,9 +172,20 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
                   typed(type: st.resolve(local_ty), value: e.p_rebuilt(pe_var(name: name)), state: st),
                   args, st)
               },
-            missing() =>
-              if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st) }
-              else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
+            missing() => match self.ambient_named(name) {
+              found(decl) =>
+                if type_args.len() != 0 {
+                  fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/names()
+                    ++ "' is an ambient value and takes no type arguments")
+                } else {
+                  self.finish_indirect_call(env, e,
+                    typed(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
+                    args, st)
+                },
+              missing() =>
+                if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st) }
+                else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
+            }
           }
         } else if self.is_shape_call(name) {
           self.typed_shape_call(env, e, name.bare_name@compiler/names(), type_args, args, dotted, st)
@@ -221,8 +235,53 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
       let t = self.typed_expr(env, target, missing(), st);
       self.finish_tuple_index(e.at, t, index, t.state)
     },
-    e_try(operand, names) => self.typed_try(env, e, operand, names, expected, st)
+    e_try(operand, names) => self.typed_try(env, e, operand, names, expected, st),
+    e_with(bindings, body) => self.typed_with(env, e, bindings, body, expected, st)
   }
+}
+
+record with_binds_typed { binds: list[p_ambient_bind], state: solver }
+
+fn ambient_named(self: context, name: bytes) -> maybe[ambient_decl@compiler/ast] {
+  match self.declared_named(name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_ambient(decl) => found(value: decl),
+      d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
+        | d_union(_) | d_case(_, _, _) | d_constant() | d_function(_) | d_test()
+        | d_trait(_) | d_family(_, _) => missing()
+    }
+  }
+}
+
+fn typed_ambient_binds(self: context, env: map[bytes, itype], bindings: list[ambient_bind@compiler/ast], st: solver)
+  -> with_binds_typed {
+  match bindings {
+    nil() => with_binds_typed(binds: [], state: st),
+    cons(head, tail) => match self.ambient_named(head.name) {
+      missing() => {
+        let next_st = st.with_error(head.at, "'" ++ head.name.bare_name@compiler/names() ++ "' is not an ambient");
+        self.typed_ambient_binds(env, tail, next_st)
+      },
+      found(decl) => {
+        let exp_t = decl.type.to_itype();
+        let val = self.typed_expr(env, head.value, found(value: exp_t), st);
+        let unified = val.state.unify_assign(head.value.at,
+          "value for ambient '" ++ decl.name.bare_name@compiler/names() ++ "'", exp_t, val.type);
+        let rest = self.typed_ambient_binds(env, tail, unified);
+        with_binds_typed(binds: cons(head: p_ambient_bind(name: decl.name, value: val.value), tail: rest.binds),
+          state: rest.state)
+      }
+    }
+  }
+}
+
+fn typed_with(self: context, env: map[bytes, itype], e: expr@compiler/ast,
+  bindings: list[ambient_bind@compiler/ast], body: block@compiler/ast,
+  expected: maybe[itype], st: solver) -> typed {
+  let bound = self.typed_ambient_binds(env, bindings, st);
+  let b = self.typed_block_of(env, body, expected, bound.state);
+  typed(type: b.type, value: e.p_rebuilt(pe_with(bindings: bound.binds, body: b.value)), state: b.state)
 }
 
 record tuple_typed { types: list[itype], fields: list[p_placed], state: solver }

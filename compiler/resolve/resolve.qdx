@@ -53,6 +53,15 @@ fn const_places(self: program@compiler/ast, consts: list[const_decl@compiler/ast
   }
 }
 
+fn ambient_places(self: program@compiler/ast, ambients: list[ambient_decl@compiler/ast], places: map[bytes, place])
+  -> map[bytes, place] {
+  match ambients {
+    nil() => places,
+    cons(head, tail) =>
+      self.ambient_places(tail, places.placed(head.at, head.name, self.is_public(head.name)))
+  }
+}
+
 fn record_places(self: program@compiler/ast, records: list[record_decl@compiler/ast], places: map[bytes, place])
   -> map[bytes, place] {
   match records {
@@ -132,8 +141,8 @@ fn trait_func_places(self: map[bytes, place], funcs: list[trait_func@compiler/as
 
 fn program_places(self: program@compiler/ast) -> map[bytes, place] {
   self.trait_places(self.traits, self.world_places(self.worlds, self.declared_union_places(self.unions,
-    self.record_places(self.records, self.const_places(self.consts,
-      self.func_places(self.funcs, empty_map()))))))
+    self.record_places(self.records, self.ambient_places(self.ambients, self.const_places(self.consts,
+      self.func_places(self.funcs, empty_map())))))))
 }
 
 fn builtin_names(self: list[signature@compiler/builtins], names: map[bytes, bool])
@@ -246,8 +255,27 @@ fn resolved_in(self: resolver, bound: list[bytes], e: expr@compiler/ast)
     e_try(operand, names) => e_try(operand: self.resolved_in(bound, operand),
       names: try_names@compiler/ast(ok: self.name_resolved(e.at, names.ok), err: self.name_resolved(e.at, names.err),
         found: self.name_resolved(e.at, names.found), missing: self.name_resolved(e.at, names.missing))),
+    e_with(bindings, body) => e_with(bindings: self.ambient_binds_resolved(bound, bindings),
+      body: self.block_resolved(bound, body)),
     e_int(_, _, _) | e_bool(_) | e_bytes(_) => e.kind
   })
+}
+
+fn ambient_binds_resolved(self: resolver, bound: list[bytes], bindings: list[ambient_bind@compiler/ast])
+  -> list[ambient_bind@compiler/ast] {
+  match bindings {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: head with { name: self.name_resolved(head.at, head.name), value: self.resolved_in(bound, head.value) },
+      tail: self.ambient_binds_resolved(bound, tail))
+  }
+}
+
+fn ambient_names_resolved(self: resolver, at: pos@compiler/ast, names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: self.name_resolved(at, head), tail: self.ambient_names_resolved(at, tail))
+  }
 }
 
 fn op_resolved(self: resolver, at: pos@compiler/ast, op: binop@compiler/ast) -> binop@compiler/ast {
@@ -276,8 +304,9 @@ fn trait_funcs_resolved(self: resolver, funcs: list[trait_func@compiler/ast]) ->
   match funcs {
     nil() => [],
     cons(head, tail) => cons(
-      head: head.with_derived_block(self.block_resolved(head.params.param_names@compiler/ast(),
-        head.derived_block()), self.name_resolved(head.at, head.derived_part())),
+      head: (head with { ambients: self.ambient_names_resolved(head.at, head.ambients) })
+        .with_derived_block(self.block_resolved(head.params.param_names@compiler/ast(),
+          head.derived_block()), self.name_resolved(head.at, head.derived_part())),
       tail: self.trait_funcs_resolved(tail))
   }
 }
@@ -350,7 +379,8 @@ fn funcs_resolved(self: resolver, funcs: list[func@compiler/ast]) -> list[func@c
     nil() => [],
     cons(head, tail) => {
       let here = self.in_module(head.at.file.module_of@compiler/names());
-      cons(head: head.with_body(here.block_resolved(head.params.param_names@compiler/ast(), head.body)),
+      cons(head: (head with { ambients: here.ambient_names_resolved(head.at, head.ambients) })
+          .with_body(here.block_resolved(head.params.param_names@compiler/ast(), head.body)),
         tail: self.funcs_resolved(tail))
     }
   }
@@ -466,6 +496,18 @@ fn check_public_worlds(self: resolver, prog: program@compiler/ast, worlds: list[
   }
 }
 
+fn check_public_ambients(self: resolver, prog: program@compiler/ast, ambients: list[ambient_decl@compiler/ast]) -> i64 {
+  match ambients {
+    nil() => 0,
+    cons(head, tail) => {
+      if prog.is_public(head.name) {
+        self.no_private_types(head.at, head.name, [head.type])
+      } else { 0 };
+      self.check_public_ambients(prog, tail)
+    }
+  }
+}
+
 fn suggested(self: map[bytes, bytes], identity: bytes, public: bool, at: pos@compiler/ast)
   -> map[bytes, bytes] {
   let module = at.file.module_of@compiler/names();
@@ -495,6 +537,15 @@ fn const_suggestions(self: program@compiler/ast, consts: list[const_decl@compile
   match consts {
     nil() => suggestions,
     cons(head, tail) => self.const_suggestions(tail,
+      suggestions.suggested(head.name, self.is_public(head.name), head.at))
+  }
+}
+
+fn ambient_suggestions(self: program@compiler/ast, ambients: list[ambient_decl@compiler/ast], suggestions: map[bytes, bytes])
+  -> map[bytes, bytes] {
+  match ambients {
+    nil() => suggestions,
+    cons(head, tail) => self.ambient_suggestions(tail,
       suggestions.suggested(head.name, self.is_public(head.name), head.at))
   }
 }
@@ -573,8 +624,8 @@ fn trait_func_suggestions(self: map[bytes, bytes], funcs: list[trait_func@compil
 
 pub fn program_suggestions(self: program@compiler/ast) -> map[bytes, bytes] {
   self.trait_suggestions(self.traits, self.world_suggestions(self.worlds, self.union_suggestions(self.unions,
-    self.record_suggestions(self.records, self.const_suggestions(self.consts,
-    self.func_suggestions(self.funcs, empty_map()))))))
+    self.record_suggestions(self.records, self.ambient_suggestions(self.ambients, self.const_suggestions(self.consts,
+    self.func_suggestions(self.funcs, empty_map())))))))
 }
 
 test program_suggestions_indexes_unique_public_items {
@@ -701,7 +752,8 @@ pub fn with_names_resolved(self: program@compiler/ast, program_module: bytes) ->
     r.check_public_funcs(self, self.funcs);
     r.check_public_records(self, self.records);
     r.check_public_unions(self, self.unions);
-    r.check_public_worlds(self, self.worlds)
+    r.check_public_worlds(self, self.worlds);
+    r.check_public_ambients(self, self.ambients)
   };
   region { r.check_public_traits(self, self.traits) };
   let resolved = self with {

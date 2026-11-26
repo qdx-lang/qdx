@@ -28,7 +28,7 @@ fn is_language(self: symbol) -> bool {
   match self.declared {
     d_builtin_type() | d_builtin_function(_) => true,
     d_family(_, language) => language,
-    d_union(_) | d_case(_, _, _) | d_world(_) | d_record(_) | d_constant()
+    d_union(_) | d_case(_, _, _) | d_world(_) | d_record(_) | d_constant() | d_ambient(_)
       | d_function(_) | d_test() | d_trait(_) => false
   }
 }
@@ -51,7 +51,7 @@ fn with_family(self: map[bytes, symbol], at: maybe[pos@compiler/ast], label: byt
         d_family(variants, was_language) => self.with_entry(family,
           d_family(variants: cons(head: label, tail: variants), language: was_language or language).plain()),
         d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
-          | d_union(_) | d_case(_, _, _) | d_constant() | d_function(_) | d_test()
+          | d_union(_) | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test()
           | d_trait(_) => self.family_taken(at, family, earlier)
       }
     }
@@ -69,7 +69,7 @@ fn is_family(self: symbol) -> bool {
   match self.declared {
     d_family(_, _) => true,
     d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_) | d_union(_)
-      | d_case(_, _, _) | d_constant() | d_function(_) | d_test() | d_trait(_) => false
+      | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_) => false
   }
 }
 
@@ -411,7 +411,8 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
   let with_types = with_worlds.declare_records(prog.records)
     .declare_unions(prog.unions, missing());
   region { prog.impls.check_impls_distinct(empty_map()) };
-  let symbols = with_types.declare_traits(prog.traits).declare_consts(prog.consts).declare_funcs(prog.funcs);
+  let symbols = with_types.declare_traits(prog.traits).declare_consts(prog.consts)
+    .declare_ambients(prog.ambients).declare_funcs(prog.funcs);
   let declared = context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
     suggestions: suggestions, module: "", derived: missing(), layers: layers, returning: missing(),
     closed: prog.traits.closed_members_table(empty_map()), owner: no_owner());
@@ -423,9 +424,12 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
     let e1 = declared.check_record_types(prog.records, []);
     let e2 = declared.check_union_types(unions, e1);
     let e3 = declared.check_trait_types(prog.traits, e2);
-    declared.check_func_types(prog.funcs, e3)
+    let e4 = declared.check_ambient_types(prog.ambients, e3);
+    declared.check_func_types(prog.funcs, e4)
   };
   if type_errors != [] { fail_all@compiler/report(type_errors.reversed()) } else { 0 };
+  declared.check_funcs_using(prog.funcs);
+  declared.check_traits_using(prog.traits);
   let written = declared.with_impls(declared.impl_table(prog.impls, prog.traits.member_impls(empty_map())));
   let others = written.with_others(prog.funcs, prog.impls, others_done(funcs: [], extra: [], seen: []));
   let ctx = written.with_symbols(symbols.declare_funcs(others.extra));
@@ -460,7 +464,8 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
     nil() => [],
     cons(_, _) => embeds
   };
-  program(shapes: shapes, funcs: last.funcs_with_instances(expanded.checked).check_refusals(),
+  program(shapes: shapes,
+    funcs: ctx.with_ambients_lowered(prog, last.funcs_with_instances(expanded.checked).check_refusals(), root_name),
     root: root_name, tests: expanded.tests, embeds: used_embeds)
 }
 test check_resolved_program_checks_records_unions_traits_and_closures {
@@ -499,7 +504,7 @@ fn listed_type(self: map[bytes, symbol], candidates: list[bytes]) -> bytes {
       found(s) => match s.declared {
         d_case(owner, _, _) => owner.name,
         d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
-          | d_union(_) | d_constant() | d_function(_) | d_test() | d_trait(_)
+          | d_union(_) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_)
           | d_family(_, _) => self.listed_type(tail)
       }
     }
