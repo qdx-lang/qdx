@@ -157,7 +157,7 @@ fn trait_decl_named(self: context, name: bytes) -> maybe[trait_decl@compiler/ast
     found(value) => match value {
       d_trait(decl) => found(value: decl),
       d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
-        | d_union(_) | d_case(_, _, _) | d_constant() | d_function(_) | d_test()
+        | d_union(_) | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test()
         | d_family(_, _) => missing()
     },
     missing() => missing()
@@ -186,7 +186,7 @@ fn shape_decl_named(self: context, name: bytes) -> maybe[shape_decl] {
       d_record(decl) => found(value: sd_record(decl: decl)),
       d_union(decl) => found(value: sd_union(decl: decl)),
       d_trait(_) | d_builtin_type() | d_builtin_function(_) | d_world(_)
-        | d_case(_, _, _) | d_constant() | d_function(_) | d_test() | d_family(_, _) => missing()
+        | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_family(_, _) => missing()
     },
     missing() => missing()
   }
@@ -554,7 +554,17 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
     e_build(form, state, start, body, other) =>
       if not self.reflect { e } else { self.build_expanded(e.at, form, state, self.expanded(start), body, other) },
     e_try(operand, names) => node_at(e.at, e_try(operand: self.expanded(operand), names: names)),
+    e_with(bindings, body) => node_at(e.at, e_with(bindings: self.expanded_ambient_binds(bindings),
+      body: self.expanded_block(body))),
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => e
+  }
+}
+
+fn expanded_ambient_binds(self: swap, bindings: list[ambient_bind@compiler/ast]) -> list[ambient_bind@compiler/ast] {
+  match bindings {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { value: self.expanded(head.value) },
+      tail: self.expanded_ambient_binds(tail))
   }
 }
 
@@ -610,7 +620,7 @@ fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast
       | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
       | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
-      | e_build(_, _, _, _, _) | e_try(_, _) =>
+      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) =>
       self.not_the_derived_call(at)
   }
 }
@@ -664,7 +674,15 @@ fn has_others(self: expr@compiler/ast) -> bool {
     e_list(items, _, _) | e_tuple(items) => items.any_has_others(),
     e_tuple_index(target, _) => target.has_others(),
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_fold(_, _, _, _, _, _)
-      | e_build(_, _, _, _, _) => false
+      | e_build(_, _, _, _, _) => false,
+    e_with(bindings, body) => bindings.ambient_binds_have_others() or body.block_has_others()
+  }
+}
+
+fn ambient_binds_have_others(self: list[ambient_bind@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.has_others() or tail.ambient_binds_have_others()
   }
 }
 
@@ -1084,7 +1102,15 @@ fn builds_a_record(self: expr@compiler/ast) -> bool {
     e_block(body) | e_region(body) => body.block_builds_a_record(),
     e_list(items, _, _) | e_tuple(items) => items.any_builds_a_record(),
     e_tuple_index(target, _) => target.builds_a_record(),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) => false
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) => false,
+    e_with(bindings, body) => bindings.ambient_binds_build_a_record() or body.block_builds_a_record()
+  }
+}
+
+fn ambient_binds_build_a_record(self: list[ambient_bind@compiler/ast]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.value.builds_a_record() or tail.ambient_binds_build_a_record()
   }
 }
 
@@ -1212,7 +1238,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let name = head.name.impl_label@compiler/ast(decl.decl_label_type()) ++ suffix;
       let made: func@compiler/ast = func(at: at, name: name, type_params: decl.decl_params() ++ fresh,
         constraints: constraints ++ head.constraints.constraints_renamed(head.type_params.renaming(fresh, empty_map())),
-        params: head.params.fields_substituted@compiler/ast(b), ret: head.ret.substituted(b), body: body,
+        params: head.params.fields_substituted@compiler/ast(b), ret: head.ret.substituted(b), ambients: head.ambients, body: body,
         test: missing(), impl_of: found(value: t.name));
       let more = self.derived_funcs(t, decl, tail, constraints, suffix);
       let part = impl_func@compiler/ast(written: head.name.bare_name@compiler/names(), name: name);
