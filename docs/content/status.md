@@ -17,7 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
 - The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
-- Records, record updates (`value with { field: expr }`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
+- Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
 - Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **26 November 2026**
 
+- Added first-class arbitrary-arity tuples (`L2`): `()`, `(T,)`, `(A, B, ...)`, `.0`/`.1` indexing, nested `let` destructuring, `else`-less `if` and trailing-semicolon `()` blocks, zero-cost register return out of `region`, and automatic derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`, `reported`).
 - Finished `P7b` branched-arm register joining (`v_if`/`v_switch`/`v_block` returning loose scalar records in registers without boxing or `@evacuate`), added `read_stdin` and `read_stdin_line` to `std/io` (with `fd_stdin` in `core/sys`), and added multi-error reporting for independent type and signature errors in `compiler/check` (`L1`).
 - Modernized and optimized `core/`, `std/`, `tasks/` and `compiler/`: added empty-separator fast path to `joined`, switched `list.show`, `list.encode`, `vec.encode`, `hex_of`, `quoted` and ELF symbol table emission to linear/pairwise construction, made `list.decode` tail-recursive, added `u8x32` SIMD fast paths to `bytes.same_from`, `report.text_difference` and `lexer.unescaped`, switched `decoded_integer` to single-load readers, returned `cv4` in registers out of `region` in `blake3.compress_short_block` (`P7b`), dropped redundant per-block `region` in `std/crypto/sha256`, indexed `unroll.possible_params` and `demand` with maps, moved `unify` solver variables, `cli.edit_distance` and `tasks/compare` onto `vec[T]`, and cleaned up `?`, `with`, closures and or-patterns.
 

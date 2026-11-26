@@ -62,13 +62,14 @@ union deferred_item {
   df_try(at: pos@compiler/ast, ctx: context, hole: i64, op_typed: typed,
     names: try_names@compiler/ast, res_ty: itype),
   df_call_indirect(at: pos@compiler/ast, ctx: context, env: map[bytes, itype], hole: i64,
-    e: expr@compiler/ast, callee_typed: typed, args: list[expr@compiler/ast], res_ty: itype)
+    e: expr@compiler/ast, callee_typed: typed, args: list[expr@compiler/ast], res_ty: itype),
+  df_tuple_index(at: pos@compiler/ast, ctx: context, hole: i64, target_typed: typed, index: i64, res_ty: itype)
 }
 
 fn is_unresolved_var(self: solver, t: itype) -> bool {
   match self.resolve(t) {
     iv_var(_) => true,
-    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => false
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
   }
 }
 
@@ -80,7 +81,8 @@ fn item_trigger(self: deferred_item) -> itype {
     df_match(_, _, _, _, _, _, scrutinee_typed, _, _) => scrutinee_typed.type,
     df_append(_, _, _, _, _, _, _, left_typed, _, _, _) => left_typed.type,
     df_try(_, _, _, op_typed, _, _) => op_typed.type,
-    df_call_indirect(_, _, _, _, _, callee_typed, _, _) => callee_typed.type
+    df_call_indirect(_, _, _, _, _, callee_typed, _, _) => callee_typed.type,
+    df_tuple_index(_, _, _, target_typed, _, _) => target_typed.type
   }
 }
 
@@ -120,6 +122,11 @@ fn run_deferred_item(self: solver, item: deferred_item) -> solver {
     df_call_indirect(at, ctx, env, hole, e, callee_typed, args, res_ty) => {
       let resolved = ctx.finish_indirect_call(env, e, callee_typed, args, self);
       let next = resolved.state.unify_assign(at, "call result", res_ty, resolved.type);
+      next.fill_hole(hole, resolved.value)
+    },
+    df_tuple_index(at, ctx, hole, target_typed, index, res_ty) => {
+      let resolved = ctx.finish_tuple_index(at, target_typed, index, self);
+      let next = resolved.state.unify_assign(at, "tuple element", res_ty, resolved.type);
       next.fill_hole(hole, resolved.value)
     }
   }
@@ -182,7 +189,7 @@ fn int_receivers_settled(self: solver, items: list[deferred_item]) -> defaulted_
         },
       df_field(_, _, _, _, _, _, _) | df_update(_, _, _, _, _, _, _, _, _) | df_match(_, _, _, _, _, _, _, _, _)
         | df_append(_, _, _, _, _, _, _, _, _, _, _) | df_try(_, _, _, _, _, _)
-        | df_call_indirect(_, _, _, _, _, _, _, _) => self.int_receivers_settled(tail)
+        | df_call_indirect(_, _, _, _, _, _, _, _) | df_tuple_index(_, _, _, _, _, _) => self.int_receivers_settled(tail)
     }
   }
 }
@@ -287,7 +294,7 @@ fn concrete_int_kind(self: solver, t: itype) -> int_kind@compiler/ast {
     t_int(kind) => kind,
     t_never() => ik_i64@compiler/ast(),
     t_bool() | t_bytes() | t_entity() | t_record(_, _) | t_union(_, _)
-      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => panic("expected an integer type in finalize")
+      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => panic("expected an integer type in finalize")
   }
 }
 
@@ -347,7 +354,7 @@ fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
     pe_complement(operand, of) => match self.concrete_ty(of) {
       t_simd(_) => k_builtin(which: m_simd_not@compiler/builtins(), args: [self.finalize_expr(operand)]),
       t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
-        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) => {
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) => {
         let kind = self.concrete_int_kind(of);
         k_binary(op: arith_bit_xor@compiler/checked(), kind: kind, shift_signed: false,
           left: self.finalize_expr(operand),
@@ -370,7 +377,7 @@ fn finalize_expr(self: solver, e: p_expr) -> expr@compiler/checked {
           panic("unsupported simd binary operator in finalize")
       }, args: [self.finalize_expr(left), self.finalize_expr(right)]),
       t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
-        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) =>
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) =>
         if op.is_bool_or_append_arith() {
           k_binary(op: op, kind: ik_i64@compiler/ast(), shift_signed: false,
             left: self.finalize_expr(left), right: self.finalize_expr(right))

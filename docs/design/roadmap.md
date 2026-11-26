@@ -16,8 +16,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | `D1` | Partial | Growing stacks on Windows and per-worker stacks (Linux growing stack and general tail calls built) | `stack.md` | none | Cross-platform deep recursion; prerequisite for `P11` |
 | `P11` | Open | Deterministic fork-join parallelism (`join(f, g)` over atomic heap chunks and worker stacks) | `parallelism.md` | `D1` worker stacks | Multi-core `world` steps, parallel `tasks -- check`, 10+ GiB/s BLAKE3 |
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat $O(1)$ inline buffers without heap indirection |
-| `L2` | Open | First-class arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`, derived traits) | `tuples.md` | none | Multi-value returns without one-off records; prerequisite for `C1` and `P11` `join` |
-| `C1` | Open | Compiler-threaded ambient values and capabilities (`ambient`, `ambient mut`, `ambient collect`, `with`, `using`) | `ambient.md` | `L2` | Eliminates `got_*` state threading and 5+ param context passing; unifies `test`/`P11` purity and `T3` DST |
+| `C1` | Open | Compiler-threaded ambient values and capabilities (`ambient`, `ambient mut`, `ambient collect`, `with`, `using`) | `ambient.md` | none | Eliminates `got_*` state threading and 5+ param context passing; unifies `test`/`P11` purity and `T3` DST |
 | `P10` | Deferred | Condition-proven bounds/division check removal | `performance.md` | none | Drops redundant checks once `M2` codecs or `A1` arrays justify it |
 | `U3` | Deferred | Nested union patterns (`found(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |

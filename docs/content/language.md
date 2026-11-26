@@ -326,9 +326,9 @@ const greeting = embed("data/greeting.txt")
 
 ## Blocks and let
 
-A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block cannot be empty.
+A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block that is empty or ends with a semicolon produces `()`.
 
-`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`.
+`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`. A tuple can be taken apart in a `let`, including nested tuples and `_` to ignore an element: `let (a, _) = pair;`.
 
 ```qdx
 fn main() -> i64 {
@@ -463,7 +463,7 @@ x is 7
 
 ## if
 
-`if` chooses between blocks and produces the value of the one it runs. The condition is a `bool`, the `else` is required, and every branch produces the same type.
+`if` chooses between blocks and produces the value of the one it runs. The condition is a `bool` and every branch produces the same type. When `else` is omitted, it defaults to `else { () }`, so the `then` branch must produce `()` (or `never`).
 
 ```qdx
 fn digits(self: i64) -> i64 {
@@ -475,6 +475,23 @@ fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 
 ```status
 123
+```
+
+## Tuples
+
+A tuple groups unnamed values of any types in order: `()` is the empty tuple, `(T,)` is a 1-tuple (requiring the trailing comma), and `(A, B, ...)` is an N-tuple. Elements are read by zero-based index (`t.0`, `t.1`) or taken apart in `let` (`let (a, b) = t;`). Tuples automatically derive `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`, `reported` and any user-defined derived trait when their element types support it.
+
+```qdx
+fn swap[A, B](p: (A, B)) -> (B, A) { (p.1, p.0) }
+
+fn main() -> i64 {
+  let (a, b) = swap((10, 32));
+  a + b
+}
+```
+
+```status
+42
 ```
 
 ## Records

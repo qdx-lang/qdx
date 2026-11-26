@@ -50,9 +50,35 @@ fn fn_param_types_loop(self: type_names, tokens: list[token@compiler/lex]) -> pa
   }
 }
 
+fn parse_tuple_types(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[ty@compiler/ast]] {
+  if tokens.is_sym(")") { parsed(value: [], rest: tokens.after()) }
+  else {
+    let one = self.parse_type(tokens);
+    if one.rest.is_sym(",") {
+      let more = self.parse_tuple_types(one.rest.after());
+      parsed(value: cons(head: one.value, tail: more.value), rest: more.rest)
+    } else {
+      parsed(value: [one.value], rest: one.rest.expect_sym(")"))
+    }
+  }
+}
+
 fn parse_type(self: type_names, tokens: list[token@compiler/lex]) -> parsed[ty@compiler/ast] {
   let at = tokens.first().at;
-  if tokens.is_kw("fn") {
+  if tokens.is_sym("(") {
+    let after = tokens.after();
+    if after.is_sym(")") {
+      parsed(value: t_tuple(items: []), rest: after.after())
+    } else {
+      let first = self.parse_type(after);
+      if first.rest.is_sym(",") {
+        let more = self.parse_tuple_types(first.rest.after());
+        parsed(value: t_tuple(items: cons(head: first.value, tail: more.value)), rest: more.rest)
+      } else {
+        parsed(value: first.value, rest: first.rest.expect_sym(")"))
+      }
+    }
+  } else if tokens.is_kw("fn") {
     let params = self.parse_fn_param_types(tokens.after().expect_sym("("));
     let ret = self.parse_type(params.rest.expect_sym("->"));
     parsed(value: t_fn(params: params.value, ret: ret.value), rest: ret.rest)
@@ -235,8 +261,8 @@ fn top_op(self: expr@compiler/ast) -> binop@compiler/ast {
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
       | e_complement(_) | e_not(_) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
-      | e_region(_) | e_list(_, _, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
-      | e_try(_, _) =>
+      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
+      | e_build(_, _, _, _, _) | e_try(_, _) =>
       panic("arithmetic without an operator")
   }
 }
@@ -367,26 +393,40 @@ fn dot_loop(self: type_names, target: parsed[expr@compiler/ast]) -> parsed[expr@
 
 fn after_dot(self: type_names, target: parsed[expr@compiler/ast]) -> parsed[expr@compiler/ast] {
   let names = target.rest.after();
-  let reference = names.expect_reference();
-  let name = reference.value;
-  let type_args = self.parse_type_args(reference.rest);
-  let rest = type_args.rest;
-  if not rest.is_sym("(") {
-    if reference.rest.is_sym("[") { rest.expected("'(' after type arguments") }
-    else if name.has_address@compiler/names() { rest.expected("'(' after an address") }
-    else {
-      parsed(value: expr(at: target.rest.first().at, kind: e_field(target: target.value, name: name)),
-        rest: rest)
+  match names.first().kind {
+    tk_int(_, value, hex) =>
+      if hex or value.neg {
+        fail@compiler/report(names.first().at, "a tuple index must be a non-negative decimal integer")
+      } else {
+        match value.exact_to_canonical(ik_i64(), false) {
+          found(idx) => parsed(value: expr(at: target.rest.first().at,
+            kind: e_tuple_index(target: target.value, index: idx)), rest: names.after()),
+          missing() => fail@compiler/report(names.first().at, "a tuple index is too large")
+        }
+      },
+    tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_address(_) | tk_end() => {
+      let reference = names.expect_reference();
+      let name = reference.value;
+      let type_args = self.parse_type_args(reference.rest);
+      let rest = type_args.rest;
+      if not rest.is_sym("(") {
+        if reference.rest.is_sym("[") { rest.expected("'(' after type arguments") }
+        else if name.has_address@compiler/names() { rest.expected("'(' after an address") }
+        else {
+          parsed(value: expr(at: target.rest.first().at, kind: e_field(target: target.value, name: name)),
+            rest: rest)
+        }
+      }
+      else if rest.after().starts_named_value() {
+        fail@compiler/report(names.first().at, "'" ++ name ++ "' is made with its fields named, as "
+          ++ name ++ "(field: value), so it takes no value before a dot")
+      }
+      else {
+        let args = self.parse_args(rest.after());
+        parsed(value: expr(at: names.first().at, kind: e_call(name: name, type_args: type_args.value,
+          args: cons(head: target.value, tail: args.value), dotted: true, lookup: name.lookup_of())), rest: args.rest)
+      }
     }
-  }
-  else if rest.after().starts_named_value() {
-    fail@compiler/report(names.first().at, "'" ++ name ++ "' is made with its fields named, as "
-      ++ name ++ "(field: value), so it takes no value before a dot")
-  }
-  else {
-    let args = self.parse_args(rest.after());
-    parsed(value: expr(at: names.first().at, kind: e_call(name: name, type_args: type_args.value,
-      args: cons(head: target.value, tail: args.value), dotted: true, lookup: name.lookup_of())), rest: args.rest)
   }
 }
 
@@ -481,11 +521,35 @@ fn parse_keyword_expr(self: type_names, tokens: list[token@compiler/lex], word: 
   else { tokens.expected("an expression") }
 }
 
+fn tuple_expr_items(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[expr@compiler/ast]] {
+  if tokens.is_sym(")") { parsed(value: [], rest: tokens.after()) }
+  else {
+    let value = self.parse_expr(tokens);
+    if value.rest.is_sym(",") {
+      let more = self.tuple_expr_items(value.rest.after());
+      parsed(value: cons(head: value.value, tail: more.value), rest: more.rest)
+    } else {
+      parsed(value: [value.value], rest: value.rest.expect_sym(")"))
+    }
+  }
+}
+
 fn parse_symbol_expr(self: type_names, tokens: list[token@compiler/lex], text: bytes)
   -> parsed[expr@compiler/ast] {
   if text == "(" {
-    let inner = self.parse_expr(tokens.after());
-    parsed(value: inner.value, rest: inner.rest.expect_sym(")"))
+    let at = tokens.first().at;
+    let after = tokens.after();
+    if after.is_sym(")") {
+      parsed(value: expr(at: at, kind: e_tuple(items: [])), rest: after.after())
+    } else {
+      let inner = self.parse_expr(after);
+      if inner.rest.is_sym(",") {
+        let more = self.tuple_expr_items(inner.rest.after());
+        parsed(value: expr(at: at, kind: e_tuple(items: cons(head: inner.value, tail: more.value))), rest: more.rest)
+      } else {
+        parsed(value: inner.value, rest: inner.rest.expect_sym(")"))
+      }
+    }
   }
   else if text == "{" {
     let body = self.parse_block(tokens);
@@ -607,7 +671,11 @@ fn parse_if(self: type_names, tokens: list[token@compiler/lex]) -> parsed[expr@c
   let cond = self.parse_expr(tokens.expect_kw("if"));
   let then_block = self.parse_block(cond.rest);
   if not then_block.rest.is_kw("else") {
-    fail@compiler/report(then_block.rest.first().at, "'if' needs an 'else' branch, because it produces a value")
+    parsed(
+      value: expr(at: at, kind: e_if(
+        cond: cond.value, then_block: then_block.value,
+        else_block: block(stmts: [], result: expr(at: at, kind: e_tuple(items: []))))),
+      rest: then_block.rest)
   } else {
     let else_block = self.parse_else(then_block.rest.after());
     parsed(
@@ -720,21 +788,65 @@ fn parse_block(self: type_names, tokens: list[token@compiler/lex]) -> parsed[blo
   self.block_items(tokens.expect_sym("{"))
 }
 
+fn parse_let_pattern(tokens: list[token@compiler/lex]) -> parsed[let_pattern@compiler/ast] {
+  if tokens.is_sym("(") {
+    let after = tokens.after();
+    if after.is_sym(")") {
+      parsed(value: lp_tuple@compiler/ast(items: []), rest: after.after())
+    } else {
+      let items = parse_let_tuple_items(after);
+      parsed(value: lp_tuple@compiler/ast(items: items.value), rest: items.rest)
+    }
+  } else {
+    let name = tokens.expect_ident();
+    parsed(value: lp_name@compiler/ast(name: name.value), rest: name.rest)
+  }
+}
+
+fn parse_let_tuple_items(tokens: list[token@compiler/lex]) -> parsed[list[let_pattern@compiler/ast]] {
+  if tokens.is_sym(")") { parsed(value: [], rest: tokens.after()) }
+  else {
+    let one = parse_let_pattern(tokens);
+    if one.rest.is_sym(",") {
+      let more = parse_let_tuple_items(one.rest.after());
+      parsed(value: cons(head: one.value, tail: more.value), rest: more.rest)
+    } else {
+      parsed(value: [one.value], rest: one.rest.expect_sym(")"))
+    }
+  }
+}
+
 fn block_items(self: type_names, tokens: list[token@compiler/lex]) -> parsed[block@compiler/ast] {
   if tokens.is_kw("let") {
-    let name = tokens.after().expect_ident();
-    let annotation = self.parse_annotation(name.rest);
-    let value = self.parse_expr(annotation.rest.expect_sym("="));
-    let more = self.block_items(value.rest.expect_sym(";"));
-    let made = s_let@compiler/ast(at: tokens.first().at, name: name.value,
-      annotation: annotation.value, value: value.value);
-    parsed(
-      value: block(stmts: cons(head: made, tail: more.value.stmts),
-        result: more.value.result),
-      rest: more.rest)
+    let after_let = tokens.after();
+    if after_let.is_sym("(") {
+      let pat = parse_let_pattern(after_let);
+      let annotation = self.parse_annotation(pat.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let_tuple@compiler/ast(at: tokens.first().at, pat: pat.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    } else {
+      let name = after_let.expect_ident();
+      let annotation = self.parse_annotation(name.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let@compiler/ast(at: tokens.first().at, name: name.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    }
   }
   else if tokens.is_sym("}") {
-    fail@compiler/report(tokens.first().at, "a block must end with a result expression")
+    parsed(
+      value: block(stmts: [], result: expr(at: tokens.first().at, kind: e_tuple(items: []))),
+      rest: tokens.after())
   }
   else {
     let value = self.parse_expr(tokens);
