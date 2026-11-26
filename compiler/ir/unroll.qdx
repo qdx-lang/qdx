@@ -594,17 +594,39 @@ fn func_labelled(self: list[func_calls], label: bytes) -> maybe[func_calls] {
   }
 }
 
+record call_index { by_label: map[bytes, func_calls], incoming: map[bytes, list[incoming]] }
+
+fn add_sites_incoming(self: list[call_site], caller: func_calls, acc: map[bytes, list[incoming]])
+  -> map[bytes, list[incoming]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => {
+      let prev = acc.value_of(head.label).unwrap_or([]);
+      tail.add_sites_incoming(caller, acc.with_entry(head.label, cons(head: incoming(caller: caller, args: head.args), tail: prev)))
+    }
+  }
+}
+
+fn build_call_index(self: list[func_calls], by_label: map[bytes, func_calls], inc: map[bytes, list[incoming]])
+  -> call_index {
+  match self {
+    nil() => call_index(by_label: by_label, incoming: inc),
+    cons(head, tail) => tail.build_call_index(by_label.with_entry(head.func.name, head),
+      head.sites.add_sites_incoming(head, inc))
+  }
+}
+
 record possibility { possible: map[bytes, list[bool]], candidates: map[bytes, i64] }
 
-fn possible_among(self: list[func_calls], labels: list[map_entry[bytes, i64]], roots: map[bytes, bool],
+fn possible_among(idx: call_index, labels: list[map_entry[bytes, i64]], roots: map[bytes, bool],
   before: map[bytes, list[bool]], next: possibility) -> possibility {
   match labels {
     nil() => next,
-    cons(head, tail) => self.possible_among(tail, roots, before, if roots.contains(head.key) { next } else {
-      match self.func_labelled(head.key) {
+    cons(head, tail) => possible_among(idx, tail, roots, before, if roots.contains(head.key) { next } else {
+      match idx.by_label.value_of(head.key) {
         missing() => next,
         found(f) => {
-          let flags = f.func.params.possible_flags(f.func, self.incoming_of(head.key, []), 0, before);
+          let flags = f.func.params.possible_flags(f.func, idx.incoming.value_of(head.key).unwrap_or([]), 0, before);
           if not flags.any_flag() { next } else {
             possibility(possible: next.possible.with_entry(head.key, flags),
               candidates: f.sites.forwarded_labels(f.func.params, flags, next.candidates))
@@ -615,12 +637,15 @@ fn possible_among(self: list[func_calls], labels: list[map_entry[bytes, i64]], r
   }
 }
 
-fn possible_params(self: list[func_calls], roots: map[bytes, bool], state: possibility) -> map[bytes, list[bool]] {
-  let next = self.possible_among(state.candidates.map_entries(), roots, state.possible,
+fn possible_params_loop(idx: call_index, roots: map[bytes, bool], state: possibility) -> map[bytes, list[bool]] {
+  let next = possible_among(idx, state.candidates.map_entries(), roots, state.possible,
     possibility(possible: empty_map(), candidates: state.candidates));
-  if next.possible.map_entries() == state.possible.map_entries()
-    and next.candidates.map_entries() == state.candidates.map_entries() { state.possible }
-  else { self.possible_params(roots, next) }
+  if next.possible == state.possible and next.candidates == state.candidates { state.possible }
+  else { possible_params_loop(idx, roots, next) }
+}
+
+fn possible_params(self: list[func_calls], roots: map[bytes, bool], state: possibility) -> map[bytes, list[bool]] {
+  possible_params_loop(self.build_call_index(empty_map(), empty_map()), roots, state)
 }
 
 fn param_index(self: list[bytes], name: bytes, index: i64) -> maybe[i64] {
@@ -990,15 +1015,22 @@ fn literal_atom(self: fixed, at: pos@compiler/ast) -> maybe[atom] {
 
 record got_parts { steps: list[step], placed: list[placed_atom] }
 
+fn prepended_reversed(self: list[step], onto: list[step]) -> list[step] {
+  match self {
+    nil() => onto,
+    cons(head, tail) => tail.prepended_reversed(cons(head: head, tail: onto))
+  }
+}
+
 fn parts_made(self: list[placed_fixed], name: bytes, at: pos@compiler/ast, done: got_parts) -> got_parts {
   match self {
-    nil() => got_parts(steps: done.steps, placed: done.placed.reversed()),
+    nil() => got_parts(steps: done.steps.reversed(), placed: done.placed.reversed()),
     cons(head, tail) => match head.value.literal_atom(at) {
       found(a) => tail.parts_made(name, at,
         got_parts(steps: done.steps, placed: cons(head: placed_atom(slot: head.slot, value: a), tail: done.placed))),
       missing() => {
         let part = name ++ part_mark ++ head.slot.to_text();
-        tail.parts_made(name, at, got_parts(steps: done.steps ++ head.value.materialized(part, at),
+        tail.parts_made(name, at, got_parts(steps: head.value.materialized(part, at).prepended_reversed(done.steps),
           placed: cons(head: placed_atom(slot: head.slot, value: atom(at: at, kind: a_var(name: part))), tail: done.placed)))
       }
     }

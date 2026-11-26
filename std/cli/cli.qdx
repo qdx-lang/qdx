@@ -675,15 +675,11 @@ record help_row { label: bytes, desc: bytes }
 
 fn item_help_rows(self: item_spec) -> list[help_row] {
   match self.kind {
-    ik_positional(_, _, _, _) => [help_row(label: self.spelling, desc: self.help)],
+    ik_positional(_, _, _, _) | ik_flag() => [help_row(label: self.spelling, desc: self.help)],
     ik_after_dash() => [help_row(label: "-- " ++ self.spelling, desc: self.help)],
-    ik_flag() => [help_row(label: self.spelling, desc: self.help)],
     ik_option(_, default_text, vk) => {
       let val = if vk == "int" { "<int>" } else { "<" ++ self.field_name.cli_spelling() ++ ">" };
-      let def = match default_text {
-        found(d) => " [default: " ++ d ++ "]",
-        missing() => ""
-      };
+      let def = default_text.mapped(|d| " [default: " ++ d ++ "]").unwrap_or("");
       [help_row(label: self.spelling ++ " " ++ val, desc: self.help ++ def)]
     },
     ik_group(flags) => flags.mapped(|f| help_row(label: f.spelling, desc: f.help))
@@ -698,10 +694,7 @@ fn all_help_rows(items: list[item_spec]) -> list[help_row] {
 }
 
 fn max_label_len(rows: list[help_row], best: i64) -> i64 {
-  match rows {
-    nil() => best,
-    cons(head, tail) => max_label_len(tail, if head.label.len() > best { head.label.len() } else { best })
-  }
+  rows.folded(best, |b, r| if r.label.len() > b { r.label.len() } else { b })
 }
 
 fn spaces(count: i64) -> bytes {
@@ -735,39 +728,29 @@ fn min3(a: i64, b: i64, c: i64) -> i64 {
   if ab < c { ab } else { c }
 }
 
-fn edit_row(a: bytes, b: bytes, i: i64, j: i64, prev: list[i64], left: i64, acc: list[i64]) -> list[i64] {
-  if j > b.len() { acc.reversed() }
+fn edit_row(a: bytes, b: bytes, i: i64, j: i64, prev: vec[i64], left: i64, acc: vec[i64]) -> vec[i64] {
+  if j > b.len() { acc }
   else {
-    let diag_val = match prev { nil() => 0, cons(h, _) => h };
-    let up = match prev { nil() => 0, cons(_, t) => match t { nil() => 0, cons(h2, _) => h2 } };
     let cost = if a.byte_at(i - 1) == b.byte_at(j - 1) { 0 } else { 1 };
-    let cur = min3(up + 1, left + 1, diag_val + cost);
-    let next_prev = match prev { nil() => [], cons(_, t) => t };
-    edit_row(a, b, i, j + 1, next_prev, cur, cons(head: cur, tail: acc))
+    let cur = min3(prev.at(j) + 1, left + 1, prev.at(j - 1) + cost);
+    edit_row(a, b, i, j + 1, prev, cur, acc.pushed(cur))
   }
 }
 
-fn init_row(j: i64, n: i64) -> list[i64] {
-  if j > n { [] } else { cons(head: j, tail: init_row(j + 1, n)) }
+fn init_row(j: i64, n: i64, acc: vec[i64]) -> vec[i64] {
+  if j > n { acc } else { init_row(j + 1, n, acc.pushed(j)) }
 }
 
-fn last_int(xs: list[i64], fallback: i64) -> i64 {
-  match xs {
-    nil() => fallback,
-    cons(head, tail) => match tail { nil() => head, cons(_, _) => last_int(tail, head) }
-  }
-}
-
-fn edit_rows(a: bytes, b: bytes, i: i64, prev: list[i64]) -> i64 {
-  if i > a.len() { last_int(prev, 0) }
+fn edit_rows(a: bytes, b: bytes, i: i64, prev: vec[i64]) -> i64 {
+  if i > a.len() { prev.at(b.len()) }
   else {
-    let row = edit_row(a, b, i, 1, prev, i, [i]);
+    let row = edit_row(a, b, i, 1, prev, i, vec_with_capacity(b.len() + 1).pushed(i));
     edit_rows(a, b, i + 1, row)
   }
 }
 
 fn edit_distance(a: bytes, b: bytes) -> i64 {
-  edit_rows(a, b, 1, init_row(0, b.len()))
+  edit_rows(a, b, 1, init_row(0, b.len(), vec_with_capacity(b.len() + 1)))
 }
 test edit_distance_computes_levenshtein {
   edit_distance("build", "build") == 0 and edit_distance("buld", "build") == 1 and edit_distance("--count", "--count-instructions") == 13
@@ -824,11 +807,7 @@ fn lookup_option(items: list[item_spec], word: bytes) -> opt_lookup {
 }
 
 fn existing_group_flag(flags: list[group_flag], active: map[bytes, bool]) -> maybe[bytes] {
-  match flags {
-    nil() => missing(),
-    cons(head, tail) =>
-      if active.contains(head.spelling) { found(value: head.spelling) } else { existing_group_flag(tail, active) }
-  }
+  flags.first_where(|f| active.contains(f.spelling)).mapped(|f| f.spelling)
 }
 
 fn cli_err_3(line1: bytes, line2: bytes, usage: bytes) -> cli_outcome {
@@ -836,13 +815,10 @@ fn cli_err_3(line1: bytes, line2: bytes, usage: bytes) -> cli_outcome {
 }
 
 fn has_after_dash_item(items: list[item_spec]) -> bool {
-  match items {
-    nil() => false,
-    cons(head, tail) => match head.kind {
-      ik_after_dash() => true,
-      ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _) | ik_group(_) => has_after_dash_item(tail)
-    }
-  }
+  items.any(|it| match it.kind {
+    ik_after_dash() => true,
+    ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _) | ik_group(_) => false
+  })
 }
 
 fn check_positionals(title: bytes, usage: bytes, items: list[item_spec], pos_vals: list[bytes], pos_idx: i64) -> maybe[cli_outcome] {
