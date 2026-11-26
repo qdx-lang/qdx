@@ -494,6 +494,35 @@ fn main() -> i64 {
 42
 ```
 
+## Ambients and `let mut`
+
+An `ambient` declares a module-level named slot whose value flows down the call tree automatically, bound for a block's dynamic extent with `with`. An `ambient mut` slot may also be updated (`name = expr`), threading the new value back up through calls, `if`, `match` and `region` without pointers or aliasing. Private functions infer ambient usage automatically; `pub fn` and `trait` methods declare required ambients with `using (...)`.
+
+Local mutable bindings `let mut x = expr;` follow the same SSA update rule inside a function.
+
+```qdx
+ambient mut next: i64
+
+fn fresh() -> i64 {
+  let id = next;
+  next = next + 1;
+  id
+}
+
+fn main() -> i64 {
+  let (sum, count) = with mut next = 10 {
+    let a = fresh();
+    let b = fresh();
+    (a + b, next)
+  };
+  sum + count
+}
+```
+
+```status
+33
+```
+
 ## Records
 
 A record groups named fields. It is made by writing its name with every field named once, in any order. A field is read with a dot. A record cannot be changed after it is made.

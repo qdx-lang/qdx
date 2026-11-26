@@ -262,7 +262,7 @@ fn top_op(self: expr@compiler/ast) -> binop@compiler/ast {
       | e_complement(_) | e_not(_) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
       | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
-      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) =>
+      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
       panic("arithmetic without an operator")
   }
 }
@@ -448,12 +448,13 @@ fn parse_primary(self: type_names, tokens: list[token@compiler/lex]) -> parsed[e
 }
 
 fn starts_ambient_with(self: list[token@compiler/lex]) -> bool {
-  let after_name = self.after();
-  if after_name.first().ident_of().len() == 0 { false }
-  else if after_name.after().is_sym("=") { true }
+  let after_with = self.after();
+  let after_mut = if after_with.first().ident_of() == "mut" { after_with.after() } else { after_with };
+  if after_mut.first().ident_of().len() == 0 { false }
+  else if after_mut.after().is_sym("=") { true }
   else {
-    match after_name.after().first().kind {
-      tk_address(_) => after_name.after().after().is_sym("="),
+    match after_mut.after().first().kind {
+      tk_address(_) => after_mut.after().after().is_sym("="),
       tk_int(_, _, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => false
     }
   }
@@ -461,9 +462,11 @@ fn starts_ambient_with(self: list[token@compiler/lex]) -> bool {
 
 fn parse_ambient_binds(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[ambient_bind@compiler/ast]] {
   let at = tokens.first().at;
-  let reference = tokens.expect_reference();
+  let is_mut = tokens.first().ident_of() == "mut";
+  let start = if is_mut { tokens.after() } else { tokens };
+  let reference = start.expect_reference();
   let value = self.parse_expr(reference.rest.expect_sym("="));
-  let one = ambient_bind@compiler/ast(at: at, name: reference.value, is_mut: false, value: value.value);
+  let one = ambient_bind@compiler/ast(at: at, name: reference.value, is_mut: is_mut, value: value.value);
   if value.rest.is_sym(",") {
     let more = self.parse_ambient_binds(value.rest.after());
     parsed(value: cons(head: one, tail: more.value), rest: more.rest)
@@ -643,6 +646,9 @@ fn parse_named(self: type_names, tokens: list[token@compiler/lex]) -> parsed[exp
   if not rest.is_sym("(") {
     if reference.rest.is_sym("[") {
       parsed(value: expr(at: at, kind: e_fn_ref(name: name, type_args: type_args.value)), rest: rest)
+    } else if rest.is_sym("=") {
+      let rhs = self.parse_expr(rest.after());
+      parsed(value: expr(at: at, kind: e_assign(name: name, value: rhs.value)), rest: rhs.rest)
     } else {
       parsed(value: expr(at: at, kind: e_var(name: name)), rest: rest)
     }
@@ -858,6 +864,17 @@ fn block_items(self: type_names, tokens: list[token@compiler/lex]) -> parsed[blo
       let value = self.parse_expr(annotation.rest.expect_sym("="));
       let more = self.block_items(value.rest.expect_sym(";"));
       let made = s_let_tuple@compiler/ast(at: tokens.first().at, pat: pat.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    } else if after_let.first().ident_of() == "mut" and after_let.after().first().ident_of().len() > 0 {
+      let name = after_let.after().expect_ident();
+      let annotation = self.parse_annotation(name.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let_mut@compiler/ast(at: tokens.first().at, name: name.value,
         annotation: annotation.value, value: value.value);
       parsed(
         value: block(stmts: cons(head: made, tail: more.value.stmts),
