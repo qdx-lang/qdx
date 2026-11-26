@@ -308,19 +308,19 @@ expected a name but found ')'
 
 ## A semicolon after the last line
 
-The last line of a block is its value and takes no semicolon. With one, the block has no value.
+The last line of a block is its value and takes no semicolon. With a trailing semicolon, the block produces `()`.
 
 ```qdx
 fn main() -> i64 { 42; }
 ```
 
 ```error
-a block must end with a result expression
+result of 'main' must be i64 but is ()
 ```
 
 ## A function that returns nothing
 
-Every function returns a value. There is no `void`. A function called only for what it does usually returns `i64` (with 0 for "done", as `print` does) or `result[unit, E]` when it can fail.
+Every function returns a value. There is no `void`. A function called only for what it does can return `()` (the empty tuple), `i64` (with 0 for "done", as `print` does), or `result[(), E]` when it can fail.
 
 ## main with parameters
 

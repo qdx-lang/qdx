@@ -186,29 +186,29 @@ Common forms and their causes:
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
 | `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file. |
 
-### 'if' needs an 'else' branch
+### 'if' without 'else' produces ()
 
 ```qdx
 fn main() -> i64 { if true { 1 } }
 ```
 
 ```error
-'if' needs an 'else' branch, because it produces a value
+'else' branch must be i64 but is ()
 ```
 
-Add the `else`. If there is nothing to do there, produce a value such as 0.
+An `if` without an `else` has an implicit `else { () }`, so its `then` branch must also produce `()` (or `never`). Add an `else` branch when the `if` produces another type.
 
-### a block must end with a result expression
+### a block ending with ';' produces ()
 
 ```qdx
 fn main() -> i64 { let n = 1; }
 ```
 
 ```error
-a block must end with a result expression
+result of 'main' must be i64 but is ()
 ```
 
-The last line of a block is its value and has no semicolon. Remove the semicolon after the last expression, or add the value the block should produce.
+A block that ends with a semicolon produces `()`. Remove the semicolon after the last expression, or add the value the block should produce.
 
 ### expected '{' after 'with'
 
