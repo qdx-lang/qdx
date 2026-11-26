@@ -307,11 +307,15 @@ fn step_lines(self: list[use], done: list[bytes]) -> list[bytes] {
 
 fn steps_text(self: list[use]) -> bytes { self.step_lines([]).joined("") }
 
+fn route_from(self: map[bytes, list[use]], start: bytes, goal: bytes) -> route_search {
+  self.route(start, goal, empty_map().with_entry(start, true))
+}
+
 fn check_each_use(self: map[bytes, list[use]], remaining: list[use]) -> i64 {
   match remaining {
     nil() => 0,
     cons(head, tail) =>
-      match self.route(head.to, head.from, empty_map().with_entry(head.to, true)) {
+      match self.route_from(head.to, head.from) {
         no_path(_) => self.check_each_use(tail),
         path_found(back) => fail@compiler/report(head.at, "directories depend on each other:"
           ++ cons(head: head, tail: back).steps_text())
@@ -337,7 +341,41 @@ fn check_no_cycles(self: resolver, prog: program@compiler/ast) -> layers {
 
 pub fn no_layers() -> layers { layers(edges: empty_map()) }
 
+fn found_use_cycle(self: layers, from: bytes, to: bytes, name: bytes, at: pos@compiler/ast) -> maybe[bytes] {
+  if from == to or to.len() == 0 or to.is_outside_the_rule() { missing() }
+  else {
+    let u = use(from: from, to: to, name: name, at: at);
+    match self.edges.route_from(to, from) {
+      no_path(_) => missing(),
+      path_found(back) => found(value: "directories depend on each other:" ++ cons(head: u, tail: back).steps_text())
+    }
+  }
+}
+
+test found_use_cycle_skips_same_empty_and_core_and_detects_cycle {
+  let at = pos@compiler/ast(file: "app/main.qdx", line: 1, col: 1);
+  let back_app = use(from: "util", to: "app", name: "a", at: at);
+  let edges = empty_map()
+    .with_entry("util", [back_app])
+    .with_entry("<world runtime>", [use(from: "<world runtime>", to: "app", name: "a", at: at)])
+    .with_entry("app", [use(from: "app", to: "app", name: "a", at: at)])
+    .with_entry("", [use(from: "", to: "app", name: "a", at: at)]);
+  let l = layers(edges: edges);
+  l.found_use_cycle("app", "app", "x", at) == missing()
+    and l.found_use_cycle("app", "", "x", at) == missing()
+    and l.found_use_cycle("app", "<world runtime>", "x", at) == missing()
+    and l.found_use_cycle("app", "util", "x", at) != missing()
+    and no_layers().found_use_cycle("app", "util", "x", at) == missing()
+}
+
 pub fn check_found_use(self: layers, from: bytes, to: bytes, name: bytes, at: pos@compiler/ast) -> i64 {
-  if from == to or to.len() == 0 or to.is_outside_the_rule() { 0 }
-  else { self.edges.check_each_use([use(from: from, to: to, name: name, at: at)]) }
+  match self.found_use_cycle(from, to, name, at) {
+    missing() => 0,
+    found(msg) => fail@compiler/report(at, msg)
+  }
+}
+
+test check_found_use_accepts_non_cyclic_uses {
+  let at = pos@compiler/ast(file: "app/main.qdx", line: 1, col: 1);
+  no_layers().check_found_use("app", "util", "x", at) == 0
 }
