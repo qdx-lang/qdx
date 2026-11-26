@@ -160,30 +160,65 @@ fn any_func_has_set(funcs: list[func@compiler/checked]) -> bool {
   }
 }
 
-record amb_sets { reads: list[bytes], muts: list[bytes] }
+record amb_sets { reads: list[bytes], muts: list[bytes], has_syntax: bool }
 
-record amb_info { reads: map[bytes, list[bytes]], muts: map[bytes, list[bytes]] }
+record amb_info { io_id: bytes, reads: map[bytes, list[bytes]], muts: map[bytes, list[bytes]], has_syntax: bool }
+
+fn find_io_ambient(ambients: list[ambient_decl@compiler/ast]) -> bytes {
+  match ambients {
+    nil() => "",
+    cons(head, tail) =>
+      if head.name == "io@core/sys"
+        or (head.name == "io" and head.at.file.module_of@compiler/names() == "core/sys") {
+        head.name
+      } else { find_io_ambient(tail) }
+  }
+}
+
+fn without_ambient(self: list[bytes], target: bytes) -> list[bytes] {
+  if target.len() == 0 { self } else {
+    match self {
+      nil() => [],
+      cons(head, tail) => if head == target { tail } else { cons(head: head, tail: tail.without_ambient(target)) }
+    }
+  }
+}
+
+fn is_unit_ambient(name: bytes, types: map[bytes, ty@compiler/ast]) -> bool {
+  types.value_of(name) == found(value: t_tuple@compiler/ast(items: []))
+}
+
+fn runtime_ambs(ambs: list[bytes], types: map[bytes, ty@compiler/ast]) -> list[bytes] {
+  match ambs {
+    nil() => [],
+    cons(head, tail) =>
+      if is_unit_ambient(head, types) { runtime_ambs(tail, types) }
+      else { cons(head: head, tail: runtime_ambs(tail, types)) }
+  }
+}
 
 fn scan_amb_expr(e: expr@compiler/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match e.kind {
     k_ambient(name) =>
-      if active.contains(name) { acc } else { acc with { reads: acc.reads.with_unique_ambient(name) } },
+      if active.contains(name) { acc with { has_syntax: true } }
+      else { acc with { reads: acc.reads.with_unique_ambient(name), has_syntax: true } },
     k_set(name, is_ambient, value) => {
       let after = scan_amb_expr(value, active, info, acc);
       if is_ambient and not active.contains(name) {
-        amb_sets(reads: after.reads.with_unique_ambient(name), muts: after.muts.with_unique_ambient(name))
-      } else { after }
+        amb_sets(reads: after.reads.with_unique_ambient(name),
+          muts: after.muts.with_unique_ambient(name), has_syntax: true)
+      } else { after with { has_syntax: true } }
     },
     k_with(bindings, body) => {
-      let after_vals = scan_amb_binds(bindings, active, info, acc);
+      let after_vals = scan_amb_binds(bindings, active, info, acc with { has_syntax: true });
       scan_amb_block(body, active.with_active_binds(bindings), info, after_vals)
     },
     k_call(name, _, args) => {
       let after_args = scan_amb_exprs(args, active, info, acc);
       let rs = info.reads.value_of(name).unwrap_or([]);
       let ms = info.muts.value_of(name).unwrap_or([]);
-      amb_sets(reads: after_args.reads.merge_ambients(rs, active),
-        muts: after_args.muts.merge_ambients(ms, active))
+      after_args with { reads: after_args.reads.merge_ambients(rs, active),
+        muts: after_args.muts.merge_ambients(ms, active) }
     },
     k_fn(name, _, _, captures) => {
       let after_caps = scan_amb_captures(captures, active, info, acc);
@@ -199,7 +234,13 @@ fn scan_amb_expr(e: expr@compiler/checked, active: map[bytes, bool], info: amb_i
         scan_amb_block(then_block, active, info, scan_amb_expr(cond, active, info, acc))),
     k_call_indirect(callee, args) =>
       scan_amb_exprs(args, active, info, scan_amb_expr(callee, active, info, acc)),
-    k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
+    k_builtin(which, args) => {
+      let after_args = scan_amb_exprs(args, active, info, acc);
+      if which == m_raw_kernel_call@compiler/builtins() and info.io_id.len() > 0 and not active.contains(info.io_id) {
+        after_args with { reads: after_args.reads.with_unique_ambient(info.io_id) }
+      } else { after_args }
+    },
+    k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       scan_amb_exprs(args, active, info, acc),
     k_make(_, _, fields) => scan_amb_placed(fields, active, info, acc),
     k_block(body) | k_region(body, _) => scan_amb_block(body, active, info, acc),
@@ -267,11 +308,14 @@ fn infer_amb_round(funcs: list[func@compiler/checked], info: amb_info, changed: 
     cons(head, tail) => {
       let prev_r = info.reads.value_of(head.name).unwrap_or([]);
       let prev_m = info.muts.value_of(head.name).unwrap_or([]);
-      let now = scan_amb_block(head.body, empty_map(), info, amb_sets(reads: prev_r, muts: prev_m));
+      let now = scan_amb_block(head.body, empty_map(), info,
+        amb_sets(reads: prev_r, muts: prev_m, has_syntax: info.has_syntax));
       let grew = now.reads.len() != prev_r.len() or now.muts.len() != prev_m.len();
       let next_info = if grew {
-        amb_info(reads: info.reads.with_entry(head.name, now.reads),
-          muts: info.muts.with_entry(head.name, now.muts))
+        info with { reads: info.reads.with_entry(head.name, now.reads),
+          muts: info.muts.with_entry(head.name, now.muts), has_syntax: now.has_syntax }
+      } else if now.has_syntax != info.has_syntax {
+        info with { has_syntax: now.has_syntax }
       } else { info };
       infer_amb_round(tail, next_info, changed or grew)
     }
@@ -448,7 +492,7 @@ fn verify_checked_funcs(funcs: list[func@compiler/checked], prog: program@compil
       check_fn_refs_block(head.body, info);
       let inferred = info.reads.value_of(head.name).unwrap_or([]);
       if head.name == root {
-        match inferred {
+        match inferred.without_ambient(info.io_id) {
           nil() => 0,
           cons(first, _) => fail@compiler/report(head.body.result.at, "'" ++ root.bare_name@compiler/names()
             ++ "' uses ambient '" ++ first.bare_name@compiler/names() ++ "' which is not bound by any 'with'")
@@ -770,10 +814,13 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/checked, env: map[bytes,
       let v = env.value_of(name).unwrap_or(name);
       amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_var(name: v)), env: env, next: next)
     },
-    k_ambient(name) => {
-      let v = env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name);
-      amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_var(name: v)), env: env, next: next)
-    },
+    k_ambient(name) =>
+      if is_unit_ambient(name, self.types) {
+        amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_int(value: 0)), env: env, next: next)
+      } else {
+        let v = env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name);
+        amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_var(name: v)), env: env, next: next)
+      },
     k_set(name, is_ambient, value) => {
       let v = self.lower_amb_expr(value, env, next);
       let key = if is_ambient { amb_key(name) } else { name };
@@ -790,8 +837,8 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/checked, env: map[bytes,
     },
     k_call(name, type_args, args) => {
       let a = self.lower_amb_exprs(args, env, next);
-      let rs = self.info.reads.value_of(name).unwrap_or([]);
-      let ms = self.info.muts.value_of(name).unwrap_or([]);
+      let rs = runtime_ambs(self.info.reads.value_of(name).unwrap_or([]), self.types);
+      let ms = runtime_ambs(self.info.muts.value_of(name).unwrap_or([]), self.types);
       let call_e = expr@compiler/checked(at: e.at,
         kind: k_call(name: name, type_args: type_args, args: a.exprs ++ extra_amb_args(rs, e.at, a.env)));
       match ms {
@@ -811,7 +858,8 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/checked, env: map[bytes,
     },
     k_fn(name, type_args, fn_type, captures) => {
       let c = self.lower_amb_captures(captures, env, next);
-      let extra = self.extra_amb_captures(self.info.reads.value_of(name).unwrap_or([]), e.at, c.env);
+      let extra = self.extra_amb_captures(
+        runtime_ambs(self.info.reads.value_of(name).unwrap_or([]), self.types), e.at, c.env);
       amb_rw_expr(stmts: c.stmts, expr: expr@compiler/checked(at: e.at,
         kind: k_fn(name: name, type_args: type_args, fn_type: fn_type, captures: c.caps ++ extra)),
         env: c.env, next: c.next)
@@ -1144,8 +1192,8 @@ fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/checked]) -> l
   match funcs {
     nil() => [],
     cons(head, tail) => {
-      let rs = self.info.reads.value_of(head.name).unwrap_or([]);
-      let ms = self.info.muts.value_of(head.name).unwrap_or([]);
+      let rs = runtime_ambs(self.info.reads.value_of(head.name).unwrap_or([]), self.types);
+      let ms = runtime_ambs(self.info.muts.value_of(head.name).unwrap_or([]), self.types);
       let tracked = amb_keys_of(ms, scan_mut_keys_block(head.body, self.info, []));
       let fn_ctx = self with { tracked: tracked, local_muts: local_muts_set(tracked, empty_map()) };
       let env0 = initial_amb_bound(rs, empty_map());
@@ -1178,15 +1226,19 @@ fn with_ambients_lowered(self: context, prog: program@compiler/ast,
   funcs: list[func@compiler/checked], root: bytes) -> list[func@compiler/checked] {
   if prog.ambients.len() == 0 and not any_func_has_set(funcs) { funcs }
   else {
-    let info = infer_ambients(funcs, amb_info(reads: empty_map(), muts: empty_map()));
+    let io_id = find_io_ambient(prog.ambients);
+    let info = infer_ambients(funcs,
+      amb_info(io_id: io_id, reads: empty_map(), muts: empty_map(), has_syntax: false));
     let written = prog.funcs.func_table(empty_map());
     let trait_ambs = trait_func_ambients_map(prog.traits, prog.impls, empty_map());
     verify_checked_funcs(funcs, prog, written, trait_ambs, info, root);
     let used_by_orig = used_by_orig_table(funcs, info.reads, empty_map());
     let reached = reached_func_set(funcs, empty_map());
     verify_no_unused_using(prog.funcs, prog, used_by_orig, reached);
-    let lctx = amb_lower_ctx(info: info, types: prog.ambients.ambient_type_table(empty_map()),
-      rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map());
-    lctx.lower_amb_funcs(funcs)
+    if not info.has_syntax { funcs } else {
+      let lctx = amb_lower_ctx(info: info, types: prog.ambients.ambient_type_table(empty_map()),
+        rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map());
+      lctx.lower_amb_funcs(funcs)
+    }
   }
 }

@@ -12,7 +12,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
-- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, and explicit `using (...)` contracts on `pub fn` and `trait` methods.
+- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, and `io@core/sys` capability gating on OS calls (`raw_kernel_call`), implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
@@ -96,8 +96,6 @@ These are intended, and nothing below works today.
 - **A distinct type for fixed-point numbers.** Today they are plain `i64`, so the compiler cannot catch one used as the other.
 - **How many fraction bits fixed-point numbers have.** It is 16 today.
 - **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
-- **State threaded through calls.** A function that works out a value and changes some state hands both back in a record made for it, as the 6 `got_*` records of `compiler/ir/lower.qdx` do (and 30 across `compiler/ir/`), and the caller takes them apart. How the language could carry that state is open.
-- **Context passed down unchanged.** A table or a setting that every call in a pass needs is passed by hand, as `seen` and `counting` are in `reached_from`, and 179 functions in the repository take five or more parameters. How the language could carry it is open.
 
 ## Known problems
 
@@ -114,6 +112,7 @@ Newest first. A change that can break an existing program is marked.
 
 **26 November 2026**
 
+- Added `C1` Phase 3 (`io@core/sys` capability gating): declared `pub ambient io: ()` in `core/sys`, gated `raw_kernel_call` on `io@core/sys`, implicitly provided `io@core/sys` in `main`, erased `()`-typed ambients to zero runtime instructions/registers during lowering, annotated `using (io@core/sys)` on IO `pub fn`s across `core/`, `std/`, and `compiler/`, and refactored `compiler/ir/fields.qdx` onto `ambient mut fields_next: i64` (removing 5 `got_*` records).
 - Added `C1` Phase 2 (`let mut`, `ambient mut`, `with mut`, `name = expr`): unified zero-cost SSA state-threading across `if`, `match`, `region`, short-circuit `and`/`or`, and recursive calls via `L2` tuple returns and `P7`/`P7b` register unboxing.
 - Added read-only compiler-threaded ambient values (`C1` Phase 1): module-level `[pub] ambient name: Type`, `with name = expr { ... }` scoping/shadowing, whole-program transitive inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, and closure capture for higher-order calls (`xs.mapped(|x| ...)`).
 - Added first-class arbitrary-arity tuples (`L2`): `()`, `(T,)`, `(A, B, ...)`, `.0`/`.1` indexing, nested `let` destructuring, `else`-less `if` and trailing-semicolon `()` blocks, zero-cost register return out of `region`, and automatic derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`, `reported`).
