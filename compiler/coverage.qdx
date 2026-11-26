@@ -1,0 +1,332 @@
+record cov_scan {
+  direct_os: maybe[bytes],
+  callees: list[bytes],
+  has_logic: bool
+}
+
+fn empty_cov_scan() -> cov_scan {
+  cov_scan(direct_os: missing(), callees: [], has_logic: false)
+}
+
+fn cov_os_op(which: machine_op@compiler/builtins) -> maybe[bytes] {
+  match which {
+    m_raw_kernel_call() => found(value: "raw_kernel_call"),
+    m_arg() => found(value: "arg"),
+    m_arg_count() => found(value: "arg_count"),
+    m_raw_args() => found(value: "raw_args"),
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+      | m_raw_word() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_byte_at()
+      | m_slice() | m_no_entity() | m_expect() | m_rotate_right(_) | m_rotate_left(_)
+      | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
+      | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_)
+      | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+      | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_splat(_)
+      | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or()
+      | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_)
+      | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_)
+      | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+      | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+      | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => missing()
+  }
+}
+
+fn cov_with_callee(self: cov_scan, name: bytes) -> cov_scan {
+  if self.callees.contains(name) { self } else { self with { callees: cons(head: name, tail: self.callees) } }
+}
+
+fn cov_with_os(self: cov_scan, which: machine_op@compiler/builtins) -> cov_scan {
+  match self.direct_os {
+    found(_) => self,
+    missing() => self with { direct_os: cov_os_op(which) }
+  }
+}
+
+fn cov_scan_expr(self: expr@compiler/checked, s: cov_scan) -> cov_scan {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => s,
+    k_neg(_, operand) | k_not(operand) => operand.cov_scan_expr(s with { has_logic: true }),
+    k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) => operand.cov_scan_expr(s),
+    k_binary(op, _, _, left, right) => {
+      let logic = match op {
+        arith_append() => s.has_logic,
+        arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_and()
+          | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+          | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => true
+      };
+      right.cov_scan_expr(left.cov_scan_expr(s with { has_logic: logic }))
+    },
+    k_compare(_, _, left, right) => right.cov_scan_expr(left.cov_scan_expr(s with { has_logic: true })),
+    k_if(cond, then_block, else_block) =>
+      else_block.cov_scan_block(then_block.cov_scan_block(cond.cov_scan_expr(s with { has_logic: true }))),
+    k_call(name, _, args) => args.cov_scan_exprs(s.cov_with_callee(name)),
+    k_call_indirect(callee, args) => args.cov_scan_exprs(callee.cov_scan_expr(s)),
+    k_fn(name, _, _, captures) =>
+      captures.capture_values@compiler/checked().cov_scan_exprs(s.cov_with_callee(name)),
+    k_builtin(which, args) => args.cov_scan_exprs(s.cov_with_os(which)),
+    k_world(_, _, _, _, args) | k_shape(_, _, args) => args.cov_scan_exprs(s),
+    k_make(_, _, fields) => fields.cov_scan_placed(s),
+    k_block(body) | k_region(body, _) => body.cov_scan_block(s),
+    k_switch(scrutinee, arms, _) => arms.cov_scan_arms(scrutinee.cov_scan_expr(s with { has_logic: true })),
+    k_by_type(_, machine, other) => other.cov_scan_expr(machine.cov_scan_expr(s))
+  }
+}
+
+fn cov_scan_exprs(self: list[expr@compiler/checked], s: cov_scan) -> cov_scan {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.cov_scan_exprs(head.cov_scan_expr(s))
+  }
+}
+
+fn cov_scan_placed(self: list[placed@compiler/checked], s: cov_scan) -> cov_scan {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.cov_scan_placed(head.value.cov_scan_expr(s))
+  }
+}
+
+fn cov_scan_arms(self: list[arm@compiler/checked], s: cov_scan) -> cov_scan {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.cov_scan_arms(head.body.cov_scan_expr(s))
+  }
+}
+
+fn cov_scan_stmts(self: list[stmt@compiler/checked], s: cov_scan) -> cov_scan {
+  match self {
+    nil() => s,
+    cons(head, tail) => tail.cov_scan_stmts(match head {
+      s_bind(_, value) | s_run(value) => value.cov_scan_expr(s)
+    })
+  }
+}
+
+fn cov_scan_block(self: block@compiler/checked, s: cov_scan) -> cov_scan {
+  self.result.cov_scan_expr(self.stmts.cov_scan_stmts(s))
+}
+
+fn cov_scans_of(self: list[func@compiler/checked], acc: map[bytes, cov_scan]) -> map[bytes, cov_scan] {
+  match self {
+    nil() => acc,
+    cons(head, tail) =>
+      tail.cov_scans_of(acc.with_entry(head.name, head.body.cov_scan_block(empty_cov_scan())))
+  }
+}
+
+fn cov_os_reached(scans: map[bytes, cov_scan], pending: list[bytes], seen: map[bytes, bool]) -> maybe[bytes] {
+  match pending {
+    nil() => missing(),
+    cons(head, tail) =>
+      if seen.contains(head) { cov_os_reached(scans, tail, seen) } else {
+        let next_seen = seen.with_entry(head, true);
+        match scans.value_of(head) {
+          missing() => cov_os_reached(scans, tail, next_seen),
+          found(s) => match s.direct_os {
+            found(op) => found(value: op),
+            missing() => cov_os_reached(scans, s.callees ++ tail, next_seen)
+          }
+        }
+      }
+  }
+}
+
+record os_hit { op: bytes, via: bytes }
+
+fn cov_os_via(scans: map[bytes, cov_scan], callees: list[bytes]) -> maybe[os_hit] {
+  match callees {
+    nil() => missing(),
+    cons(head, tail) => match cov_os_reached(scans, [head], empty_map()) {
+      found(op) => found(value: os_hit(op: op, via: head.bare_name@compiler/names())),
+      missing() => cov_os_via(scans, tail)
+    }
+  }
+}
+
+fn cov_os_of(scans: map[bytes, cov_scan], fn_name: bytes) -> maybe[os_hit] {
+  let s = scans.value_of(fn_name)?;
+  match s.direct_os {
+    found(op) => found(value: os_hit(op: op, via: "")),
+    missing() => cov_os_via(scans, s.callees.filtered(|c| c != fn_name).reversed())
+  }
+}
+
+fn cov_reachable(scans: map[bytes, cov_scan], pending: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
+  match pending {
+    nil() => seen,
+    cons(head, tail) =>
+      if seen.contains(head) { cov_reachable(scans, tail, seen) } else {
+        let next_seen = seen.with_entry(head, true);
+        let next_pending = match scans.value_of(head) {
+          missing() => tail,
+          found(s) => s.callees ++ tail
+        };
+        cov_reachable(scans, next_pending, next_seen)
+      }
+  }
+}
+
+fn cov_test_fn_names(self: list[checked_test@compiler/checked]) -> list[bytes] {
+  self.mapped(|t| t.fn_name)
+}
+
+record cov_tally {
+  pure_tested: i64,
+  pure_total: i64,
+  mixed: i64,
+  shells: i64
+}
+
+fn empty_cov_tally() -> cov_tally {
+  cov_tally(pure_tested: 0, pure_total: 0, mixed: 0, shells: 0)
+}
+
+fn cov_summary_line(self: cov_tally) -> bytes {
+  let pct = if self.pure_total == 0 { 100 } else { self.pure_tested * 100 / self.pure_total };
+  "coverage: " ++ self.pure_tested.to_text() ++ "/" ++ self.pure_total.to_text()
+    ++ " pure tested (" ++ pct.to_text() ++ "%), "
+    ++ self.mixed.to_text() ++ " mixed IO+logic, "
+    ++ self.shells.to_text() ++ " thin IO shells\n"
+}
+
+fn cov_analyze_funcs(
+  funcs: list[func@compiler/ast],
+  module: bytes,
+  filter: bytes,
+  scans: map[bytes, cov_scan],
+  tested: map[bytes, bool],
+  acc: cov_tally
+) -> cov_tally {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => {
+      let is_here = head.at.file.module_of@compiler/names() == module;
+      let is_test = match head.test { found(_) => true, missing() => false };
+      let bare = head.name.bare_name@compiler/names();
+      let matches_filter = filter.len() == 0 or bare == filter;
+      if not is_here or is_test or not matches_filter or not scans.contains(head.name) {
+        cov_analyze_funcs(tail, module, filter, scans, tested, acc)
+      } else {
+        let pos = position_text@compiler/report(head.at);
+        let s = scans.value_of(head.name).unwrap();
+        let next = match cov_os_of(scans, head.name) {
+          found(hit) =>
+            if s.has_logic or s.callees.contains(head.name) {
+              let via = if hit.via.len() == 0 { hit.op } else { hit.via };
+              print("MIXED " ++ pos ++ " " ++ bare ++ " (" ++ via ++ ")\n");
+              acc with { mixed: acc.mixed + 1 }
+            } else {
+              acc with { shells: acc.shells + 1 }
+            },
+          missing() =>
+            if tested.contains(head.name) {
+              acc with { pure_tested: acc.pure_tested + 1, pure_total: acc.pure_total + 1 }
+            } else {
+              print("PURE  " ++ pos ++ " " ++ bare ++ "\n");
+              acc with { pure_total: acc.pure_total + 1 }
+            }
+        };
+        cov_analyze_funcs(tail, module, filter, scans, tested, next)
+      }
+    }
+  }
+}
+
+fn run_coverage_command(program: bytes, filter: bytes) -> i64 {
+  region {
+    let source = loaded_program_at@compiler/workspace(program, "run_tests@std/testing");
+    let parsed = source.files.with_world_runtime().parse_program@compiler/parse(source.module);
+    let named = parsed.with_names_resolved@compiler/resolve(source.module);
+    let root_name = "std/testing".identity_in@compiler/names(source.module, "run_tests");
+    let checked = named.program.check_program@compiler/check(named.program.program_suggestions@compiler/resolve(),
+      root_name, source.module, named.layers);
+    let scans = checked.funcs.cov_scans_of(empty_map());
+    let tested = cov_reachable(scans, checked.tests.cov_test_fn_names(), empty_map());
+    let res = cov_analyze_funcs(named.program.funcs, source.module, filter, scans, tested, empty_cov_tally());
+    print(res.cov_summary_line());
+    0
+  }
+}
+
+fn is_coverage_line(self: bytes) -> bool { self.starts_at("coverage: ", 0) and self.ends_with(" thin IO shells") }
+
+fn parse_cov_tally(self: bytes, so_far: cov_tally) -> cov_tally {
+  let after_prefix = self.slice(10, self.len());
+  let slash = after_prefix.index_of_byte('/', 0);
+  let tested_n = after_prefix.slice(0, slash).parse().unwrap();
+  let after_slash = after_prefix.slice(slash + 1, after_prefix.len());
+  let total_n = after_slash.split_at_space().before.parse().unwrap();
+  let after_pct = after_slash.slice(after_slash.index_after("), ", 0), after_slash.len());
+  let mixed_n = after_pct.split_at_space().before.parse().unwrap();
+  let after_mixed = after_pct.slice(after_pct.index_after("mixed IO+logic, ", 0), after_pct.len());
+  let shells_n = after_mixed.split_at_space().before.parse().unwrap();
+  cov_tally(
+    pure_tested: so_far.pure_tested + tested_n,
+    pure_total: so_far.pure_total + total_n,
+    mixed: so_far.mixed + mixed_n,
+    shells: so_far.shells + shells_n)
+}
+
+fn cov_dir_line(directory: bytes, t: cov_tally) -> bytes {
+  let pct = if t.pure_total == 0 { 100 } else { t.pure_tested * 100 / t.pure_total };
+  let mixed_part = if t.mixed == 0 { "" } else { ", " ++ t.mixed.to_text() ++ " mixed" };
+  directory ++ ": " ++ t.pure_tested.to_text() ++ "/" ++ t.pure_total.to_text()
+    ++ " pure (" ++ pct.to_text() ++ "%)" ++ mixed_part ++ "\n"
+}
+
+fn ran_coverage_directory(runner: i64, directory: bytes, so_far: cov_tally) -> cov_tally {
+  region {
+    let base = test_output_root ++ directory;
+    made_path_from(base, 0);
+    let printed_path = base ++ "/.coverage.out";
+    let written_path = base ++ "/.coverage.err";
+    let args = [test_subcommand, "--coverage", directory];
+    match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
+      interrupted() => {
+        print(read_file@std/io(printed_path).unwrap());
+        halt(status_failure)
+      },
+      exited(_) => {
+        let printed = read_file@std/io(printed_path).unwrap();
+        let last = printed.counts_line_of();
+        if last.is_coverage_line() {
+          let dir_tally = last.parse_cov_tally(empty_cov_tally());
+          print(cov_dir_line(directory, dir_tally));
+          cov_tally(
+            pure_tested: so_far.pure_tested + dir_tally.pure_tested,
+            pure_total: so_far.pure_total + dir_tally.pure_total,
+            mixed: so_far.mixed + dir_tally.mixed,
+            shells: so_far.shells + dir_tally.shells)
+        } else {
+          print("FAIL " ++ directory ++ "\n  " ++ read_file@std/io(written_path).unwrap().first_line_of() ++ "\n");
+          so_far
+        }
+      }
+    }
+  }
+}
+
+fn ran_coverage_directories(runner: i64, directories: list[bytes], so_far: cov_tally) -> cov_tally {
+  match directories {
+    nil() => so_far,
+    cons(head, tail) => ran_coverage_directories(runner, tail, ran_coverage_directory(runner, head, so_far))
+  }
+}
+
+fn run_coverage_workspace() -> i64 {
+  let dirs = region { scan_test_directories("", file_names@std/io(".").unwrap(), [], true).to_run };
+  let start = empty_cov_tally();
+  let result = match dirs {
+    nil() => start,
+    cons(_, _) => {
+      let runner = kernel_call@core/sys(sys_open@core/sys, raw_addr("/proc/self/exe"), open_read_only@core/sys, 0);
+      let r = ran_coverage_directories(runner, dirs, start);
+      kernel_call@core/sys(sys_close@core/sys, runner, 0, 0);
+      r
+    }
+  };
+  print(result.cov_summary_line());
+  0
+}
