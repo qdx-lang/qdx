@@ -2,6 +2,16 @@ const amb_param_prefix = "%amb$"
 
 const amb_with_prefix = "%amb_w$"
 
+const amb_mut_prefix = "%amb_m$"
+
+const amb_call_prefix = "%amb_c$"
+
+const amb_join_prefix = "%amb_j$"
+
+const amb_key_prefix = "@@"
+
+fn amb_key(name: bytes) -> bytes { amb_key_prefix ++ name }
+
 fn declare_ambients(self: map[bytes, symbol], ambients: list[ambient_decl@compiler/ast]) -> map[bytes, symbol] {
   match ambients {
     nil() => self,
@@ -89,224 +99,295 @@ fn with_active_binds(self: map[bytes, bool], bindings: list[ambient_bind@compile
   }
 }
 
-fn scan_amb_expr(e: expr@compiler/checked, active: map[bytes, bool], needed: map[bytes, list[bytes]], acc: list[bytes])
-  -> list[bytes] {
+fn expr_has_set(e: expr@compiler/checked) -> bool {
   match e.kind {
-    k_ambient(name) => if active.contains(name) { acc } else { acc.with_unique_ambient(name) },
+    k_set(_, _, _) => true,
+    k_with(bindings, body) => exprs_have_set(bindings.ambient_bind_values@compiler/checked()) or block_has_set(body),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
+      expr_has_set(operand),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) => expr_has_set(left) or expr_has_set(right),
+    k_if(cond, then_block, else_block) =>
+      expr_has_set(cond) or block_has_set(then_block) or block_has_set(else_block),
+    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) => exprs_have_set(args),
+    k_call_indirect(callee, args) => expr_has_set(callee) or exprs_have_set(args),
+    k_fn(_, _, _, captures) => exprs_have_set(captures.capture_values@compiler/checked()),
+    k_make(_, _, fields) => placed_have_set(fields),
+    k_block(body) | k_region(body, _) => block_has_set(body),
+    k_switch(scrutinee, arms, _) => expr_has_set(scrutinee) or arms_have_set(arms),
+    k_by_type(_, machine, other) => expr_has_set(machine) or expr_has_set(other),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => false
+  }
+}
+
+fn exprs_have_set(es: list[expr@compiler/checked]) -> bool {
+  match es {
+    nil() => false,
+    cons(head, tail) => expr_has_set(head) or exprs_have_set(tail)
+  }
+}
+
+fn placed_have_set(fs: list[placed@compiler/checked]) -> bool {
+  match fs {
+    nil() => false,
+    cons(head, tail) => expr_has_set(head.value) or placed_have_set(tail)
+  }
+}
+
+fn arms_have_set(arms: list[arm@compiler/checked]) -> bool {
+  match arms {
+    nil() => false,
+    cons(head, tail) => expr_has_set(head.body) or arms_have_set(tail)
+  }
+}
+
+fn stmts_have_set(stmts: list[stmt@compiler/checked]) -> bool {
+  match stmts {
+    nil() => false,
+    cons(head, tail) => match head {
+      s_bind(_, value) | s_run(value) => expr_has_set(value) or stmts_have_set(tail)
+    }
+  }
+}
+
+fn block_has_set(b: block@compiler/checked) -> bool {
+  stmts_have_set(b.stmts) or expr_has_set(b.result)
+}
+
+fn any_func_has_set(funcs: list[func@compiler/checked]) -> bool {
+  match funcs {
+    nil() => false,
+    cons(head, tail) => block_has_set(head.body) or any_func_has_set(tail)
+  }
+}
+
+record amb_sets { reads: list[bytes], muts: list[bytes] }
+
+record amb_info { reads: map[bytes, list[bytes]], muts: map[bytes, list[bytes]] }
+
+fn scan_amb_expr(e: expr@compiler/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
+  match e.kind {
+    k_ambient(name) =>
+      if active.contains(name) { acc } else { acc with { reads: acc.reads.with_unique_ambient(name) } },
+    k_set(name, is_ambient, value) => {
+      let after = scan_amb_expr(value, active, info, acc);
+      if is_ambient and not active.contains(name) {
+        amb_sets(reads: after.reads.with_unique_ambient(name), muts: after.muts.with_unique_ambient(name))
+      } else { after }
+    },
     k_with(bindings, body) => {
-      let after_vals = scan_amb_binds(bindings, active, needed, acc);
-      scan_amb_block(body, active.with_active_binds(bindings), needed, after_vals)
+      let after_vals = scan_amb_binds(bindings, active, info, acc);
+      scan_amb_block(body, active.with_active_binds(bindings), info, after_vals)
     },
     k_call(name, _, args) => {
-      let after_args = scan_amb_exprs(args, active, needed, acc);
-      match needed.value_of(name) {
-        missing() => after_args,
-        found(callees) => after_args.merge_ambients(callees, active)
-      }
+      let after_args = scan_amb_exprs(args, active, info, acc);
+      let rs = info.reads.value_of(name).unwrap_or([]);
+      let ms = info.muts.value_of(name).unwrap_or([]);
+      amb_sets(reads: after_args.reads.merge_ambients(rs, active),
+        muts: after_args.muts.merge_ambients(ms, active))
     },
     k_fn(name, _, _, captures) => {
-      let after_caps = scan_amb_captures(captures, active, needed, acc);
-      match needed.value_of(name) {
-        missing() => after_caps,
-        found(callees) => after_caps.merge_ambients(callees, active)
-      }
+      let after_caps = scan_amb_captures(captures, active, info, acc);
+      let rs = info.reads.value_of(name).unwrap_or([]);
+      after_caps with { reads: after_caps.reads.merge_ambients(rs, active) }
     },
     k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
-      scan_amb_expr(operand, active, needed, acc),
+      scan_amb_expr(operand, active, info, acc),
     k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
-      scan_amb_expr(right, active, needed, scan_amb_expr(left, active, needed, acc)),
+      scan_amb_expr(right, active, info, scan_amb_expr(left, active, info, acc)),
     k_if(cond, then_block, else_block) =>
-      scan_amb_block(else_block, active, needed,
-        scan_amb_block(then_block, active, needed, scan_amb_expr(cond, active, needed, acc))),
+      scan_amb_block(else_block, active, info,
+        scan_amb_block(then_block, active, info, scan_amb_expr(cond, active, info, acc))),
     k_call_indirect(callee, args) =>
-      scan_amb_exprs(args, active, needed, scan_amb_expr(callee, active, needed, acc)),
+      scan_amb_exprs(args, active, info, scan_amb_expr(callee, active, info, acc)),
     k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      scan_amb_exprs(args, active, needed, acc),
-    k_make(_, _, fields) => scan_amb_placed(fields, active, needed, acc),
-    k_block(body) | k_region(body, _) => scan_amb_block(body, active, needed, acc),
-    k_switch(scrutinee, arms, _) => scan_amb_arms(arms, active, needed, scan_amb_expr(scrutinee, active, needed, acc)),
+      scan_amb_exprs(args, active, info, acc),
+    k_make(_, _, fields) => scan_amb_placed(fields, active, info, acc),
+    k_block(body) | k_region(body, _) => scan_amb_block(body, active, info, acc),
+    k_switch(scrutinee, arms, _) => scan_amb_arms(arms, active, info, scan_amb_expr(scrutinee, active, info, acc)),
     k_by_type(_, machine, other) =>
-      scan_amb_expr(other, active, needed, scan_amb_expr(machine, active, needed, acc)),
+      scan_amb_expr(other, active, info, scan_amb_expr(machine, active, info, acc)),
     k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc
   }
 }
 
 fn scan_amb_binds(bindings: list[ambient_bind@compiler/checked], active: map[bytes, bool],
-  needed: map[bytes, list[bytes]], acc: list[bytes]) -> list[bytes] {
+  info: amb_info, acc: amb_sets) -> amb_sets {
   match bindings {
     nil() => acc,
-    cons(head, tail) => scan_amb_binds(tail, active, needed, scan_amb_expr(head.value, active, needed, acc))
+    cons(head, tail) => scan_amb_binds(tail, active, info, scan_amb_expr(head.value, active, info, acc))
   }
 }
 
-fn scan_amb_exprs(es: list[expr@compiler/checked], active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
+fn scan_amb_exprs(es: list[expr@compiler/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match es {
     nil() => acc,
-    cons(head, tail) => scan_amb_exprs(tail, active, needed, scan_amb_expr(head, active, needed, acc))
+    cons(head, tail) => scan_amb_exprs(tail, active, info, scan_amb_expr(head, active, info, acc))
   }
 }
 
-fn scan_amb_placed(fields: list[placed@compiler/checked], active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
+fn scan_amb_placed(fields: list[placed@compiler/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match fields {
     nil() => acc,
-    cons(head, tail) => scan_amb_placed(tail, active, needed, scan_amb_expr(head.value, active, needed, acc))
+    cons(head, tail) => scan_amb_placed(tail, active, info, scan_amb_expr(head.value, active, info, acc))
   }
 }
 
-fn scan_amb_captures(caps: list[captured@compiler/checked], active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
+fn scan_amb_captures(caps: list[captured@compiler/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match caps {
     nil() => acc,
-    cons(head, tail) => scan_amb_captures(tail, active, needed, scan_amb_expr(head.value, active, needed, acc))
+    cons(head, tail) => scan_amb_captures(tail, active, info, scan_amb_expr(head.value, active, info, acc))
   }
 }
 
-fn scan_amb_arms(arms: list[arm@compiler/checked], active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
+fn scan_amb_arms(arms: list[arm@compiler/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match arms {
     nil() => acc,
-    cons(head, tail) => scan_amb_arms(tail, active, needed, scan_amb_expr(head.body, active, needed, acc))
+    cons(head, tail) => scan_amb_arms(tail, active, info, scan_amb_expr(head.body, active, info, acc))
   }
 }
 
-fn scan_amb_stmts(stmts: list[stmt@compiler/checked], active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
+fn scan_amb_stmts(stmts: list[stmt@compiler/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
   match stmts {
     nil() => acc,
     cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => scan_amb_stmts(tail, active, needed, scan_amb_expr(value, active, needed, acc))
+      s_bind(_, value) | s_run(value) => scan_amb_stmts(tail, active, info, scan_amb_expr(value, active, info, acc))
     }
   }
 }
 
-fn scan_amb_block(b: block@compiler/checked, active: map[bytes, bool], needed: map[bytes, list[bytes]],
-  acc: list[bytes]) -> list[bytes] {
-  scan_amb_expr(b.result, active, needed, scan_amb_stmts(b.stmts, active, needed, acc))
+fn scan_amb_block(b: block@compiler/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
+  scan_amb_expr(b.result, active, info, scan_amb_stmts(b.stmts, active, info, acc))
 }
 
-record amb_step { needed: map[bytes, list[bytes]], changed: bool }
+record amb_step { info: amb_info, changed: bool }
 
-fn infer_amb_round(funcs: list[func@compiler/checked], needed: map[bytes, list[bytes]], changed: bool) -> amb_step {
+fn infer_amb_round(funcs: list[func@compiler/checked], info: amb_info, changed: bool) -> amb_step {
   match funcs {
-    nil() => amb_step(needed: needed, changed: changed),
+    nil() => amb_step(info: info, changed: changed),
     cons(head, tail) => {
-      let prev = needed.value_of(head.name).unwrap_or([]);
-      let now = scan_amb_block(head.body, empty_map(), needed, prev);
-      let grew = now.len() != prev.len();
-      let next_map = if grew { needed.with_entry(head.name, now) } else { needed };
-      infer_amb_round(tail, next_map, changed or grew)
+      let prev_r = info.reads.value_of(head.name).unwrap_or([]);
+      let prev_m = info.muts.value_of(head.name).unwrap_or([]);
+      let now = scan_amb_block(head.body, empty_map(), info, amb_sets(reads: prev_r, muts: prev_m));
+      let grew = now.reads.len() != prev_r.len() or now.muts.len() != prev_m.len();
+      let next_info = if grew {
+        amb_info(reads: info.reads.with_entry(head.name, now.reads),
+          muts: info.muts.with_entry(head.name, now.muts))
+      } else { info };
+      infer_amb_round(tail, next_info, changed or grew)
     }
   }
 }
 
-fn infer_ambients(funcs: list[func@compiler/checked], needed: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
-  let step = infer_amb_round(funcs, needed, false);
-  if step.changed { infer_ambients(funcs, step.needed) } else { step.needed }
+fn infer_ambients(funcs: list[func@compiler/checked], info: amb_info) -> amb_info {
+  let step = infer_amb_round(funcs, info, false);
+  if step.changed { infer_ambients(funcs, step.info) } else { step.info }
 }
 
 fn is_closure_func_name(name: bytes) -> bool {
   name.contains(closure_mark)
 }
 
-fn check_fn_refs_expr(e: expr@compiler/checked, needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_expr(e: expr@compiler/checked, info: amb_info) -> i64 {
   match e.kind {
     k_fn(name, _, _, captures) => {
-      check_fn_refs_captures(captures, needed);
+      check_fn_refs_captures(captures, info);
       if not is_closure_func_name(name) {
-        match needed.value_of(name) {
-          found(ambs) => match ambs {
-            nil() => 0,
-            cons(first, _) => fail@compiler/report(e.at, "function '" ++ name.bare_name@compiler/names()
-              ++ "' uses ambient '" ++ first.bare_name@compiler/names() ++ "' and cannot be used as a function value")
-          },
-          missing() => 0
+        match info.reads.value_of(name).unwrap_or([]) {
+          nil() => 0,
+          cons(first, _) => fail@compiler/report(e.at, "function '" ++ name.bare_name@compiler/names()
+            ++ "' uses ambient '" ++ first.bare_name@compiler/names() ++ "' and cannot be used as a function value")
         }
-      } else { 0 }
+      } else {
+        match info.muts.value_of(name).unwrap_or([]) {
+          nil() => 0,
+          cons(first, _) => fail@compiler/report(e.at, "a closure cannot mutate ambient '"
+            ++ first.bare_name@compiler/names() ++ "'")
+        }
+      }
     },
     k_with(bindings, body) => {
-      check_fn_refs_binds(bindings, needed);
-      check_fn_refs_block(body, needed)
+      check_fn_refs_binds(bindings, info);
+      check_fn_refs_block(body, info)
     },
-    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
-      check_fn_refs_expr(operand, needed),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _)
+      | k_try(operand, _) | k_set(_, _, operand) =>
+      check_fn_refs_expr(operand, info),
     k_binary(_, _, _, left, right) | k_compare(_, _, left, right) => {
-      check_fn_refs_expr(left, needed);
-      check_fn_refs_expr(right, needed)
+      check_fn_refs_expr(left, info);
+      check_fn_refs_expr(right, info)
     },
     k_if(cond, then_block, else_block) => {
-      check_fn_refs_expr(cond, needed);
-      check_fn_refs_block(then_block, needed);
-      check_fn_refs_block(else_block, needed)
+      check_fn_refs_expr(cond, info);
+      check_fn_refs_block(then_block, info);
+      check_fn_refs_block(else_block, info)
     },
     k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      check_fn_refs_exprs(args, needed),
+      check_fn_refs_exprs(args, info),
     k_call_indirect(callee, args) => {
-      check_fn_refs_expr(callee, needed);
-      check_fn_refs_exprs(args, needed)
+      check_fn_refs_expr(callee, info);
+      check_fn_refs_exprs(args, info)
     },
-    k_make(_, _, fields) => check_fn_refs_placed(fields, needed),
-    k_block(body) | k_region(body, _) => check_fn_refs_block(body, needed),
+    k_make(_, _, fields) => check_fn_refs_placed(fields, info),
+    k_block(body) | k_region(body, _) => check_fn_refs_block(body, info),
     k_switch(scrutinee, arms, _) => {
-      check_fn_refs_expr(scrutinee, needed);
-      check_fn_refs_arms(arms, needed)
+      check_fn_refs_expr(scrutinee, info);
+      check_fn_refs_arms(arms, info)
     },
     k_by_type(_, machine, other) => {
-      check_fn_refs_expr(machine, needed);
-      check_fn_refs_expr(other, needed)
+      check_fn_refs_expr(machine, info);
+      check_fn_refs_expr(other, info)
     },
     k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => 0
   }
 }
 
-fn check_fn_refs_binds(bs: list[ambient_bind@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_binds(bs: list[ambient_bind@compiler/checked], info: amb_info) -> i64 {
   match bs {
     nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, needed); check_fn_refs_binds(tail, needed) }
+    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_binds(tail, info) }
   }
 }
 
-fn check_fn_refs_exprs(es: list[expr@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_exprs(es: list[expr@compiler/checked], info: amb_info) -> i64 {
   match es {
     nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head, needed); check_fn_refs_exprs(tail, needed) }
+    cons(head, tail) => { check_fn_refs_expr(head, info); check_fn_refs_exprs(tail, info) }
   }
 }
 
-fn check_fn_refs_placed(fs: list[placed@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_placed(fs: list[placed@compiler/checked], info: amb_info) -> i64 {
   match fs {
     nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, needed); check_fn_refs_placed(tail, needed) }
+    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_placed(tail, info) }
   }
 }
 
-fn check_fn_refs_captures(cs: list[captured@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_captures(cs: list[captured@compiler/checked], info: amb_info) -> i64 {
   match cs {
     nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, needed); check_fn_refs_captures(tail, needed) }
+    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_captures(tail, info) }
   }
 }
 
-fn check_fn_refs_arms(arms: list[arm@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_arms(arms: list[arm@compiler/checked], info: amb_info) -> i64 {
   match arms {
     nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.body, needed); check_fn_refs_arms(tail, needed) }
+    cons(head, tail) => { check_fn_refs_expr(head.body, info); check_fn_refs_arms(tail, info) }
   }
 }
 
-fn check_fn_refs_stmts(stmts: list[stmt@compiler/checked], needed: map[bytes, list[bytes]]) -> i64 {
+fn check_fn_refs_stmts(stmts: list[stmt@compiler/checked], info: amb_info) -> i64 {
   match stmts {
     nil() => 0,
     cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => { check_fn_refs_expr(value, needed); check_fn_refs_stmts(tail, needed) }
+      s_bind(_, value) | s_run(value) => { check_fn_refs_expr(value, info); check_fn_refs_stmts(tail, info) }
     }
   }
 }
 
-fn check_fn_refs_block(b: block@compiler/checked, needed: map[bytes, list[bytes]]) -> i64 {
-  check_fn_refs_stmts(b.stmts, needed);
-  check_fn_refs_expr(b.result, needed)
+fn check_fn_refs_block(b: block@compiler/checked, info: amb_info) -> i64 {
+  check_fn_refs_stmts(b.stmts, info);
+  check_fn_refs_expr(b.result, info)
 }
 
 fn trait_func_ambients_map(traits: list[trait_decl@compiler/ast], impls: list[impl_decl@compiler/ast],
@@ -360,12 +441,12 @@ fn used_by_orig_table(funcs: list[func@compiler/checked], needed: map[bytes, lis
 
 fn verify_checked_funcs(funcs: list[func@compiler/checked], prog: program@compiler/ast,
   written: map[bytes, func@compiler/ast], trait_ambs: map[bytes, list[bytes]],
-  needed: map[bytes, list[bytes]], root: bytes) -> i64 {
+  info: amb_info, root: bytes) -> i64 {
   match funcs {
     nil() => 0,
     cons(head, tail) => {
-      check_fn_refs_block(head.body, needed);
-      let inferred = needed.value_of(head.name).unwrap_or([]);
+      check_fn_refs_block(head.body, info);
+      let inferred = info.reads.value_of(head.name).unwrap_or([]);
       if head.name == root {
         match inferred {
           nil() => 0,
@@ -382,7 +463,7 @@ fn verify_checked_funcs(funcs: list[func@compiler/checked], prog: program@compil
           }
         }
       };
-      verify_checked_funcs(tail, prog, written, trait_ambs, needed, root)
+      verify_checked_funcs(tail, prog, written, trait_ambs, info, root)
     }
   }
 }
@@ -446,250 +527,592 @@ fn reached_func_set(funcs: list[func@compiler/checked], acc: map[bytes, bool]) -
   }
 }
 
-record amb_lower_ctx { needed: map[bytes, list[bytes]], types: map[bytes, ty@compiler/ast] }
+fn func_ret_table(funcs: list[func@compiler/checked], acc: map[bytes, ty@compiler/ast]) -> map[bytes, ty@compiler/ast] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => func_ret_table(tail, acc.with_entry(head.name, head.concrete_ret()))
+  }
+}
 
-record amb_rw_expr { expr: expr@compiler/checked, next: i64 }
+fn scan_mut_keys_expr(e: expr@compiler/checked, info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match e.kind {
+    k_set(name, is_ambient, value) =>
+      scan_mut_keys_expr(value, info, acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name })),
+    k_with(bindings, body) =>
+      scan_mut_keys_block(body, info,
+        amb_keys_of(bind_raw_names(bindings),
+          scan_mut_keys_exprs(bindings.ambient_bind_values@compiler/checked(), info, acc))),
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
+      scan_mut_keys_expr(operand, info, acc),
+    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
+      scan_mut_keys_expr(right, info, scan_mut_keys_expr(left, info, acc)),
+    k_if(cond, then_block, else_block) =>
+      scan_mut_keys_block(else_block, info, scan_mut_keys_block(then_block, info, scan_mut_keys_expr(cond, info, acc))),
+    k_call(name, _, args) =>
+      amb_keys_of(info.muts.value_of(name).unwrap_or([]), scan_mut_keys_exprs(args, info, acc)),
+    k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
+      scan_mut_keys_exprs(args, info, acc),
+    k_call_indirect(callee, args) => scan_mut_keys_exprs(args, info, scan_mut_keys_expr(callee, info, acc)),
+    k_fn(_, _, _, captures) => scan_mut_keys_exprs(captures.capture_values@compiler/checked(), info, acc),
+    k_make(_, _, fields) => scan_mut_keys_placed(fields, info, acc),
+    k_block(body) | k_region(body, _) => scan_mut_keys_block(body, info, acc),
+    k_switch(scrutinee, arms, _) => scan_mut_keys_arms(arms, info, scan_mut_keys_expr(scrutinee, info, acc)),
+    k_by_type(_, machine, other) => scan_mut_keys_expr(other, info, scan_mut_keys_expr(machine, info, acc)),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => acc
+  }
+}
 
-record amb_rw_exprs { exprs: list[expr@compiler/checked], next: i64 }
-
-record amb_rw_block { body: block@compiler/checked, next: i64 }
-
-record amb_rw_stmts { stmts: list[stmt@compiler/checked], next: i64 }
-
-record amb_rw_placed { fields: list[placed@compiler/checked], next: i64 }
-
-record amb_rw_captures { caps: list[captured@compiler/checked], next: i64 }
-
-record amb_rw_arms { arms: list[arm@compiler/checked], next: i64 }
-
-record amb_rw_binds { stmts: list[stmt@compiler/checked], bound: map[bytes, bytes], next: i64 }
-
-fn extra_amb_args(ambs: list[bytes], at: pos@compiler/ast, bound: map[bytes, bytes]) -> list[expr@compiler/checked] {
-  match ambs {
+fn bind_raw_names(bindings: list[ambient_bind@compiler/checked]) -> list[bytes] {
+  match bindings {
     nil() => [],
-    cons(head, tail) => {
-      let var_name = bound.value_of(head).unwrap_or(amb_param_prefix ++ head);
-      cons(head: expr@compiler/checked(at: at, kind: k_var(name: var_name)),
-        tail: extra_amb_args(tail, at, bound))
+    cons(head, tail) => cons(head: head.name, tail: bind_raw_names(tail))
+  }
+}
+
+fn scan_mut_keys_exprs(es: list[expr@compiler/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match es {
+    nil() => acc,
+    cons(head, tail) => scan_mut_keys_exprs(tail, info, scan_mut_keys_expr(head, info, acc))
+  }
+}
+
+fn scan_mut_keys_placed(fs: list[placed@compiler/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match fs {
+    nil() => acc,
+    cons(head, tail) => scan_mut_keys_placed(tail, info, scan_mut_keys_expr(head.value, info, acc))
+  }
+}
+
+fn scan_mut_keys_arms(arms: list[arm@compiler/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match arms {
+    nil() => acc,
+    cons(head, tail) => scan_mut_keys_arms(tail, info, scan_mut_keys_expr(head.body, info, acc))
+  }
+}
+
+fn scan_mut_keys_stmts(stmts: list[stmt@compiler/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match stmts {
+    nil() => acc,
+    cons(head, tail) => match head {
+      s_bind(_, value) | s_run(value) => scan_mut_keys_stmts(tail, info, scan_mut_keys_expr(value, info, acc))
     }
   }
 }
 
-fn extra_amb_captures(self: amb_lower_ctx, ambs: list[bytes], at: pos@compiler/ast, bound: map[bytes, bytes])
+fn scan_mut_keys_block(b: block@compiler/checked, info: amb_info, acc: list[bytes]) -> list[bytes] {
+  scan_mut_keys_expr(b.result, info, scan_mut_keys_stmts(b.stmts, info, acc))
+}
+
+fn amb_keys_of(ambs: list[bytes], acc: list[bytes]) -> list[bytes] {
+  match ambs {
+    nil() => acc,
+    cons(head, tail) => amb_keys_of(tail, acc.with_unique_ambient(amb_key(head)))
+  }
+}
+
+record amb_lower_ctx {
+  info: amb_info, types: map[bytes, ty@compiler/ast], rets: map[bytes, ty@compiler/ast],
+  tracked: list[bytes], local_muts: map[bytes, bool]
+}
+
+record amb_rw_expr { stmts: list[stmt@compiler/checked], expr: expr@compiler/checked, env: map[bytes, bytes], next: i64 }
+
+record amb_rw_exprs { stmts: list[stmt@compiler/checked], exprs: list[expr@compiler/checked], env: map[bytes, bytes], next: i64 }
+
+record amb_rw_block { body: block@compiler/checked, env: map[bytes, bytes], next: i64 }
+
+record amb_rw_stmts { stmts: list[stmt@compiler/checked], env: map[bytes, bytes], next: i64 }
+
+record amb_rw_placed { stmts: list[stmt@compiler/checked], fields: list[placed@compiler/checked], env: map[bytes, bytes], next: i64 }
+
+record amb_rw_captures { stmts: list[stmt@compiler/checked], caps: list[captured@compiler/checked], env: map[bytes, bytes], next: i64 }
+
+record amb_rw_arm_one { arm: arm@compiler/checked, env: map[bytes, bytes] }
+
+record amb_rw_arms_raw { arms: list[amb_rw_arm_one], next: i64 }
+
+record amb_rw_binds { stmts: list[stmt@compiler/checked], outer_env: map[bytes, bytes], inner_env: map[bytes, bytes], next: i64 }
+
+record amb_extract { stmts: list[stmt@compiler/checked], env: map[bytes, bytes], next: i64 }
+
+fn extra_amb_args(ambs: list[bytes], at: pos@compiler/ast, env: map[bytes, bytes]) -> list[expr@compiler/checked] {
+  match ambs {
+    nil() => [],
+    cons(head, tail) => {
+      let var_name = env.value_of(amb_key(head)).unwrap_or(amb_param_prefix ++ head);
+      cons(head: expr@compiler/checked(at: at, kind: k_var(name: var_name)),
+        tail: extra_amb_args(tail, at, env))
+    }
+  }
+}
+
+fn extra_amb_captures(self: amb_lower_ctx, ambs: list[bytes], at: pos@compiler/ast, env: map[bytes, bytes])
   -> list[captured@compiler/checked] {
   match ambs {
     nil() => [],
     cons(head, tail) => {
-      let var_name = bound.value_of(head).unwrap_or(amb_param_prefix ++ head);
+      let var_name = env.value_of(amb_key(head)).unwrap_or(amb_param_prefix ++ head);
       let t = self.types.value_of(head).unwrap_or(t_i64@compiler/ast());
       cons(head: captured@compiler/checked(name: amb_param_prefix ++ head, type: t,
         value: expr@compiler/checked(at: at, kind: k_var(name: var_name))),
-        tail: self.extra_amb_captures(tail, at, bound))
+        tail: self.extra_amb_captures(tail, at, env))
     }
+  }
+}
+
+fn key_type_of(key: bytes, types: map[bytes, ty@compiler/ast]) -> ty@compiler/ast {
+  if key.starts_at(amb_key_prefix, 0) {
+    types.value_of(key.slice(amb_key_prefix.len(), key.len())).unwrap_or(t_i64@compiler/ast())
+  } else { t_i64@compiler/ast() }
+}
+
+fn key_types(keys: list[bytes], types: map[bytes, ty@compiler/ast]) -> list[ty@compiler/ast] {
+  match keys {
+    nil() => [],
+    cons(head, tail) => cons(head: key_type_of(head, types), tail: key_types(tail, types))
+  }
+}
+
+fn any_env_differs(key: bytes, base: map[bytes, bytes], envs: list[map[bytes, bytes]]) -> bool {
+  let base_v = base.value_of(key);
+  match base_v {
+    missing() => false,
+    found(bv) => envs_differ_from(key, bv, envs)
+  }
+}
+
+fn envs_differ_from(key: bytes, base_v: bytes, envs: list[map[bytes, bytes]]) -> bool {
+  match envs {
+    nil() => false,
+    cons(head, tail) => match head.value_of(key) {
+      missing() => envs_differ_from(key, base_v, tail),
+      found(v) => v != base_v or envs_differ_from(key, base_v, tail)
+    }
+  }
+}
+
+fn diff_keys(tracked: list[bytes], base: map[bytes, bytes], envs: list[map[bytes, bytes]]) -> list[bytes] {
+  match tracked {
+    nil() => [],
+    cons(head, tail) =>
+      if any_env_differs(head, base, envs) { cons(head: head, tail: diff_keys(tail, base, envs)) }
+      else { diff_keys(tail, base, envs) }
+  }
+}
+
+fn pack_keys_fields(keys: list[bytes], at: pos@compiler/ast, env: map[bytes, bytes], slot: i64)
+  -> list[placed@compiler/checked] {
+  match keys {
+    nil() => [],
+    cons(head, tail) => {
+      let var_name = env.value_of(head).unwrap_or(head);
+      cons(head: placed@compiler/checked(slot: slot, value: expr@compiler/checked(at: at, kind: k_var(name: var_name))),
+        tail: pack_keys_fields(tail, at, env, slot + 1))
+    }
+  }
+}
+
+fn pack_result_with_keys(res: expr@compiler/checked, keys: list[bytes], env: map[bytes, bytes]) -> expr@compiler/checked {
+  expr@compiler/checked(at: res.at, kind: k_make(tagged: false, case_index: 0,
+    fields: cons(head: placed@compiler/checked(slot: 0, value: res), tail: pack_keys_fields(keys, res.at, env, 1))))
+}
+
+fn extract_keys(keys: list[bytes], at: pos@compiler/ast, tup_var: bytes, tup_ty: ty@compiler/ast,
+  slot: i64, env: map[bytes, bytes], next: i64) -> amb_extract {
+  match keys {
+    nil() => amb_extract(stmts: [], env: env, next: next),
+    cons(head, tail) => {
+      let tmp = amb_mut_prefix ++ next.to_text();
+      let get = expr@compiler/checked(at: at, kind: k_get(
+        target: expr@compiler/checked(at: at, kind: k_var(name: tup_var)), index: slot, of: tup_ty));
+      let rest = extract_keys(tail, at, tup_var, tup_ty, slot + 1, env.with_entry(head, tmp), next + 1);
+      amb_extract(stmts: cons(head: s_bind@compiler/checked(name: tmp, value: get), tail: rest.stmts),
+        env: rest.env, next: rest.next)
+    }
+  }
+}
+
+fn restore_shadowed(keys: list[bytes], outer: map[bytes, bytes], inner: map[bytes, bytes]) -> map[bytes, bytes] {
+  match keys {
+    nil() => inner,
+    cons(head, tail) => match outer.value_of(head) {
+      found(v) => restore_shadowed(tail, outer, inner.with_entry(head, v)),
+      missing() => restore_shadowed(tail, outer, inner)
+    }
+  }
+}
+
+fn bind_amb_keys(bindings: list[ambient_bind@compiler/checked]) -> list[bytes] {
+  match bindings {
+    nil() => [],
+    cons(head, tail) => cons(head: amb_key(head.name), tail: bind_amb_keys(tail))
   }
 }
 
 fn lower_amb_binds(self: amb_lower_ctx, binds: list[ambient_bind@compiler/checked],
-  outer_bound: map[bytes, bytes], inner_bound: map[bytes, bytes], next: i64) -> amb_rw_binds {
+  outer_env: map[bytes, bytes], inner_env: map[bytes, bytes], next: i64) -> amb_rw_binds {
   match binds {
-    nil() => amb_rw_binds(stmts: [], bound: inner_bound, next: next),
+    nil() => amb_rw_binds(stmts: [], outer_env: outer_env, inner_env: inner_env, next: next),
     cons(head, tail) => {
-      let v = self.lower_amb_expr(head.value, outer_bound, next);
+      let v = self.lower_amb_expr(head.value, outer_env, next);
       let tmp = amb_with_prefix ++ v.next.to_text();
-      let rest = self.lower_amb_binds(tail, outer_bound, inner_bound.with_entry(head.name, tmp), v.next + 1);
-      amb_rw_binds(stmts: cons(head: s_bind@compiler/checked(name: tmp, value: v.expr), tail: rest.stmts),
-        bound: rest.bound, next: rest.next)
+      let next_inner = inner_env.with_entry(amb_key(head.name), tmp);
+      let rest = self.lower_amb_binds(tail, v.env, next_inner, v.next + 1);
+      amb_rw_binds(stmts: v.stmts ++ cons(head: s_bind@compiler/checked(name: tmp, value: v.expr), tail: rest.stmts),
+        outer_env: rest.outer_env, inner_env: rest.inner_env, next: rest.next)
     }
   }
 }
 
-fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/checked, bound: map[bytes, bytes], next: i64) -> amb_rw_expr {
+fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/checked, env: map[bytes, bytes], next: i64) -> amb_rw_expr {
   match e.kind {
+    k_var(name) => {
+      let v = env.value_of(name).unwrap_or(name);
+      amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_var(name: v)), env: env, next: next)
+    },
     k_ambient(name) => {
-      let var_name = bound.value_of(name).unwrap_or(amb_param_prefix ++ name);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_var(name: var_name)), next: next)
+      let v = env.value_of(amb_key(name)).unwrap_or(amb_param_prefix ++ name);
+      amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at, kind: k_var(name: v)), env: env, next: next)
+    },
+    k_set(name, is_ambient, value) => {
+      let v = self.lower_amb_expr(value, env, next);
+      let key = if is_ambient { amb_key(name) } else { name };
+      let tmp = amb_mut_prefix ++ v.next.to_text();
+      amb_rw_expr(stmts: v.stmts ++ [s_bind@compiler/checked(name: tmp, value: v.expr)],
+        expr: expr@compiler/checked(at: e.at, kind: k_int(value: 0)),
+        env: v.env.with_entry(key, tmp), next: v.next + 1)
     },
     k_with(bindings, body) => {
-      let bs = self.lower_amb_binds(bindings, bound, bound, next);
-      let b = self.lower_amb_block(body, bs.bound, bs.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_block(body: block@compiler/checked(stmts: bs.stmts ++ b.body.stmts, result: b.body.result))),
-        next: b.next)
+      let bs = self.lower_amb_binds(bindings, env, env, next);
+      let b = self.lower_amb_block(body, bs.inner_env, bs.next);
+      let restored = restore_shadowed(bind_amb_keys(bindings), bs.outer_env, b.env);
+      amb_rw_expr(stmts: bs.stmts ++ b.body.stmts, expr: b.body.result, env: restored, next: b.next)
     },
     k_call(name, type_args, args) => {
-      let a = self.lower_amb_exprs(args, bound, next);
-      let extra = extra_amb_args(self.needed.value_of(name).unwrap_or([]), e.at, bound);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_call(name: name, type_args: type_args, args: a.exprs ++ extra)), next: a.next)
+      let a = self.lower_amb_exprs(args, env, next);
+      let rs = self.info.reads.value_of(name).unwrap_or([]);
+      let ms = self.info.muts.value_of(name).unwrap_or([]);
+      let call_e = expr@compiler/checked(at: e.at,
+        kind: k_call(name: name, type_args: type_args, args: a.exprs ++ extra_amb_args(rs, e.at, a.env)));
+      match ms {
+        nil() => amb_rw_expr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next),
+        cons(_, _) => {
+          let tmp_c = amb_call_prefix ++ a.next.to_text();
+          let ret_t = self.rets.value_of(name).unwrap_or(t_i64@compiler/ast());
+          let keys = amb_keys_of(ms, []);
+          let tup_ty = t_tuple@compiler/ast(items: cons(head: ret_t, tail: key_types(keys, self.types)));
+          let ext = extract_keys(keys, e.at, tmp_c, tup_ty, 1, a.env, a.next + 1);
+          let res = expr@compiler/checked(at: e.at, kind: k_get(
+            target: expr@compiler/checked(at: e.at, kind: k_var(name: tmp_c)), index: 0, of: tup_ty));
+          amb_rw_expr(stmts: a.stmts ++ cons(head: s_bind@compiler/checked(name: tmp_c, value: call_e), tail: ext.stmts),
+            expr: res, env: ext.env, next: ext.next)
+        }
+      }
     },
     k_fn(name, type_args, fn_type, captures) => {
-      let c = self.lower_amb_captures(captures, bound, next);
-      let extra = self.extra_amb_captures(self.needed.value_of(name).unwrap_or([]), e.at, bound);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_fn(name: name, type_args: type_args, fn_type: fn_type, captures: c.caps ++ extra)), next: c.next)
+      let c = self.lower_amb_captures(captures, env, next);
+      let extra = self.extra_amb_captures(self.info.reads.value_of(name).unwrap_or([]), e.at, c.env);
+      amb_rw_expr(stmts: c.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_fn(name: name, type_args: type_args, fn_type: fn_type, captures: c.caps ++ extra)),
+        env: c.env, next: c.next)
     },
     k_neg(kind, operand) => {
-      let o = self.lower_amb_expr(operand, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_neg(kind: kind, operand: o.expr)), next: o.next)
+      let o = self.lower_amb_expr(operand, env, next);
+      amb_rw_expr(stmts: o.stmts, expr: expr@compiler/checked(at: e.at, kind: k_neg(kind: kind, operand: o.expr)),
+        env: o.env, next: o.next)
     },
     k_not(operand) => {
-      let o = self.lower_amb_expr(operand, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_not(operand: o.expr)), next: o.next)
+      let o = self.lower_amb_expr(operand, env, next);
+      amb_rw_expr(stmts: o.stmts, expr: expr@compiler/checked(at: e.at, kind: k_not(operand: o.expr)),
+        env: o.env, next: o.next)
     },
     k_cast(from, to, operand) => {
-      let o = self.lower_amb_expr(operand, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)), next: o.next)
+      let o = self.lower_amb_expr(operand, env, next);
+      amb_rw_expr(stmts: o.stmts, expr: expr@compiler/checked(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)),
+        env: o.env, next: o.next)
     },
     k_binary(op, kind, shift_signed, left, right) => {
-      let l = self.lower_amb_expr(left, bound, next);
-      let r = self.lower_amb_expr(right, bound, l.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_binary(op: op, kind: kind, shift_signed: shift_signed, left: l.expr, right: r.expr)), next: r.next)
+      let short_circuit = match op {
+        arith_and() | arith_or() => true,
+        arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_append()
+          | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+          | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => false
+      };
+      if short_circuit and expr_has_set(right) {
+        let is_and = op == arith_and@compiler/checked();
+        let then_b = if is_and { block@compiler/checked(stmts: [], result: right) }
+          else { block@compiler/checked(stmts: [], result: expr@compiler/checked(at: e.at, kind: k_bool(value: true))) };
+        let else_b = if is_and { block@compiler/checked(stmts: [], result: expr@compiler/checked(at: e.at, kind: k_bool(value: false))) }
+          else { block@compiler/checked(stmts: [], result: right) };
+        self.lower_amb_expr(expr@compiler/checked(at: e.at, kind: k_if(cond: left, then_block: then_b, else_block: else_b)), env, next)
+      } else {
+        let l = self.lower_amb_expr(left, env, next);
+        let r = self.lower_amb_expr(right, l.env, l.next);
+        amb_rw_expr(stmts: l.stmts ++ r.stmts, expr: expr@compiler/checked(at: e.at,
+          kind: k_binary(op: op, kind: kind, shift_signed: shift_signed, left: l.expr, right: r.expr)),
+          env: r.env, next: r.next)
+      }
     },
     k_compare(op, compared, left, right) => {
-      let l = self.lower_amb_expr(left, bound, next);
-      let r = self.lower_amb_expr(right, bound, l.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_compare(op: op, compared: compared, left: l.expr, right: r.expr)), next: r.next)
+      let l = self.lower_amb_expr(left, env, next);
+      let r = self.lower_amb_expr(right, l.env, l.next);
+      amb_rw_expr(stmts: l.stmts ++ r.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_compare(op: op, compared: compared, left: l.expr, right: r.expr)),
+        env: r.env, next: r.next)
     },
     k_if(cond, then_block, else_block) => {
-      let c = self.lower_amb_expr(cond, bound, next);
-      let t = self.lower_amb_block(then_block, bound, c.next);
-      let el = self.lower_amb_block(else_block, bound, t.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_if(cond: c.expr, then_block: t.body, else_block: el.body)), next: el.next)
+      let c = self.lower_amb_expr(cond, env, next);
+      let t = self.lower_amb_block(then_block, c.env, c.next);
+      let el = self.lower_amb_block(else_block, c.env, t.next);
+      let changed = diff_keys(self.tracked, c.env, [t.env, el.env]);
+      match changed {
+        nil() => amb_rw_expr(stmts: c.stmts, expr: expr@compiler/checked(at: e.at,
+          kind: k_if(cond: c.expr, then_block: t.body, else_block: el.body)), env: c.env, next: el.next),
+        cons(_, _) => {
+          let packed_t = block@compiler/checked(stmts: t.body.stmts, result: pack_result_with_keys(t.body.result, changed, t.env));
+          let packed_e = block@compiler/checked(stmts: el.body.stmts, result: pack_result_with_keys(el.body.result, changed, el.env));
+          let if_e = expr@compiler/checked(at: e.at, kind: k_if(cond: c.expr, then_block: packed_t, else_block: packed_e));
+          let tmp_j = amb_join_prefix ++ el.next.to_text();
+          let tup_ty = t_tuple@compiler/ast(items: cons(head: t_i64@compiler/ast(), tail: key_types(changed, self.types)));
+          let ext = extract_keys(changed, e.at, tmp_j, tup_ty, 1, c.env, el.next + 1);
+          let res = expr@compiler/checked(at: e.at, kind: k_get(
+            target: expr@compiler/checked(at: e.at, kind: k_var(name: tmp_j)), index: 0, of: tup_ty));
+          amb_rw_expr(stmts: c.stmts ++ cons(head: s_bind@compiler/checked(name: tmp_j, value: if_e), tail: ext.stmts),
+            expr: res, env: ext.env, next: ext.next)
+        }
+      }
     },
     k_call_indirect(callee, args) => {
-      let c = self.lower_amb_expr(callee, bound, next);
-      let a = self.lower_amb_exprs(args, bound, c.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_call_indirect(callee: c.expr, args: a.exprs)), next: a.next)
+      let c = self.lower_amb_expr(callee, env, next);
+      let a = self.lower_amb_exprs(args, c.env, c.next);
+      amb_rw_expr(stmts: c.stmts ++ a.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_call_indirect(callee: c.expr, args: a.exprs)), env: a.env, next: a.next)
     },
     k_builtin(which, args) => {
-      let a = self.lower_amb_exprs(args, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_builtin(which: which, args: a.exprs)), next: a.next)
+      let a = self.lower_amb_exprs(args, env, next);
+      amb_rw_expr(stmts: a.stmts, expr: expr@compiler/checked(at: e.at, kind: k_builtin(which: which, args: a.exprs)),
+        env: a.env, next: a.next)
     },
     k_world(op, name, component_index, layout, args) => {
-      let a = self.lower_amb_exprs(args, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_world(op: op, name: name, component_index: component_index, layout: layout, args: a.exprs)), next: a.next)
+      let a = self.lower_amb_exprs(args, env, next);
+      amb_rw_expr(stmts: a.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_world(op: op, name: name, component_index: component_index, layout: layout, args: a.exprs)),
+        env: a.env, next: a.next)
     },
     k_make(tagged, case_index, fields) => {
-      let fs = self.lower_amb_placed(fields, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at,
-        kind: k_make(tagged: tagged, case_index: case_index, fields: fs.fields)), next: fs.next)
+      let fs = self.lower_amb_placed(fields, env, next);
+      amb_rw_expr(stmts: fs.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_make(tagged: tagged, case_index: case_index, fields: fs.fields)), env: fs.env, next: fs.next)
     },
     k_block(body) => {
-      let b = self.lower_amb_block(body, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_block(body: b.body)), next: b.next)
+      let b = self.lower_amb_block(body, env, next);
+      amb_rw_expr(stmts: b.body.stmts, expr: b.body.result, env: b.env, next: b.next)
     },
     k_get(target, index, of) => {
-      let t = self.lower_amb_expr(target, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_get(target: t.expr, index: index, of: of)), next: t.next)
+      let t = self.lower_amb_expr(target, env, next);
+      amb_rw_expr(stmts: t.stmts, expr: expr@compiler/checked(at: e.at, kind: k_get(target: t.expr, index: index, of: of)),
+        env: t.env, next: t.next)
     },
     k_region(body, kept) => {
-      let b = self.lower_amb_block(body, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_region(body: b.body, kept: kept)), next: b.next)
+      let b = self.lower_amb_block(body, env, next);
+      let changed = diff_keys(self.tracked, env, [b.env]);
+      match changed {
+        nil() => amb_rw_expr(stmts: [], expr: expr@compiler/checked(at: e.at,
+          kind: k_region(body: b.body, kept: kept)), env: env, next: b.next),
+        cons(_, _) => {
+          let tup_ty = t_tuple@compiler/ast(items: cons(head: kept, tail: key_types(changed, self.types)));
+          let packed = block@compiler/checked(stmts: b.body.stmts, result: pack_result_with_keys(b.body.result, changed, b.env));
+          let reg_e = expr@compiler/checked(at: e.at, kind: k_region(body: packed, kept: tup_ty));
+          let tmp_r = amb_join_prefix ++ b.next.to_text();
+          let ext = extract_keys(changed, e.at, tmp_r, tup_ty, 1, env, b.next + 1);
+          let res = expr@compiler/checked(at: e.at, kind: k_get(
+            target: expr@compiler/checked(at: e.at, kind: k_var(name: tmp_r)), index: 0, of: tup_ty));
+          amb_rw_expr(stmts: cons(head: s_bind@compiler/checked(name: tmp_r, value: reg_e), tail: ext.stmts),
+            expr: res, env: ext.env, next: ext.next)
+        }
+      }
     },
     k_switch(scrutinee, arms, of) => {
-      let s = self.lower_amb_expr(scrutinee, bound, next);
-      let a = self.lower_amb_arms(arms, bound, s.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_switch(scrutinee: s.expr, arms: a.arms, of: of)), next: a.next)
+      let s = self.lower_amb_expr(scrutinee, env, next);
+      let a = self.lower_amb_arms_raw(arms, s.env, s.next);
+      let changed = diff_keys(self.tracked, s.env, arm_envs(a.arms));
+      match changed {
+        nil() => amb_rw_expr(stmts: s.stmts, expr: expr@compiler/checked(at: e.at,
+          kind: k_switch(scrutinee: s.expr, arms: unwrap_arms(a.arms), of: of)), env: s.env, next: a.next),
+        cons(_, _) => {
+          let packed_arms = pack_arms(a.arms, changed);
+          let sw_e = expr@compiler/checked(at: e.at, kind: k_switch(scrutinee: s.expr, arms: packed_arms, of: of));
+          let tmp_j = amb_join_prefix ++ a.next.to_text();
+          let tup_ty = t_tuple@compiler/ast(items: cons(head: t_i64@compiler/ast(), tail: key_types(changed, self.types)));
+          let ext = extract_keys(changed, e.at, tmp_j, tup_ty, 1, s.env, a.next + 1);
+          let res = expr@compiler/checked(at: e.at, kind: k_get(
+            target: expr@compiler/checked(at: e.at, kind: k_var(name: tmp_j)), index: 0, of: tup_ty));
+          amb_rw_expr(stmts: s.stmts ++ cons(head: s_bind@compiler/checked(name: tmp_j, value: sw_e), tail: ext.stmts),
+            expr: res, env: ext.env, next: ext.next)
+        }
+      }
     },
     k_shape(name, of, args) => {
-      let a = self.lower_amb_exprs(args, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_shape(name: name, of: of, args: a.exprs)), next: a.next)
+      let a = self.lower_amb_exprs(args, env, next);
+      amb_rw_expr(stmts: a.stmts, expr: expr@compiler/checked(at: e.at, kind: k_shape(name: name, of: of, args: a.exprs)),
+        env: a.env, next: a.next)
     },
     k_by_type(of, machine, other) => {
-      let m = self.lower_amb_expr(machine, bound, next);
-      let o = self.lower_amb_expr(other, bound, m.next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_by_type(of: of, machine: m.expr, other: o.expr)), next: o.next)
+      let m = self.lower_amb_expr(machine, env, next);
+      let o = self.lower_amb_expr(other, m.env, m.next);
+      amb_rw_expr(stmts: m.stmts ++ o.stmts, expr: expr@compiler/checked(at: e.at,
+        kind: k_by_type(of: of, machine: m.expr, other: o.expr)), env: o.env, next: o.next)
     },
     k_try(operand, shape) => {
-      let o = self.lower_amb_expr(operand, bound, next);
-      amb_rw_expr(expr: expr@compiler/checked(at: e.at, kind: k_try(operand: o.expr, shape: shape)), next: o.next)
+      let o = self.lower_amb_expr(operand, env, next);
+      amb_rw_expr(stmts: o.stmts, expr: expr@compiler/checked(at: e.at, kind: k_try(operand: o.expr, shape: shape)),
+        env: o.env, next: o.next)
     },
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => amb_rw_expr(expr: e, next: next)
+    k_int(_) | k_bool(_) | k_bytes(_) => amb_rw_expr(stmts: [], expr: e, env: env, next: next)
   }
 }
 
-fn lower_amb_exprs(self: amb_lower_ctx, es: list[expr@compiler/checked], bound: map[bytes, bytes], next: i64)
+fn lower_amb_exprs(self: amb_lower_ctx, es: list[expr@compiler/checked], env: map[bytes, bytes], next: i64)
   -> amb_rw_exprs {
   match es {
-    nil() => amb_rw_exprs(exprs: [], next: next),
+    nil() => amb_rw_exprs(stmts: [], exprs: [], env: env, next: next),
     cons(head, tail) => {
-      let one = self.lower_amb_expr(head, bound, next);
-      let rest = self.lower_amb_exprs(tail, bound, one.next);
-      amb_rw_exprs(exprs: cons(head: one.expr, tail: rest.exprs), next: rest.next)
+      let one = self.lower_amb_expr(head, env, next);
+      let rest = self.lower_amb_exprs(tail, one.env, one.next);
+      amb_rw_exprs(stmts: one.stmts ++ rest.stmts, exprs: cons(head: one.expr, tail: rest.exprs),
+        env: rest.env, next: rest.next)
     }
   }
 }
 
-fn lower_amb_placed(self: amb_lower_ctx, fs: list[placed@compiler/checked], bound: map[bytes, bytes], next: i64)
+fn lower_amb_placed(self: amb_lower_ctx, fs: list[placed@compiler/checked], env: map[bytes, bytes], next: i64)
   -> amb_rw_placed {
   match fs {
-    nil() => amb_rw_placed(fields: [], next: next),
+    nil() => amb_rw_placed(stmts: [], fields: [], env: env, next: next),
     cons(head, tail) => {
-      let one = self.lower_amb_expr(head.value, bound, next);
-      let rest = self.lower_amb_placed(tail, bound, one.next);
-      amb_rw_placed(fields: cons(head: placed@compiler/checked(slot: head.slot, value: one.expr), tail: rest.fields),
+      let one = self.lower_amb_expr(head.value, env, next);
+      let rest = self.lower_amb_placed(tail, one.env, one.next);
+      amb_rw_placed(stmts: one.stmts ++ rest.stmts,
+        fields: cons(head: placed@compiler/checked(slot: head.slot, value: one.expr), tail: rest.fields),
+        env: rest.env, next: rest.next)
+    }
+  }
+}
+
+fn lower_amb_captures(self: amb_lower_ctx, cs: list[captured@compiler/checked], env: map[bytes, bytes], next: i64)
+  -> amb_rw_captures {
+  match cs {
+    nil() => amb_rw_captures(stmts: [], caps: [], env: env, next: next),
+    cons(head, tail) => {
+      let one = self.lower_amb_expr(head.value, env, next);
+      let rest = self.lower_amb_captures(tail, one.env, one.next);
+      amb_rw_captures(stmts: one.stmts ++ rest.stmts,
+        caps: cons(head: head with { value: one.expr }, tail: rest.caps),
+        env: rest.env, next: rest.next)
+    }
+  }
+}
+
+fn lower_amb_arms_raw(self: amb_lower_ctx, arms: list[arm@compiler/checked], env: map[bytes, bytes], next: i64)
+  -> amb_rw_arms_raw {
+  match arms {
+    nil() => amb_rw_arms_raw(arms: [], next: next),
+    cons(head, tail) => {
+      let one = self.lower_amb_expr(head.body, env, next);
+      let body_e = match one.stmts {
+        nil() => one.expr,
+        cons(_, _) => expr@compiler/checked(at: head.body.at,
+          kind: k_block(body: block@compiler/checked(stmts: one.stmts, result: one.expr)))
+      };
+      let rest = self.lower_amb_arms_raw(tail, env, one.next);
+      amb_rw_arms_raw(arms: cons(head: amb_rw_arm_one(arm: head with { body: body_e }, env: one.env), tail: rest.arms),
         next: rest.next)
     }
   }
 }
 
-fn lower_amb_captures(self: amb_lower_ctx, cs: list[captured@compiler/checked], bound: map[bytes, bytes], next: i64)
-  -> amb_rw_captures {
-  match cs {
-    nil() => amb_rw_captures(caps: [], next: next),
-    cons(head, tail) => {
-      let one = self.lower_amb_expr(head.value, bound, next);
-      let rest = self.lower_amb_captures(tail, bound, one.next);
-      amb_rw_captures(caps: cons(head: head with { value: one.expr }, tail: rest.caps), next: rest.next)
-    }
-  }
-}
-
-fn lower_amb_arms(self: amb_lower_ctx, arms: list[arm@compiler/checked], bound: map[bytes, bytes], next: i64)
-  -> amb_rw_arms {
+fn arm_envs(arms: list[amb_rw_arm_one]) -> list[map[bytes, bytes]] {
   match arms {
-    nil() => amb_rw_arms(arms: [], next: next),
+    nil() => [],
+    cons(head, tail) => cons(head: head.env, tail: arm_envs(tail))
+  }
+}
+
+fn unwrap_arms(arms: list[amb_rw_arm_one]) -> list[arm@compiler/checked] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(head: head.arm, tail: unwrap_arms(tail))
+  }
+}
+
+fn pack_arms(arms: list[amb_rw_arm_one], keys: list[bytes]) -> list[arm@compiler/checked] {
+  match arms {
+    nil() => [],
     cons(head, tail) => {
-      let one = self.lower_amb_expr(head.body, bound, next);
-      let rest = self.lower_amb_arms(tail, bound, one.next);
-      amb_rw_arms(arms: cons(head: head with { body: one.expr }, tail: rest.arms), next: rest.next)
+      let packed = match head.arm.body.kind {
+        k_block(b) => expr@compiler/checked(at: head.arm.body.at, kind: k_block(
+          body: block@compiler/checked(stmts: b.stmts, result: pack_result_with_keys(b.result, keys, head.env)))),
+        k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+          | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _)
+          | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_get(_, _, _)
+          | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _)
+          | k_ambient(_) | k_with(_, _) | k_set(_, _, _) =>
+          pack_result_with_keys(head.arm.body, keys, head.env)
+      };
+      cons(head: head.arm with { body: packed }, tail: pack_arms(tail, keys))
     }
   }
 }
 
-fn lower_amb_stmts(self: amb_lower_ctx, stmts: list[stmt@compiler/checked], bound: map[bytes, bytes], next: i64)
+fn lower_amb_stmts(self: amb_lower_ctx, stmts: list[stmt@compiler/checked], env: map[bytes, bytes], next: i64)
   -> amb_rw_stmts {
   match stmts {
-    nil() => amb_rw_stmts(stmts: [], next: next),
+    nil() => amb_rw_stmts(stmts: [], env: env, next: next),
     cons(head, tail) => match head {
       s_bind(name, value) => {
-        let v = self.lower_amb_expr(value, bound, next);
-        let rest = self.lower_amb_stmts(tail, bound, v.next);
-        amb_rw_stmts(stmts: cons(head: s_bind@compiler/checked(name: name, value: v.expr), tail: rest.stmts), next: rest.next)
+        let v = self.lower_amb_expr(value, env, next);
+        if self.local_muts.contains(name) {
+          let tmp = amb_mut_prefix ++ v.next.to_text();
+          let rest = self.lower_amb_stmts(tail, v.env.with_entry(name, tmp), v.next + 1);
+          amb_rw_stmts(stmts: v.stmts ++ cons(head: s_bind@compiler/checked(name: tmp, value: v.expr), tail: rest.stmts),
+            env: rest.env, next: rest.next)
+        } else {
+          let rest = self.lower_amb_stmts(tail, v.env.with_entry(name, name), v.next);
+          amb_rw_stmts(stmts: v.stmts ++ cons(head: s_bind@compiler/checked(name: name, value: v.expr), tail: rest.stmts),
+            env: rest.env, next: rest.next)
+        }
       },
       s_run(value) => {
-        let v = self.lower_amb_expr(value, bound, next);
-        let rest = self.lower_amb_stmts(tail, bound, v.next);
-        amb_rw_stmts(stmts: cons(head: s_run@compiler/checked(value: v.expr), tail: rest.stmts), next: rest.next)
+        let v = self.lower_amb_expr(value, env, next);
+        let rest = self.lower_amb_stmts(tail, v.env, v.next);
+        amb_rw_stmts(stmts: v.stmts ++ cons(head: s_run@compiler/checked(value: v.expr), tail: rest.stmts),
+          env: rest.env, next: rest.next)
       }
     }
   }
 }
 
-fn lower_amb_block(self: amb_lower_ctx, b: block@compiler/checked, bound: map[bytes, bytes], next: i64) -> amb_rw_block {
-  let ss = self.lower_amb_stmts(b.stmts, bound, next);
-  let r = self.lower_amb_expr(b.result, bound, ss.next);
-  amb_rw_block(body: block@compiler/checked(stmts: ss.stmts, result: r.expr), next: r.next)
+fn stmt_bound_names(stmts: list[stmt@compiler/checked], acc: list[bytes]) -> list[bytes] {
+  match stmts {
+    nil() => acc,
+    cons(head, tail) => match head {
+      s_bind(name, _) => stmt_bound_names(tail, cons(head: name, tail: acc)),
+      s_run(_) => stmt_bound_names(tail, acc)
+    }
+  }
+}
+
+fn lower_amb_block(self: amb_lower_ctx, b: block@compiler/checked, env: map[bytes, bytes], next: i64) -> amb_rw_block {
+  let ss = self.lower_amb_stmts(b.stmts, env, next);
+  let r = self.lower_amb_expr(b.result, ss.env, ss.next);
+  let restored = restore_shadowed(stmt_bound_names(b.stmts, []), env, r.env);
+  amb_rw_block(body: block@compiler/checked(stmts: ss.stmts ++ r.stmts, result: r.expr), env: restored, next: r.next)
 }
 
 fn initial_amb_bound(ambs: list[bytes], acc: map[bytes, bytes]) -> map[bytes, bytes] {
   match ambs {
     nil() => acc,
-    cons(head, tail) => initial_amb_bound(tail, acc.with_entry(head, amb_param_prefix ++ head))
+    cons(head, tail) => initial_amb_bound(tail, acc.with_entry(amb_key(head), amb_param_prefix ++ head))
   }
 }
 
@@ -708,17 +1131,43 @@ fn amb_param_types(ambs: list[bytes], types: map[bytes, ty@compiler/ast]) -> lis
   }
 }
 
+fn local_muts_set(keys: list[bytes], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match keys {
+    nil() => acc,
+    cons(head, tail) =>
+      if head.starts_at(amb_key_prefix, 0) { local_muts_set(tail, acc) }
+      else { local_muts_set(tail, acc.with_entry(head, true)) }
+  }
+}
+
 fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/checked]) -> list[func@compiler/checked] {
   match funcs {
     nil() => [],
     cons(head, tail) => {
-      let ambs = self.needed.value_of(head.name).unwrap_or([]);
-      let bound = initial_amb_bound(ambs, empty_map());
-      let rw = self.lower_amb_block(head.body, bound, 0);
-      let updated = head with {
-        params: head.params ++ amb_param_names(ambs),
-        param_types: head.param_types ++ amb_param_types(ambs, self.types),
-        body: rw.body
+      let rs = self.info.reads.value_of(head.name).unwrap_or([]);
+      let ms = self.info.muts.value_of(head.name).unwrap_or([]);
+      let tracked = amb_keys_of(ms, scan_mut_keys_block(head.body, self.info, []));
+      let fn_ctx = self with { tracked: tracked, local_muts: local_muts_set(tracked, empty_map()) };
+      let env0 = initial_amb_bound(rs, empty_map());
+      let rw = fn_ctx.lower_amb_block(head.body, env0, 0);
+      let updated = match ms {
+        nil() => head with {
+          params: head.params ++ amb_param_names(rs),
+          param_types: head.param_types ++ amb_param_types(rs, self.types),
+          body: rw.body
+        },
+        cons(_, _) => {
+          let m_keys = amb_keys_of(ms, []);
+          let tup_ty = t_tuple@compiler/ast(items: cons(head: head.concrete_ret(), tail: key_types(m_keys, self.types)));
+          let packed = block@compiler/checked(stmts: rw.body.stmts,
+            result: pack_result_with_keys(rw.body.result, m_keys, rw.env));
+          head with {
+            params: head.params ++ amb_param_names(rs),
+            param_types: head.param_types ++ amb_param_types(rs, self.types),
+            ret: tup_ty,
+            body: packed
+          }
+        }
       };
       cons(head: updated, tail: self.lower_amb_funcs(tail))
     }
@@ -727,16 +1176,17 @@ fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/checked]) -> l
 
 fn with_ambients_lowered(self: context, prog: program@compiler/ast,
   funcs: list[func@compiler/checked], root: bytes) -> list[func@compiler/checked] {
-  if prog.ambients.len() == 0 { funcs }
+  if prog.ambients.len() == 0 and not any_func_has_set(funcs) { funcs }
   else {
-    let needed = infer_ambients(funcs, empty_map());
+    let info = infer_ambients(funcs, amb_info(reads: empty_map(), muts: empty_map()));
     let written = prog.funcs.func_table(empty_map());
     let trait_ambs = trait_func_ambients_map(prog.traits, prog.impls, empty_map());
-    verify_checked_funcs(funcs, prog, written, trait_ambs, needed, root);
-    let used_by_orig = used_by_orig_table(funcs, needed, empty_map());
+    verify_checked_funcs(funcs, prog, written, trait_ambs, info, root);
+    let used_by_orig = used_by_orig_table(funcs, info.reads, empty_map());
     let reached = reached_func_set(funcs, empty_map());
     verify_no_unused_using(prog.funcs, prog, used_by_orig, reached);
-    let lctx = amb_lower_ctx(needed: needed, types: prog.ambients.ambient_type_table(empty_map()));
+    let lctx = amb_lower_ctx(info: info, types: prog.ambients.ambient_type_table(empty_map()),
+      rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map());
     lctx.lower_amb_funcs(funcs)
   }
 }

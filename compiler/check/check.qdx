@@ -2,9 +2,9 @@ record typed { type: itype, value: p_expr, state: solver }
 
 record typed_block { type: itype, value: p_block, state: solver }
 
-record typed_stmt { env: map[bytes, itype], value: p_stmt, state: solver }
+record typed_stmt { env: map[bytes, itype], mut_locals: map[bytes, bool], value: p_stmt, state: solver }
 
-record typed_stmts { env: map[bytes, itype], value: list[p_stmt], state: solver }
+record typed_stmts { env: map[bytes, itype], mut_locals: map[bytes, bool], value: list[p_stmt], state: solver }
 
 record typed_arm { type: itype, seen: list[bytes], value: p_arm, state: solver }
 
@@ -142,7 +142,7 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
         | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
-        | e_try(_, _) | e_with(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
+        | e_try(_, _) | e_with(_, _) | e_assign(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
     },
     e_complement(operand) => self.typed_unary_op(env, e, operand, "bit_not", "~", true, expected, st),
     e_not(operand) => {
@@ -236,7 +236,41 @@ fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/ast,
       self.finish_tuple_index(e.at, t, index, t.state)
     },
     e_try(operand, names) => self.typed_try(env, e, operand, names, expected, st),
-    e_with(bindings, body) => self.typed_with(env, e, bindings, body, expected, st)
+    e_with(bindings, body) => self.typed_with(env, e, bindings, body, expected, st),
+    e_assign(name, value) => self.typed_assign(env, e, name, value, st)
+  }
+}
+
+fn typed_assign(self: context, env: map[bytes, itype], e: expr@compiler/ast, name: bytes,
+  value: expr@compiler/ast, st: solver) -> typed {
+  match env.value_of(name) {
+    found(local_ty) =>
+      if self.mut_locals.value_of(name) == found(value: true) {
+        let target_ty = st.resolve(local_ty);
+        let v = self.typed_expr(env, value, found(value: target_ty), st);
+        let next = v.state.unify_assign(value.at, "assigned value for '" ++ name ++ "'", target_ty, v.type);
+        typed(type: iv_tuple(items: []),
+          value: e.p_rebuilt(pe_set(name: name, is_ambient: false, value: v.value)), state: next)
+      } else {
+        st.error_typed(e.at, "cannot assign to immutable binding '" ++ name.bare_name@compiler/names()
+          ++ "'; declare it with 'let mut'")
+      },
+    missing() => match self.ambient_named(name) {
+      found(decl) =>
+        if decl.is_mut {
+          let target_ty = decl.type.to_itype();
+          let v = self.typed_expr(env, value, found(value: target_ty), st);
+          let next = v.state.unify_assign(value.at,
+            "assigned value for ambient '" ++ decl.name.bare_name@compiler/names() ++ "'", target_ty, v.type);
+          typed(type: iv_tuple(items: []),
+            value: e.p_rebuilt(pe_set(name: decl.name, is_ambient: true, value: v.value)), state: next)
+        } else {
+          st.error_typed(e.at, "cannot assign to read-only ambient '" ++ decl.name.bare_name@compiler/names()
+            ++ "'; declare it with 'ambient mut'")
+        },
+      missing() =>
+        st.error_typed(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/names() ++ "'")
+    }
   }
 }
 
@@ -264,8 +298,13 @@ fn typed_ambient_binds(self: context, env: map[bytes, itype], bindings: list[amb
         self.typed_ambient_binds(env, tail, next_st)
       },
       found(decl) => {
+        let st_mut = if decl.is_mut and not head.is_mut {
+          st.with_error(head.at, "mutable ambient '" ++ decl.name.bare_name@compiler/names() ++ "' must be bound with 'with mut'")
+        } else if not decl.is_mut and head.is_mut {
+          st.with_error(head.at, "read-only ambient '" ++ decl.name.bare_name@compiler/names() ++ "' takes 'with', not 'with mut'")
+        } else { st };
         let exp_t = decl.type.to_itype();
-        let val = self.typed_expr(env, head.value, found(value: exp_t), st);
+        let val = self.typed_expr(env, head.value, found(value: exp_t), st_mut);
         let unified = val.state.unify_assign(head.value.at,
           "value for ambient '" ++ decl.name.bare_name@compiler/names() ++ "'", exp_t, val.type);
         let rest = self.typed_ambient_binds(env, tail, unified);
@@ -852,7 +891,7 @@ fn typed_append(self: context, env: map[bytes, itype], e: expr@compiler/ast, app
 fn typed_block_of(self: context, env: map[bytes, itype], b: block@compiler/ast,
   expected: maybe[itype], st: solver) -> typed_block {
   let stmts = self.typed_stmts_of(env, b.stmts, st);
-  let result = self.typed_expr(stmts.env, b.result, expected, stmts.state);
+  let result = (self with { mut_locals: stmts.mut_locals }).typed_expr(stmts.env, b.result, expected, stmts.state);
   typed_block(type: result.type, value: p_block(stmts: stmts.value, result: result.value), state: result.state)
 }
 
@@ -887,13 +926,13 @@ fn let_pat_type(self: let_pattern@compiler/ast, at: pos@compiler/ast, st: solver
 fn bind_tuple_items(self: context, at: pos@compiler/ast, items: list[let_pattern@compiler/ast],
   elem_types: list[itype], temp: bytes, tup_ty: itype, index: i64, env: map[bytes, itype], st: solver) -> typed_stmts {
   match items {
-    nil() => typed_stmts(env: env, value: [], state: st),
+    nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
     cons(head, tail) => {
       let et = elem_types.itype_at(index);
       let get_expr = p_expr(at: at, kind: pe_get(target: p_expr(at: at, kind: pe_var(name: temp)), index: index, of: tup_ty));
       let first = self.bind_let_pattern(at, head, et, get_expr, env, st);
-      let rest = self.bind_tuple_items(at, tail, elem_types, temp, tup_ty, index + 1, first.env, first.state);
-      typed_stmts(env: rest.env, value: first.value ++ rest.value, state: rest.state)
+      let rest = (self with { mut_locals: first.mut_locals }).bind_tuple_items(at, tail, elem_types, temp, tup_ty, index + 1, first.env, first.state);
+      typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: first.value ++ rest.value, state: rest.state)
     }
   }
 }
@@ -903,12 +942,14 @@ fn bind_let_pattern(self: context, at: pos@compiler/ast, pat: let_pattern@compil
   match pat {
     lp_name(name) =>
       if name == ignored_field@compiler/ast {
-        typed_stmts(env: env, value: [ps_run(value: value)], state: st)
+        typed_stmts(env: env, mut_locals: self.mut_locals, value: [ps_run(value: value)], state: st)
       } else {
-        typed_stmts(env: env.with_entry(name, st.resolve(pat_ty)), value: [ps_bind(name: name, value: value)], state: st)
+        typed_stmts(env: env.with_entry(name, st.resolve(pat_ty)),
+          mut_locals: self.mut_locals.with_entry(name, false),
+          value: [ps_bind(name: name, value: value)], state: st)
       },
     lp_tuple(items) => match items {
-      nil() => typed_stmts(env: env, value: [ps_run(value: value)], state: st),
+      nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [ps_run(value: value)], state: st),
       cons(_, _) => {
         let hole_got = st.reserve_hole();
         let temp = "%tup" ++ hole_got.hole.to_text();
@@ -918,7 +959,8 @@ fn bind_let_pattern(self: context, at: pos@compiler/ast, pat: let_pattern@compil
           iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => []
         };
         let inner = self.bind_tuple_items(at, items, elem_types, temp, resolved, 0, env, hole_got.state);
-        typed_stmts(env: inner.env, value: cons(head: ps_bind(name: temp, value: value), tail: inner.value), state: inner.state)
+        typed_stmts(env: inner.env, mut_locals: inner.mut_locals,
+          value: cons(head: ps_bind(name: temp, value: value), tail: inner.value), state: inner.state)
       }
     }
   }
@@ -927,7 +969,7 @@ fn bind_let_pattern(self: context, at: pos@compiler/ast, pat: let_pattern@compil
 fn typed_stmts_of(self: context, env: map[bytes, itype], stmts: list[stmt@compiler/ast], st: solver)
   -> typed_stmts {
   match stmts {
-    nil() => typed_stmts(env: env, value: [], state: st),
+    nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
     cons(head, tail) => match head {
       s_let_tuple(at, pat, annotation, value) => {
         let st_ann = self.check_annotation_written(at, annotation, st);
@@ -941,13 +983,13 @@ fn typed_stmts_of(self: context, env: map[bytes, itype], stmts: list[stmt@compil
         let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
         let st2 = st1.unify_assign(value.at, "tuple binding", shape.type, v.type);
         let bound = self.bind_let_pattern(at, pat, shape.type, v.value, env, st2);
-        let rest = self.typed_stmts_of(bound.env, tail, bound.state);
-        typed_stmts(env: rest.env, value: bound.value ++ rest.value, state: rest.state)
+        let rest = (self with { mut_locals: bound.mut_locals }).typed_stmts_of(bound.env, tail, bound.state);
+        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: bound.value ++ rest.value, state: rest.state)
       },
-      s_let(_, _, _, _) | s_expr(_) => {
+      s_let(_, _, _, _) | s_let_mut(_, _, _, _) | s_expr(_) => {
         let first = self.typed_stmt_of(env, head, st);
-        let rest = self.typed_stmts_of(first.env, tail, first.state);
-        typed_stmts(env: rest.env, value: cons(head: first.value, tail: rest.value), state: rest.state)
+        let rest = (self with { mut_locals: first.mut_locals }).typed_stmts_of(first.env, tail, first.state);
+        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: cons(head: first.value, tail: rest.value), state: rest.state)
       }
     }
   }
@@ -966,12 +1008,26 @@ fn typed_stmt_of(self: context, env: map[bytes, itype], s: stmt@compiler/ast, st
         found(t) => t,
         missing() => next.resolve(v.type)
       };
-      typed_stmt(env: env.with_entry(name, bound), value: ps_bind(name: name, value: v.value), state: next)
+      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, false),
+        value: ps_bind(name: name, value: v.value), state: next)
+    },
+    s_let_mut(at, name, annotation, value) => {
+      not_ignored_name(at, name);
+      let st_ann = self.check_annotation_written(at, annotation, st);
+      let ann = annotation.maybe_to_itype();
+      let v = self.typed_expr(env, value, ann, st_ann);
+      let next = v.state.check_annotation(value.at, name, ann, v.type);
+      let bound = match ann {
+        found(t) => t,
+        missing() => next.resolve(v.type)
+      };
+      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, true),
+        value: ps_bind(name: name, value: v.value), state: next)
     },
     s_let_tuple(_, _, _, _) => panic("s_let_tuple reached typed_stmt_of"),
     s_expr(value) => {
       let v = self.typed_expr(env, value, missing(), st);
-      typed_stmt(env: env, value: ps_run(value: v.value), state: v.state)
+      typed_stmt(env: env, mut_locals: self.mut_locals, value: ps_run(value: v.value), state: v.state)
     }
   }
 }
