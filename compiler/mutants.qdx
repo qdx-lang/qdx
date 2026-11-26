@@ -116,8 +116,67 @@ fn with_nonzero(self: list[bytes], name: bytes) -> list[bytes] {
   if self.contains(name) { self } else { cons(head: name, tail: self) }
 }
 
+fn with_var_nonzero(self: list[bytes], e: expr@compiler/checked) -> list[bytes] {
+  match e.kind {
+    k_var(name) => self.with_nonzero(name),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _)
+      | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+      | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _)
+      | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => self
+  }
+}
+
+fn nonzero_from_vars(self: list[expr@compiler/checked], nonzero: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => nonzero,
+    cons(head, tail) => tail.nonzero_from_vars(nonzero.with_var_nonzero(head))
+  }
+}
+
+fn nonzero_from_divisors(e: expr@compiler/checked, nonzero: list[bytes]) -> list[bytes] {
+  match e.kind {
+    k_binary(op, _, _, left, right) => {
+      let after = nonzero_from_divisors(right, nonzero_from_divisors(left, nonzero));
+      match op {
+        arith_div() | arith_mod() => after.with_var_nonzero(right),
+        arith_add() | arith_sub() | arith_mul() | arith_append() | arith_and() | arith_or()
+          | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+          | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => after
+      }
+    },
+    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
+      nonzero_from_divisors(operand, nonzero),
+    k_compare(_, _, left, right) => nonzero_from_divisors(right, nonzero_from_divisors(left, nonzero)),
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _)
+      | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_)
+      | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) => nonzero
+  }
+}
+
 fn nonzero_from_true(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[bytes] {
   match cond.kind {
+    k_not(inner) => nonzero_from_false(inner, nonzero),
+    k_builtin(which, args) => match which {
+      m_overflows(op, _) => match op {
+        ov_mul() => args.nonzero_from_vars(nonzero),
+        ov_add() | ov_sub() => nonzero
+      },
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size()
+        | m_byte() | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_)
+        | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+        | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+        | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+        | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
+        | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
+        | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+        | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
+        | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
+        | m_simd_permute_lo128() | m_simd_permute_hi128() => nonzero
+    },
     k_compare(op, _, left, right) => match op {
       cmp_ne() => match var_compared_to_zero(left, right) {
         missing() => nonzero,
@@ -131,8 +190,8 @@ fn nonzero_from_true(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[
         | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
         | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => nonzero
     },
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
-      | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _)
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _)
+      | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
       | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _) | k_region(_, _)
       | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => nonzero
   }
@@ -140,6 +199,7 @@ fn nonzero_from_true(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[
 
 fn nonzero_from_false(cond: expr@compiler/checked, nonzero: list[bytes]) -> list[bytes] {
   match cond.kind {
+    k_not(inner) => nonzero_from_true(inner, nonzero),
     k_compare(op, _, left, right) => match op {
       cmp_eq() => match var_compared_to_zero(left, right) {
         missing() => nonzero,
@@ -147,7 +207,7 @@ fn nonzero_from_false(cond: expr@compiler/checked, nonzero: list[bytes]) -> list
       },
       cmp_ne() | cmp_lt() | cmp_le() | cmp_gt() | cmp_ge() => nonzero
     },
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _)
       | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
       | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _)
       | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) => nonzero
@@ -214,7 +274,25 @@ fn collect_in_expr(self: expr@compiler/checked, nonzero: list[bytes], acc: colle
       else_block.collect_in_block(else_nz, then_block.collect_in_block(then_nz, cond.collect_in_expr(nonzero, here)))
     },
     k_fn(_, _, _, captures) => captures.capture_values@compiler/checked().collect_in_exprs(nonzero, acc),
-    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
+    k_builtin(which, args) => match which {
+      m_vec_with_capacity(_) => acc,
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size()
+        | m_byte() | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+        | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+        | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+        | m_fn_case_of(_) | m_vec_empty() | m_vec_at(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+        | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
+        | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
+        | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+        | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
+        | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
+        | m_simd_permute_lo128() | m_simd_permute_hi128() => args.collect_in_exprs(nonzero, acc)
+    },
+    k_call(_, _, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       args.collect_in_exprs(nonzero, acc),
     k_call_indirect(callee, args) => args.collect_in_exprs(nonzero, callee.collect_in_expr(nonzero, acc)),
     k_make(_, _, fields) => fields.collect_in_placed(nonzero, acc),
@@ -249,9 +327,11 @@ fn collect_in_stmts(self: list[stmt@compiler/checked], nonzero: list[bytes], acc
   match self {
     nil() => acc,
     cons(head, tail) => match head {
-      s_bind(name, value) =>
-        tail.collect_in_stmts(nonzero.filtered(|n| n != name), value.collect_in_expr(nonzero, acc)),
-      s_run(value) => tail.collect_in_stmts(nonzero, value.collect_in_expr(nonzero, acc))
+      s_bind(name, value) => {
+        let next_nz = nonzero_from_divisors(value, nonzero).filtered(|n| n != name);
+        tail.collect_in_stmts(next_nz, value.collect_in_expr(nonzero, acc))
+      },
+      s_run(value) => tail.collect_in_stmts(nonzero_from_divisors(value, nonzero), value.collect_in_expr(nonzero, acc))
     }
   }
 }
@@ -265,8 +345,8 @@ fn shadowed_nonzero(self: list[stmt@compiler/checked], nonzero: list[bytes]) -> 
   match self {
     nil() => nonzero,
     cons(head, tail) => match head {
-      s_bind(name, _) => tail.shadowed_nonzero(nonzero.filtered(|n| n != name)),
-      s_run(_) => tail.shadowed_nonzero(nonzero)
+      s_bind(name, value) => tail.shadowed_nonzero(nonzero_from_divisors(value, nonzero).filtered(|n| n != name)),
+      s_run(value) => tail.shadowed_nonzero(nonzero_from_divisors(value, nonzero))
     }
   }
 }
@@ -381,11 +461,28 @@ fn apply_in_expr(self: expr@compiler/checked, cur: i64, target: i64, variant: i6
         kind: k_call_indirect@compiler/checked(callee: c.value, args: as_.values)
       })
     },
-    k_builtin(which, args) => {
-      let as_ = args.apply_in_exprs(cur, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_builtin@compiler/checked(which: which, args: as_.values)
-      })
+    k_builtin(which, args) => match which {
+      m_vec_with_capacity(_) => applied_expr(next_site: cur, value: self),
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size()
+        | m_byte() | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+        | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+        | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+        | m_fn_case_of(_) | m_vec_empty() | m_vec_at(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+        | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
+        | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
+        | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+        | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
+        | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
+        | m_simd_permute_lo128() | m_simd_permute_hi128() => {
+          let as_ = args.apply_in_exprs(cur, target, variant);
+          applied_expr(next_site: as_.next_site, value: self with {
+            kind: k_builtin@compiler/checked(which: which, args: as_.values)
+          })
+        }
     },
     k_world(op, name, ci, layout, args) => {
       let as_ = args.apply_in_exprs(cur, target, variant);

@@ -19,6 +19,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `halt(status: i64)` | `never` | Ends the program with that exit status. | |
+| `raw_stop(message: bytes)` | `never` | Writes `message` to standard error and exits with status 1. | |
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `b.len()` | `i64` | The number of bytes in `b`. Given a `vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
 | `empty_vec[T]()` | `vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
