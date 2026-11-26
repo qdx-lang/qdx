@@ -1,6 +1,6 @@
 # Compiler-threaded ambient values and capabilities (`C1`)
 
-Status: decided 26 November 2026, not yet built. Depends on `L2` (`tuples.md`). Addresses the two open design questions in `docs/content/status.md` (state threaded through calls and context passed down unchanged) while unifying static purity for `qdx test`, `P11` fork-join parallelism and `T3` deterministic simulation testing.
+Status: Phases 1–3 landed 26 November 2026 (read-only `ambient`/`with`/`using`, local `let mut` + `ambient mut`/`with mut`, and `io@core/sys` capability gating with zero-cost `()` erasure); Phase 4 (`ambient collect`/`reduce` with `P11` `join`) pending `P11`. Depends on `L2` (`tuples.md`). Addresses the two open design questions in `docs/content/status.md` (state threaded through calls and context passed down unchanged) while unifying static purity for `qdx test`, `P11` fork-join parallelism and `T3` deterministic simulation testing.
 
 ## Motivation
 
