@@ -7,7 +7,13 @@ test starts_at_checks_prefix_and_bounds {
 }
 
 fn same_from(self: bytes, part: bytes, at: i64, index: i64) -> bool {
-  if index == part.len() { true }
+  if index + 32 <= part.len() {
+    if self.u8x32_le_at(at + index) != part.u8x32_le_at(index) { false }
+    else { self.same_from(part, at, index + 32) }
+  } else if index + 8 <= part.len() {
+    if self.u64_le_at(at + index) != part.u64_le_at(index) { false }
+    else { self.same_from(part, at, index + 8) }
+  } else if index == part.len() { true }
   else if self.byte_at(at + index) != part.byte_at(index) { false }
   else { self.same_from(part, at, index + 1) }
 }
@@ -106,24 +112,49 @@ const bits_per_hex_digit = 4
 
 const hex_digit_mask = (1 << bits_per_hex_digit) - 1
 
-pub fn hex_of(self: bytes) -> bytes { self.hex_pairs(0, []).reversed().joined("") }
+pub fn hex_of(self: bytes) -> bytes {
+  let out = raw_alloc(self.len() * 2);
+  self.fill_hex(0, raw_addr(out));
+  out
+}
 test hex_of_writes_two_lowercase_digits_per_byte { "\x00\x0f\xab".hex_of() == "000fab" }
 
-fn hex_pairs(self: bytes, at: i64, pairs: list[bytes]) -> list[bytes] {
-  if at == self.len() { pairs }
-  else { self.hex_pairs(at + 1, cons(head: self.byte_at(at).hex_pair(), tail: pairs)) }
+fn fill_hex(self: bytes, at: i64, dst: i64) -> i64 {
+  if at == self.len() { 0 } else {
+    let b = self.byte_at(at);
+    raw_poke(dst, i64(hex_digits.byte_at(i64(b >> bits_per_hex_digit))));
+    raw_poke(dst + 1, i64(hex_digits.byte_at(i64(b & hex_digit_mask))));
+    self.fill_hex(at + 1, dst + 2)
+  }
 }
 
 fn hex_pair(self: u8) -> bytes {
   hex_digits.byte_at(i64(self >> bits_per_hex_digit)).byte() ++ hex_digits.byte_at(i64(self & hex_digit_mask)).byte()
 }
 
+fn is_plain_quoted_byte(self: u8) -> bool {
+  self >= ' ' and self <= '~' and self != '\\' and self != '"'
+}
+
+fn plain_quoted_end(self: bytes, at: i64) -> i64 {
+  if at < self.len() and self.byte_at(at).is_plain_quoted_byte() { self.plain_quoted_end(at + 1) } else { at }
+}
+
 pub fn quoted(self: bytes) -> bytes { "\"" ++ self.escapes_from(0, []).reversed().joined("") ++ "\"" }
-test quoted_writes_text_as_a_bytes_literal { "a\t\n\"\\\x01".quoted() == "\"a\\t\\n\\\"\\\\\\x01\"" }
+test quoted_writes_text_as_a_bytes_literal {
+  "a\t\n\"\\\x01".quoted() == "\"a\\t\\n\\\"\\\\\\x01\""
+    and "plain text".quoted() == "\"plain text\""
+}
 
 fn escapes_from(self: bytes, at: i64, pieces: list[bytes]) -> list[bytes] {
-  if at == self.len() { pieces }
-  else { self.escapes_from(at + 1, cons(head: self.byte_at(at).escaped_byte(), tail: pieces)) }
+  if at == self.len() { pieces } else {
+    let run_end = self.plain_quoted_end(at);
+    if run_end > at {
+      self.escapes_from(run_end, cons(head: self.slice(at, run_end), tail: pieces))
+    } else {
+      self.escapes_from(at + 1, cons(head: self.byte_at(at).escaped_byte(), tail: pieces))
+    }
+  }
 }
 
 fn escaped_byte(self: u8) -> bytes {

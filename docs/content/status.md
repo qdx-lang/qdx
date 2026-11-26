@@ -102,8 +102,8 @@ These are intended, and nothing below works today.
 
 ## Known problems
 
-- A `raw_` function given a wrong address does the same, or corrupts the program.
-- Joining many small pieces of text one at a time with `++` (as `encode` and `show` on lists do today), or sorting a long list, takes time that grows with the square of the size.
+- A `raw_` function given a wrong address crashes or corrupts the program.
+- Joining many small pieces of text one at a time with `++` takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
 - Recovering a lost `bootstrap/qdx` through the `ocaml-seed` tag has never been tried.
 - Leaving a region that keeps a value takes scratch memory of twice what the region used, which stays reserved on the heap afterwards.
@@ -113,7 +113,14 @@ These are intended, and nothing below works today.
 
 Newest first. A change that can break an existing program is marked.
 
+**26 November 2026**
+
+- Modernized and optimized `core/`, `std/`, `tasks/` and `compiler/`: added empty-separator fast path to `joined`, switched `list.show`, `list.encode`, `vec.encode`, `hex_of`, `quoted` and ELF symbol table emission to linear/pairwise construction, made `list.decode` tail-recursive, added `u8x32` SIMD fast paths to `bytes.same_from`, `report.text_difference` and `lexer.unescaped`, switched `decoded_integer` to single-load readers, returned `cv4` in registers out of `region` in `blake3.compress_short_block` (`P7b`), dropped redundant per-block `region` in `std/crypto/sha256`, indexed `unroll.possible_params` and `demand` with maps, moved `unify` solver variables, `cli.edit_distance` and `tasks/compare` onto `vec[T]`, and cleaned up `?`, `with`, closures and or-patterns.
+
 **25 November 2026**
+
+- Pointer-free flat records returned from flat `region` bodies now return directly in registers with zero evacuation (`P7b`).
+- Switched `list.sorted` from insertion sort to $O(n \log n)$ stable merge sort.
 
 - Added the full 8-type 256-bit integer SIMD vector family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4` via `t_simd(elem: int_kind)`), AVX2 VEX encoder (`compiler/codegen/vex.qdx`), 29 AVX2 machine operations (`compiler/codegen/simd.qdx`), `ymm1..ymm14` linear-scan register allocation (`ymm0` accumulator, `ymm15` scratch, 32-byte frame spills), `ymm0..ymm7` calling convention, inline 32-byte `ymm` fields in `record`s, `union`s (`maybe`, `result` + `?`, `list`), `vec[V]` (stride 32 B + in-place uniqueness + `region` evacuation), `core/simd.qdx` (closed trait `simd` with `equatable`, `shown`, `hashed`, `reported`, plus `u32x8_from`..`i64x4_from`), `u8x32` fast paths in `core/bytes.qdx` (`index_of_byte`, `contains`), and 8-way AVX2 chunk compression in `std/crypto/blake3/blake3_avx2.qdx` (`S2`). Single-core BLAKE3 jumped **2.71×** over zero-alloc scalar from `748 MiB/s` to **2,030 MiB/s (2.06 GiB/s peak)** (`6.29 instructions/byte`, **4.02× fewer instructions**, **112 B** constant heap). All 5 existing scalar benchmarks remain at `1.000`.
 - Added static uniqueness analysis (`compiler/ir/unique.qdx`) and in-place machine operations (`m_vec_pushed_in_place`, `m_vec_with_at_in_place`, `m_vec_truncated_in_place`) for `vec[T]` (`V1` step 2). Interprocedural fixed-point analysis (with `region` boundary protection, `st_fields` tracking and inlined union-case ownership propagation) lowers unique `pushed`, `with_at` and `truncated` calls to in-place updates with zero runtime reference counting. At `N = 16,000`, `push` sped up **3,906×** (`285 ms → 0.073 ms`, `1.29 GiB → 256 KiB`), `with_at` **14,775×** (`561 ms → 0.038 ms`, `0 B` heap), `pop` **2,551×** (`273 ms → 0.107 ms`), and `sort_vec` **394×** (`775 ms → 1.96 ms`, beating `list.sorted_by` by **2.07×** with **4.60× less heap** at `N = 256,000`); `1,000,000` pushes run in **4.77 ms** (`4.8 ns/op`). Existing benchmarks remain at `1.000`.
