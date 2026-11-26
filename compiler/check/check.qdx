@@ -16,7 +16,8 @@ fn check_expr(self: context, env: map[bytes, ty@compiler/ast], e: expr@compiler/
   -> ty@compiler/ast {
   let res = self.typed_expr(empty_map(), e, missing(), empty_solver());
   let solved = res.state.solve_all();
-  solved.concrete_ty(res.type)
+  if solved.errors != [] { fail_all@compiler/report(solved.errors.reversed()) }
+  else { solved.concrete_ty(res.type) }
 }
 
 fn p_rebuilt(self: expr@compiler/ast, kind: p_expr_kind) -> p_expr {
@@ -102,7 +103,7 @@ fn typed_unary_op(self: context, env: map[bytes, itype], e: expr@compiler/ast,
         typed(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
       } else {
         let next = o.state.require_int(operand.at, "operand of '" ++ sym ++ "'", rt);
-        let final_t = next.resolve(rt);
+        let final_t = if next.errors.len() != o.state.errors.len() { iv_fixed(t: t_never()) } else { next.resolve(rt) };
         let kind = if is_complement { pe_complement(operand: o.value, of: final_t) }
           else { pe_neg(operand: o.value, of: final_t) };
         typed(type: final_t, value: e.p_rebuilt(kind), state: next)
@@ -501,17 +502,20 @@ fn typed_binary(self: context, env: map[bytes, itype], e: expr@compiler/ast,
                 },
                 missing() => {
                   let next1 = l.state.require_int(left.at, "left operand", lr);
-                  let right_exp: maybe[itype] = if shift or next1.resolve(l.type).is_never_itype() { missing() }
+                  let left_bad = next1.errors.len() != l.state.errors.len();
+                  let right_exp: maybe[itype] = if shift or left_bad or next1.resolve(l.type).is_never_itype() { missing() }
                     else { next1.resolve(l.type).i_expecting() };
                   let r = self.typed_expr(env, right, right_exp, next1);
                   let next2 = r.state.require_int(right.at, "right operand", r.type);
-                  let next3 = if shift or next2.resolve(l.type).is_never_itype() { next2 }
+                  let right_bad = next2.errors.len() != r.state.errors.len();
+                  let next3 = if shift or left_bad or right_bad or next2.resolve(l.type).is_never_itype() { next2 }
                     else { next2.unify_assign(right.at, "right operand", l.type, r.type) };
                   let left_res = next3.resolve(l.type);
                   let right_res = next3.resolve(r.type);
-                  let res_ty = if left_res.is_never_itype() {
-                    if shift { iv_fixed(t: t_never()) } else { right_res }
-                  } else { left_res };
+                  let res_ty = if left_bad or right_bad { iv_fixed(t: t_never()) }
+                    else if left_res.is_never_itype() {
+                      if shift { iv_fixed(t: t_never()) } else { right_res }
+                    } else { left_res };
                   typed(type: res_ty, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
                     of: res_ty, right_of: right_res, left: l.value, right: r.value)), state: next3)
                 }
@@ -722,9 +726,9 @@ fn typed_stmt_of(self: context, env: map[bytes, itype], s: stmt@compiler/ast, st
   match s {
     s_let(at, name, annotation, value) => {
       not_ignored_name(at, name);
-      self.check_annotation_written(at, annotation);
+      let st_ann = self.check_annotation_written(at, annotation, st);
       let ann = annotation.maybe_to_itype();
-      let v = self.typed_expr(env, value, ann, st);
+      let v = self.typed_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {
         found(t) => t,
@@ -748,9 +752,9 @@ fn check_annotation(self: solver, at: pos@compiler/ast, name: bytes, annotation:
 }
 
 fn check_annotation_written(self: context, at: pos@compiler/ast,
-  annotation: maybe[ty@compiler/ast]) -> i64 {
+  annotation: maybe[ty@compiler/ast], st: solver) -> solver {
   match annotation {
-    missing() => 0,
-    found(value) => self.check_type_written(at, value)
+    missing() => st,
+    found(value) => st with { errors: self.check_type_written(at, value, st.errors) }
   }
 }

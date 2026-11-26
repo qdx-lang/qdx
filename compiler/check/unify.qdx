@@ -29,7 +29,8 @@ record solver {
   deferred: list[deferred_item],
   holes: map[i64, p_expr],
   next_hole: i64,
-  closures: list[closure_found]
+  closures: list[closure_found],
+  errors: list[bytes]
 }
 
 record closure_found { name: bytes, params: list[bytes], param_types: list[itype], ret: itype, body: p_expr, captures: bool }
@@ -57,7 +58,16 @@ record found_icase { index: i64, fields: list[iparam] }
 record imatched { name: bytes, cases: list[icase] }
 
 fn empty_solver() -> solver {
-  solver(next: 0, vars: empty_vec(), deferred: [], holes: empty_map(), next_hole: 0, closures: [])
+  solver(next: 0, vars: empty_vec(), deferred: [], holes: empty_map(), next_hole: 0, closures: [], errors: [])
+}
+
+fn with_error(self: solver, at: pos@compiler/ast, message: bytes) -> solver {
+  self with { errors: cons(head: format_error@compiler/report(at, message), tail: self.errors) }
+}
+
+fn error_typed(self: solver, at: pos@compiler/ast, message: bytes) -> typed {
+  typed(type: iv_fixed(t: t_never()), value: p_expr(at: at, kind: pe_bool(value: false)),
+    state: self.with_error(at, message))
 }
 
 fn fresh_var(self: solver, kind: var_kind, origin: var_origin) -> fresh_var_got {
@@ -453,8 +463,8 @@ fn unify_assign(self: solver, at: pos@compiler/ast, what: bytes, want: itype, go
   else {
     match self.unify_types(want, got, at) {
       u_ok(next) => next,
-      u_occurs() => fail@compiler/report(at, what ++ " has an infinite type"),
-      u_mismatch(decided) => fail@compiler/report(at,
+      u_occurs() => self.with_error(at, what ++ " has an infinite type"),
+      u_mismatch(decided) => self.with_error(at,
         what ++ " must be " ++ self.itype_name(want) ++ " but is " ++ self.itype_name(got)
           ++ mismatch_suffix(at, decided))
     }
@@ -482,7 +492,7 @@ fn require_int(self: solver, at: pos@compiler/ast, what: bytes, raw: itype) -> s
         }
       },
       iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) =>
-        fail@compiler/report(at,
+        self.with_error(at,
           what ++ " must be an integer type but is " ++ self.itype_name(resolved) ++ mismatch_suffix(at, ro.decided_at))
     }
   }
@@ -560,6 +570,18 @@ test unify_resolves_chained_vars_and_defaults_int {
     and solved.state.concrete_ty(iv_var(id: r2.id)) == t_i64@compiler/ast()
 }
 
+fn with_unresolved(self: solver, origin: var_origin) -> solver {
+  match origin {
+    o_empty_list(at) => self.with_error(at,
+      "the type of [] is not known here; give the let a type, as in let items: list[i64] = []"),
+    o_type_param(at, param, owner) => self.with_error(at,
+      "type parameter '" ++ param ++ "' of '" ++ owner ++ "' is not known here; write it in brackets after '"
+        ++ owner ++ "'"),
+    o_result(at) => self.with_error(at, "the type of this expression is not known here"),
+    o_int(_) => panic("an integer literal variable was left unresolved")
+  }
+}
+
 fn fail_unresolved(origin: var_origin) -> never {
   match origin {
     o_empty_list(at) => fail@compiler/report(at,
@@ -572,19 +594,30 @@ fn fail_unresolved(origin: var_origin) -> never {
   }
 }
 
-fn check_resolved_from(self: solver, id: i64) -> i64 {
-  if id == self.next { 0 }
+fn check_resolved_from(self: solver, id: i64) -> solver {
+  if id == self.next { self }
   else {
     let info = self.var_of(id);
     match info.bound {
       found(_) => self.check_resolved_from(id + 1),
-      missing() => fail_unresolved(info.origin)
+      missing() => self.with_unresolved(info.origin).check_resolved_from(id + 1)
     }
   }
 }
 
-fn check_all_resolved(self: solver) -> i64 {
-  self.check_resolved_from(0)
+fn check_all_resolved(self: solver) -> solver {
+  if self.errors != [] { self } else { self.check_resolved_from(0) }
+}
+test solver_collects_multiple_errors {
+  let at1 = pos@compiler/ast(file: "a.qdx", line: 1, col: 1);
+  let at2 = pos@compiler/ast(file: "a.qdx", line: 2, col: 1);
+  let i64_t = iv_fixed(t: t_i64@compiler/ast());
+  let bool_t = iv_fixed(t: t_bool());
+  let s1 = empty_solver().unify_assign(at1, "first", i64_t, bool_t).require_int(at2, "second", bool_t);
+  let r1 = empty_solver().fresh_var(vk_general(), o_empty_list(at: at1));
+  let r2 = r1.state.fresh_var(vk_general(), o_result(at: at2));
+  let s2 = r2.state.check_all_resolved();
+  s1.errors.len() == 2 and s2.errors.len() == 2
 }
 
 fn concrete_ty(self: solver, raw: itype) -> ty@compiler/ast {

@@ -206,7 +206,9 @@ fn lifted_closures(self: list[closure_found], solved: solver, type_params: list[
   }
 }
 
-fn checked_func(self: context, f: func@compiler/ast) -> list[generic] {
+record checked_batch { funcs: list[generic], errors: list[bytes] }
+
+fn checked_func(self: context, f: func@compiler/ast) -> checked_batch {
   let expected: maybe[itype] = match f.test {
     missing() => found(value: f.ret.to_itype()),
     found(t) => match t.stops {
@@ -223,29 +225,43 @@ fn checked_func(self: context, f: func@compiler/ast) -> list[generic] {
     found(_) => body.state
   };
   let solved = pre_solve.solve_all();
-  let finalized = solved.finalize_block(body.value);
-  let res_type = solved.concrete_ty(body.type);
-  match f.test {
-    missing() => 0,
-    found(t) => f.check_test_body(t, finalized, res_type)
-  };
-  cons(head: generic(type_params: f.type_params,
-    value: func(name: f.name, params: f.params.param_names@compiler/ast(),
-      param_types: f.params.param_types@compiler/ast(), ret: f.ret, bindings: empty_map(), body: finalized),
-    result: res_type, captures: false), tail: solved.closures.lifted_closures(solved, f.type_params, []))
-}
-
-fn checked_funcs(self: context, funcs: list[func@compiler/ast]) -> list[generic] {
-  match funcs {
-    nil() => [],
-    cons(head, tail) => self.checked_variants(head.member_variants(self.closed)) ++ self.checked_funcs(tail)
+  if solved.errors != [] {
+    checked_batch(funcs: [], errors: solved.errors.reversed())
+  } else {
+    let finalized = solved.finalize_block(body.value);
+    let res_type = solved.concrete_ty(body.type);
+    match f.test {
+      missing() => 0,
+      found(t) => f.check_test_body(t, finalized, res_type)
+    };
+    checked_batch(
+      funcs: cons(head: generic(type_params: f.type_params,
+        value: func(name: f.name, params: f.params.param_names@compiler/ast(),
+          param_types: f.params.param_types@compiler/ast(), ret: f.ret, bindings: empty_map(), body: finalized),
+        result: res_type, captures: false), tail: solved.closures.lifted_closures(solved, f.type_params, [])),
+      errors: [])
   }
 }
 
-fn checked_variants(self: context, variants: list[func@compiler/ast]) -> list[generic] {
+fn checked_funcs(self: context, funcs: list[func@compiler/ast]) -> checked_batch {
+  match funcs {
+    nil() => checked_batch(funcs: [], errors: []),
+    cons(head, tail) => {
+      let first = self.checked_variants(head.member_variants(self.closed));
+      let rest = self.checked_funcs(tail);
+      checked_batch(funcs: first.funcs ++ rest.funcs, errors: first.errors ++ rest.errors)
+    }
+  }
+}
+
+fn checked_variants(self: context, variants: list[func@compiler/ast]) -> checked_batch {
   match variants {
-    nil() => [],
-    cons(head, tail) => self.checked_func(head) ++ self.checked_variants(tail)
+    nil() => checked_batch(funcs: [], errors: []),
+    cons(head, tail) => {
+      let first = self.checked_func(head);
+      let rest = self.checked_variants(tail);
+      checked_batch(funcs: first.funcs ++ rest.funcs, errors: first.errors ++ rest.errors)
+    }
   }
 }
 
@@ -320,78 +336,66 @@ fn check_union_params(self: map[bytes, symbol], unions: list[union_decl@compiler
   }
 }
 
-fn check_field_types(self: context, at: pos@compiler/ast, fields: list[param@compiler/ast]) -> i64 {
+fn check_field_types(self: context, at: pos@compiler/ast, fields: list[param@compiler/ast], errors: list[bytes]) -> list[bytes] {
   match fields {
-    nil() => 0,
-    cons(head, tail) => {
-      self.check_type_written(at, head.type);
-      self.check_field_types(at, tail)
-    }
+    nil() => errors,
+    cons(head, tail) => self.check_field_types(at, tail, self.check_type_written(at, head.type, errors))
   }
 }
 
-fn check_record_types(self: context, records: list[record_decl@compiler/ast]) -> i64 {
+fn check_record_types(self: context, records: list[record_decl@compiler/ast], errors: list[bytes]) -> list[bytes] {
   match records {
-    nil() => 0,
-    cons(head, tail) => {
-      self.check_field_types(head.at, head.fields);
-      self.check_record_types(tail)
-    }
+    nil() => errors,
+    cons(head, tail) => self.check_record_types(tail, self.check_field_types(head.at, head.fields, errors))
   }
 }
 
-fn check_case_types(self: context, cases: list[case_decl@compiler/ast]) -> i64 {
+fn check_case_types(self: context, cases: list[case_decl@compiler/ast], errors: list[bytes]) -> list[bytes] {
   match cases {
-    nil() => 0,
-    cons(head, tail) => {
-      self.check_field_types(head.at, head.fields);
-      self.check_case_types(tail)
-    }
+    nil() => errors,
+    cons(head, tail) => self.check_case_types(tail, self.check_field_types(head.at, head.fields, errors))
   }
 }
 
-fn check_union_types(self: context, unions: list[union_decl@compiler/ast]) -> i64 {
+fn check_union_types(self: context, unions: list[union_decl@compiler/ast], errors: list[bytes]) -> list[bytes] {
   match unions {
-    nil() => 0,
-    cons(head, tail) => {
-      self.check_case_types(head.cases);
-      self.check_union_types(tail)
-    }
+    nil() => errors,
+    cons(head, tail) => self.check_union_types(tail, self.check_case_types(head.cases, errors))
   }
 }
 
-fn check_func_types(self: context, funcs: list[func@compiler/ast]) -> i64 {
+fn check_func_types(self: context, funcs: list[func@compiler/ast], errors: list[bytes]) -> list[bytes] {
   match funcs {
-    nil() => 0,
+    nil() => errors,
     cons(head, tail) => {
-      self.check_field_types(head.at, head.params);
-      self.check_type_written(head.at, head.ret);
-      self.check_self_is_no_field(head);
-      self.check_func_types(tail)
+      let e1 = self.check_field_types(head.at, head.params, errors);
+      let e2 = self.check_type_written(head.at, head.ret, e1);
+      let e3 = self.check_self_is_no_field(head, e2);
+      self.check_func_types(tail, e3)
     }
   }
 }
 
-fn check_self_is_no_field(self: context, f: func@compiler/ast) -> i64 {
+fn check_self_is_no_field(self: context, f: func@compiler/ast, errors: list[bytes]) -> list[bytes] {
   match f.params {
-    nil() => 0,
+    nil() => errors,
     cons(first, _) =>
-      if first.name != self_param@compiler/ast { 0 }
+      if first.name != self_param@compiler/ast { errors }
       else {
         match first.type {
           t_record(name, _) => match self.record_fields(name) {
-            missing() => 0,
+            missing() => errors,
             found(fields) => {
               let bare = f.name.bare_name@compiler/names();
               if fields.param_names@compiler/ast().contains(bare) {
-                fail@compiler/report(f.at, "'" ++ bare ++ "' takes self of type '" ++ name
+                cons(head: format_error@compiler/report(f.at, "'" ++ bare ++ "' takes self of type '" ++ name
                   ++ "', which has a field named '" ++ bare ++ "'; rename one, so that value." ++ bare
-                  ++ " and value." ++ bare ++ "() are not both written")
-              } else { 0 }
+                  ++ " and value." ++ bare ++ "() are not both written"), tail: errors)
+              } else { errors }
             }
           },
           t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_union(_, _)
-            | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => 0
+            | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) => errors
         }
       }
   }
@@ -411,16 +415,17 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
   let declared = context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
     suggestions: suggestions, module: "", derived: missing(), layers: layers, returning: missing(),
     closed: prog.traits.closed_members_table(empty_map()), owner: no_owner());
-  region {
+  let type_errors = region {
     symbols.check_record_params(prog.records);
     symbols.check_union_params(prog.unions);
     symbols.check_func_params(prog.funcs);
     prog.records.check_components(prog.components);
-    declared.check_record_types(prog.records);
-    declared.check_union_types(unions);
-    declared.check_trait_types(prog.traits);
-    declared.check_func_types(prog.funcs)
+    let e1 = declared.check_record_types(prog.records, []);
+    let e2 = declared.check_union_types(unions, e1);
+    let e3 = declared.check_trait_types(prog.traits, e2);
+    declared.check_func_types(prog.funcs, e3)
   };
+  if type_errors != [] { fail_all@compiler/report(type_errors.reversed()) } else { 0 };
   let written = declared.with_impls(declared.impl_table(prog.impls, prog.traits.member_impls(empty_map())));
   let others = written.with_others(prog.funcs, prog.impls, others_done(funcs: [], extra: [], seen: []));
   let ctx = written.with_symbols(symbols.declare_funcs(others.extra));
