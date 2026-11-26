@@ -36,7 +36,7 @@ match self.declared_named(name) {
 }
 ```
 
-- **Union patterns only.** A nested pattern looks at a union case inside a field of a union case. Records and literals are not patterns, so reading a record's field stays a dot expression in the arm's body.
+- **Union and tuple patterns (`L2`).** A nested pattern looks at a union case inside a field of a union case. Once first-class tuples (`L2`, `tuples.md`) are built, the same pattern matrix and Maranget decision tree naturally extend to tuple patterns such as `match (xs, ys) { (nil(), nil()) => ..., (cons(hx, tx), cons(hy, ty)) => ... }`, collapsing parallel multi-list matches across `compiler/` and `core/`. Records and literals remain outside patterns, so reading a record's field stays a dot expression in the arm's body.
 - **Top-level cases are still all named.** Every outer case must appear at the top level of the `match`, and `_ =>` stays forbidden, while `_` and nested case patterns may appear in field positions.
 - **Usefulness checking.** The checker runs Maranget's usefulness check over the pattern matrix. It refuses a missing combination with a pattern that shows it, as in `match on 'maybe[declared]' is missing: found(d_test())`, and an arm that earlier arms already cover, as in `pattern 'cons(_, tail)' is already covered`.
 - **Order inside nested matches.** Because `_` may appear in a field, as in `cons(st_let(name, _, _), tail)` followed by `cons(_, tail)`, arms that overlap match from top to bottom and the first that matches wins.

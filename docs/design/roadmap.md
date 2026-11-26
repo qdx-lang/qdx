@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 26 November 2026. This file tracks only open and deferred work across `arrays.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 26 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `testing.md`, `tuples.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -16,16 +16,19 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | `D1` | Partial | Growing stacks on Windows and per-worker stacks (Linux growing stack and general tail calls built) | `stack.md` | none | Cross-platform deep recursion; prerequisite for `P11` |
 | `P11` | Open | Deterministic fork-join parallelism (`join(f, g)` over atomic heap chunks and worker stacks) | `parallelism.md` | `D1` worker stacks | Multi-core `world` steps, parallel `tasks -- check`, 10+ GiB/s BLAKE3 |
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat $O(1)$ inline buffers without heap indirection |
+| `L2` | Open | First-class arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`, derived traits) | `tuples.md` | none | Multi-value returns without one-off records; prerequisite for `C1` and `P11` `join` |
+| `C1` | Open | Compiler-threaded ambient values and capabilities (`ambient`, `ambient mut`, `ambient collect`, `with`, `using`) | `ambient.md` | `L2` | Eliminates `got_*` state threading and 5+ param context passing; unifies `test`/`P11` purity and `T3` DST |
 | `P10` | Deferred | Condition-proven bounds/division check removal | `performance.md` | none | Drops redundant checks once `M2` codecs or `A1` arrays justify it |
 | `U3` | Deferred | Nested union patterns (`found(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |
 
 ## Suggested order
 
-1. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-2. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-3. **Parallelism (`D1` worker stacks -> `P11`).** Per-worker stacks and deterministic fork-join `join(f, g)`.
-4. **Proposals & deferred (`A1`, `P10`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+1. **Tuples & Ambients (`L2` -> `C1`).** First-class arbitrary-arity tuples first, then compiler-threaded ambient values, auto-threaded `mut` state, `io` capabilities and deterministic `collect`/`reduce`.
+2. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
+3. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+4. **Parallelism (`D1` worker stacks -> `P11`).** Per-worker stacks and deterministic fork-join `join(f, g)`.
+5. **Proposals & deferred (`A1`, `P10`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
@@ -38,3 +41,7 @@ Before deciding, measure two things: (1) which world operations reflection canno
 ### Fixed-size value arrays (`A1`)
 
 Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique.qdx`), and motivates const generics `[T; N]`.
+
+### Compiler-threaded ambient values and capabilities (`C1`)
+
+Tracked in `ambient.md`. Whole-program inferred read-only context, auto-threaded `mut` state (lowered to `P7` register returns and `unique.qdx` in-place updates), deterministic `P11`-safe `collect`/`reduce` accumulators, and `io`/`random`/`clock` capabilities — with explicit `using (...)` only at `pub fn` boundaries.
