@@ -397,9 +397,10 @@ fn check_self_is_no_field(self: context, f: func@compiler/ast) -> i64 {
   }
 }
 
-pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
-  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve) -> program@compiler/checked {
-  let prog = self.with_constants_resolved().with_closed_impls();
+fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve,
+  embeds: list[bytes]) -> program@compiler/checked {
+  let prog = self.with_closed_impls();
   prog.worlds.check_worlds(prog.components);
   let unions = prog.unions ++ prog.worlds.world_union_decls([]);
   let with_worlds = builtin_symbols().declare_worlds(prog.worlds);
@@ -450,12 +451,39 @@ pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
     prog.traits.derived_templates(t_record(name: fn_type_name, args: []), empty_map()));
   let last = last_round(ctx: ctx, d: d, state: expanded, calls: calls, templates: templates, part: part,
     known: empty_map(), known_reaches: empty_map());
-  let embeds = match expanded.tests {
+  let used_embeds = match expanded.tests {
     nil() => [],
-    cons(_, _) => self.consts.collect_embed_paths()
+    cons(_, _) => embeds
   };
   program(shapes: shapes, funcs: last.funcs_with_instances(expanded.checked).check_refusals(),
-    root: root_name, tests: expanded.tests, embeds: embeds)
+    root: root_name, tests: expanded.tests, embeds: used_embeds)
+}
+test check_resolved_program_checks_records_unions_traits_and_closures {
+  let src = "record pair { a: i64, b: i64 }\n"
+    ++ "union opt[T] { none(), some(v: T) }\n"
+    ++ "trait tag { fn tagged(self) -> i64 }\n"
+    ++ "impl tag for pair { fn tagged(self: pair) -> i64 { self.a + self.b } }\n"
+    ++ "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }\n"
+    ++ "fn main() -> i64 {\n"
+    ++ "  let p = pair(a: 3, b: 4) with { b: 5 };\n"
+    ++ "  let k = 2;\n"
+    ++ "  let o = some(v: apply(p.tagged(), |x| x + k));\n"
+    ++ "  let v = empty_vec[i64]().vec_pushed(1).vec_with_at(0, 9);\n"
+    ++ "  let sv = u32x8_splat(1) + u32x8_splat(2);\n"
+    ++ "  match o { none() => 0, some(n) => n + v.vec_at(0) + i64(sv.lane(0)) }\n"
+    ++ "}\n";
+  let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".");
+  let named = parsed.with_names_resolved@compiler/resolve(".");
+  let checked = named.program.check_resolved_program(
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, []);
+  checked.funcs.len() > 0 and checked.root == "main"
+}
+
+pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve) -> program@compiler/checked {
+  let resolved = self.with_constants_resolved();
+  resolved.check_resolved_program(suggestions, requested_root, program_module, layers,
+    self.consts.collect_embed_paths())
 }
 
 fn listed_type(self: map[bytes, symbol], candidates: list[bytes]) -> bytes {
