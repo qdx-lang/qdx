@@ -52,9 +52,20 @@ fn rounds_from(name: bytes, old: contestant, new: contestant, expected: bytes, i
   }
 }
 
-fn ratio_of(self: round_result) -> i64 {
-  if self.old.cpu_microseconds == 0 { panic("a run took less CPU time than the kernel measures") }
-  else { self.new.cpu_microseconds * parts_per_unit / self.old.cpu_microseconds }
+fn ratio_of(self: round_result) -> maybe[i64] {
+  if self.old.cpu_microseconds == 0 { missing() }
+  else { found(value: self.new.cpu_microseconds * parts_per_unit / self.old.cpu_microseconds) }
+}
+
+test ratio_of_scales_cpu_ratio {
+  let ok = round_result(
+    old: program_usage@std/process(status: 0, cpu_microseconds: 200, minor_faults: 0),
+    new: program_usage@std/process(status: 0, cpu_microseconds: 150, minor_faults: 0));
+  let zero = round_result(
+    old: program_usage@std/process(status: 0, cpu_microseconds: 0, minor_faults: 0),
+    new: program_usage@std/process(status: 0, cpu_microseconds: 150, minor_faults: 0));
+  ok.ratio_of() == found(value: 750000)
+    and zero.ratio_of() == missing()
 }
 
 fn median_of_sorted(ordered: vec[i64]) -> i64 {
@@ -66,6 +77,11 @@ fn median(self: list[i64]) -> i64 {
   median_of_sorted(self.to_vec().sorted())
 }
 
+test median_handles_odd_and_even_lists {
+  [30, 10, 20].median() == 20
+    and [40, 10, 30, 20].median() == 25
+}
+
 fn outer_rank(self: i64, index: i64, coefficient: i64, below: i64, all_outcomes: i64) -> i64 {
   if (below + coefficient) * outside_share > all_outcomes { index } else {
     self.outer_rank(index + 1, coefficient * (self - index) / (index + 1), below + coefficient,
@@ -73,9 +89,16 @@ fn outer_rank(self: i64, index: i64, coefficient: i64, below: i64, all_outcomes:
   }
 }
 
-fn interval_rank(self: i64) -> i64 {
+fn interval_rank(self: i64) -> maybe[i64] {
   let rank = self.outer_rank(0, 1, 0, 1 << self);
-  if rank == 0 { panic("too few rounds for an interval") } else { rank }
+  if rank == 0 { missing() } else { found(value: rank) }
+}
+
+test interval_rank_finds_95_percent_rank {
+  30.interval_rank() == found(value: 10)
+    and 6.interval_rank() == found(value: 1)
+    and 8.interval_rank() == found(value: 1)
+    and 5.interval_rank() == missing()
 }
 
 fn padded(self: bytes, width: i64) -> bytes {
@@ -88,9 +111,20 @@ fn ratio_text(self: i64) -> bytes {
     ++ (self % parts_per_unit / thousandths).to_text().padded(shown_ratio_digits)
 }
 
+test ratio_text_formats_thousandths {
+  1005000.ratio_text() == "1.005"
+    and 50000.ratio_text() == "0.050"
+    and 1234000.ratio_text() == "1.234"
+}
+
 fn milliseconds_text(self: i64) -> bytes {
   (self / microseconds_per_millisecond).to_text() ++ "."
     ++ (self % microseconds_per_millisecond).to_text().padded(shown_ratio_digits) ++ " ms"
+}
+
+test milliseconds_text_formats_microseconds {
+  1005.milliseconds_text() == "1.005 ms"
+    and 50.milliseconds_text() == "0.050 ms"
 }
 
 fn compared(name: bytes, old: contestant, new: contestant, expected: bytes) -> i64 {
@@ -98,8 +132,14 @@ fn compared(name: bytes, old: contestant, new: contestant, expected: bytes) -> i
     timed(name, old, expected);
     timed(name, new, expected);
     let results = rounds_from(name, old, new, expected, 0, []);
-    let ordered = results.mapped(|r| r.ratio_of()).to_vec().sorted();
-    let rank = timed_rounds.interval_rank();
+    let ordered = results.mapped(|r| match r.ratio_of() {
+      found(v) => v,
+      missing() => panic("a run took less CPU time than the kernel measures")
+    }).to_vec().sorted();
+    let rank = match timed_rounds.interval_rank() {
+      found(v) => v,
+      missing() => panic("too few rounds for an interval")
+    };
     print(name ++ " new/old " ++ median_of_sorted(ordered).ratio_text() ++ " (95%: "
       ++ ordered.at(rank - 1).ratio_text() ++ " to "
       ++ ordered.at(timed_rounds - rank).ratio_text() ++ "), old "
