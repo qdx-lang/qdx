@@ -97,33 +97,41 @@ test is_expectation_matches_stdout_and_stderr {
     and "main.qdx".is_expectation() == false
 }
 
-fn made_parents(path: bytes, at: i64) -> i64 {
+fn parent_dirs(path: bytes, at: i64) -> list[bytes] {
   let end = path.index_of_byte('/', at);
-  if end >= path.len() { 0 } else {
-    make_directory@std/io(path.slice(0, end));
-    made_parents(path, end + 1)
-  }
+  if end >= path.len() { [] }
+  else { cons(head: path.slice(0, end), tail: parent_dirs(path, end + 1)) }
+}
+test parent_dirs_lists_each_directory_prefix {
+  parent_dirs("a/b/c.qdx", 0) == ["a", "a/b"]
+    and parent_dirs("plain.qdx", 0) == []
+}
+
+fn made_parents(path: bytes) -> i64 {
+  parent_dirs(path, 0).folded(0, |_, dir| {
+    make_directory@std/io(dir);
+    0
+  })
+}
+
+fn writable_files(files: list[case_file]) -> list[case_file] {
+  files.filtered(|f| not f.path.is_expectation())
+}
+test writable_files_excludes_stdout_and_stderr {
+  let code = case_file(path: "main.qdx", content: "fn main() -> i64 { 0 }\n");
+  writable_files([code, case_file(path: "stdout", content: ""), case_file(path: "stderr", content: "")]) == [code]
 }
 
 fn written_files(directory: bytes, files: list[case_file]) -> i64 {
-  match files {
-    nil() => 0,
-    cons(head, tail) => {
-      if head.path.is_expectation() { 0 } else {
-        made_parents(directory ++ "/" ++ head.path, 0);
-        write_file@std/io(directory ++ "/" ++ head.path, head.content, mode_plain@std/io).unwrap();
-        0
-      };
-      written_files(directory, tail)
-    }
-  }
+  writable_files(files).folded(0, |_, head| {
+    made_parents(directory ++ "/" ++ head.path);
+    write_file@std/io(directory ++ "/" ++ head.path, head.content, mode_plain@std/io).unwrap();
+    0
+  })
 }
 
 fn removed_entries(directory: bytes, names: list[bytes]) -> i64 {
-  match names {
-    nil() => 0,
-    cons(head, tail) => { removed_tree(directory ++ "/" ++ head); removed_entries(directory, tail) }
-  }
+  names.folded(0, |_, head| removed_tree(directory ++ "/" ++ head))
 }
 
 fn removed_tree(path: bytes) -> i64 {
@@ -145,13 +153,8 @@ test with_final_line_end_adds_newline_when_missing {
 }
 
 fn library_files(self: list[bytes]) -> list[case_file] {
-  match self {
-    nil() => [],
-    cons(head, tail) => read_file@std/io(cases_directory ++ "/" ++ libraries_name ++ "/"
-      ++ head ++ case_ending).unwrap()
-      .lines()
-      .header_lines([]).files ++ tail.library_files()
-  }
+  self.folded([], |acc, head| acc ++ read_file@std/io(cases_directory ++ "/" ++ libraries_name ++ "/"
+    ++ head ++ case_ending).unwrap().lines().header_lines([]).files)
 }
 
 record case_header { command: list[bytes], exit: i64, uses: list[bytes] }
@@ -205,6 +208,25 @@ test header_of_parses_valid_and_invalid_headers {
       == header_bad(reason: "the third line, if there is one, must be uses and library names")
 }
 
+fn case_output_error(status: i64, expected_exit: i64, printed: bytes, written: bytes, files: list[case_file])
+  -> maybe[bytes] {
+  if status != expected_exit {
+    found(value: "exit status " ++ status.to_text() ++ ", expected "
+      ++ expected_exit.to_text() ++ "; wrote: " ++ printed ++ written)
+  } else if printed != files.file_named("stdout").with_final_line_end() {
+    found(value: "printed: " ++ printed)
+  } else if written != files.file_named("stderr").with_final_line_end() {
+    found(value: "wrote: " ++ written)
+  } else { missing() }
+}
+test case_output_error_validates_exit_stdout_and_stderr {
+  let files = [case_file(path: "stdout", content: "ok\n"), case_file(path: "stderr", content: "err\n")];
+  case_output_error(0, 0, "ok\n", "err\n", files) == missing()
+    and case_output_error(1, 0, "ok\n", "err\n", files) == found(value: "exit status 1, expected 0; wrote: ok\nerr\n")
+    and case_output_error(0, 0, "no\n", "err\n", files) == found(value: "printed: no\n")
+    and case_output_error(0, 0, "ok\n", "no\n", files) == found(value: "wrote: no\n")
+}
+
 fn case_passes(compiler: i64, name: bytes) -> bool {
   region {
     let parsed = read_file@std/io(cases_directory ++ "/" ++ name ++ case_ending).unwrap().lines().header_lines([]);
@@ -213,7 +235,7 @@ fn case_passes(compiler: i64, name: bytes) -> bool {
       header_ok(h) => {
         let workspace = case_workspaces ++ name;
         removed_tree(workspace);
-        made_parents(workspace ++ "/", 0);
+        made_parents(workspace ++ "/");
         written_files(workspace, h.uses.library_files());
         written_files(workspace, parsed.files);
         match run_image@std/process(compiler, h.command, workspace, workspace ++ ".stdout", workspace ++ ".stderr").unwrap() {
@@ -221,14 +243,7 @@ fn case_passes(compiler: i64, name: bytes) -> bool {
           exited(status) => {
             let printed = read_file@std/io(workspace ++ ".stdout").unwrap().with_final_line_end();
             let written = read_file@std/io(workspace ++ ".stderr").unwrap().with_final_line_end();
-            if status != h.exit {
-              report_failure(name, "exit status " ++ status.to_text() ++ ", expected "
-                ++ h.exit.to_text() ++ "; wrote: " ++ printed ++ written)
-            } else if printed != parsed.files.file_named("stdout").with_final_line_end() {
-              report_failure(name, "printed: " ++ printed)
-            } else if written != parsed.files.file_named("stderr").with_final_line_end() {
-              report_failure(name, "wrote: " ++ written)
-            } else { true }
+            report_outcome(name, case_output_error(status, h.exit, printed, written, parsed.files))
           }
         }
       }
@@ -267,27 +282,53 @@ fn check_case_group(self: tally) -> tally {
   }
 }
 
+fn tests_of_code_error(status: i64, report: bytes, err: bytes) -> maybe[bytes] {
+  if status == 0 { missing() } else { found(value: "\n" ++ report ++ err) }
+}
+test tests_of_code_error_reports_nonzero_status {
+  tests_of_code_error(0, "ok", "") == missing()
+    and tests_of_code_error(1, "fail\n", "err\n") == found(value: "\nfail\nerr\n")
+}
+
 fn check_tests_of_code(self: tally) -> tally {
   let ok = region {
     let report = "tests_of_code".test_output();
     let status = run_program@std/process(built_compiler, ["test"], report, report ++ ".err").unwrap();
-    if status == 0 { true }
-    else { report_failure("qdx test", "\n" ++ read_file@std/io(report).unwrap() ++ read_file@std/io(report ++ ".err").unwrap()) }
+    report_outcome("qdx test", tests_of_code_error(status, read_file@std/io(report).unwrap(),
+      read_file@std/io(report ++ ".err").unwrap()))
   };
   self.tallied(ok)
+}
+
+fn compile_error_reason(status: i64, err: bytes) -> maybe[bytes] {
+  if status == 0 { missing() } else { found(value: "did not compile: " ++ err) }
+}
+test compile_error_reason_reports_nonzero_status {
+  compile_error_reason(0, "") == missing()
+    and compile_error_reason(1, "bad") == found(value: "did not compile: bad")
 }
 
 fn program_builds(self: bytes) -> bool {
   region {
     let name = "new_compiler_builds_" ++ self.with_byte_replaced('/', '_');
     let program = name.test_output();
-    if compile_test(self, program) == 0 { true }
-    else { report_failure(name, "did not compile: " ++ read_file@std/io(program ++ ".err").unwrap()) }
+    report_outcome(name, compile_error_reason(compile_test(self, program),
+      read_file@std/io(program ++ ".err").unwrap()))
   }
 }
 
 fn check_programs_build(self: tally, programs: list[bytes]) -> tally {
   programs.folded(self, |t, p| t.tallied(p.program_builds()))
+}
+
+fn scores_output_error(status: i64, output: bytes) -> maybe[bytes] {
+  if status == 0 and output == "ines 14\nmira 17\ntomas 16\n" { missing() }
+  else { found(value: "printed: " ++ output) }
+}
+test scores_output_error_validates_guide_totals {
+  scores_output_error(0, "ines 14\nmira 17\ntomas 16\n") == missing()
+    and scores_output_error(1, "ines 14\nmira 17\ntomas 16\n") == found(value: "printed: ines 14\nmira 17\ntomas 16\n")
+    and scores_output_error(0, "wrong\n") == found(value: "printed: wrong\n")
 }
 
 fn check_scores_example(self: tally) -> tally {
@@ -299,9 +340,7 @@ fn check_scores_example(self: tally) -> tally {
     } else {
       let status = run_program@std/process(program, ["examples/scores/scores.txt"],
         program ++ ".out", "").unwrap();
-      let output = read_file@std/io(program ++ ".out").unwrap();
-      if status == 0 and output == "ines 14\nmira 17\ntomas 16\n" { true }
-      else { report_failure(name, "printed: " ++ output) }
+      report_outcome(name, scores_output_error(status, read_file@std/io(program ++ ".out").unwrap()))
     }
   };
   self.tallied(ok)

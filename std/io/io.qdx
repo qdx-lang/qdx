@@ -35,23 +35,41 @@ test io_error_of_maps_kernel_codes {
 
 pub record file_stat { size: i64, mtime_sec: i64, mtime_nsec: i64 }
 
+fn stat_from_buffer(path: bytes, r: i64, buf: bytes) -> result[file_stat, io_error] {
+  if r < 0 { err(error: io_error_of(path, r)) }
+  else {
+    ok(value: file_stat(
+      size: i64(buf.u64_le_at(stat_file_size_offset@core/sys)),
+      mtime_sec: i64(buf.u64_le_at(stat_mtime_sec_offset@core/sys)),
+      mtime_nsec: i64(buf.u64_le_at(stat_mtime_nsec_offset@core/sys))))
+  }
+}
+test stat_from_buffer_decodes_ok_and_error {
+  let buf = raw_alloc(stat_size@core/sys);
+  raw_store(raw_addr(buf) + stat_file_size_offset@core/sys, 123);
+  raw_store(raw_addr(buf) + stat_mtime_sec_offset@core/sys, 456);
+  raw_store(raw_addr(buf) + stat_mtime_nsec_offset@core/sys, 789);
+  stat_from_buffer("a", 0, buf) == ok(value: file_stat(size: 123, mtime_sec: 456, mtime_nsec: 789))
+    and stat_from_buffer("a", -error_no_entry@core/sys, buf) == err(error: not_found(path: "a"))
+}
+
 pub fn stat_file(path: bytes) -> result[file_stat, io_error] {
   region {
     let buf = raw_alloc(stat_size@core/sys);
-    let r = kernel_call@core/sys(sys_stat@core/sys, raw_addr(path), raw_addr(buf), 0);
-    if r < 0 { err(error: io_error_of(path, r)) }
-    else {
-      ok(value: file_stat(
-        size: i64(buf.u64_le_at(stat_file_size_offset@core/sys)),
-        mtime_sec: i64(buf.u64_le_at(stat_mtime_sec_offset@core/sys)),
-        mtime_nsec: i64(buf.u64_le_at(stat_mtime_nsec_offset@core/sys))))
-    }
+    stat_from_buffer(path, kernel_call@core/sys(sys_stat@core/sys, raw_addr(path), raw_addr(buf), 0), buf)
   }
 }
 
+fn unit_or_error(path: bytes, r: i64) -> result[unit, io_error] {
+  if r < 0 { err(error: io_error_of(path, r)) } else { ok(value: unit()) }
+}
+test unit_or_error_maps_negative_to_io_error {
+  unit_or_error("a", 0) == ok(value: unit())
+    and unit_or_error("a", -error_exists@core/sys) == err(error: already_exists(path: "a"))
+}
+
 pub fn rename_file(from: bytes, to: bytes) -> result[unit, io_error] {
-  let r = kernel_call@core/sys(sys_rename@core/sys, raw_addr(from), raw_addr(to), 0);
-  if r < 0 { err(error: io_error_of(from, r)) } else { ok(value: unit()) }
+  unit_or_error(from, kernel_call@core/sys(sys_rename@core/sys, raw_addr(from), raw_addr(to), 0))
 }
 
 fn opens(path: bytes, flags: i64) -> bool {
@@ -62,8 +80,10 @@ fn opens(path: bytes, flags: i64) -> bool {
   }
 }
 
+const open_dir_flags = open_read_only@core/sys | open_directory@core/sys
+
 pub fn is_directory(path: bytes) -> bool {
-  opens(path, open_read_only@core/sys | open_directory@core/sys)
+  opens(path, open_dir_flags)
 }
 
 pub fn is_file(path: bytes) -> bool {
@@ -105,11 +125,20 @@ pub fn read_file(path: bytes) -> result[bytes, io_error] {
   }
 }
 
+const create_file_flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys
+
+fn fd_or_error(path: bytes, fd: i64) -> result[i64, io_error] {
+  if fd < 0 { err(error: io_error_of(path, fd)) } else { ok(value: fd) }
+}
+test fd_or_error_maps_negative_fd_to_error {
+  fd_or_error("a", 0) == ok(value: 0)
+    and fd_or_error("a", 3) == ok(value: 3)
+    and fd_or_error("a", -error_access@core/sys) == err(error: permission_denied(path: "a"))
+}
+
 fn create_file(path: bytes, mode: i64) -> result[i64, io_error] {
   kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
-  let flags = open_write_only@core/sys | open_create@core/sys | open_exclusive@core/sys;
-  let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(path), flags, mode);
-  if fd < 0 { err(error: io_error_of(path, fd)) } else { ok(value: fd) }
+  fd_or_error(path, kernel_call@core/sys(sys_open@core/sys, raw_addr(path), create_file_flags, mode))
 }
 
 fn write_all(path: bytes, fd: i64, from: i64, remaining: i64) -> result[unit, io_error] {
@@ -129,18 +158,14 @@ pub fn write_file(path: bytes, content: bytes, mode: i64) -> result[unit, io_err
 }
 
 pub fn make_directory(path: bytes) -> result[unit, io_error] {
-  let r = kernel_call@core/sys(sys_mkdir@core/sys, raw_addr(path), mode_directory@core/sys, 0);
-  if r < 0 { err(error: io_error_of(path, r)) } else { ok(value: unit()) }
+  unit_or_error(path, kernel_call@core/sys(sys_mkdir@core/sys, raw_addr(path), mode_directory@core/sys, 0))
 }
 
 pub fn file_names(directory: bytes) -> result[list[bytes], io_error] {
-  let flags = open_read_only@core/sys | open_directory@core/sys;
-  let fd = kernel_call@core/sys(sys_open@core/sys, raw_addr(directory), flags, 0);
-  if fd < 0 { err(error: io_error_of(directory, fd)) } else {
-    let names = region { names_in_directory(directory, fd, raw_alloc(page_size@core/sys), []) };
-    kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
-    names
-  }
+  let fd = fd_or_error(directory, kernel_call@core/sys(sys_open@core/sys, raw_addr(directory), open_dir_flags, 0))?;
+  let names = region { names_in_directory(directory, fd, raw_alloc(page_size@core/sys), []) };
+  kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+  names
 }
 
 fn names_in_directory(directory: bytes, fd: i64, buffer: bytes, names: list[bytes])
