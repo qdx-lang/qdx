@@ -132,12 +132,14 @@ The runner below builds this executable itself; it is shown here because its rep
 ## Run the tests
 
 ```sh
-bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants]
+bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants] [--coverage]
 ```
 
 Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/` (keyed by the compiler binary's BLAKE3 hash, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory); failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
 
 With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted), skips equivalent mutants via Trivial Compiler Equivalence (identical post-optimisation machine code) and condition-proven non-zero boundary checks, runs each function's tests against each remaining mutant (caching both passing and killed outcomes by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and killing infinite-loop mutants on timeout), prints each surviving mutant with its source position, and exits with 0 only when every mutant is killed.
+
+With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints one summary line per tested directory plus the workspace total.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
