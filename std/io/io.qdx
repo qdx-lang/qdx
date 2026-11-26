@@ -221,3 +221,59 @@ fn read_all(path: bytes, fd: i64, to: i64, remaining: i64) -> result[unit, io_er
     else { read_all(path, fd, to + got, remaining - got) }
   }
 }
+
+fn join_chunks(chunks: list[bytes]) -> bytes {
+  chunks.reversed().joined("")
+}
+test join_chunks_reverses_and_joins {
+  join_chunks([]) == "" and join_chunks(["c", "b", "a"]) == "abc"
+}
+
+fn read_chunks(path: bytes, fd: i64, buf: bytes, chunks: list[bytes]) -> result[bytes, io_error] {
+  let got = kernel_call@core/sys(sys_read@core/sys, fd, raw_addr(buf), buf.len());
+  if got < 0 { err(error: io_error_of(path, got)) }
+  else if got == 0 { ok(value: join_chunks(chunks)) }
+  else { read_chunks(path, fd, buf, cons(head: buf.slice(0, got), tail: chunks)) }
+}
+
+pub fn read_stdin() -> result[bytes, io_error] {
+  region {
+    read_chunks("<stdin>", fd_stdin@core/sys, raw_alloc(page_size@core/sys), [])
+  }
+}
+
+fn copy_line_bytes(items: vec[u8], index: i64, dst: i64) -> i64 {
+  if index == items.len() { 0 } else {
+    raw_poke(dst + index, i64(items.at(index)));
+    copy_line_bytes(items, index + 1, dst)
+  }
+}
+
+fn line_from_bytes(items: vec[u8]) -> bytes {
+  let out = raw_alloc(items.len());
+  copy_line_bytes(items, 0, raw_addr(out));
+  out
+}
+test line_from_bytes_builds_bytes_from_vec {
+  let empty: vec[u8] = empty_vec();
+  let v = empty.pushed('h').pushed('i');
+  line_from_bytes(empty) == "" and line_from_bytes(v) == "hi"
+}
+
+fn read_line_bytes(path: bytes, fd: i64, buf: bytes, acc: vec[u8]) -> result[maybe[bytes], io_error] {
+  let got = kernel_call@core/sys(sys_read@core/sys, fd, raw_addr(buf), 1);
+  if got < 0 { err(error: io_error_of(path, got)) }
+  else if got == 0 {
+    if acc.len() == 0 { ok(value: missing()) } else { ok(value: found(value: line_from_bytes(acc))) }
+  } else {
+    let b = buf.byte_at(0);
+    if b == '\n' { ok(value: found(value: line_from_bytes(acc))) }
+    else { read_line_bytes(path, fd, buf, acc.pushed(b)) }
+  }
+}
+
+pub fn read_stdin_line() -> result[maybe[bytes], io_error] {
+  region {
+    read_line_bytes("<stdin>", fd_stdin@core/sys, raw_alloc(1), empty_vec())
+  }
+}

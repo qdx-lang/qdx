@@ -5,7 +5,7 @@ weight: 6
 
 Every message the compiler can produce, each with a program that causes it and the way to fix it. Search this page for the words of the message you got.
 
-The compiler stops at the first error, writes one line to standard error, writes no executable, and exits with status 1. The line has this shape, where the numbers are the line and the column, counted from 1:
+When compilation fails, the compiler writes one line per error to standard error (reporting multiple independent type and signature errors together), writes no executable, and exits with status 1. Each line has this shape, where the numbers are the line and the column, counted from 1:
 
 ```text
 file.qdx:2:7: error: right operand must be i64 but is bool

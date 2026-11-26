@@ -28,7 +28,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
-- Errors reported with file, line and column. The compiler stops at the first.
+- Errors reported with file, line and column, reporting multiple independent type and signature errors together.
 - A defined runtime error for division by zero.
 - Regions, which give back the memory a block used and keep only its value.
 
@@ -48,7 +48,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Lists of any [equatable]({{< relref "language#type-parameters" >}}) or [ordered]({{< relref "language#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
 - Optional values (`maybe[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), and balanced ordered maps (`map[K, V]`).
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
-- Files, directories, command-line arguments, and running other programs, returning `io_error`.
+- Files, directories, standard input (`read_stdin`, `read_stdin_line`), command-line arguments, and running other programs, returning `io_error`.
 
 **The engine**
 
@@ -69,14 +69,12 @@ These are intended, and nothing below works today.
 **The toolchain**
 
 - Pinned libraries in `build/libs/` with `qdx.lock`.
-- A compiler that reports more than one error at a time.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than Linux on x86-64. Of those, qdx supports only what it calls x1, an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
 
 **The standard library**
 
-- Reading from standard input.
 - Text handling beyond bytes, since there is no notion of characters or encodings.
 
 **The engine**
@@ -115,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **26 November 2026**
 
+- Finished `P7b` branched-arm register joining (`v_if`/`v_switch`/`v_block` returning loose scalar records in registers without boxing or `@evacuate`), added `read_stdin` and `read_stdin_line` to `std/io` (with `fd_stdin` in `core/sys`), and added multi-error reporting for independent type and signature errors in `compiler/check` (`L1`).
 - Modernized and optimized `core/`, `std/`, `tasks/` and `compiler/`: added empty-separator fast path to `joined`, switched `list.show`, `list.encode`, `vec.encode`, `hex_of`, `quoted` and ELF symbol table emission to linear/pairwise construction, made `list.decode` tail-recursive, added `u8x32` SIMD fast paths to `bytes.same_from`, `report.text_difference` and `lexer.unescaped`, switched `decoded_integer` to single-load readers, returned `cv4` in registers out of `region` in `blake3.compress_short_block` (`P7b`), dropped redundant per-block `region` in `std/crypto/sha256`, indexed `unroll.possible_params` and `demand` with maps, moved `unify` solver variables, `cli.edit_distance` and `tasks/compare` onto `vec[T]`, and cleaned up `?`, `with`, closures and or-patterns.
 
 **25 November 2026**

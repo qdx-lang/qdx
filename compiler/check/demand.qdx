@@ -129,7 +129,7 @@ record demand {
 
 record checking {
   done: map[bytes, bool], made: map[bytes, bool], traits: map[bytes, bool],
-  checked: list[generic], tests: list[checked_test@compiler/checked]
+  checked: list[generic], tests: list[checked_test@compiler/checked], errors: list[bytes]
 }
 
 fn with_impls_called(self: list[bytes], impls_of: map[bytes, list[bytes]]) -> list[bytes] {
@@ -224,10 +224,12 @@ fn checked_rounds(self: context, d: demand, fresh: list[generic], state: checkin
   let named = fresh.names_in_generics([]).with_impls_called(d.impls_of).picked_funcs(self, d, state.done);
   let wants = self.wanted_in_funcs(d.shapes, fresh, d.by_func, []).fresh(state.made);
   let new_traits = wants.traits_wanted(state.traits);
-  region { self.check_derived_bodies(new_traits) };
-  let next = self.checked_funcs(named.funcs ++ self.wanted_funcs(wants, d.funcs)) ++ named.wrappers;
+  let derived_errors = region { self.check_derived_bodies(new_traits, []) };
+  let batch = self.checked_funcs(named.funcs ++ self.wanted_funcs(wants, d.funcs));
+  let next = batch.funcs ++ named.wrappers;
   let now = checking(done: named.done, made: wants.wanted_keys().done_table(state.made),
-    traits: new_traits.trait_names().done_table(state.traits), checked: state.checked ++ fresh, tests: state.tests);
+    traits: new_traits.trait_names().done_table(state.traits), checked: state.checked ++ fresh, tests: state.tests,
+    errors: state.errors ++ derived_errors ++ batch.errors);
   match next {
     nil() => now,
     cons(_, _) => self.checked_rounds(d, next, now)
@@ -239,10 +241,12 @@ fn checked_reached(self: context, d: demand, written: list[func@compiler/ast], p
   let roots = written.funcs_compiled_here(program_module);
   let first = cons(head: root_name, tail: views).picked_funcs(self, d, roots.func_names().done_table(empty_map()));
   let local_traits = traits.traits_compiled_here(program_module);
-  region { self.check_derived_bodies(local_traits) };
-  self.checked_rounds(d, self.checked_funcs(roots ++ first.funcs),
+  let derived_errors = region { self.check_derived_bodies(local_traits, []) };
+  let initial = self.checked_funcs(roots ++ first.funcs);
+  let res = self.checked_rounds(d, initial.funcs,
     checking(done: first.done, made: empty_map(), traits: local_traits.trait_names().done_table(empty_map()),
-      checked: [], tests: []))
+      checked: [], tests: [], errors: derived_errors ++ initial.errors));
+  if res.errors != [] { fail_all@compiler/report(res.errors) } else { res }
 }
 
 fn func_names(self: list[func@compiler/ast]) -> list[bytes] {

@@ -447,13 +447,13 @@ fn whole_in_arms(self: list[ir_arm], fields: map[bytes, bool], tail_of_fields: b
   }
 }
 
-fn whole_in_bound(self: value, fields: map[bytes, bool], used_whole: result_uses) -> result_uses {
+fn whole_in_bound(self: value, fields: map[bytes, bool], tail_of_fields: bool, used_whole: result_uses) -> result_uses {
   match self.kind {
-    v_if(_, then_term, else_term) => else_term.whole_result_labels(fields, false,
-      then_term.whole_result_labels(fields, false, used_whole)),
-    v_switch(_, arms) => arms.whole_in_arms(fields, false, used_whole),
-    v_block(body) => body.whole_result_labels(fields, false, used_whole),
-    v_region(body, _, loose) => body.whole_result_labels(fields, loose > 0, used_whole),
+    v_if(_, then_term, else_term) => else_term.whole_result_labels(fields, tail_of_fields,
+      then_term.whole_result_labels(fields, tail_of_fields, used_whole)),
+    v_switch(_, arms) => arms.whole_in_arms(fields, tail_of_fields, used_whole),
+    v_block(body) => body.whole_result_labels(fields, tail_of_fields, used_whole),
+    v_region(body, _, loose) => body.whole_result_labels(fields, loose > 0 and tail_of_fields, used_whole),
     v_short(_, _, right) => right.whole_result_labels(fields, false, used_whole),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
       | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
@@ -546,7 +546,14 @@ fn whole_in_steps(self: list[step], within: term, fields: map[bytes, bool], used
     nil() => used_whole,
     cons(head, tail) => tail.whole_in_steps(within, fields, match head {
       st_let(name, _, bound) => {
-        let inner = bound.whole_in_bound(fields, used_whole);
+        let parts_only = match bound.kind {
+          v_if(_, _, _) | v_switch(_, _) | v_block(_) | v_region(_, _, _) =>
+            not term(steps: tail, result: within.result).whole_through([name]),
+          v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+            | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
+        };
+        let inner = bound.whole_in_bound(fields, parts_only, used_whole);
         match bound.kind {
           v_call(callee, type_args, _) => {
             let label = callee.call_label(type_args);
@@ -561,8 +568,8 @@ fn whole_in_steps(self: list[step], within: term, fields: map[bytes, bool], used
             | v_region(_, _, _) | v_switch(_, _) => inner
         }
       },
-      st_run(ran) => ran.whole_in_bound(fields, used_whole),
-      st_fields(_, bound) => bound.whole_in_bound(fields, used_whole)
+      st_run(ran) => ran.whole_in_bound(fields, false, used_whole),
+      st_fields(_, bound) => bound.whole_in_bound(fields, true, used_whole)
     })
   }
 }
@@ -967,10 +974,22 @@ fn taken_steps(self: taking, steps: list[step], bound: map[bytes, i64], done: li
             self.taken_plain(name, made, value(at: v.at, kind: v_region(body: body, kept: kept, loose: 0)),
               tail, bound, done, result, tail_of_fields)
           },
+        v_if(_, _, _) | v_switch(_, _) | v_block(_) => {
+          let loose = self.loose_branch_value(v);
+          if loose > 0 and not term(steps: tail, result: result).whole_through([name]) {
+            let r = self.taken_result(v, bound, true);
+            let u = self.at_next(r.next).unpacked_loose(r.term, loose);
+            let fields = st_fields(names: name.result_names(0, loose), value: u.term.as_value(v.at));
+            let taken = self.at_next(u.next) with {
+              whole: self.whole.without_whole(name), cased_names: self.cased_names.without_whole(name) };
+            taken.taken_steps(tail, bound.with_entry(name, loose), cons(head: fields, tail: done), result, tail_of_fields)
+          } else {
+            self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
+          }
+        },
         v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-          | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-          | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
-          | v_switch(_, _) =>
+          | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+          | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) =>
           self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
       },
       st_run(ran) => {
@@ -1280,6 +1299,39 @@ fn unpacked_loose(self: taking, t: term, loose: i64) -> got_taken {
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_get(_, _, _, _) => self.unpacked_loose_ptr(t, loose)
+  }
+}
+
+fn loose_branch_term(self: taking, t: term) -> i64 {
+  self.loose_branch_value(t.result)
+}
+
+fn loose_branch_arms(self: taking, arms: list[ir_arm]) -> i64 {
+  match arms {
+    nil() => 0,
+    cons(head, tail) => {
+      let c = self.loose_branch_term(head.body);
+      if c > 0 { c } else { self.loose_branch_arms(tail) }
+    }
+  }
+}
+
+fn loose_branch_value(self: taking, v: value) -> i64 {
+  match v.kind {
+    v_region(_, _, loose) => loose,
+    v_call(callee, type_args, _) => {
+      let label = callee.call_label(type_args);
+      if self.cased.contains(label) { 0 } else { self.counts.count_of(label) }
+    },
+    v_if(_, then_term, else_term) => {
+      let t = self.loose_branch_term(then_term);
+      if t > 0 { t } else { self.loose_branch_term(else_term) }
+    },
+    v_switch(_, arms) => self.loose_branch_arms(arms),
+    v_block(body) => self.loose_branch_term(body),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => 0
   }
 }
 
