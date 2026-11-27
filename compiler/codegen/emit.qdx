@@ -177,11 +177,13 @@ fn mov_register_number(target: i64, value: i64) -> code {
 
 const imm32_unsigned_highest = (1 << 32) - 1
 
-fn text_into(self: bytes, target: i64) -> code {
-  let data = (self.len().imm64() ++ self ++ "\x00").inline_data();
+fn lea_reg_to(target: i64, to: target) -> code {
   let prefix = u8(wide_rex(target, 0)).byte() ++ lea_rm ++ u8(((target & register_low_bits) << 3) | rm_rip_relative).byte();
-  let load_size = c_relative(prefix: prefix, distance: 0).size();
-  jmp_over(data.size()).seq3(data, c_relative(prefix: prefix, distance: -(data.size() + load_size)))
+  c_rip(prefix: prefix, to: to)
+}
+
+fn text_into(self: bytes, target: i64) -> code {
+  lea_reg_to(target, to_const(data: self.len().imm64() ++ self ++ "\x00"))
 }
 
 fn mov_register_from_rax(number: i64) -> code { mov_registers(number, register_rax) }
@@ -308,8 +310,7 @@ fn sequenced(self: list[reg_move]) -> code {
 }
 
 fn fn_into(self: bytes, target: i64) -> code {
-  let prefix = u8(wide_rex(target, 0)).byte() ++ lea_rm ++ u8(((target & register_low_bits) << 3) | rm_rip_relative).byte();
-  c_rip(prefix: prefix, to: to_fn_desc(name: self))
+  lea_reg_to(target, to_fn_desc(name: self))
 }
 
 fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> code {
@@ -1360,9 +1361,49 @@ fn stored_placed(tagged: bool, last_first: list[placed_atom@compiler/ir]) -> cod
   }
 }
 
-fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code {
+fn const_make_fields(fields: list[placed_atom@compiler/ir], slot: i64) -> maybe[bytes] {
+  match fields {
+    nil() => found(value: ""),
+    cons(head, tail) => if head.slot != slot { missing() } else {
+      let word_bytes: maybe[bytes] = match head.value.kind {
+        a_int(n) => found(value: n.imm64()),
+        a_bool(b) => found(value: b.bool_value().imm64()),
+        a_bytes(_) | a_fn(_) | a_var(_) => missing()
+      };
+      match word_bytes {
+        missing() => missing(),
+        found(w) => match const_make_fields(tail, slot + 1) {
+          missing() => missing(),
+          found(rest) => found(value: w ++ rest)
+        }
+      }
+    }
+  }
+}
+
+fn const_make_bytes(tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> maybe[bytes] {
+  if not tagged and fields == [] { missing() }
+  else {
+    match const_make_fields(fields, 0) {
+      missing() => missing(),
+      found(body) => found(value: if tagged { case_index.imm64() ++ body } else { body })
+    }
+  }
+}
+
+fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir],
+  allow_const: bool) -> code {
   if not tagged and fields.len() == 0 { mov_eax_imm32(0) }
-  else if fields.any_ymm_placed(self) { self.emitted_mixed_make(tagged, case_index, fields) }
+  else if allow_const {
+    match const_make_bytes(tagged, case_index, fields) {
+      found(data) => lea_reg_to(register_rax, to_const(data: data)),
+      missing() => self.emitted_heap_make(tagged, case_index, fields)
+    }
+  } else { self.emitted_heap_make(tagged, case_index, fields) }
+}
+
+fn emitted_heap_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code {
+  if fields.any_ymm_placed(self) { self.emitted_mixed_make(tagged, case_index, fields) }
   else {
     self.pushed_atoms(fields.placed_atoms())
       .seq5(mov_eax_imm32(scalar_block_size@compiler/checked(tagged, fields.len())),
@@ -2275,7 +2316,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
       env.pushed_atoms(args).seq(gen_world_op(v.at, name, op, component_index, layout)),
     v_make(tagged, case_index, fields) =>
       if ((tail and self.returns_fields) or self.fields_tail) and not tagged { env.fields_returned(fields) }
-      else { env.emitted_make(tagged, case_index, fields) },
+      else { env.emitted_make(tagged, case_index, fields, not self.blocks_const_make) },
     v_block(body) => self.emitted_term(env, depth, tail, body),
     v_get(target, _, offset, is_ymm) =>
       if is_ymm { env.load_rax(target).seq(vmovdqu_load_mem(ymm_acc, register_rax, offset)) }
@@ -2631,14 +2672,53 @@ fn loop_regions_walked(self: ir_func@compiler/ir) -> maybe[loop_facts] {
   if facts.regions and facts.self_args != [] { found(value: facts) } else { missing() }
 }
 
+fn arms_block_const_make(arms: list[ir_arm@compiler/ir]) -> bool {
+  match arms {
+    nil() => false,
+    cons(head, tail) => head.body.term_blocks_const_make() or arms_block_const_make(tail)
+  }
+}
+
+fn value_blocks_const_make(self: value@compiler/ir) -> bool {
+  match self.kind {
+    v_builtin(which, _) => which == m_heap_size@compiler/builtins()
+      or which == m_raw_store@compiler/builtins()
+      or which == m_raw_poke@compiler/builtins()
+      or which == m_raw_addr@compiler/builtins(),
+    v_short(_, _, right) => right.term_blocks_const_make(),
+    v_if(_, then_term, else_term) => then_term.term_blocks_const_make() or else_term.term_blocks_const_make(),
+    v_block(body) | v_region(body, _, _) => body.term_blocks_const_make(),
+    v_switch(_, arms) => arms_block_const_make(arms),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
+  }
+}
+
+fn steps_block_const_make(steps: list[step@compiler/ir]) -> bool {
+  match steps {
+    nil() => false,
+    cons(head, tail) => {
+      let here = match head {
+        st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound.value_blocks_const_make()
+      };
+      here or steps_block_const_make(tail)
+    }
+  }
+}
+
+fn term_blocks_const_make(self: term@compiler/ir) -> bool {
+  steps_block_const_make(self.steps) or self.result.value_blocks_const_make()
+}
+
 fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bool, sigs: simd_sigs,
   named: ir_func@compiler/ir) -> code {
   let f = named;
+  let blocks_const_make = f.body.term_blocks_const_make();
   let ymm_vars = ymm_vars_of(f, sigs);
   let has_ymm_params = f.param_ymm.any_ymm();
   if not has_ymm_params and ymm_vars.map_height() == 0 {
     let disps = param_disps(f.params.len(), 0);
-    let places = region { f.body.allocation_of(self, f.params, f.param_ymm, ymm_vars) };
+    let places = region { f.body.allocation_of(self, f.params, f.param_ymm, ymm_vars, blocks_const_make) };
     let in_registers = f.params.len().smaller(register_count());
     let start = f.params.entered(places.registers, disps, 0, entry(code: c_empty(), env: empty_map(), pushed: 0, moves: []));
     let loops = match f.loop_regions_of() {
@@ -2650,7 +2730,8 @@ fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bo
     let leaving = mov_rsp_rbp().seq3(pop_rbp(), ret_removing_words(f.params.len() - in_registers));
     let info = fn_info(shapes: self, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
       registers: places.registers, unread: places.unread, looping: loops, leaving: leaving,
-      sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false);
+      sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false,
+      blocks_const_make: blocks_const_make);
     let marked = loops.mark != missing();
     let rest = start.code.seq4(start.moves.sequenced(),
       info.emitted_term(start.env, if marked { start.pushed + 1 } else { start.pushed }, true, f.body), leaving);
@@ -2658,7 +2739,7 @@ fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bo
     prologue().seq(frame_reserved(word * rest.frame_words().larger(mark_code.frame_words()))).seq(mark_code).seq(rest)
   } else {
     let stack = mixed_param_stack(f.param_ymm);
-    let places = region { f.body.allocation_of(self, f.params, f.param_ymm, ymm_vars) };
+    let places = region { f.body.allocation_of(self, f.params, f.param_ymm, ymm_vars, blocks_const_make) };
     let start = entered_mixed(f.params, f.param_ymm, places.registers, places.ymm_registers, stack.disps, 0, 0,
       mixed_entry(code: c_empty(), env: empty_map(), pushed: 0, gpr_moves: [], ymm_moves: []));
     let loops = looping(mark: missing(), facts: loop_facts(regions: false, self_args: [], arith: empty_map(), seen: empty_map(),
@@ -2666,7 +2747,8 @@ fn emitted_func(self: shapes@compiler/checked, profile: bool, returns_fields: bo
     let leaving = mov_rsp_rbp().seq3(pop_rbp(), ret_removing_bytes(stack.total_bytes));
     let info = fn_info(shapes: self, self_name: f.name, self_param_disps: stack.disps, profile: profile, returns_fields: returns_fields,
       registers: places.registers, unread: places.unread, looping: loops, leaving: leaving,
-      sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false);
+      sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false,
+      blocks_const_make: blocks_const_make);
     let rest = start.code.seq5(start.gpr_moves.sequenced(), start.ymm_moves.ymm_moves_sequenced(),
       info.emitted_term(start.env, start.pushed, true, f.body), leaving);
     prologue().seq(frame_reserved(word * rest.frame_words())).seq(rest)
@@ -2804,7 +2886,8 @@ fn partly_lost_at(self: live, registers: list[i64], after_reads: bool, at: i64) 
 }
 
 record live { next: i64, defs: list[defined], ends: map[bytes, i64], reads: map[bytes, list[point]], clobbers: lost,
-  in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool] }
+  in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/checked, seen: map[bytes, bool], twice: map[bytes, bool],
+  blocks_const_make: bool }
 
 fn with_clobbers(self: live, clobbers: lost) -> live {
   self with { clobbers: clobbers }
@@ -3067,7 +3150,9 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
     v_builtin(which, args) => if which.keeps_registers() {
       s.all_used_at(args, at).scratch_at(which.needs_rcx(args), which.needs_rdx(), at)
     } else { s.all_used_at(args, at).clobbered_at(at) },
-    v_make(_, _, fields) => s.all_used_at(fields.placed_atoms(), at).partly_lost_at(allocation_clobbers(), true, at),
+    v_make(tagged, case_index, fields) =>
+      if not s.blocks_const_make and const_make_bytes(tagged, case_index, fields) != missing() { s }
+      else { s.all_used_at(fields.placed_atoms(), at).partly_lost_at(allocation_clobbers(), true, at) },
     v_block(body) => s.live_term(body),
     v_get(target, _, _, _) => s.used_at(target, at),
     v_region(body, _, _) => {
@@ -3319,12 +3404,12 @@ fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
 }
 
 fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/checked, params: list[bytes],
-  param_ymm: list[bool], ymm_vars: map[bytes, bool]) -> allocation {
+  param_ymm: list[bool], ymm_vars: map[bytes, bool], blocks_const_make: bool) -> allocation {
   let has_ymm = ymm_vars.map_height() > 0 or param_ymm.any_ymm();
   let start_defs = if has_ymm { mixed_param_defs(params, param_ymm, 0, 0, []) } else { params.param_defs(0, []) };
   let found_live = live(next: 0, defs: start_defs, ends: empty_map(), reads: empty_map(),
     clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
-    twice: empty_map()).live_term(self);
+    twice: empty_map(), blocks_const_make: blocks_const_make).live_term(self);
   let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   let all_defs = found_live.defs.reversed();
   if not has_ymm {

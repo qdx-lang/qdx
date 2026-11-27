@@ -31,14 +31,10 @@ Ordered from general-purpose wins (matching and beating `gcc -O2`) to qdx-specif
 
 ### Stage 1 — General-purpose (match & beat `gcc -O2`)
 
-1. **`P10a` — Bounds-check elimination & loop-invariant hoisting (LICM).** Remove `v.at(i)` and `b.byte_at(i)` bounds checks proven by enclosing guards (`if i >= v.len()`), and hoist loop-invariant `len`/data-pointer loads out of self-tail-recursive loops.
-   - *Target:* `vec/sum` from `24.0` to `~5–6 insns/op` (4–5× faster).
-2. **`P10b` — x86-64 memory-operand ALU & `lea` 3-operand fusion.** Emit `add`/`xor`/`sub reg, [rbp-off]` directly from spilled slots without a temporary load, and fuse `a + b + const` and `base + idx * scale` into single `lea` instructions.
-   - *Target:* `sha256_parameters` from `56.2` to `~38 insns/B`, `sha256_records` from `59.4` to `~40 insns/B` (matching/beating scalar `gcc -O2`, `>420 MB/s`).
-3. **`P10c` — Intra-function ephemeral union unboxing.** Avoid heap allocation when a union case (`vec_item`, `found`, `ok`) is constructed and matched within the same function.
-   - *Target:* `vec/pop` heap `22.9 MB → 0 B`; lower temporary allocation in compiler passes.
-4. **`P10d` — Static constant data in ELF `.rodata`.** Emit constant `list`/`vec`/`record` literals (such as `sha256_round_constants()`) directly into `.rodata` instead of rebuilding them on the heap at runtime.
-   - *Target:* `sha256_records` heap `5.3 KB → 48 B`.
+1. **`P10a` (built, `1d8f300`) — Bounds-check elimination & loop-invariant hoisting (LICM).** `vec/sum` dropped `24.0 → 7.0 insns/op` (`-70.8%`), `1.47 → 5.49 Gops/s` (3.8×).
+2. **`P10b` (built, `c8c01f0`) — 2-pass branch-free inlining, 3-operand `lea` fusion, frame `andn`.** `sha256_parameters` dropped `56.2 → 53.7 insns/B` (`-4.5%`, `414.7 MB/s`).
+3. **`P10c` (built, `2fb7ec2`) — Intra-function ephemeral union unboxing.** `vec/pop` dropped `60.0 → 36.0 insns/op` (`-40.0%`), `0 B/pop`. *(Note: `unions.qdx` currently skips functions calling `heap_size()` as a coarse observer guard; refine to a per-step allocation barrier if `heap_size()` ever appears in hot code.)*
+4. **`P10d` (built) — Static constant data in ELF `.rodata`.** Deduplicated `to_const(data: bytes)` blocks referenced via `c_rip` (`lea` / 32-byte aligned `vmovdqu`) for bytes literals, empty `vec`, SIMD constants, and pointer-free constant `v_make` values (`nil()`, `missing()`, constant records/unions). `blake3/65536` dropped `-3.5%` instructions (`411,812 → 397,344`, `-85.0%` branches `34,054 → 5,118`, `1,973.4 MB/s`; `blake3/16384` `2,177.6 MB/s`).
 
 ### Stage 2 — qdx-specific superpowers (beyond C/Rust)
 
