@@ -1,6 +1,6 @@
 # Compiler layout
 
-Status: decided 27 November 2026, not yet built. The compiler has grown to 43,500 lines in 15 directories and 6 loose files. `check/` alone is 14,250 lines in 23 files that nearly all call each other, `codegen/emit.qdx` is 3,700 lines, and about 6,800 lines across the compiler, a third of `ir/`, are functions that walk a tree to reach the nodes a pass cares about. This design changes the code, not only where it lives, so that the compiler's structure is one the language enforces.
+Status: decided 27 November 2026, partly built. Functions that take `self` can share a name across concrete types, as `language.md` describes under modules, so the 372 functions named with suffixes such as `_steps` and `_arms` can take short names as the steps below rewrite them. The compiler has grown to 43,500 lines in 15 directories and 6 loose files. `check/` alone is 14,250 lines in 23 files that nearly all call each other, `codegen/emit.qdx` is 3,700 lines, and about 6,800 lines across the compiler, a third of `ir/`, are functions that walk a tree to reach the nodes a pass cares about. This design changes the code, not only where it lives, so that the compiler's structure is one the language enforces.
 
 ## Rules
 
@@ -13,10 +13,6 @@ Status: decided 27 November 2026, not yet built. The compiler has grown to 43,50
   - **The host** is reached through `std`, whose system layer holds the one `target os` block, as `targets.md` describes, so the compiler has no OS code and no `target os` block.
   - **The target** is a value that `main` makes from `--target` and passes only to the backend. What the compiler writes into an executable for its target is grouped by job, such as starting the program or growing its memory, and each job's module holds one `match` on the target's OS, with the versions for every OS beside each other inside it. `codegen` calls the job and never names an OS.
 - **Every step leaves the compiler's output byte for byte the same.** The compiler builds itself, `tasks` and every example to identical binaries before and after each step, so a step that changes what any program compiles to is wrong. The reseed already demands that the compiler reproduce itself, and the step also compares the images of `tasks` and the examples.
-
-## Names by the whole type
-
-A function that takes `self` may share its name with another whose `self` has a different type, but the type is counted by its name alone, so `list[step]` and `list[ir_arm]` are one type for this rule. That is why the compiler has 372 functions with suffixes such as `_steps`, `_arms` and `_exprs`. Two `self` types that are both concrete and differ, such as `list[step]` and `list[ir_arm]`, will count as different, so `escaped` can be declared for each. A `self` type with a type parameter, such as `list[T]`, still covers every type of its name, so it stays the only function of its name for that type, and a call still finds exactly one function by the type before the dot. This comes first, since the traversals and the smaller modules are then written with the short names.
 
 ## One traversal per tree
 
@@ -100,9 +96,8 @@ These are the seams each large file already has. They are checked again after th
 
 ## Order of work
 
-1. Names by the whole type.
-2. The traversals for the IR, then the checked tree, then the AST, each replacing the walkers that use it under short names, with `compiler_builds_tasks` and every benchmark measured.
-3. The tool commands into their own directories, and the compiler's system calls behind `std`.
-4. The backend, with `x86` as a leaf, the jobs for the executable with their `linux` modules as step 3 of `targets.md`, and `codegen` split into modules from `places` up.
-5. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
-6. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
+1. The traversals for the IR, then the checked tree, then the AST, each replacing the walkers that use it under short names, with `compiler_builds_tasks` and every benchmark measured.
+2. The tool commands into their own directories, and the compiler's system calls behind `std`.
+3. The backend, with `x86` as a leaf, the jobs for the executable with their `linux` modules as step 3 of `targets.md`, and `codegen` split into modules from `places` up.
+4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
+5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
