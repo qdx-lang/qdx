@@ -100,6 +100,7 @@ These are intended, and nothing below works today.
 
 ## Known problems
 
+- A closure that captures a value without a trait is not refused when it reaches a use of that trait through a `vec`, a `let mut` assignment or an ambient. The use then gives an answer the language says does not exist, such as an order between two closures that capture worlds.
 - A `raw_` function given a wrong address crashes or corrupts the program.
 - Joining many small pieces of text one at a time with `++` takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.

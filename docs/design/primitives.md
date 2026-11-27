@@ -4,6 +4,32 @@ Status: decided 27 November 2026, not yet built. A review of the work added betw
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
+## Closures that escape the flow analysis
+
+A closure that captures a value without a trait is refused where it is written if it can reach a use of that trait, as `docs/content/language.md` promises under function values. Which closures can reach a use is worked out by `compiler/check/flow.qdx`, built on 24 November. `vec` came on 25 November and `let mut` and ambients on 26 November, and the analysis was never taught about them, so a closure that passes through any of the three is lost. Each of these compiles and runs, where the direct form is refused.
+
+```qdx
+component position { x: i64, y: i64 }
+world arena keeps 8 { position }
+
+fn main() -> i64 {
+  let w = arena_new();
+  let f: fn(i64) -> i64 = |x| if w == w { x } else { 0 };
+  let g: fn(i64) -> i64 = |x| x + 1;
+  let v = empty_vec().pushed(f);
+  if v.at(0) < g { 1 } else { 2 }
+}
+```
+
+The same happens with `with chosen = f { ... }` where a called function compares the ambient `chosen`, and with `let mut h = g; h = f;` before `h < g`. The comparison then gives an answer instead of the refusal, so a program depends on an order the language says does not exist.
+
+The cause is the default. In `flow_expr`, any expression the analysis does not model gives the empty value, meaning it holds no function, which is unsafe whenever the real value can hold one. Every `vec` builtin, `k_ambient` and `k_set` take that path. The fix has two parts.
+
+- **A safe default.** An expression the analysis does not model gives every closure of the function type when its type can hold that function type, and the empty value only when it cannot. A construct added later is then too strict until it is modelled, never unsound.
+- **Modelling the three.** A `vec` is a site with one slot for all its items, written by `pushed` and `with_at` and read by `at` and the other readers. A mutable local and an ambient each keep one value that joins every assignment and every `with` binding, which is coarser than following each assignment but safe and enough for the variants.
+
+Three tests pin the rule, one per path, each claiming the closure above is refused. Making the `vec` builtins, `k_ambient` or `k_set` give the empty value again makes the matching test fail. Worlds are not a path, since a component holds only `i64`, `bool` and `entity`.
+
 ## Builtins declared in core
 
 The compiler finds the `io` capability by looking for an ambient called `io` in `core/sys` (`find_io_ambient` in `compiler/check/ambient.qdx`), and then gates `raw_kernel_call` on it. The gate is right, but the compiler should not know where the capability lives.
@@ -85,15 +111,16 @@ An `if` used as a statement needs a trailing `;` before the next `let`, and leav
 ## Order of work
 
 1. Docs, including deleting `tuples.md`, the status rewrite and the em-dashes.
-2. The `heap_size()` guard.
-3. Counter slots defined once.
-4. Block statements without `;`.
-5. Builtins declared in `core`, then capabilities bound at the entry.
-6. `opaque` and benchmarks as library code, then deleting `bench.md`.
-7. The numbers picked by feel, and the messages and help text.
-8. Measuring Landlock against the static check, and removing it if it guards nothing.
-9. The tests that pin no rule.
+2. Closures that escape the flow analysis, first among the code steps because programs that the language refuses are compiled today.
+3. The `heap_size()` guard.
+4. Counter slots defined once.
+5. Block statements without `;`.
+6. Builtins declared in `core`, then capabilities bound at the entry.
+7. `opaque` and benchmarks as library code, then deleting `bench.md`.
+8. The numbers picked by feel, and the messages and help text.
+9. Measuring Landlock against the static check, and removing it if it guards nothing.
+10. The tests that pin no rule.
 
 ## Checked and found sound
 
-The same review probed the rest of the new work, and these held. Updating a `vec` in place never changed an older copy, whether that copy was kept in a record, a tuple, a closure's captures, a list of earlier versions or across a region, or when two updates started from one value. SIMD arithmetic wraps, survives a region inside records and lists, and refuses operators a lane width lacks. The test cache reran a test after a function it calls changed. `std/cli` suggests the closest spelling for a mistyped command or option and exits with status 2. Notes find their `note` type through the same lookup list syntax uses, which predates this work. The closure flow analysis in `compiler/check/flow.qdx` was not reviewed line by line, and its tests pass.
+The same review probed the rest of the new work, and these held. Updating a `vec` in place never changed an older copy, whether that copy was kept in a record, a tuple, a closure's captures, a list of earlier versions or across a region, or when two updates started from one value. SIMD arithmetic wraps, survives a region inside records and lists, and refuses operators a lane width lacks. The test cache reran a test after a function it calls changed. `std/cli` suggests the closest spelling for a mistyped command or option and exits with status 2. Notes find their `note` type through the same lookup list syntax uses, which predates this work. Apart from the three paths above, the closure flow analysis is sound in what it models. It follows calls, indirect calls, captures, record and union fields, `match` bindings and `?`, it numbers sites the same way in every round, and it stops when a round adds nothing.
