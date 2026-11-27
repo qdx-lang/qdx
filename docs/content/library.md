@@ -691,11 +691,11 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_prctl`, `sys_landlock_create_ruleset`, `sys_landlock_add_rule`, `sys_landlock_restrict_self`, `sys_sched_setaffinity`, `sys_getcpu`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_prctl`, `sys_landlock_create_ruleset`, `sys_landlock_add_rule`, `sys_landlock_restrict_self`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `x1_needed`, the message a program stops with when the machine is older than x1.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
-- **Resource use from `wait4`:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset` and `microseconds_per_second`.
+- **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
 - **File metadata from `stat`:** `stat_size`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `open_close_on_exec`, `open_path`, `at_empty_path`.

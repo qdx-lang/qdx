@@ -16,7 +16,7 @@ bootstrap/qdx run tasks -- check
 1. Compiles the compiler three times, each build using the one before it.
 2. Stops unless the last two builds are identical, byte for byte.
 3. Runs every test against the last build.
-4. Builds `tasks/` and every benchmark with the last build, so that a seed made from it can still run the build program.
+4. Builds `tasks/` with the last build, so that a seed made from it can still run the build program.
 5. Compiles and runs every example on these pages and compares the results.
 6. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
@@ -28,49 +28,18 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-`bench` builds the compiler the same way, then builds each benchmark with `--count-instructions` twice, with the committed `bootstrap/qdx` and with the new compiler, runs both with fixed arguments, and prints how many instructions each ran:
+Benchmarks live as standalone `.qdx` files in `benches/` (`allocation.qdx`, `blake3.qdx`, `sha256_lists.qdx`, `sha256_parameters.qdx`, `sha256_records.qdx`, `vec.qdx`) and are run directly with [`qdx bench`]({{< relref "commands#run-benchmarks" >}}):
 
 ```sh
-bootstrap/qdx run tasks -- bench
+bootstrap/qdx bench benches/
 ```
 
-```text
-sha256_lists old 181034910 new 180978960 new/old 0.999
-sha256_records old 76431145 new 76431062 new/old 0.999
-sha256_parameters old 33078756 new 33078687 new/old 0.999
-allocation old 107111601 new 107002460 new/old 0.998
-compiler_builds_tasks old 178512069 new 178486910 new/old 0.999
-```
-
-Both sides build the same source, so a difference comes from the compiler alone, even when a benchmark's own source has changed since the last run. Run it before reseeding, as `compare`. Each benchmark must print what it is expected to, or the task stops. The benchmarks are in `tasks/benchmarks/`:
-- **`sha256_lists`, `sha256_records`, `sha256_parameters`:** SHA-256 of 64 KB written three ways, with a list per round, with a state record and a window record, and with every word as a parameter, which is the library's version. Each directory but the last holds its own `sha256`, which takes the place of the library's.
-- **`allocation`:** a million 8-field records made outside any region.
-- **`compiler_builds_tasks`:** the compiler, built with the count, building `tasks`.
-
-The counts are exact, so a change to the compiler or the library that changes one is real, however small. They are not times; [the count]({{< relref "commands#count-instructions" >}}) says what they miss.
-
-`compare` measures time. It builds the compiler from the working tree, then builds each benchmark twice, with the committed `bootstrap/qdx` and with the new compiler, and times the two against each other:
-
-```sh
-bootstrap/qdx run tasks -- compare
-```
-
-```text
-allocation new/old 1.010 (95%: 0.991 to 1.024), old 22.939 ms 15633 faults, new 22.926 ms 15633 faults
-```
-
-- **Rounds.** There are 30, the number Georges, Buytaert and Eeckhout recommend. Each round runs both programs, the old one first in even rounds and the new one first in odd rounds, so neither always gets the warmer machine, and one run of each before the rounds is not counted.
-- **Time** is the processor time the kernel reports for the run, both in the program and in the kernel, rather than the time on the clock. The task keeps itself, and so every program it starts, on the processor it started on.
-- **The result** is the median of the 30 new-to-old ratios together with the range that holds the true median with 95% confidence, read from the ordered ratios by the binomial distribution. A change is real only when that range leaves out 1.000. Each side's median time and median count of first-touched pages follow.
-
-Run it before reseeding: once the new compiler is committed, both sides are the same. With no change to the compiler, every range should hold 1.000.
+Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exact instruction/heap gates, or `--time --layout-seeds <k>` for 30-pair interleaved A/B timing with 95% confidence intervals) to compare compiler or library changes before reseeding.
 
 | File | Holds |
 | --- | --- |
 | `tasks/main.qdx` | The choice of task and the count of checks. |
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
-| `tasks/bench.qdx` | The benchmarks, their expected output and the run that counts them. |
-| `tasks/compare.qdx` | The paired timing of the committed and the new compiler's builds. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library page. |
 
