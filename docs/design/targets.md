@@ -54,7 +54,7 @@ target os {
 It differs from `cfg_if!` in two ways, both taken from how `match` works in qdx.
 
 - **Every OS is named.** There is no `else`, for the reason `_ =>` is refused in a `match`. The compiler keeps the list of OSes it can target, and a block missing one is refused. The list holds only `linux` until the Windows target lands, and adding `windows` then turns every block that lacks it into a compile error, so the work left is a list the compiler prints.
-- **Every branch is checked on every build.** Rust checks only the branch for the target being built, so Windows code can break unnoticed on a Linux machine. Here every branch is parsed, resolved and type-checked on every compile, as tests are, and only the branch for the target goes on to code generation. Each public name declared in one branch must be declared in every branch with the same signature, and private names may differ.
+- **Every branch is checked on every build.** Rust checks only the branch for the target being built, so Windows code can break unnoticed on a Linux machine. Here every branch is parsed, resolved and type-checked on every compile, as tests are, and only the branch for the target goes on to code generation. A name declared in more than one branch has the same signature in each. A name declared only for some OSes, such as a Linux-only function in `std/os/linux`, can be used only from code in a branch for those OSes, so calling it from portable code or from a `windows` branch is refused on any machine, where Rust finds the mistake only when building for the other OS.
 
 A `target os` block holds declarations only and sits at the top level of a file. A function whose body differs per OS calls a function that the block declares, so there is one form and a reader finds every OS's version in one place. The compiler knows its own targets and no library, so the block is a general primitive under the rule that the compiler knows only primitives.
 
@@ -81,20 +81,22 @@ A call to such a function uses the Windows x64 calling convention for that call 
 
 The capability belongs on what a program calls, not on how the OS is reached.
 
-- **The entry binds every ambient whose type is `()`.** Such an ambient carries no value, so it can only mean permission, and `main` holds every capability. Nothing in the compiler names `io` or `core/sys`.
+- **The entry binds every ambient whose type is `()`.** Such an ambient carries no value, so it can only mean permission, and `main` holds every capability. Nothing in the compiler names `io` or the module that declares it.
 - **A test gets no ambients.** A test that reaches `read_file` fails with the ordinary error that `io` is not bound, which replaces the name checks on `raw_kernel_call` and `raw_args` in `compiler/check/tests.qdx`.
 - **The portable functions declare what they need.** `print`, `read_file` and the rest say `using (io)`, and the arguments a program was started with become a second capability, `arguments`, required by `arg_count` and `arg`, whose builtins become `raw_arg_count` and `raw_arg`.
 - **The compiler gates nothing.** `raw_kernel_call` and the functions of `extern` blocks are unchecked, so code that reaches the OS without a capability calls them on purpose, as code that writes memory directly calls `raw_poke`. `find_io_ambient` and the special case for `raw_kernel_call` in ambient inference are deleted.
 
 ## The layers
 
-The OS is chosen once, at the bottom of each side, and everything above is written once. Neither choosing in `main` and passing it down, nor a `target os` block in every module, fits, since both spread the OS through layers that do not need it.
+The libraries are layered as Rust's are. Its `core` knows no OS, `std` holds everything that does on a private `sys` layer, and a prelude makes everyday names such as `println!` usable without an import, though `println!` lives in `std`. qdx takes the same shape, with two differences that its rules allow.
 
-- **`core/sys`** is the only place in `core` that knows the OS. It holds one `target os` block with what the vocabulary needs, which is writing to standard output and standard error, exiting and reading the arguments, and nothing more. Facts about the machine and the compiler's runtime layout stay in its portable files.
-- **`core/io`**, with `print`, `panic` and the `io` capability, is written once on `core/sys`.
-- **`std/sys`** is the only place in `std` that knows the OS. It holds one `target os` block with a portable set of operations, which are opening, reading, writing and closing a file, listing a directory, reading a file's size and time, renaming, and starting and waiting for a process. It is private to `std` in spirit, and `std/io` and `std/process` are its only users.
-- **`std/io`** and **`std/process`** keep one API each, written once on `std/sys`, as Rust's `std` sits on its private `sys` layer.
-- **The compiler** has no `target os` block, since it reaches its host only through `std`. For the targets it builds for, `os/linux` and `os/windows` each implement one trait, `os_runtime`, which covers the start routine, reading the arguments, `halt` and `raw_stop`, growing the heap and the stack, the check for an older machine and writing the region profile. The module `os` holds that trait and the one `match` on the target's OS, so the code generator calls `os` and never names an OS, and `compiler/elf` gains a sibling for PE, chosen there the same way. `layout.md` places these in the compiler.
+- **`core` knows no OS.** `core/sys` goes. Its facts about the machine, such as `word_size` and `page_size`, and the compiler's runtime layout, such as the counter slots, move to a portable `core/machine`, and its Linux numbers and wrappers move to `std/sys`. `panic` stays in `core`, since it stops through `raw_stop`, which the compiler provides on every target as Rust's panic handler is provided from above.
+- **The root of `std` is the prelude.** A bare name is looked up in its own directory, then in `core`, then in the files directly in `std/`, but not in its subdirectories. `print` moves there from `core`, so it stays bare. Unlike Rust's prelude, nothing is put in scope blindly, since the root of `std` is loaded only when a bare name is found neither in its directory nor in `core`, and a program that never names `print` never loads it. A name in the root of `std` may not repeat one in `core`, so a bare name has one meaning. The prelude needs no special status for the OS, because `print` says `using (io)`, so a pure function that calls it is refused by the capability check with the reason named.
+- **`std/sys` is the only place in the libraries that knows the OS.** It is grouped by job, as `std/sys/fs`, `std/sys/process` and `std/sys/output`, and each holds one `target os` block with every OS's version side by side. Rust's own `std::sys` is moving from a module per platform to a module per job in the same way.
+- **`std/io`, `std/process` and the root of `std`** are written once on `std/sys`.
+- **`std/os/linux` and `std/os/windows`** are public, as Rust's `std::os` is, and give features only one OS has, such as Landlock and `pidfd` on Linux, used only from a branch for that OS.
+
+The compiler has no `target os` block, since it reaches its host only through `std`. What it writes into every executable for its target is grouped by job too, with every OS's version beside the others in each job, as `layout.md` lays out.
 
 ## Windows specifics to settle when its runtime is built
 
@@ -107,8 +109,8 @@ The OS is chosen once, at the bottom of each side, and everything above is writt
 
 1. The target in the compiler, with `--target`, the recorded minimums, the new message for an older machine, and `x1` replaced in the docs and messages.
 2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
-3. `os` with its trait and `os/linux`, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 4 of `layout.md`.
-4. `core/sys` cut down to what the vocabulary needs with its `linux` branch, `std/sys` with the portable operations and its `linux` branch, and `std/io` and `std/process` written once on it.
+3. The compiler's jobs for the executable, `image`, `start`, `memory`, `machine` and `profile`, each with its `linux` module, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 4 of `layout.md`.
+4. The root of `std` as the prelude, `print` moved there, `core/machine` for the portable part of `core/sys`, `std/sys` grouped by job with its `linux` branches, `std/os/linux` for what only Linux has, and `std/io` and `std/process` written once on `std/sys`.
 5. Capabilities on portable functions, replacing the capability step in `primitives.md`.
-6. `extern` blocks and the PE writer.
-7. The Windows runtime module, which settles the Windows minimum, then `windows` added to the list of OSes and every block it reports filled in.
+6. `extern` blocks and `image/pe`.
+7. The Windows module of each job, which settles the Windows minimum, then `windows` added to the list of OSes and every block and `match` it reports filled in.

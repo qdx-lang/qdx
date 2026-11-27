@@ -11,7 +11,7 @@ Status: decided 27 November 2026, not yet built. The compiler has grown to 43,50
 - **Each tree has one traversal, written once.** A pass names what it does at the nodes it cares about and leaves the walking to the tree's own functions.
 - **The OS is chosen once, at the bottom.** The compiler meets two OSes. The host, which it runs on, appears only at the two ends, reading sources and writing or running the result, and the target, which it builds for, appears only in the backend. The middle is pure. Neither `main` choosing and passing the OS down nor `target os` in every module's functions fits, since both spread the OS through layers that do not need it. Each side has one module at the bottom that knows the OS, and everything above it is written once.
   - **The host** is reached through `std`, whose system layer holds the one `target os` block, as `targets.md` describes, so the compiler has no OS code and no `target os` block.
-  - **The target** is a value that `main` makes from `--target` and passes only to the backend. One module, `os`, matches on it and forwards to `os/linux` or `os/windows`, which implement one trait, so the compiler checks that both offer the same functions. `codegen` calls `os` and never names an OS.
+  - **The target** is a value that `main` makes from `--target` and passes only to the backend. What the compiler writes into an executable for its target is grouped by job, such as starting the program or growing its memory, and each job's module holds one `match` on the target's OS, with the versions for every OS beside each other inside it. `codegen` calls the job and never names an OS.
 - **Every step leaves the compiler's output byte for byte the same.** The compiler builds itself, `tasks` and every example to identical binaries before and after each step, so a step that changes what any program compiles to is wrong. The reseed already demands that the compiler reproduce itself, and the step also compares the images of `tasks` and the examples.
 
 ## Names by the whole type
@@ -56,9 +56,16 @@ The cut is measured, not assumed. After `declare` is split out, the dependency g
 `codegen/` holds three things today, encoding x86 instructions, turning the IR into code, and the Linux runtime.
 
 - **`x86`** encodes instructions and builds the code tree, from `x86.qdx`, `vex.qdx`, the encoders in `direct.qdx` and `simd.qdx`, and `tree.qdx`. It knows nothing of qdx and depends on nothing, so it is the bottom layer of the backend.
-- **`os/linux`**, and later `os/windows`, hold everything a program needs from its OS, as `targets.md` describes, from `stack.qdx`, `x1.qdx`, `profile.qdx` and the system calls in `codegen.qdx`. Both implement one trait, `os_runtime`, with functions such as the start routine, exit, growing the heap and the stack and writing the region profile.
-- **`os`** holds that trait and the one `match` on the target's OS that forwards each call, so a third OS turns this file into a list of compile errors and nothing else.
-- **`elf`**, and later `pe`, write the executable, chosen in `os` the same way.
+- **The jobs for the executable** are what qdx writes into every program in place of a C runtime and a linker. They are grouped by what they do, not by OS, so Linux is not the default with Windows beside it, and the versions of one job sit together where they can be compared. Each job is a module whose one `match` on the target's OS forwards to a module per OS inside it, and those use the same short names, since each is a namespace of its own. A third OS turns each job's `match` into a compile error, which is the list of what it needs. `codegen` calls a job, as in `entry@compiler/start(target, layout)`, and never names an OS. The jobs sit beside `codegen`, since they make fixed pieces that code generation uses rather than turning the IR into code.
+
+```text
+compiler/
+  image/      the executable file, with elf/ and later pe/
+  start/      entering main, the arguments, exiting and stopping with a message, with linux/ and later windows/
+  memory/     growing the heap and the stack, from stack.qdx, with linux/ and later windows/
+  machine/    the check for an older machine, from x1.qdx, with linux/ and later windows/
+  profile/    writing the region profile, from profile.qdx, with linux/ and later windows/
+```
 - **`codegen`** keeps turning the IR into code, split into modules from the bottom up. What it splits into follows the concerns `emit.qdx` already has, in the order they appear: places and moves between registers, operators with their widths and shifts, builtins and making records, the parallel moves of tail calls, calls, `if` and `match` with their arms and bound fields, values, steps and terms, the facts about loops and their regions, emitting a function and its frame, liveness and register allocation, function values and their descriptors, and assembling the program. Places sit at the bottom, since every other part moves values, and the target is the following, with parts that turn out to call each other staying in one module.
 
 ```text
@@ -96,6 +103,6 @@ These are the seams each large file already has. They are checked again after th
 1. Names by the whole type.
 2. The traversals for the IR, then the checked tree, then the AST, each replacing the walkers that use it under short names, with `compiler_builds_tasks` and every benchmark measured.
 3. The tool commands into their own directories, and the compiler's system calls behind `std`.
-4. The backend, with `x86` as a leaf, `os` and `os/linux` as step 3 of `targets.md`, and `codegen` split into modules from `places` up.
+4. The backend, with `x86` as a leaf, the jobs for the executable with their `linux` modules as step 3 of `targets.md`, and `codegen` split into modules from `places` up.
 5. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 6. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
