@@ -1140,6 +1140,23 @@ fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine
     found(r) => self.emitted_rotation(r, args),
     missing() => match which {
       m_byte_at() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(byte_at_body(at)),
+      m_byte_at_unchecked() => match self.source_of(args.atom_at(0)) {
+        found(s0) => match s0 {
+          from_register(base) => match self.source_of(args.atom_at(1)) {
+            found(s1) => match s1 {
+              from_register(idx) =>
+                if idx != 4 and idx != 12 { movzx_eax_sib_byte(base, idx) }
+                else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx()) },
+              from_frame(_) | from_immediate(_) =>
+                self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+            },
+            missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+          },
+          from_frame(_) | from_immediate(_) =>
+            self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+        },
+        missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+      },
       m_load_le(width) => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(load_le_body(at, width)),
       m_overflows(op, width) => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(overflow_body(op, width)),
       m_swap_bytes(width) =>
@@ -1168,7 +1185,28 @@ fn emitted_builtin(self: map[bytes, place], at: pos@compiler/ast, which: machine
         self.emitted_simd_builtin(at, which, args, ymm_acc),
       m_vec_at(elem) =>
         if elem.is_simd_type() { gen_vec_at_ymm(self, at, ymm_acc, args.atom_at(0), args.atom_at(1)) }
-        else { self.pushed_atoms(args).seq(gen_builtin_body(at, which)) },
+        else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_body(at)) },
+      m_vec_at_unchecked(elem) =>
+        if elem.is_simd_type() { gen_vec_at_ymm(self, at, ymm_acc, args.atom_at(0), args.atom_at(1)) }
+        else {
+          match self.source_of(args.atom_at(0)) {
+            found(s0) => match s0 {
+              from_register(base) => match self.source_of(args.atom_at(1)) {
+                found(s1) => match s1 {
+                  from_register(idx) =>
+                    if idx != 4 and idx != 12 { mov_rax_sib_vec(base, idx) }
+                    else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body()) },
+                  from_frame(_) | from_immediate(_) =>
+                    self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+                },
+                missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+              },
+              from_frame(_) | from_immediate(_) =>
+                self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+            },
+            missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+          }
+        },
       m_vec_with_at(elem) =>
         if elem.is_simd_type() { gen_vec_with_at_ymm(self, at, args.atom_at(0), args.atom_at(1), args.atom_at(2)) }
         else { self.pushed_atoms(args).seq(gen_builtin_body(at, which)) },
@@ -2772,7 +2810,8 @@ fn advanced(self: live) -> live {
 
 fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
   match self {
-    m_byte_at() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_)
+    m_vec_at(elem) | m_vec_at_unchecked(elem) => not elem.is_simd_type(),
+    m_byte_at() | m_byte_at_unchecked() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_)
       | m_rotate_left(_) | m_function_hash() | m_fn_case_index() | m_function_at(_, _) | m_function_hash_at(_, _)
       | m_simd_splat(_) | m_simd_load_le(_) | m_simd_lane(_) | m_simd_bitcast()
       | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
@@ -2785,7 +2824,7 @@ fn keeps_registers(self: machine_op@compiler/builtins) -> bool {
       | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
       | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
       | m_compared_int(_) | m_compared_bytes() | m_closure(_)
-      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_with_at(_)
       | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
       | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_to_bytes() => false
   }
@@ -2801,10 +2840,10 @@ fn needs_rcx(self: machine_op@compiler/builtins, args: list[atom@compiler/ir]) -
       | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false,
     m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
       | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
-      | m_byte_at() | m_load_le(_) | m_overflows(_, _) | m_slice() | m_arg_count()
+      | m_byte_at() | m_byte_at_unchecked() | m_load_le(_) | m_overflows(_, _) | m_slice() | m_arg_count()
       | m_arg() | m_no_entity() | m_expect() | m_compared_int(_) | m_compared_bytes() | m_function_at(_, _)
       | m_function_hash_at(_, _) | m_closure(_)
-      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
       | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
       | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
       | m_simd_load_le(_) | m_simd_to_bytes() => true,
@@ -2820,11 +2859,11 @@ fn needs_rdx(self: machine_op@compiler/builtins) -> bool {
       m_simd_load_le(_) => true,
       m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
         | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
-        | m_byte_at() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
         | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
         | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
         | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
-        | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_with_at(_)
+        | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
         | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
         | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_to_bytes() | m_simd_lane(_)
         | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and()
