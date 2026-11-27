@@ -100,7 +100,6 @@ These are intended, and nothing below works today.
 
 ## Known problems
 
-- A closure that captures a value without a trait is not refused when it reaches a use of that trait through a `vec`, a `let mut` assignment or an ambient. The use then gives an answer the language says does not exist, such as an order between two closures that capture worlds.
 - A `raw_` function given a wrong address crashes or corrupts the program.
 - Joining many small pieces of text one at a time with `++` takes time that grows with the square of the size.
 - `fixed_mul` wraps around, without warning, when its second value is larger than about two billion.
@@ -114,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **27 November 2026**
 
+- **Breaking:** a closure that captures a value without a trait is refused when it reaches a use of that trait through the items of a `vec`, an ambient or a `let mut` name, as it already was through calls, records and lists. Such programs compiled before and gave an answer for a comparison the language says has none. Programs without capturing closures compile with the same instructions as before.
 - Constant data, such as bytes literals, SIMD constants and records made only of constants, lives once in the executable's read-only data instead of being built when it is used. BLAKE3 over 64 KiB takes 0.965 of the instructions and 0.15 of the branches it did.
 - A union made and matched in the same function is no longer made. Taking an item off a `vec` allocates nothing and runs 0.60 of the instructions it did.
 - Inlining runs a second time, and an address with an index and a displacement takes one `lea`. SHA-256 written with parameters runs 0.955 of the instructions it did.

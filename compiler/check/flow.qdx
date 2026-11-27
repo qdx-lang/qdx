@@ -26,6 +26,8 @@ record flow_state {
   fields: map[i64, map[i64, flow_val]],
   obj_cases: map[i64, i64],
   captures: map[bytes, map[i64, flow_val]],
+  ambients: map[bytes, flow_val],
+  locals: map[bytes, map[bytes, flow_val]],
   variant_reaches: map[bytes, map[bytes, pos@compiler/ast]],
   changed: bool
 }
@@ -81,7 +83,8 @@ fn joined_val(self: flow_val, other: flow_val) -> flow_val { self.merge_val(othe
 
 fn empty_flow_state() -> flow_state {
   flow_state(params: empty_map(), returns: empty_map(), fields: empty_map(), obj_cases: empty_map(),
-    captures: empty_map(), variant_reaches: empty_map(), changed: false)
+    captures: empty_map(), ambients: empty_map(), locals: empty_map(), variant_reaches: empty_map(),
+    changed: false)
 }
 
 fn fn_param_count(self: ty@compiler/ast) -> i64 {
@@ -337,6 +340,53 @@ fn add_field(self: flow_state, site: i64, slot: i64, val: flow_val) -> flow_stat
   }
 }
 
+fn add_ambient(self: flow_state, name: bytes, val: flow_val) -> flow_state {
+  if val.is_empty_val() { self }
+  else {
+    let cur = self.ambients.value_of(name).unwrap_or(empty_flow_val());
+    let m = cur.merge_val(val);
+    if not m.changed { self }
+    else { self with { ambients: self.ambients.with_entry(name, m.value), changed: true } }
+  }
+}
+
+fn add_ambient_binds(self: flow_state, binds: list[ambient_bind@compiler/checked], vals: list[flow_val]) -> flow_state {
+  match binds {
+    nil() => self,
+    cons(head, tail) => match vals {
+      nil() => self,
+      cons(val, rest) => self.add_ambient(head.name, val).add_ambient_binds(tail, rest)
+    }
+  }
+}
+
+fn add_local(self: flow_state, func: bytes, name: bytes, val: flow_val) -> flow_state {
+  if val.is_empty_val() { self }
+  else {
+    let row = self.locals.value_of(func).unwrap_or(empty_map());
+    let cur = row.value_of(name).unwrap_or(empty_flow_val());
+    let m = cur.merge_val(val);
+    if not m.changed { self }
+    else { self with { locals: self.locals.with_entry(func, row.with_entry(name, m.value)), changed: true } }
+  }
+}
+
+fn assigned_local(self: flow_state, func: bytes, name: bytes) -> flow_val {
+  match self.locals.value_of(func) {
+    missing() => empty_flow_val(),
+    found(row) => row.value_of(name).unwrap_or(empty_flow_val())
+  }
+}
+
+fn add_vec_items(self: flow_state, vecs: list[map_entry[i64, bool]], item: flow_val) -> flow_state {
+  match vecs {
+    nil() => self,
+    cons(head, tail) => self.add_field(head.key, vec_items_slot, item).add_vec_items(tail, item)
+  }
+}
+
+const vec_items_slot = 0
+
 fn add_obj_case(self: flow_state, site: i64, case_index: i64) -> flow_state {
   match self.obj_cases.value_of(site) {
     found(_) => self,
@@ -568,7 +618,9 @@ fn flow_expr(self: flow_env, cur_func: bytes, env: map[bytes, flow_val], e: expr
   state: flow_state, next_site: i64) -> flow_step {
   match e.kind {
     k_int(_) | k_bool(_) | k_bytes(_) => flow_step(value: empty_flow_val(), state: state, next_site: next_site),
-    k_var(name) => flow_step(value: env.value_of(name).unwrap_or(empty_flow_val()), state: state, next_site: next_site),
+    k_var(name) => flow_step(
+      value: env.value_of(name).unwrap_or(empty_flow_val()).joined_val(state.assigned_local(cur_func, name)),
+      state: state, next_site: next_site),
     k_fn(name, type_args, fn_type, captures) => {
       let label = name.instance_label@compiler/ast(type_args);
       match captures {
@@ -615,26 +667,7 @@ fn flow_expr(self: flow_env, cur_func: bytes, env: map[bytes, flow_val], e: expr
     },
     k_builtin(which, args) => {
       let a = self.flow_exprs(cur_func, env, args, state, next_site);
-      let val = match which {
-        m_function_at(table, _) => flow_val(funcs: self.plain_fns.value_of(table).unwrap_or(empty_map()),
-          objs: empty_map()),
-        m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
-          | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
-          | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
-          | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
-          | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
-          | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
-          | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
-          | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
-          | m_function_count(_) | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_)
-          | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
-          | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
-          | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
-          | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
-          | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
-          | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => empty_flow_val()
-      };
-      flow_step(value: val, state: a.state, next_site: a.next_site)
+      self.builtin_flow(which, a.values, a.state, a.next_site)
     },
     k_world(_, _, _, _, args) | k_shape(_, _, args) => {
       let a = self.flow_exprs(cur_func, env, args, state, next_site);
@@ -650,15 +683,18 @@ fn flow_expr(self: flow_env, cur_func: bytes, env: map[bytes, flow_val], e: expr
       let b = self.flow_block(cur_func, env, body, state, next_site);
       flow_step(value: b.value, state: b.state, next_site: b.next_site)
     },
-    k_ambient(_) => flow_step(value: empty_flow_val(), state: state, next_site: next_site),
+    k_ambient(name) =>
+      flow_step(value: state.ambients.value_of(name).unwrap_or(empty_flow_val()), state: state, next_site: next_site),
     k_with(bindings, body) => {
       let a = self.flow_exprs(cur_func, env, bindings.ambient_bind_values@compiler/checked(), state, next_site);
-      let b = self.flow_block(cur_func, env, body, a.state, a.next_site);
+      let b = self.flow_block(cur_func, env, body, a.state.add_ambient_binds(bindings, a.values), a.next_site);
       flow_step(value: b.value, state: b.state, next_site: b.next_site)
     },
-    k_set(_, _, value) => {
+    k_set(name, is_ambient, value) => {
       let v = self.flow_expr(cur_func, env, value, state, next_site);
-      flow_step(value: empty_flow_val(), state: v.state, next_site: v.next_site)
+      let assigned = if is_ambient { v.state.add_ambient(name, v.value) }
+        else { v.state.add_local(cur_func, name, v.value) };
+      flow_step(value: empty_flow_val(), state: assigned, next_site: v.next_site)
     },
     k_get(target, index, _) => {
       let t = self.flow_expr(cur_func, env, target, state, next_site);
@@ -702,6 +738,43 @@ fn flow_expr(self: flow_env, cur_func: bytes, env: map[bytes, flow_val], e: expr
       let o = self.flow_expr(cur_func, env, other, m.state, m.next_site);
       flow_step(value: m.value.joined_val(o.value), state: o.state, next_site: o.next_site)
     }
+  }
+}
+
+fn builtin_flow(self: flow_env, which: machine_op@compiler/builtins, vals: list[flow_val], state: flow_state,
+  next_site: i64) -> flow_step {
+  match which {
+    m_function_at(table, _) => flow_step(
+      value: flow_val(funcs: self.plain_fns.value_of(table).unwrap_or(empty_map()), objs: empty_map()),
+      state: state, next_site: next_site),
+    m_vec_empty() | m_vec_with_capacity(_) =>
+      flow_step(value: single_obj_val(next_site), state: state, next_site: next_site + 1),
+    m_vec_pushed(_) | m_vec_pushed_in_place(_) => {
+      let v = vals.nth_flow_val(0);
+      flow_step(value: v, state: state.add_vec_items(v.objs.map_entries(), vals.nth_flow_val(1)), next_site: next_site)
+    },
+    m_vec_with_at(_) | m_vec_with_at_in_place(_) => {
+      let v = vals.nth_flow_val(0);
+      flow_step(value: v, state: state.add_vec_items(v.objs.map_entries(), vals.nth_flow_val(2)), next_site: next_site)
+    },
+    m_vec_truncated(_) | m_vec_truncated_in_place(_) =>
+      flow_step(value: vals.nth_flow_val(0), state: state, next_site: next_site),
+    m_vec_at(_) | m_vec_at_unchecked(_) => flow_step(
+      value: state.read_objs_field(vals.nth_flow_val(0).objs.map_entries(), vec_items_slot, empty_flow_val()),
+      state: state, next_site: next_site),
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
+      | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_function_count(_) | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() =>
+      flow_step(value: empty_flow_val(), state: state, next_site: next_site)
   }
 }
 
