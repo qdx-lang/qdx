@@ -966,7 +966,7 @@ pub fn parse_program(self: list[list[token@compiler/lex]], program_module: bytes
     nil() => empty_program(),
     cons(head, tail) => {
       let ctx = type_names(kinds: kinds, params: [], module: "", program_module: program_module);
-      ctx.in_module_of(head).parse_items(head, tail, empty_program())
+      ctx.in_module_of(head).parse_items(head, tail, empty_program()).with_colliding_self_labels()
     }
   }
 }
@@ -982,4 +982,52 @@ test parse_program_parses_declarations_and_expressions {
   empty.parse_program(".").funcs.len() == 0
     and prog.consts.len() == 1 and prog.records.len() == 1 and prog.unions.len() == 1
     and prog.traits.len() == 1 and prog.impls.len() == 1 and prog.funcs.len() == 2
+}
+
+fn concrete_self_type(self: func@compiler/ast) -> maybe[ty@compiler/ast] {
+  match self.impl_of {
+    found(_) => missing(),
+    missing() => match self.params {
+      nil() => missing(),
+      cons(first, _) =>
+        if first.type.has_concrete_args() and first.name == self_param@compiler/ast { found(value: first.type) }
+        else { missing() }
+    }
+  }
+}
+
+fn concrete_label_counts(self: list[func@compiler/ast], counts: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => counts,
+    cons(f, tail) => tail.concrete_label_counts(match f.concrete_self_type() {
+      missing() => counts,
+      found(_) => counts.with_entry(f.name, counts.value_of(f.name).unwrap_or(0) + 1)
+    })
+  }
+}
+
+fn shared_with_others(self: list[func@compiler/ast], counts: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => counts,
+    cons(f, tail) => tail.shared_with_others(
+      if f.concrete_self_type() == missing() and counts.contains(f.name) { counts.with_entry(f.name, 0) } else { counts })
+  }
+}
+
+fn relabelled(self: list[func@compiler/ast], counts: map[bytes, i64]) -> list[func@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(f, tail) => cons(head: match f.concrete_self_type() {
+      found(t) =>
+        if counts.value_of(f.name).unwrap_or(0) >= 2 { f with { name: f.name.unlabelled@compiler/names().self_label@compiler/ast(t) } }
+        else { f },
+      missing() => f
+    }, tail: tail.relabelled(counts))
+  }
+}
+
+fn with_colliding_self_labels(self: program@compiler/ast) -> program@compiler/ast {
+  let counts = self.funcs.concrete_label_counts(empty_map());
+  if not counts.map_entries().any(|entry| entry.value >= 2) { self }
+  else { self with { funcs: self.funcs.relabelled(self.funcs.shared_with_others(counts)) } }
 }
