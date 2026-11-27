@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **27 November 2026**
 
+- A function that calls `heap_size()` gets the same optimisations as any other, so a union it makes and matches itself is no longer made, and `heap_size()` there reports less. Benchmarks are unchanged.
 - **Breaking:** the record `unit` is removed, since the empty tuple `()` means the same and works wherever a type does. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`, and `write_file`, `make_directory` and `rename_file` in `std/io` now return `result[(), io_error]`. The message for an unknown type now lists tuples, `vec[T]`, the vector types and function types beside the other built-in types.
 - **Breaking:** a closure that captures a value without a trait is refused when it reaches a use of that trait through the items of a `vec`, an ambient or a `let mut` name, as it already was through calls, records and lists. Such programs compiled before and gave an answer for a comparison the language says has none. Programs without capturing closures compile with the same instructions as before.
 - Constant data, such as bytes literals, SIMD constants and records made only of constants, lives once in the executable's read-only data instead of being built when it is used. BLAKE3 over 64 KiB takes 0.965 of the instructions and 0.15 of the branches it did.
