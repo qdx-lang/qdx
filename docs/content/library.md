@@ -408,10 +408,9 @@ lines: one | two
 
 ## Results
 
-In `core/result.qdx`. A value that is either a result or an error, with `unit` for a function that succeeds with nothing to return:
+In `core/result.qdx`. A value that is either a result or an error. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`.
 
 ```text
-record unit {}
 union result[T, E] { ok(value: T), err(error: E) }
 ```
 
@@ -534,11 +533,11 @@ pub union io_error {
 | `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
 | `read_stdin@std/io()` | `result[bytes, io_error@std/io]` | All bytes from standard input until end of input. |
 | `read_stdin_line@std/io()` | `result[maybe[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `missing()` at end of input. |
-| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[unit, io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
-| `make_directory@std/io(path: bytes)` | `result[unit, io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
+| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
+| `make_directory@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
 | `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
 | `stat_file@std/io(path: bytes)` | `result[file_stat@std/io, io_error@std/io]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
-| `rename_file@std/io(from: bytes, to: bytes)` | `result[unit, io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
+| `rename_file@std/io(from: bytes, to: bytes)` | `result[(), io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
 | `io_error_of@std/io(path: bytes, kernel_result: i64)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. |
 | `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
