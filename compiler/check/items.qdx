@@ -209,37 +209,39 @@ fn lifted_closures(self: list[closure_found], solved: solver, type_params: list[
 record checked_batch { funcs: list[generic], errors: list[bytes] }
 
 fn checked_func(self: context, f: func@compiler/ast) -> checked_batch {
-  let expected: maybe[itype] = match f.test {
-    missing() => found(value: f.ret.to_itype()),
-    found(t) => match t.stops {
+  region {
+    let expected: maybe[itype] = match f.test {
       missing() => found(value: f.ret.to_itype()),
-      found(_) => missing()
-    }
-  };
-  let body = self.inside_function(f)
-    .typed_block_of(f.param_env(f.params, empty_map()),
-    f.body, expected, empty_solver());
-  let pre_solve = match f.test {
-    missing() => body.state.unify_assign(f.body.result.at,
-      "result of '" ++ f.name.unlabelled@compiler/names() ++ "'", f.ret.to_itype(), body.type),
-    found(_) => body.state
-  };
-  let solved = pre_solve.solve_all();
-  if solved.errors != [] {
-    checked_batch(funcs: [], errors: solved.errors.reversed())
-  } else {
-    let finalized = solved.finalize_block(body.value);
-    let res_type = solved.concrete_ty(body.type);
-    match f.test {
-      missing() => 0,
-      found(t) => f.check_test_body(t, finalized, res_type)
+      found(t) => match t.stops {
+        missing() => found(value: f.ret.to_itype()),
+        found(_) => missing()
+      }
     };
-    checked_batch(
-      funcs: cons(head: generic(type_params: f.type_params,
-        value: func(name: f.name, params: f.params.param_names@compiler/ast(),
-          param_types: f.params.param_types@compiler/ast(), ret: f.ret, bindings: empty_map(), body: finalized),
-        result: res_type, captures: false), tail: solved.closures.lifted_closures(solved, f.type_params, [])),
-      errors: [])
+    let body = self.inside_function(f)
+      .typed_block_of(f.param_env(f.params, empty_map()),
+      f.body, expected, empty_solver());
+    let pre_solve = match f.test {
+      missing() => body.state.unify_assign(f.body.result.at,
+        "result of '" ++ f.name.unlabelled@compiler/names() ++ "'", f.ret.to_itype(), body.type),
+      found(_) => body.state
+    };
+    let solved = pre_solve.solve_all();
+    if solved.errors != [] {
+      checked_batch(funcs: [], errors: solved.errors.reversed())
+    } else {
+      let finalized = solved.finalize_block(body.value);
+      let res_type = solved.concrete_ty(body.type);
+      match f.test {
+        missing() => 0,
+        found(t) => f.check_test_body(t, finalized, res_type)
+      };
+      checked_batch(
+        funcs: cons(head: generic(type_params: f.type_params,
+          value: func(name: f.name, params: f.params.param_names@compiler/ast(),
+            param_types: f.params.param_types@compiler/ast(), ret: f.ret, bindings: empty_map(), body: finalized),
+          result: res_type, captures: false), tail: solved.closures.lifted_closures(solved, f.type_params, [])),
+        errors: [])
+    }
   }
 }
 
@@ -403,7 +405,7 @@ fn check_self_is_no_field(self: context, f: func@compiler/ast, errors: list[byte
 
 fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve,
-  embeds: list[bytes]) -> program@compiler/checked {
+  embeds: list[bytes], wanted_test: bytes) -> program@compiler/checked {
   let prog = self.with_closed_impls();
   prog.worlds.check_worlds(prog.components);
   let unions = prog.unions ++ prog.worlds.world_union_decls([]);
@@ -452,7 +454,7 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
     by_func: prog.traits.traits_by_func(empty_map()), shapes: shapes);
   let reached = ctx.checked_reached(d, all_written, program_module, prog.traits, prog.records.view_names(unions), root_name);
   region { reached.checked.check_tests_arguments(prog.funcs) };
-  let expanded = ctx.expand_program_tests(d, prog.funcs, program_module, reached);
+  let expanded = ctx.expand_program_tests(d, prog.funcs, program_module, reached, wanted_test);
   let fn_type_name = ctx.function_type_identity().unwrap_or(function_record_name);
   let calls = call_rules(traits: prog.traits.trait_func_set(empty_map()),
     closed: all_written.closed_flags_table(ctx.closed, empty_map()), fn_type_name: fn_type_name);
@@ -485,16 +487,22 @@ test check_resolved_program_checks_records_unions_traits_and_closures {
   let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".");
   let named = parsed.with_names_resolved@compiler/resolve(".");
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, []);
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "");
   checked.funcs.len() > 0 and checked.root == "main"
 }
 
 pub fn check_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve)
   -> program@compiler/checked using (io@core/sys) {
+  self.check_program_for_test(suggestions, requested_root, program_module, layers, "")
+}
+
+pub fn check_program_for_test(self: program@compiler/ast, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve, wanted_test: bytes)
+  -> program@compiler/checked using (io@core/sys) {
   let resolved = self.with_constants_resolved(|at, path| embedded_file(at, path));
   resolved.check_resolved_program(suggestions, requested_root, program_module, layers,
-    self.consts.collect_embed_paths(|at, path| embedded_file(at, path), |path| path.source_directory()))
+    self.consts.collect_embed_paths(|at, path| embedded_file(at, path), |path| path.source_directory()), wanted_test)
 }
 
 fn listed_type(self: map[bytes, symbol], candidates: list[bytes]) -> bytes {
