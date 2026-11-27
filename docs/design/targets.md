@@ -88,9 +88,13 @@ The capability belongs on what a program calls, not on how the OS is reached.
 
 ## The layers
 
-- **`core`** keeps the language's vocabulary, including `print`, `panic` and the `io` capability, with one portable interface. Facts about the machine and the compiler's runtime layout stay in portable files of `core/sys`, and the Linux numbers and system call wrappers move into the `linux` branch of a `target os` block there.
-- **`std`** keeps one API for files, directories and processes, and `std/io` and `std/process` hold a `target os` block with each OS's implementation.
-- **The compiler** keeps everything a target needs from it in one runtime module per OS, which covers the start routine, reading the arguments, `halt` and `raw_stop`, growing the heap and the stack, the check for an older machine and writing the region profile. The code generator calls that module and holds no system call of its own, and `compiler/elf` gains a sibling for PE.
+The OS is chosen once, at the bottom of each side, and everything above is written once. Neither choosing in `main` and passing it down, nor a `target os` block in every module, fits, since both spread the OS through layers that do not need it.
+
+- **`core/sys`** is the only place in `core` that knows the OS. It holds one `target os` block with what the vocabulary needs, which is writing to standard output and standard error, exiting and reading the arguments, and nothing more. Facts about the machine and the compiler's runtime layout stay in its portable files.
+- **`core/io`**, with `print`, `panic` and the `io` capability, is written once on `core/sys`.
+- **`std/sys`** is the only place in `std` that knows the OS. It holds one `target os` block with a portable set of operations, which are opening, reading, writing and closing a file, listing a directory, reading a file's size and time, renaming, and starting and waiting for a process. It is private to `std` in spirit, and `std/io` and `std/process` are its only users.
+- **`std/io`** and **`std/process`** keep one API each, written once on `std/sys`, as Rust's `std` sits on its private `sys` layer.
+- **The compiler** has no `target os` block, since it reaches its host only through `std`. For the targets it builds for, `os/linux` and `os/windows` each implement one trait, `os_runtime`, which covers the start routine, reading the arguments, `halt` and `raw_stop`, growing the heap and the stack, the check for an older machine and writing the region profile. The module `os` holds that trait and the one `match` on the target's OS, so the code generator calls `os` and never names an OS, and `compiler/elf` gains a sibling for PE, chosen there the same way. `layout.md` places these in the compiler.
 
 ## Windows specifics to settle when its runtime is built
 
@@ -103,8 +107,8 @@ The capability belongs on what a program calls, not on how the OS is reached.
 
 1. The target in the compiler, with `--target`, the recorded minimums, the new message for an older machine, and `x1` replaced in the docs and messages.
 2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
-3. The Linux runtime module, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which `compiler_builds_tasks` and every benchmark confirm by running the same instructions.
-4. `core/sys` split into its portable part and its `linux` branch, and `std/io` and `std/process` written against portable functions with a `linux` branch.
+3. `os` with its trait and `os/linux`, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 4 of `layout.md`.
+4. `core/sys` cut down to what the vocabulary needs with its `linux` branch, `std/sys` with the portable operations and its `linux` branch, and `std/io` and `std/process` written once on it.
 5. Capabilities on portable functions, replacing the capability step in `primitives.md`.
 6. `extern` blocks and the PE writer.
 7. The Windows runtime module, which settles the Windows minimum, then `windows` added to the list of OSes and every block it reports filled in.
