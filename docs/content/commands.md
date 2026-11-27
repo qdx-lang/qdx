@@ -153,6 +153,18 @@ With no program, it runs the tests of every directory in the workspace that decl
   HANG game/score.qdx:14:1 slow_function never_finishes
   ```
 
+## Run benchmarks
+
+```sh
+bootstrap/qdx bench <file-or-dir> [<filter>] [--size <N>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <K>] [--pin-cpu <C>]
+```
+
+Runs standalone benchmark `.qdx` files (marked with `#[bench]` or `#[bench(sizes = [...])]` on `fn main() -> bool` or `fn main(n: i64) -> bool`) containing one or more `measure ["label"] [(bytes: expr | ops: expr)] { ... }` blocks.
+
+- **Default (counted mode):** compiles with exact instruction and `P1a` class counting, inserts an automatic compiler optimisation barrier around `measure` inputs and outputs (so dead-code elimination and constant folding cannot distort results), subtracts calibrated empty-measure overhead, and prints exact `measure`-only instruction counts, `insns/B` or `insns/op`, memory/branch/call counts, and heap bytes. Setup and result verification outside `measure` contribute zero instructions and zero heap bytes.
+- **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench`, reports percentage deltas against a saved baseline, and exits with 1 if any benchmark regresses in instructions or heap bytes.
+- **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to a CPU core (`--pin-cpu`, default 0), auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
+
 ## Clean
 
 ```sh
