@@ -1,0 +1,110 @@
+# Targets
+
+Status: decided 27 November 2026, not yet built. qdx will run on Windows as well as Linux. Today Linux is assumed at every level, from the compiler's output format to `print`, and nothing marks where. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
+
+## What is wrong today
+
+The only way to reach the OS is `raw_kernel_call`, which runs a Linux system call by number. Windows has no stable system call numbers, since they change between Windows builds, and a program is expected to call functions that system DLLs such as `kernel32.dll` export. The primitive everything rests on has no Windows counterpart.
+
+`core/sys` holds four kinds of thing in one file. There are facts about the machine, such as `word_size` and `page_size`, numbers from the Linux ABI, such as system call numbers, `open` flags and `stat` offsets, the compiler's own runtime layout, such as the instruction counter slots, and the `io` capability. Only the second kind is Linux's, but nothing separates it.
+
+`print` in `core`, and all of `std/io` and `std/process`, call Linux system calls by number, so there is no portable function with a Linux implementation behind it. Source has no way to say that a declaration is for one OS.
+
+The compiler writes ELF only, and Linux is spread through its code generator. `halt` and `raw_stop` emit `exit` and `write`, the heap grows with `brk`, the stack grows from a `SIGSEGV` handler in `compiler/codegen/stack.qdx`, the check for an older machine catches `SIGILL` in `compiler/codegen/x1.qdx`, the region profile writes with `write`, and the start routine reads the arguments from the stack the way Linux lays them out.
+
+The `io` capability gates `raw_kernel_call` itself, a Linux mechanism, instead of the portable functions a program calls. On Windows the gate would have to be built again.
+
+## Which standards apply
+
+qdx follows a standard only where something outside it reads the result.
+
+- **Inside qdx, none.** The calling convention, the runtime layout, the heap, regions, how a target chooses its code and how the compiler organises its runtime are qdx's own, as they are today.
+- **At the OS boundary, the OS's.** Windows loads only a valid PE file and reads the minimum version in its header, Linux sets up a process its own way, and a call into a DLL uses the Windows x64 calling convention for that call only. A C ABI matters only if qdx calls a C library, and only at that call.
+- **In names people and agents type, the familiar ones.** qdx is written by agents that have never seen it, so a target is `x86_64-linux` or `x86_64-windows`, as Zig and LLVM write it, and the processor level is `x86-64-v3`, as GCC, Clang and Rust write it.
+
+## The target
+
+A target is a processor family and an OS, `x86_64-linux` or `x86_64-windows`. `qdx build`, `run`, `test` and `bench` build for the machine the compiler runs on, and `--target` names another. The processor level is a separate setting and fixed at `x86-64-v3`, the only level qdx supports, so it needs no flag until a second level arrives.
+
+Each target records in the compiler its minimum OS version and the reason for it, which is the oldest version that has every feature its runtime calls. Linux stays at 5.14, because the growing stack needs `AT_MINSIGSTKSZ`. The Windows minimum is whatever the Windows runtime turns out to need, worked out the same way and not picked in advance.
+
+The minimum is enforced where the OS allows it to cost nothing.
+
+- **Windows** reads the minimum version fields of the PE header when it loads a program and refuses an older system before any qdx code runs, so the compiler writes the target's minimum there. Windows then shows its own message, and a better one would need every run to look its imports up itself, which the success path does not pay for.
+- **Linux** ignores such a field in a static program, so the rule `x1` has today stays. A program stops at the first missing system call or instruction with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later`.
+
+The docs state each minimum and its reason, and the check compares them with what the compiler records. The name `x1` goes, since it bundled a processor level and a kernel into one word that a second OS would make mean two things.
+
+## Choosing code per OS
+
+A `target os` block declares items for each OS, as Rust's `cfg_if!` groups items under one condition.
+
+```qdx
+target os {
+  linux => {
+    const sys_write = 1
+    pub fn write_out(fd: i64, data: bytes) -> i64 using (io) { ... }
+  },
+  windows => {
+    pub fn write_out(fd: i64, data: bytes) -> i64 using (io) { ... }
+  }
+}
+```
+
+It differs from `cfg_if!` in two ways, both taken from how `match` works in qdx.
+
+- **Every OS is named.** There is no `else`, for the reason `_ =>` is refused in a `match`. The compiler keeps the list of OSes it can target, and a block missing one is refused. The list holds only `linux` until the Windows target lands, and adding `windows` then turns every block that lacks it into a compile error, so the work left is a list the compiler prints.
+- **Every branch is checked on every build.** Rust checks only the branch for the target being built, so Windows code can break unnoticed on a Linux machine. Here every branch is parsed, resolved and type-checked on every compile, as tests are, and only the branch for the target goes on to code generation. Each public name declared in one branch must be declared in every branch with the same signature, and private names may differ.
+
+A `target os` block holds declarations only and sits at the top level of a file. A function whose body differs per OS calls a function that the block declares, so there is one form and a reader finds every OS's version in one place. The compiler knows its own targets and no library, so the block is a general primitive under the rule that the compiler knows only primitives.
+
+## Reaching the OS
+
+There is one primitive per mechanism, and both are unchecked, like the other `raw_` functions.
+
+- **`raw_kernel_call`** runs a Linux system call. It exists only on Linux targets, and using it on another is refused, which the Linux branch of a `target os` block never does.
+- **An `extern` block** declares functions that a system library exports, as Rust's `extern` blocks do.
+
+```qdx
+target os {
+  windows => {
+    extern "kernel32.dll" {
+      fn WriteFile(file: i64, buffer: i64, length: u32, written: i64, overlapped: i64) -> i32
+    }
+  }
+}
+```
+
+A call to such a function uses the Windows x64 calling convention for that call only, and the compiler writes the PE import table from the blocks the program reaches. Parameters and results are integer types, with addresses written as `i64`, since that is all the boundary carries. Linux shared libraries, which the engine will need for the GPU, sound and windows, use the same block once qdx links them, and that is a design of its own.
+
+## Capabilities on portable functions
+
+The capability belongs on what a program calls, not on how the OS is reached.
+
+- **The entry binds every ambient whose type is `()`.** Such an ambient carries no value, so it can only mean permission, and `main` holds every capability. Nothing in the compiler names `io` or `core/sys`.
+- **A test gets no ambients.** A test that reaches `read_file` fails with the ordinary error that `io` is not bound, which replaces the name checks on `raw_kernel_call` and `raw_args` in `compiler/check/tests.qdx`.
+- **The portable functions declare what they need.** `print`, `read_file` and the rest say `using (io)`, and the arguments a program was started with become a second capability, `arguments`, required by `arg_count` and `arg`, whose builtins become `raw_arg_count` and `raw_arg`.
+- **The compiler gates nothing.** `raw_kernel_call` and the functions of `extern` blocks are unchecked, so code that reaches the OS without a capability calls them on purpose, as code that writes memory directly calls `raw_poke`. `find_io_ambient` and the special case for `raw_kernel_call` in ambient inference are deleted.
+
+## The layers
+
+- **`core`** keeps the language's vocabulary, including `print`, `panic` and the `io` capability, with one portable interface. Facts about the machine and the compiler's runtime layout stay in portable files of `core/sys`, and the Linux numbers and system call wrappers move into the `linux` branch of a `target os` block there.
+- **`std`** keeps one API for files, directories and processes, and `std/io` and `std/process` hold a `target os` block with each OS's implementation.
+- **The compiler** keeps everything a target needs from it in one runtime module per OS, which covers the start routine, reading the arguments, `halt` and `raw_stop`, growing the heap and the stack, the check for an older machine and writing the region profile. The code generator calls that module and holds no system call of its own, and `compiler/elf` gains a sibling for PE.
+
+## Windows specifics to settle when its runtime is built
+
+- **Text.** Windows passes paths and arguments as UTF-16, and qdx has only bytes. The Windows branch of `std` converts bytes it treats as UTF-8 to UTF-16 at each call and back, which works on every Windows 10. The alternative, a manifest that switches the process to UTF-8, needs Windows 10 version 1903 and a resource in the executable, so it would raise the minimum for no gain.
+- **The stack.** `stack.md` already settles how the stack grows on Windows, with a vectored exception handler that keeps the bounds in the thread's TEB.
+- **Running tests.** The owner works in WSL, where a Windows executable runs directly from Linux, so `qdx test --target x86_64-windows` can run its tests on the same machine.
+- **Isolation of tests.** Landlock is Linux's. `primitives.md` first measures whether it guards anything the static check does not, and only if it stays does Windows need an equivalent, such as a job object.
+
+## Order of work
+
+1. The target in the compiler, with `--target`, the recorded minimums, the new message for an older machine, and `x1` replaced in the docs and messages.
+2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
+3. The Linux runtime module, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which `compiler_builds_tasks` and every benchmark confirm by running the same instructions.
+4. `core/sys` split into its portable part and its `linux` branch, and `std/io` and `std/process` written against portable functions with a `linux` branch.
+5. Capabilities on portable functions, replacing the capability step in `primitives.md`.
+6. `extern` blocks and the PE writer.
+7. The Windows runtime module, which settles the Windows minimum, then `windows` added to the list of OSes and every block it reports filled in.
