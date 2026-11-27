@@ -579,7 +579,7 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
       r with { fresh: false, cases: [] }
     },
     v_if(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let rt = check_term_val(facts, then_t, base_owned, base_cases, next_outer);
@@ -619,7 +619,7 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
     },
     v_block(body) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       check_term_val(facts, body, owned, owned_cases, next_outer)
     },
     v_region(body, _, _) => {
@@ -627,7 +627,7 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
       r with { owned: owned, owned_cases: owned_cases }
     },
     v_switch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
@@ -706,8 +706,12 @@ fn mark_term_read(self: map[bytes, bool], t: term) -> map[bytes, bool] {
   self.mark_steps_read(t.steps, t.result)
 }
 
-fn collect_after_reads(outer: map[bytes, bool], after_steps: list[step], after_result: value, has_after: bool) -> map[bytes, bool] {
-  if has_after { outer.mark_steps_read(after_steps, after_result) } else { outer }
+fn collect_after_reads(outer: map[bytes, bool], owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]], after_steps: list[step], after_result: value, has_after: bool)
+  -> map[bytes, bool] {
+  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0) {
+    outer.mark_steps_read(after_steps, after_result)
+  } else { outer }
 }
 
 fn check_arms_val(facts: unique_facts, arms: list[ir_arm], base_owned: map[bytes, bool],
@@ -908,7 +912,7 @@ fn check_funcs_once(facts: unique_facts, funcs: list[ir_func]) -> unique_facts {
 }
 
 fn solve_unique(facts: unique_facts, funcs: list[ir_func]) -> unique_facts {
-  let next = check_funcs_once(facts with { changed: false }, funcs);
+  let next = region { check_funcs_once(facts with { changed: false }, funcs) };
   if next.changed { solve_unique(next, funcs) } else { next }
 }
 
@@ -963,7 +967,7 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned: r.owned, owned_cases: r.owned_cases, fresh: false, cases: [])
     },
     v_if(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let rt = rewrite_term(facts, then_t, base_owned, base_cases, next_outer);
@@ -1014,7 +1018,7 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
     },
     v_block(body) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       let r = rewrite_term(facts, body, owned, owned_cases, next_outer);
       rewrite_res(value: value(at: v.at, kind: v_block(body: r.term)),
         owned: r.owned, owned_cases: r.owned_cases, fresh: r.fresh, cases: r.cases)
@@ -1025,7 +1029,7 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned: owned, owned_cases: owned_cases, fresh: r.fresh, cases: r.cases)
     },
     v_switch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
       let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
@@ -1125,15 +1129,18 @@ fn rewrite_term(facts: unique_facts, t: term, owned: map[bytes, bool],
 fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
   match funcs {
     nil() => [],
-    cons(head, tail) => {
-      let flags = match facts.unique_params.value_of(head.name) {
-        found(fl) => fl,
-        missing() => []
-      };
-      let start_owned = params_owned(head.params, flags, empty_map());
-      let r = rewrite_term(facts, head.body, start_owned, empty_map(), empty_map());
-      cons(head: head with { body: r.term }, tail: rewrite_funcs(facts, tail))
-    }
+    cons(head, tail) =>
+      if not head.body.has_vec_update_term() {
+        cons(head: head, tail: rewrite_funcs(facts, tail))
+      } else {
+        let flags = match facts.unique_params.value_of(head.name) {
+          found(fl) => fl,
+          missing() => []
+        };
+        let start_owned = params_owned(head.params, flags, empty_map());
+        let r = rewrite_term(facts, head.body, start_owned, empty_map(), empty_map());
+        cons(head: head with { body: r.term }, tail: rewrite_funcs(facts, tail))
+      }
   }
 }
 

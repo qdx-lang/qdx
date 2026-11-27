@@ -299,7 +299,22 @@ Loop regions and `P3b` completely eliminated the linear heap growth and 3× scra
 | `sha256_records` | **5,472 B** (constant) | 192 B |
 | `sha256_lists` | 59.1 MiB at 1 MiB (linear, no regions) | — |
 
-## 7. How it was measured
+## 7. Current snapshot (27 November 2026, after dropping redundant per-block region)
+
+Removing the redundant per-block `region` in `std/crypto/sha256` cut 1 MiB `rep` from `2,228,779` to **`33,236`** (67× fewer), lowering pure instructions from `59.66/B` to **`56.12/B`** and raising sustained throughput to **324–333 MiB/s** (`taskset -c 0`):
+
+| Input | `std/crypto/sha256` wall | Throughput | Heap kept |
+| --- | ---: | ---: | ---: |
+| 64 B | 1,835 ns | 33.3 MiB/s | — |
+| 1 KiB | 4,291 ns | 227.6 MiB/s | — |
+| 4 KiB | 12,546 ns | 311.4 MiB/s | — |
+| 64 KiB | 0.193 ms | **323.6 MiB/s** | **48 B** |
+| 1 MiB | 3.073 ms | **325.4 MiB/s** | **48 B** |
+| 16 MiB | 48.089 ms | **332.7 MiB/s** | **48 B** |
+
+- **1 MiB pure instructions:** **58,844,376 (`56.12 inst/B`)**, `push_pop` 1,049,410, `mem` 11,192,242, `branch` 590,207, `call` 295,214, `div` 19, `rep` 33,236.
+
+## 8. How it was measured
 
 The machine runs Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`) on an Intel Core i7-14650HX with 24 logical processors, 15.5 GiB of RAM and 4.0 GiB of swap that no run used. Every run was pinned to logical processor 0 with `sched_setaffinity`.
 

@@ -126,3 +126,17 @@ The `P1a` breakdown makes the bottleneck unmistakable:
 2. **`vec` merge sort beats `list` merge sort decisively:** At `N = 256,000`, `sort_vec` runs in **40.5 ms** vs `sort_list`'s **83.8 ms** (**2.07× faster**), allocates **4.60× less heap** (`44.9 MiB` vs `206.5 MiB`), and makes **7.1× fewer calls** (`16,048` vs `114,359` at `N = 4,000`).
 3. **Remaining `pop` observation:** In `drain_vec`, `pop` was single-call inlined into `drain_vec`, so `vec_item(top, rest)` was constructed and immediately matched inside `drain_vec` (costing 24 B per pop, `22.9 MiB` at `1M` pops, while `truncated` itself ran 100% in-place with zero array copies). Eliminating short-lived matched union allocations inside a single function (union unboxing of `let x = make_case(...); match x { ... }`) would drop `pop`'s heap to `0 B` as well.
 4. **Zero regression on existing benchmarks:** Because `with_unique_vecs_in_place()` fast-paths out when a program has no `vec` updates, all 5 existing benchmarks and `compiler_builds_tasks` remain at `1.000`.
+
+## 3. Current snapshot (27 November 2026, after `L2` + `C1` + compiler perf fixes)
+
+Re-measured on the current seeded compiler (`taskset -c 0`, same workloads):
+
+| Workload | `N = 16,000` | `N = 64,000` | `N = 256,000` | `N = 1,000,000` | Heap (`1M` / `256K`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `push` | 0.062 ms (3.9 ns/op) | 0.255 ms (4.0 ns/op) | 0.984 ms (3.8 ns/op) | **4.313 ms (4.3 ns/op)** | 16.00 MiB (`1M`) |
+| `with_at` | 0.029 ms (1.8 ns/op) | 0.114 ms (1.8 ns/op) | 0.595 ms (2.3 ns/op) | **4.696 ms (4.7 ns/op)** | **0 B** (`1M`) |
+| `pop` | 0.096 ms (6.0 ns/op) | 0.382 ms (6.0 ns/op) | 1.573 ms (6.1 ns/op) | **6.721 ms (6.7 ns/op)** | 22.89 MiB (`1M`) |
+| `sort_vec` | 1.743 ms (109.0 ns/op) | 8.085 ms (126.3 ns/op) | **37.081 ms (144.8 ns/op)** | — | 44.87 MiB (`256K`) |
+| `sort_list` *(ref)* | 3.294 ms (205.9 ns/op) | 16.793 ms (262.4 ns/op) | 74.609 ms (291.4 ns/op) | — | 206.46 MiB (`256K`) |
+
+`push` runs at **232M pushes/s**, `with_at` at **213M random updates/s** with **0 B** heap, `pop` at **149M pops/s**, and `sort_vec` beats `sort_list` by **2.01×** with **4.60× less heap** at `N = 256,000`.
