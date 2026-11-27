@@ -63,6 +63,22 @@ Four small changes in `std/crypto/blake3/blake3.qdx` unlocked the compiler's exi
 - **AVX2 (`u32x8` primitives on `x1`):** 8-way parallel chunk compression in 16 `ymm` registers (zero spills) targets **~1.5–2.5 GiB/s** on a single core.
 - **Deterministic fork-join (`P11`):** Splitting the Merkle tree across cores targets **10+ GiB/s** (RAM bandwidth ceiling).
 
-## 6. How it was measured
+## 6. Current snapshot (27 November 2026, after `L2` + `C1` + `P7b`)
+
+Re-measured on the current seeded compiler (`taskset -c 0`, same methodology):
+
+| Input | `blake3` (8-way AVX2) | `sha256` (`std/crypto/sha256`) | BLAKE3 vs SHA-256 | Heap |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B | 1,268 ns (48.1 MiB/s) | 1,835 ns (33.3 MiB/s) | **1.45×** | — |
+| 1 KiB | 2,348 ns (415.9 MiB/s) | 4,291 ns (227.6 MiB/s) | **1.83×** | — |
+| 4 KiB | 6,213 ns (628.8 MiB/s) | 12,546 ns (311.4 MiB/s) | **2.02×** | — |
+| 64 KiB | 0.042 ms (1,488 MiB/s) | 0.193 ms (323.6 MiB/s) | **4.60×** | **48 B** |
+| 1 MiB | 0.596 ms (1,677 MiB/s) | 3.073 ms (325.4 MiB/s) | **5.15×** | **48 B** |
+| 16 MiB | 9.838 ms (1,626 MiB/s) | 48.089 ms (332.7 MiB/s) | **4.89×** | **48 B** |
+| 128 MiB | **63.408 ms (2,019 MiB/s)** | — | **~6.1×** | **48 B** |
+
+- **1 MiB pure instructions:** `blake3` **6,598,620 (`6.29 inst/B`)**, `push_pop` 8,672, `mem` 586,368, `branch` 543,030, `call` 1,964, `rep` 342; `sha256` **58,844,376 (`56.12 inst/B`)**, `rep` 33,236 (down from `59.66 inst/B` after removing the redundant per-block region).
+
+## 7. How it was measured
 
 Same machine and methodology as [sha256-scaling.md](sha256-scaling.md): Linux x86-64 (`6.18.58.1-microsoft-standard-WSL2`) on an Intel Core i7-14650HX, pinned to logical processor 0 with `taskset -c 0`, timing `blake3()` alone with `clock_gettime(CLOCK_MONOTONIC)` and `heap_size()` before and after the call, and counting pure instructions with `--count-instructions` minus a setup-only binary.

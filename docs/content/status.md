@@ -110,6 +110,10 @@ These are intended, and nothing below works today.
 
 Newest first. A change that can break an existing program is marked.
 
+**27 November 2026**
+
+- Fixed three compiler memory/time blowups affecting cold `qdx test`, `--mutants`, and self-compilation: restored `map[i64, var_info]` for persistent `solver.vars` in `compiler/check/unify.qdx` (avoiding $O(N^2)$ non-unique `vec` copies), collapsed $O(C^2)$ two-value `fold` arms in `compiler/check/derive.qdx` (`paired_arms`) into a single or-pattern arm per case (e.g. `75 × 75 → 75 × 2` for `machine_op`), and guarded `collect_after_reads` + added per-round `region` and `has_vec_update_term` skipping in `compiler/ir/unique.qdx`. Cold `qdx test` dropped up to **8.7×** (`compiler/checked` `7.45 s / 7.55 GiB → 0.85 s / 0.77 GiB`, `compiler/ir` `12.77 s / 8.07 GiB → 2.01 s / 2.10 GiB`, `compiler/ast` `7.34 s / 6.89 GiB → 1.31 s / 1.26 GiB`), `build compiler` dropped `9.94 s / 5.55 GiB → 3.82 s / 1.72 GiB`, and `compiler_builds_tasks` dropped **5.6%** (`514.9M → 486.1M` instructions). Updated `docs/bench/` (`blake3`, `sha256`, `vec`).
+
 **26 November 2026**
 
 - Added `C1` Phase 3 (`io@core/sys` capability gating): declared `pub ambient io: ()` in `core/sys`, gated `raw_kernel_call` on `io@core/sys`, implicitly provided `io@core/sys` in `main`, erased `()`-typed ambients to zero runtime instructions/registers during lowering, annotated `using (io@core/sys)` on IO `pub fn`s across `core/`, `std/`, and `compiler/`, and refactored `compiler/ir/fields.qdx` onto `ambient mut fields_next: i64` (removing 5 `got_*` records).
