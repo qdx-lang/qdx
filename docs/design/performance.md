@@ -86,7 +86,7 @@ After the register backend, the third inlining rule, unrolling over fixed values
 
 ## Target
 
-SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256-scaling.md` describes, scalar C built with `gcc -O2 -march=x86-64-v3 -mno-sha`, which uses neither SHA instructions nor SIMD and so runs at the level qdx calls x1, hashes 128 MiB at 409 MiB/s in about 38 instructions a byte. That is what the algorithm costs on this machine when nothing is wasted, so it is the target: `sha256_records`, the clean version, at about 40 instructions a byte and within the range `tasks -- compare` shows of 409 MiB/s. The C figure is a measuring stick, taken with the method of the bench report, and nothing of it enters qdx.
+SHA-256 is the benchmark with a known floor. On the machine `docs/bench/sha256.md` describes, scalar C built with `gcc -O2 -march=x86-64-v3 -mno-sha`, which uses neither SHA instructions nor SIMD and so runs at the level qdx calls x1, hashes 128 MiB at 409 MiB/s in about 38 instructions a byte. That is what the algorithm costs on this machine when nothing is wasted, so it is the target: `sha256_records`, the clean version, at about 40 instructions a byte and within the range `qdx bench --compare --time` shows of 409 MiB/s. The C figure is a measuring stick, taken with the method of the bench report, and nothing of it enters qdx.
 
 Measured on hashing alone, with the input made before the clock starts, `sha256_records` runs 542 instructions a byte at about 70 MiB/s and `sha256_parameters` 252 at about 95 MiB/s. The milestones on the way are these.
 
