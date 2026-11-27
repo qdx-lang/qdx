@@ -479,7 +479,11 @@ fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
 
 ## Tuples
 
-A tuple groups unnamed values of any types in order: `()` is the empty tuple, `(T,)` is a 1-tuple (requiring the trailing comma), and `(A, B, ...)` is an N-tuple. Elements are read by zero-based index (`t.0`, `t.1`) or taken apart in `let` (`let (a, b) = t;`). Tuples automatically derive `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`, `reported` and any user-defined derived trait when their element types support it.
+A tuple groups unnamed values of any types in order. `()` is the empty tuple, `(T,)` holds one value and needs the trailing comma so it is not read as a value in parentheses, and `(A, B, ...)` holds any number of values. The same forms write a tuple's type and its value, and the values are worked out left to right.
+
+An element is read by its position from 0, as in `t.0` and `t.1`, and a position past the end is refused when the program is compiled, naming the tuple's type and its size. A `let` takes a tuple apart with as many names as it has elements, as in `let (a, b) = t;`. `_` skips an element, a name can itself be a tuple of names, as in `let ((a, b), c) = t;`, and a type may follow the names, as in `let (a, b): (i64, bytes) = t;`. A `let` with the wrong number of names is refused.
+
+A tuple has every [derived function]({{< relref "#derived-functions" >}}) its element types have, including `==`, `<`, `show`, hashing, encoding and test reports, and reflection sees its elements as fields named `0`, `1` and so on. `show` writes it as it is written in source, so `(1, "hi")` shows as `(1, "hi")`.
 
 ```qdx
 fn swap[A, B](p: (A, B)) -> (B, A) { (p.1, p.0) }
@@ -496,9 +500,15 @@ fn main() -> i64 {
 
 ## Ambients and `let mut`
 
-An `ambient` declares a module-level named slot whose value flows down the call tree automatically, bound for a block's dynamic extent with `with`. An `ambient mut` slot may also be updated (`name = expr`), threading the new value back up through calls, `if`, `match` and `region` without pointers or aliasing. Private functions infer ambient usage automatically; `pub fn` and `trait` methods declare required ambients with `using (...)`.
+An `ambient` is a named value declared at the top of a file, as in `ambient depth: i64`, that every call below a `with` can read without it being passed. `with depth = 5 { ... }` gives it a value for the block and every call made from it, and a nested `with` gives a new value for its own block and leaves the outer one as it was afterwards. A function that reads an ambient no `with` above it has bound is refused. Ambients follow the [module]({{< relref "#modules" >}}) rules, so one is private unless declared `pub ambient`, and another directory writes it with its address.
 
-Local mutable bindings `let mut x = expr;` follow the same SSA update rule inside a function.
+An `ambient mut` can also be given a new value with `name = expr`, bound with `with mut`. The new value is seen by the rest of the block and goes back to the caller, through calls, `if`, `match` and `region`, as if each function took the value and returned the new one with its result. Nothing is shared, so the value is never changed under another reader. An update made before a `?` returns an error stays made, and a caller that wants to throw such updates away opens its own `with mut` for the call. `let mut x = expr;` follows the same rule for a name inside one function.
+
+A private function needs no list of the ambients it uses, since the compiler works them out from its calls. A `pub fn` lists every ambient its body reaches and does not bind itself, as in `pub fn read_file(path: bytes) -> result[bytes, io_error] using (io@core/sys)`, so its signature shows everything it depends on. A missing ambient and one listed but not used are both refused. A `trait` function's `using` is part of the trait, and an `impl` may use those ambients or fewer, so a trait without `using`, such as `equatable`, has no `impl` that reaches one.
+
+Calls, tuples and records work out their parts from left to right, which is part of the language rather than a choice of the compiler, so a program that updates an `ambient mut` inside call arguments gets the same result in every build. A closure that reads an ambient captures its value where the closure is made, as it captures any other name, so calling it later under another `with` still sees the first value.
+
+An ambient of type `()`, such as `io@core/sys`, carries no value and stands for a permission. `raw_kernel_call` needs `io@core/sys`, `main` is given it, and a test is not, so a test that reaches an OS call is refused.
 
 ```qdx
 ambient mut next: i64

@@ -53,9 +53,9 @@ Instead of copying results out of isolated worker heaps on `join`, all threads s
 
 ## Dependencies
 
-- `F1b` (closures) — built.
-- `D1` (Linux growing stack) — built; worker stacks (`stack.md`) land in step 1 below.
-- `H2` (BLAKE3) — built; serves as the primary scaling benchmark (target: 10+ GiB/s on 24 threads).
+- `F1b` (closures) is built.
+- `D1` (the Linux growing stack) is built, and worker stacks (`stack.md`) land in step 1 below.
+- `H2` (BLAKE3) is built and serves as the main scaling benchmark, with a target of 10 GiB/s or more on 24 threads.
 
 ## Order of work
 

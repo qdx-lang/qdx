@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `testing.md`, `tuples.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -44,6 +44,6 @@ Before deciding, measure two things: (1) which world operations reflection canno
 
 Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique.qdx`), and motivates const generics `[T; N]`.
 
-### Compiler-threaded ambient values and capabilities (`C1`)
+### Accumulating ambients and more capabilities (`C1`)
 
-Tracked in `ambient.md`. Whole-program inferred read-only context, auto-threaded `mut` state (lowered to `P7` register returns and `unique.qdx` in-place updates), deterministic `P11`-safe `collect`/`reduce` accumulators, and `io`/`random`/`clock` capabilities — with explicit `using (...)` only at `pub fn` boundaries.
+Tracked in `ambient.md`. Ambients, `ambient mut` and the `io` capability are built. What remains is `collect` and `reduce` accumulators that combine in a fixed order across `P11` `join` branches, and the `random` and `clock` capabilities.
