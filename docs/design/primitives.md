@@ -55,6 +55,17 @@ The slots that `--count-instructions` writes are laid out in `compiler/codegen/c
 
 The commits that brought pure coverage to 100% added tests such as `ast_helpers_build_and_query_declarations` and `lowered_and_ir_passes_optimize_program`. They run code so that it counts as covered, but their names state no rule and many cannot name the mutation that would make them fail. Each test added on 24 to 26 November is either renamed to the rule it pins or deleted. `--mutants` shows which ones guard something, since a test that kills no mutant pins nothing. Coverage then stops being a target and becomes a way to find code no rule explains, which is either missing a test or should be deleted.
 
+## Messages and help text
+
+- **`qdx bench` options hide their defaults.** `--layout-seeds` and `--pin-cpu` are `maybe[i64]` with the default written by hand in the help text ("(default: 1)"), so `std/cli` cannot show it as `[default: ...]` the way it does for `-o`, and the text can drift from the code. They become fields with real defaults. `--pin-cpu` defaulting to CPU 0 is also a number picked by feel, since on a machine with P-cores and E-cores the first CPU says nothing about which kind it is, so it becomes required with `--time`.
+- **`<save>` and `<compare>`** are the field names shown as placeholders, where `<name>` says what to type.
+- **`--help` appears under `qdx clean`** in `qdx --help`, as if it were an option of that command only. It belongs on its own line after the commands.
+- **A short SIMD load stops with "simd_le_at: offset is outside the bytes"** (`compiler/codegen/simd.qdx`), naming an internal operation the program never wrote. The message names the function that was called, as in `u8x32_le_at`.
+
+## Landlock and the static check
+
+Tests were confined to their directory with Landlock on 24 November, and on 26 November the compiler began refusing any test that reaches an OS call. Since then a test body cannot touch the filesystem at all, so Landlock only confines the runner in `std/testing`, which is trusted library code. Each test process still pays for `prctl`, the ruleset, an `open` and three Landlock calls. That cost is measured per test, and unless Landlock is shown to guard something the static check misses, it goes, which also removes the Landlock constants from `core/sys`. After the capabilities step the static check is the ordinary "not bound" error, so the argument is the same.
+
 ## Block statements without `;`
 
 An `if` used as a statement needs a trailing `;` before the next `let`, and leaving it out gives "expected '}' but found keyword 'let'". Agents coming from Rust leave it out every time. A statement that ends in a block (`if`, `match`, `with`, `region` or a plain block) and has the value `()` will end without `;`, and that is its only form. A block statement whose value is not `()` gets an error saying the value is unused.
@@ -78,5 +89,10 @@ An `if` used as a statement needs a trailing `;` before the next `let`, and leav
 4. Block statements without `;`.
 5. Builtins declared in `core`, then capabilities bound at the entry.
 6. `opaque` and benchmarks as library code, then deleting `bench.md`.
-7. The numbers picked by feel.
-8. The tests that pin no rule.
+7. The numbers picked by feel, and the messages and help text.
+8. Measuring Landlock against the static check, and removing it if it guards nothing.
+9. The tests that pin no rule.
+
+## Checked and found sound
+
+The same review probed the rest of the new work, and these held. Updating a `vec` in place never changed an older copy, whether that copy was kept in a record, a tuple, a closure's captures, a list of earlier versions or across a region, or when two updates started from one value. SIMD arithmetic wraps, survives a region inside records and lists, and refuses operators a lane width lacks. The test cache reran a test after a function it calls changed. `std/cli` suggests the closest spelling for a mistyped command or option and exits with status 2. Notes find their `note` type through the same lookup list syntax uses, which predates this work. The closure flow analysis in `compiler/check/flow.qdx` was not reviewed line by line, and its tests pass.

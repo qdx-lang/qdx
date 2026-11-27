@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `K1` | Open | Move library knowledge out of the compiler (builtins declared in `core`, `()` ambients as capabilities, `opaque` and benchmarks in `std/bench`), and fix the docs, numbers and tests from the 24 to 27 November review | `primitives.md` | none | Measuring `P10e` onward on the library form of `measure` |
+| `K1` | Open | Move library knowledge out of the compiler (builtins declared in `core`, `()` ambients as capabilities, `opaque` and benchmarks in `std/bench`), and fix the docs, numbers, messages and tests from the 24 to 27 November review, and measure Landlock against the static test check | `primitives.md` | none | Measuring `P10e` onward on the library form of `measure` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `core/sys` sockets | Remote `qdx get`; drives streaming byte/hash traits |
 | `E1` | Open | Engine primitives (component queries, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | Worlds-in-engine decision | PRNG for `T3`, declarative game rules |
