@@ -253,10 +253,10 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'; the known types are u8, u16, u32, u64, i8, i16, i32, i64, bool, bytes, never, entity and the records, unions and worlds a program declares
+unknown type 'float'; the known types are the integer types such as u8 and i64, bool, bytes, never, entity, vec[T], the vector types such as u32x8, tuples such as () and (i64, bytes), function types such as fn(i64) -> bool, and the records, unions and worlds a program declares
 ```
 
-Use one of the built-in types or declare a record, union, component or world with that name. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
+Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
 
 ### int is written i64
 

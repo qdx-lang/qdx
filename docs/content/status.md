@@ -19,7 +19,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
-- Results (`result[T, E]`, `unit`), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
+- Results (`result[T, E]`, with `result[(), E]` for success with nothing to return), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
 - `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **27 November 2026**
 
+- **Breaking:** the record `unit` is removed, since the empty tuple `()` means the same and works wherever a type does. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`, and `write_file`, `make_directory` and `rename_file` in `std/io` now return `result[(), io_error]`. The message for an unknown type now lists tuples, `vec[T]`, the vector types and function types beside the other built-in types.
 - **Breaking:** a closure that captures a value without a trait is refused when it reaches a use of that trait through the items of a `vec`, an ambient or a `let mut` name, as it already was through calls, records and lists. Such programs compiled before and gave an answer for a comparison the language says has none. Programs without capturing closures compile with the same instructions as before.
 - Constant data, such as bytes literals, SIMD constants and records made only of constants, lives once in the executable's read-only data instead of being built when it is used. BLAKE3 over 64 KiB takes 0.965 of the instructions and 0.15 of the branches it did.
 - A union made and matched in the same function is no longer made. Taking an item off a `vec` allocates nothing and runs 0.60 of the instructions it did.
