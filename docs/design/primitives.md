@@ -1,6 +1,6 @@
 # Back to primitives
 
-Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, and the removal of the `heap_size()` guard in union unboxing are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
+Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, and the counter slots defined once in `core/sys` are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
@@ -38,10 +38,6 @@ The call through `opaque(f)` costs the same few instructions on every `measure`.
 
 This deletes `e_measure` and its cases across the compiler, the `#[bench]` parsing, `compiler/check/bench.qdx` and the extra module in the loader. `opaque` is also usable by any program or test, where `measure` was usable only in bench programs.
 
-## Counter slots defined once
-
-The slots that `--count-instructions` writes are laid out in `compiler/codegen/count.qdx` (`count_slot = -(5 * word)` and the six after it), and `std/bench` reads the same slots through its own copies of the offsets (`bench_count_offset = 40` up to `bench_rep_offset = 88`). Moving the slots in one place leaves the other reading the wrong words with no error. The offsets will be constants in `core/sys`, which the compiler already reads for `word_size` and `page_size`, and both sides will use them.
-
 ## Numbers picked by feel
 
 - **`mutant_timeout_ms = 1000`** in `compiler/mutants.qdx`. A mutant that loops forever has to be stopped, but a fixed second is too long for most tests and too short for a slow one. The bound will be the unmutated test's own instruction count times a factor that is stated and justified, checked with the counting the compiler already has, so the result is the same on every machine.
@@ -74,13 +70,12 @@ An `if` used as a statement needs a trailing `;` before the next `let`, and leav
 
 ## Order of work
 
-1. Counter slots defined once.
-2. Block statements without `;`.
-3. Builtins declared in `core`, then capabilities bound at the entry.
-4. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
-5. The numbers picked by feel, and the messages and help text.
-6. Measuring Landlock against the static check, and removing it if it guards nothing.
-7. The tests that pin no rule.
+1. Block statements without `;`.
+2. Builtins declared in `core`, then capabilities bound at the entry.
+3. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
+4. The numbers picked by feel, and the messages and help text.
+5. Measuring Landlock against the static check, and removing it if it guards nothing.
+6. The tests that pin no rule.
 
 ## Checked and found sound
 
