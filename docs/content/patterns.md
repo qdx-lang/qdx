@@ -98,7 +98,7 @@ To look values up by a key, keep them in a [map]({{< relref "library#maps" >}}) 
 
 ## More than one result
 
-A function returns one value. When it has two results, declare a record that holds both.
+A function returns one value, which can be a [tuple]({{< relref "language#tuples" >}}) when it has several results, as `(i64, bytes)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
 
 ```qdx
 record halves { before: bytes, after: bytes }

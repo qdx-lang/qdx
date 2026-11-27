@@ -117,14 +117,15 @@ Write `print(5.to_text())`.
 
 ## An if without else
 
-Every `if` produces a value, so it needs both branches. When there is nothing to do in one of them, produce a value that says so.
+Every `if` produces a value. An `if` without `else` produces `()`, the empty tuple, so its branch must produce `()` too, which a block ending in `;` does. When the branch produces something else, write the `else`.
 
 ```qdx
 fn warned(self: i64) -> i64 {
-  if self < 0 { print("negative points\n") } else { 0 }
+  if self < 0 { print("negative points\n"); };
+  self
 }
 
-fn main() -> i64 { (-1).warned() }
+fn main() -> i64 { (-1).warned() + 1 }
 ```
 
 ```output
@@ -232,11 +233,11 @@ There are no interfaces, abstract classes or virtual calls. A trait names functi
 
 ## Returning several values
 
-There are no tuples. Declare a record and return that. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).
+Return a [tuple]({{< relref "language#tuples" >}}), as in `-> (i64, bytes)`, and take it apart with `let (count, rest) = ...;`. When the values need names to be understood, declare a record instead. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).
 
 ## A constant or a global
 
-There are no global variables. A fixed value known when the program is compiled is declared with `const`: see [constants]({{< relref "language#constants" >}}). A value that changes during a run is passed as a parameter.
+There are no global variables. A fixed value known when the program is compiled is declared with `const`, as described under [constants]({{< relref "language#constants" >}}). A value that changes during a run is passed as a parameter, or declared as an [ambient]({{< relref "language#ambients-and-let-mut" >}}) when many calls in a row need it, which the compiler then passes for you.
 
 ```qdx
 const dice_sides = 6
