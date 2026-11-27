@@ -109,7 +109,7 @@ The compiler has no `target os` block, since it reaches its host only through `s
 
 1. The target in the compiler, with `--target`, the recorded minimums, the new message for an older machine, and `x1` replaced in the docs and messages.
 2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
-3. The compiler's jobs for the executable, `image`, `start`, `memory`, `machine` and `profile`, each with its `linux` module, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 4 of `layout.md`.
+3. The compiler's jobs for the executable, `image`, `start`, `memory`, `machine` and `profile`, each with its `linux` module, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 3 of `layout.md`.
 4. The root of `std` as the prelude, `print` moved there, `core/machine` for the portable part of `core/sys`, `std/sys` grouped by job with its `linux` branches, `std/os/linux` for what only Linux has, and `std/io` and `std/process` written once on `std/sys`.
 5. Capabilities on portable functions, replacing the capability step in `primitives.md`.
 6. `extern` blocks and `image/pe`.
