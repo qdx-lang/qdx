@@ -49,6 +49,7 @@ The slots that `--count-instructions` writes are laid out in `compiler/codegen/c
 ## Numbers picked by feel
 
 - **`mutant_timeout_ms = 1000`** in `compiler/mutants.qdx`. A mutant that loops forever has to be stopped, but a fixed second is too long for most tests and too short for a slow one. The bound will be the unmutated test's own instruction count times a factor that is stated and justified, checked with the counting the compiler already has, so the result is the same on every machine.
+- **Two inlining passes** in `compiler/ir/inline.qdx` (`inline_once().inline_once()`, from `P10b`). A second pass was added because one pass left calls that only became inlinable after it, and nothing shows that two is always enough, so the count is a number picked by feel. Every pass removes each function it inlines, so repeating until a pass inlines nothing always ends, and the result no longer depends on how deep a chain is. The extra compile time is measured on `compiler_builds_tasks` before it lands.
 - **`bench_compare_rounds = 30`, `default_warmup_runs = 3`, `default_timed_samples = 15` and `min_timed_ns`** in `compiler/bench.qdx` and `std/bench`. Each needs a stated reason or a derivation, such as stopping when the confidence interval is narrow enough, and otherwise becomes a required option. `bench_outside_share = 40` follows from the 95% interval and stays, with that reason written next to its use in `docs/content/commands.md`.
 
 ## Tests that pin no rule
