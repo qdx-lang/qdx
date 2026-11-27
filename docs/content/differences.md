@@ -117,11 +117,11 @@ Write `print(5.to_text())`.
 
 ## An if without else
 
-Every `if` produces a value. An `if` without `else` produces `()`, the empty tuple, so its branch must produce `()` too, which a block ending in `;` does. When the branch produces something else, write the `else`.
+Every `if` produces a value. An `if` without `else` produces `()`, the empty tuple, so its branch must produce `()` too, which a block ending in `;` does. When the branch produces something else, write the `else`. As in Rust, such an `if` on a line of its own needs no `;` after its brace.
 
 ```qdx
 fn warned(self: i64) -> i64 {
-  if self < 0 { print("negative points\n"); };
+  if self < 0 { print("negative points\n"); }
   self
 }
 

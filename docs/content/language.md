@@ -328,6 +328,8 @@ const greeting = embed("data/greeting.txt")
 
 A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block that is empty or ends with a semicolon produces `()`.
 
+A statement that starts with `if`, `match`, `with`, `region` or `{` ends at its closing brace, as in Rust, so it needs no semicolon when its value is `()`, as `if late { count = count + 1; }` is. Such a statement whose value is not `()` is refused, since nothing would use it, and an operator right after its brace is refused too, since the statement has already ended. Writing it in parentheses makes it an ordinary expression again, as in `(if a { 1 } else { 2 }) + 3`.
+
 `let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`. A tuple can be taken apart in a `let`, including nested tuples and `_` to ignore an element: `let (a, _) = pair;`.
 
 ```qdx

@@ -184,7 +184,23 @@ Common forms and their causes:
 | `expected ')' but found ...` | A missing comma or closing parenthesis. |
 | `expected '->' but found '{'` | A function without a result type. |
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
+| `a statement that starts with 'if' ends at its block, so put it in parentheses to use its value with an operator, ...` | An `if`, `match`, `with`, `region` or block at the start of a line followed by an operator. |
 | `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file. |
+
+### a statement ending in a block must be ()
+
+```qdx
+fn main() -> i64 {
+  if true { 1 } else { 2 }
+  0
+}
+```
+
+```error
+a statement ending in a block with no ';' must be () but is i64
+```
+
+An `if`, `match`, `with`, `region` or block that starts a line and is not the block's last line is a statement on its own, so its value would be lost. Write `let` before it to keep the value, or end it with `;` to drop it on purpose.
 
 ### 'if' without 'else' produces ()
 

@@ -113,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **27 November 2026**
 
+- A statement that starts with `if`, `match`, `with`, `region` or `{` ends at its closing brace, as in Rust, so `if late { count = count + 1; }` needs no `;` before the next line. Its value must be `()`. **Breaking:** such a statement followed by an operator, as in `if a { 1 } else { 2 } + 3` at the start of a line, is refused with a message saying to put it in parentheses.
 - A function that calls `heap_size()` gets the same optimisations as any other, so a union it makes and matches itself is no longer made, and `heap_size()` there reports less. Benchmarks are unchanged.
 - **Breaking:** the record `unit` is removed, since the empty tuple `()` means the same and works wherever a type does. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`, and `write_file`, `make_directory` and `rename_file` in `std/io` now return `result[(), io_error]`. The message for an unknown type now lists tuples, `vec[T]`, the vector types and function types beside the other built-in types.
 - **Breaking:** a closure that captures a value without a trait is refused when it reaches a use of that trait through the items of a `vec`, an ambient or a `let mut` name, as it already was through calls, records and lists. Such programs compiled before and gave an answer for a comparison the language says has none. Programs without capturing closures compile with the same instructions as before.

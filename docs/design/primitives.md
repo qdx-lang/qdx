@@ -1,6 +1,6 @@
 # Back to primitives
 
-Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, and the counter slots defined once in `core/sys` are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
+Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, the counter slots defined once in `core/sys`, and statements that end at their block without `;` are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
@@ -59,23 +59,20 @@ The commits that brought pure coverage to 100% added tests such as `ast_helpers_
 
 Tests were confined to their directory with Landlock on 24 November, and on 26 November the compiler began refusing any test that reaches an OS call. Since then a test body cannot touch the filesystem at all, so Landlock only confines the runner in `std/testing`, which is trusted library code. Each test process still pays for `prctl`, the ruleset, an `open` and three Landlock calls. That cost is measured per test, and unless Landlock is shown to guard something the static check misses, it goes, which also removes the Landlock constants from `core/sys`. After the capabilities step the static check is the ordinary "not bound" error, so the argument is the same.
 
-## Block statements without `;`
-
-An `if` used as a statement needs a trailing `;` before the next `let`, and leaving it out gives "expected '}' but found keyword 'let'". Agents coming from Rust leave it out every time. A statement that ends in a block (`if`, `match`, `with`, `region` or a plain block) and has the value `()` will end without `;`, and that is its only form. A block statement whose value is not `()` gets an error saying the value is unused.
-
 ## Open questions
+
+- A block statement whose value is `()` can still be written with `;` after its brace, so `if a { b(); };` and `if a { b(); }` are two forms of one thing. Refusing the `;` would follow the one-form rule, and the tree has about 700 lines ending in `};`, many of them `let` statements that keep theirs. The owner decides before anything is refused.
 
 - `qdx test`, `--coverage` and `--mutants` build their programs from `run_tests@std/testing` and exclude `@std/testing` from mutation (`compiler/testing.qdx`, `compiler/coverage.qdx`, `compiler/mutants.qdx`). That is the command layer naming its runner, as `qdx bench` will name its own, rather than the language naming a library. It may be acceptable there, and reflection over declarations (`R2`) could remove it later.
 - The statistics in `compiler/bench.qdx` (886 lines) compare runs from separate processes, so they belong to the tool and not to `std/bench`. Whether they stay in the compiler binary or move to `tasks/` is open.
 
 ## Order of work
 
-1. Block statements without `;`.
-2. Builtins declared in `core`, then capabilities bound at the entry.
-3. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
-4. The numbers picked by feel, and the messages and help text.
-5. Measuring Landlock against the static check, and removing it if it guards nothing.
-6. The tests that pin no rule.
+1. Builtins declared in `core`, then capabilities bound at the entry.
+2. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
+3. The numbers picked by feel, and the messages and help text.
+4. Measuring Landlock against the static check, and removing it if it guards nothing.
+5. The tests that pin no rule.
 
 ## Checked and found sound
 
