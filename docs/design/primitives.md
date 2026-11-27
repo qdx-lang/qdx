@@ -4,17 +4,9 @@ Status: decided 27 November 2026, partly built. The docs fixes, the closures tha
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
-## Builtins declared in core
+## Capabilities
 
-The compiler finds the `io` capability by looking for an ambient called `io` in `core/sys` (`find_io_ambient` in `compiler/check/ambient.qdx`), and then gates `raw_kernel_call` on it. The gate is right, but the compiler should not know where the capability lives.
-
-Builtins will be declared in `core` source with a signature and no body, as in `pub builtin fn raw_kernel_call(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 using (io)` in `core/sys`. The compiler keeps the machine operation behind each name, and the declaration in `core` gives it its type, its visibility and its `using` contract, which are checked like any function's. A builtin declared nowhere cannot be called, so the table in `compiler/builtins/builtins.qdx` shrinks to machine operations as entries move into `core`, one at a time.
-
-## Capabilities bound at the entry
-
-`main` gets `io` today because the compiler provides that one ambient there. The general rule is that the program's entry binds every ambient whose type is `()`. Such an ambient carries no value, so it can only mean permission, which makes it a capability without any new syntax or note. `main` holds every capability and passes them down through inference and `using`, as it does `io` now.
-
-Tests are not entries, so they get no capabilities, and a test that reaches an OS call fails with the ordinary error that the ambient is not bound by any `with`. That replaces the name check on `raw_kernel_call` in `compiler/check/tests.qdx` (`forbidden_test_reason`). Command-line arguments become a second capability declared beside `io` in `core/sys`, which replaces the check on `raw_args` in the same place, so tests need no rule of their own.
+The compiler finds the `io` capability by looking for an ambient called `io` in `core/sys` (`find_io_ambient` in `compiler/check/ambient.qdx`) and gates `raw_kernel_call` on it. Builtins declared in `core` with a `using` contract were the first answer, but they needed a rule that only `core` may declare one, and the gate would still sit on a Linux mechanism. `targets.md` settles it instead. The entry binds every `()` ambient, tests get none, the portable functions declare what they need, and the compiler gates nothing, so this design no longer has a step for it.
 
 ## Benchmarks as library code
 
@@ -68,11 +60,10 @@ Tests were confined to their directory with Landlock on 24 November, and on 26 N
 
 ## Order of work
 
-1. Builtins declared in `core`, then capabilities bound at the entry.
-2. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
-3. The numbers picked by feel, and the messages and help text.
-4. Measuring Landlock against the static check, and removing it if it guards nothing.
-5. The tests that pin no rule.
+1. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
+2. The numbers picked by feel, and the messages and help text.
+3. Measuring Landlock against the static check, and removing it if it guards nothing.
+4. The tests that pin no rule.
 
 ## Checked and found sound
 
