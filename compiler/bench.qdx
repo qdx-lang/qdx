@@ -1,0 +1,886 @@
+const bench_dir = "build/bench"
+const bench_prefix = "__QDX_BENCH__\t"
+const bench_time_prefix = "__QDX_BENCH_TIME__\t"
+const bench_compare_rounds = 30
+const bench_outside_share = 40
+const bench_ratio_scale = 1000000
+
+record bench_row {
+  name: bytes,
+  unit: bytes,
+  scale: i64,
+  insns: i64,
+  push_pop: i64,
+  mem: i64,
+  branch: i64,
+  call: i64,
+  div: i64,
+  rep: i64,
+  heap: i64
+}
+
+record bench_timed_row {
+  name: bytes,
+  unit: bytes,
+  scale: i64,
+  iters: i64,
+  samples_ns: list[i64]
+}
+
+record bench_ci {
+  median_ppm: i64,
+  lo_ppm: i64,
+  hi_ppm: i64
+}
+
+fn split_byte(text: bytes, sep: u8, start: i64, acc: list[bytes]) -> list[bytes] {
+  let idx = text.index_of_byte(sep, start);
+  if idx >= text.len() { cons(head: text.slice(start, text.len()), tail: acc).reversed() }
+  else { split_byte(text, sep, idx + 1, cons(head: text.slice(start, idx), tail: acc)) }
+}
+test split_byte_splits_on_separator {
+  split_byte("a\tb\tc", '\t', 0, []) == ["a", "b", "c"]
+    and split_byte("only", '\t', 0, []) == ["only"]
+}
+
+fn parse_i64_or(text: bytes, fallback: i64) -> i64 {
+  match text.parse() {
+    ok(n) => n,
+    err(_) => fallback
+  }
+}
+test parse_i64_or_handles_valid_and_invalid {
+  parse_i64_or("123", -1) == 123 and parse_i64_or("abc", -1) == -1
+}
+
+fn list_at_text(xs: list[bytes], idx: i64) -> bytes {
+  match xs {
+    nil() => "",
+    cons(head, tail) => if idx == 0 { head } else { list_at_text(tail, idx - 1) }
+  }
+}
+test list_at_text_indexes_or_returns_empty {
+  list_at_text(["x", "y"], 1) == "y" and list_at_text(["x"], 5) == ""
+}
+
+fn file_stem(path: bytes) -> bytes {
+  let slash = path.after_last_slash@std/io(path.len());
+  let base = path.slice(slash, path.len());
+  if base.ends_with(".qdx") { base.slice(0, base.len() - 4) } else { base }
+}
+test file_stem_strips_dir_and_extension {
+  file_stem("benches/sha256.qdx") == "sha256"
+    and file_stem("foo.qdx") == "foo"
+    and file_stem("bar") == "bar"
+}
+
+fn bench_row_name(stem: bytes, label: bytes, size: i64, has_size: bool) -> bytes {
+  let with_label = if label.len() > 0 { stem ++ "/" ++ label } else { stem };
+  if has_size { with_label ++ "/" ++ size.to_text() } else { with_label }
+}
+test bench_row_name_combines_stem_label_and_size {
+  bench_row_name("sha", "", 64, true) == "sha/64"
+    and bench_row_name("sha", "hash", 64, true) == "sha/hash/64"
+    and bench_row_name("alloc", "", 0, false) == "alloc"
+    and bench_row_name("alloc", "hot", 0, false) == "alloc/hot"
+}
+
+fn text_contains(haystack: bytes, needle: bytes, pos: i64) -> bool {
+  if needle.len() == 0 { true }
+  else if pos + needle.len() > haystack.len() { false }
+  else if haystack.starts_at(needle, pos) { true }
+  else { text_contains(haystack, needle, pos + 1) }
+}
+test text_contains_finds_substring {
+  text_contains("sha256/64", "256", 0)
+    and text_contains("sha256/64", "", 0)
+    and not text_contains("sha256/64", "blake", 0)
+}
+
+fn matches_bench_filter(name: bytes, filter: maybe[bytes]) -> bool {
+  match filter {
+    missing() => true,
+    found(f) => text_contains(name, f, 0)
+  }
+}
+test matches_bench_filter_checks_optional_substring {
+  matches_bench_filter("sha/64", missing())
+    and matches_bench_filter("sha/64", found(value: "sha"))
+    and not matches_bench_filter("sha/64", found(value: "vec"))
+}
+
+fn parse_counted_lines(lines: list[bytes], stem: bytes, size: i64, has_size: bool,
+  acc: list[bench_row]) -> list[bench_row] {
+  match lines {
+    nil() => acc.reversed(),
+    cons(head, tail) =>
+      if not head.starts_at(bench_prefix, 0) {
+        parse_counted_lines(tail, stem, size, has_size, acc)
+      } else {
+        let rest = head.slice(bench_prefix.len(), head.len());
+        let parts = split_byte(rest, '\t', 0, []);
+        let label = list_at_text(parts, 0);
+        let row = bench_row(
+          name: bench_row_name(stem, label, size, has_size),
+          unit: list_at_text(parts, 1),
+          scale: parse_i64_or(list_at_text(parts, 2), 0),
+          insns: parse_i64_or(list_at_text(parts, 3), 0),
+          push_pop: parse_i64_or(list_at_text(parts, 4), 0),
+          mem: parse_i64_or(list_at_text(parts, 5), 0),
+          branch: parse_i64_or(list_at_text(parts, 6), 0),
+          call: parse_i64_or(list_at_text(parts, 7), 0),
+          div: parse_i64_or(list_at_text(parts, 8), 0),
+          rep: parse_i64_or(list_at_text(parts, 9), 0),
+          heap: parse_i64_or(list_at_text(parts, 10), 0));
+        parse_counted_lines(tail, stem, size, has_size, cons(head: row, tail: acc))
+      }
+  }
+}
+test parse_counted_lines_decodes_bench_output {
+  let out = "noise\n__QDX_BENCH__\thash\tbytes\t64\t1000\t10\t200\t50\t5\t0\t1\t128\n";
+  let rows = parse_counted_lines(split_byte(out, '\n', 0, []), "sha", 64, true, []);
+  rows == [bench_row(name: "sha/hash/64", unit: "bytes", scale: 64, insns: 1000,
+    push_pop: 10, mem: 200, branch: 50, call: 5, div: 0, rep: 1, heap: 128)]
+}
+
+fn parse_int_csv(parts: list[bytes], acc: list[i64]) -> list[i64] {
+  match parts {
+    nil() => acc.reversed(),
+    cons(head, tail) =>
+      if head.len() == 0 { parse_int_csv(tail, acc) }
+      else { parse_int_csv(tail, cons(head: parse_i64_or(head, 0), tail: acc)) }
+  }
+}
+
+fn parse_timed_lines(lines: list[bytes], stem: bytes, size: i64, has_size: bool,
+  acc: list[bench_timed_row]) -> list[bench_timed_row] {
+  match lines {
+    nil() => acc.reversed(),
+    cons(head, tail) =>
+      if not head.starts_at(bench_time_prefix, 0) {
+        parse_timed_lines(tail, stem, size, has_size, acc)
+      } else {
+        let rest = head.slice(bench_time_prefix.len(), head.len());
+        let parts = split_byte(rest, '\t', 0, []);
+        let label = list_at_text(parts, 0);
+        let row = bench_timed_row(
+          name: bench_row_name(stem, label, size, has_size),
+          unit: list_at_text(parts, 1),
+          scale: parse_i64_or(list_at_text(parts, 2), 0),
+          iters: parse_i64_or(list_at_text(parts, 3), 1),
+          samples_ns: parse_int_csv(split_byte(list_at_text(parts, 4), ',', 0, []), []));
+        parse_timed_lines(tail, stem, size, has_size, cons(head: row, tail: acc))
+      }
+  }
+}
+test parse_timed_lines_decodes_timed_output {
+  let out = "__QDX_BENCH_TIME__\t\tbytes\t64\t100\t5000,5100,4900\n";
+  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "sha", 64, true, []);
+  rows == [bench_timed_row(name: "sha/64", unit: "bytes", scale: 64, iters: 100, samples_ns: [5000, 5100, 4900])]
+}
+
+fn format_commas_pos(text: bytes) -> bytes {
+  let n = text.len();
+  if n <= 3 { text }
+  else { format_commas_pos(text.slice(0, n - 3)) ++ "," ++ text.slice(n - 3, n) }
+}
+
+fn format_commas(n: i64) -> bytes {
+  if n < 0 { "-" ++ format_commas_pos((-n).to_text()) }
+  else { format_commas_pos(n.to_text()) }
+}
+test format_commas_groups_thousands {
+  format_commas(0) == "0"
+    and format_commas(999) == "999"
+    and format_commas(1234567) == "1,234,567"
+    and format_commas(-1000) == "-1,000"
+}
+
+fn format_tenths(num: i64, den: i64) -> bytes {
+  if den <= 0 { "-" } else {
+    let t = (num * 10 + den / 2) / den;
+    (t / 10).to_text() ++ "." ++ (t % 10).to_text()
+  }
+}
+test format_tenths_rounds_to_one_decimal {
+  format_tenths(100, 10) == "10.0"
+    and format_tenths(15, 4) == "3.8"
+    and format_tenths(1, 0) == "-"
+}
+
+fn format_unit_rate(insns: i64, unit: bytes, scale: i64) -> bytes {
+  if scale <= 0 { "-" }
+  else if unit == "bytes" { format_tenths(insns, scale) ++ "/B" }
+  else if unit == "ops" { format_tenths(insns, scale) ++ "/op" }
+  else { format_tenths(insns, scale) }
+}
+test format_unit_rate_formats_bytes_ops_and_none {
+  format_unit_rate(640, "bytes", 64) == "10.0/B"
+    and format_unit_rate(500, "ops", 100) == "5.0/op"
+    and format_unit_rate(500, "", 0) == "-"
+}
+
+fn format_bytes_size(n: i64) -> bytes {
+  if n < 1024 { n.to_text() ++ " B" }
+  else if n < 1024 * 1024 { format_tenths(n, 1024) ++ " KB" }
+  else { format_tenths(n, 1024 * 1024) ++ " MB" }
+}
+test format_bytes_size_formats_b_kb_mb {
+  format_bytes_size(0) == "0 B"
+    and format_bytes_size(2048) == "2.0 KB"
+    and format_bytes_size(2 * 1024 * 1024) == "2.0 MB"
+}
+
+fn format_delta_pct(cur: i64, base: i64) -> bytes {
+  if base <= 0 {
+    if cur == base { "0.0%" } else { "+" ++ format_commas(cur - base) }
+  } else {
+    let diff = cur - base;
+    let sign = if diff > 0 { "+" } else if diff < 0 { "-" } else { "" };
+    let abs_diff = if diff < 0 { -diff } else { diff };
+    let tenths = (abs_diff * 1000 + base / 2) / base;
+    sign ++ (tenths / 10).to_text() ++ "." ++ (tenths % 10).to_text() ++ "%"
+  }
+}
+test format_delta_pct_computes_signed_percentage {
+  format_delta_pct(100, 100) == "0.0%"
+    and format_delta_pct(90, 100) == "-10.0%"
+    and format_delta_pct(105, 100) == "+5.0%"
+    and format_delta_pct(0, 0) == "0.0%"
+}
+
+fn pad_right(text: bytes, width: i64) -> bytes {
+  if text.len() >= width { text } else { text ++ repeat_spaces(width - text.len()) }
+}
+
+fn pad_left(text: bytes, width: i64) -> bytes {
+  if text.len() >= width { text } else { repeat_spaces(width - text.len()) ++ text }
+}
+
+fn repeat_spaces(n: i64) -> bytes {
+  if n <= 0 { "" } else { " " ++ repeat_spaces(n - 1) }
+}
+test pad_helpers_align_strings {
+  pad_right("ab", 5) == "ab   " and pad_left("ab", 5) == "   ab"
+    and pad_right("abcd", 2) == "abcd" and repeat_spaces(2) == "  "
+}
+
+fn serialize_baseline_rows(rows: list[bench_row]) -> bytes {
+  match rows {
+    nil() => "",
+    cons(r, tail) =>
+      r.name ++ "\t" ++ r.unit ++ "\t" ++ r.scale.to_text()
+        ++ "\t" ++ r.insns.to_text()
+        ++ "\t" ++ r.push_pop.to_text()
+        ++ "\t" ++ r.mem.to_text()
+        ++ "\t" ++ r.branch.to_text()
+        ++ "\t" ++ r.call.to_text()
+        ++ "\t" ++ r.div.to_text()
+        ++ "\t" ++ r.rep.to_text()
+        ++ "\t" ++ r.heap.to_text() ++ "\n"
+        ++ serialize_baseline_rows(tail)
+  }
+}
+
+fn parse_baseline_lines(lines: list[bytes], acc: map[bytes, bench_row]) -> map[bytes, bench_row] {
+  match lines {
+    nil() => acc,
+    cons(head, tail) =>
+      if head.len() == 0 { parse_baseline_lines(tail, acc) }
+      else {
+        let parts = split_byte(head, '\t', 0, []);
+        let name = list_at_text(parts, 0);
+        let row = bench_row(
+          name: name,
+          unit: list_at_text(parts, 1),
+          scale: parse_i64_or(list_at_text(parts, 2), 0),
+          insns: parse_i64_or(list_at_text(parts, 3), 0),
+          push_pop: parse_i64_or(list_at_text(parts, 4), 0),
+          mem: parse_i64_or(list_at_text(parts, 5), 0),
+          branch: parse_i64_or(list_at_text(parts, 6), 0),
+          call: parse_i64_or(list_at_text(parts, 7), 0),
+          div: parse_i64_or(list_at_text(parts, 8), 0),
+          rep: parse_i64_or(list_at_text(parts, 9), 0),
+          heap: parse_i64_or(list_at_text(parts, 10), 0));
+        parse_baseline_lines(tail, acc.with_entry(name, row))
+      }
+  }
+}
+test baseline_roundtrips_rows {
+  let r = bench_row(name: "sha/64", unit: "bytes", scale: 64, insns: 500,
+    push_pop: 2, mem: 40, branch: 10, call: 1, div: 0, rep: 0, heap: 32);
+  let text = serialize_baseline_rows([r]);
+  let parsed = parse_baseline_lines(split_byte(text, '\n', 0, []), empty_map());
+  parsed.value_of("sha/64") == found(value: r)
+}
+
+fn row_regressed(cur: bench_row, base: bench_row) -> bool {
+  cur.insns > base.insns or cur.heap > base.heap
+}
+
+fn any_regression(rows: list[bench_row], baseline: map[bytes, bench_row]) -> bool {
+  match rows {
+    nil() => false,
+    cons(head, tail) =>
+      match baseline.value_of(head.name) {
+        missing() => any_regression(tail, baseline),
+        found(b) => row_regressed(head, b) or any_regression(tail, baseline)
+      }
+  }
+}
+test any_regression_detects_instruction_or_heap_growth {
+  let b = bench_row(name: "a", unit: "", scale: 0, insns: 100, push_pop: 0, mem: 0, branch: 0, call: 0, div: 0, rep: 0, heap: 64);
+  let ok_r = b with { insns: 95 };
+  let bad_r = b with { insns: 101 };
+  let m = empty_map[bytes, bench_row]().with_entry("a", b);
+  not any_regression([ok_r], m) and any_regression([bad_r], m)
+}
+
+fn max_name_width(rows: list[bench_row], acc: i64) -> i64 {
+  match rows {
+    nil() => acc,
+    cons(head, tail) => max_name_width(tail, if head.name.len() > acc { head.name.len() } else { acc })
+  }
+}
+
+fn format_counted_table(rows: list[bench_row], baseline: maybe[map[bytes, bench_row]]) -> bytes {
+  let nw = max_name_width(rows, 10) + 2;
+  match baseline {
+    missing() => {
+      let header = pad_right("benchmark", nw)
+        ++ pad_left("insns", 14) ++ pad_left("rate", 11)
+        ++ pad_left("mem", 11) ++ pad_left("br", 10)
+        ++ pad_left("call", 8) ++ pad_left("heap", 11) ++ "\n";
+      header ++ format_counted_rows_plain(rows, nw)
+    },
+    found(base_map) => {
+      let header = pad_right("benchmark", nw)
+        ++ pad_left("insns", 14) ++ pad_left("delta", 9)
+        ++ pad_left("mem", 11) ++ pad_left("br", 10)
+        ++ pad_left("heap", 11) ++ "\n";
+      header ++ format_counted_rows_compare(rows, nw, base_map)
+    }
+  }
+}
+
+fn format_counted_rows_plain(rows: list[bench_row], nw: i64) -> bytes {
+  match rows {
+    nil() => "",
+    cons(r, tail) =>
+      pad_right(r.name, nw)
+        ++ pad_left(format_commas(r.insns), 14)
+        ++ pad_left(format_unit_rate(r.insns, r.unit, r.scale), 11)
+        ++ pad_left(format_commas(r.mem), 11)
+        ++ pad_left(format_commas(r.branch), 10)
+        ++ pad_left(format_commas(r.call), 8)
+        ++ pad_left(format_bytes_size(r.heap), 11) ++ "\n"
+        ++ format_counted_rows_plain(tail, nw)
+  }
+}
+
+fn format_counted_rows_compare(rows: list[bench_row], nw: i64, base_map: map[bytes, bench_row]) -> bytes {
+  match rows {
+    nil() => "",
+    cons(r, tail) => {
+      let delta = match base_map.value_of(r.name) {
+        missing() => "new",
+        found(b) => format_delta_pct(r.insns, b.insns)
+      };
+      pad_right(r.name, nw)
+        ++ pad_left(format_commas(r.insns), 14)
+        ++ pad_left(delta, 9)
+        ++ pad_left(format_commas(r.mem), 11)
+        ++ pad_left(format_commas(r.branch), 10)
+        ++ pad_left(format_bytes_size(r.heap), 11) ++ "\n"
+        ++ format_counted_rows_compare(tail, nw, base_map)
+    }
+  }
+}
+test format_counted_table_renders_plain_and_compare {
+  let r = bench_row(name: "sha/64", unit: "bytes", scale: 64, insns: 640,
+    push_pop: 0, mem: 100, branch: 20, call: 2, div: 0, rep: 0, heap: 0);
+  let m = empty_map[bytes, bench_row]().with_entry("sha/64", r with { insns: 800 });
+  let plain = format_counted_table([r], missing());
+  let cmp = format_counted_table([r], found(value: m));
+  let row_cmp = format_counted_rows_compare([r], 12, m);
+  text_contains(plain, "10.0/B", 0) and text_contains(cmp, "-20.0%", 0) and text_contains(row_cmp, "-20.0%", 0)
+}
+
+fn median_sorted(ordered: vec[i64]) -> i64 {
+  let n = ordered.len();
+  if n == 0 { 0 } else { (ordered.at((n - 1) / 2) + ordered.at(n / 2)) / 2 }
+}
+
+fn iqr_sorted(ordered: vec[i64]) -> i64 {
+  let n = ordered.len();
+  if n < 4 { 0 } else { ordered.at(n * 3 / 4) - ordered.at(n / 4) }
+}
+test median_and_iqr_sorted_compute_quartiles {
+  let v = [10, 20, 30, 40, 50, 60, 70, 80].to_vec();
+  median_sorted(v) == 45 and iqr_sorted(v) == 40
+    and median_sorted(empty_vec[i64]()) == 0
+    and iqr_sorted([1, 2].to_vec()) == 0
+}
+
+fn format_ns(ns: i64) -> bytes {
+  if ns < 1000 { ns.to_text() ++ " ns" }
+  else if ns < 1000000 { format_tenths(ns, 1000) ++ " us" }
+  else if ns < 1000000000 { format_tenths(ns, 1000000) ++ " ms" }
+  else { format_tenths(ns, 1000000000) ++ " s" }
+}
+test format_ns_picks_appropriate_unit {
+  format_ns(500) == "500 ns"
+    and format_ns(2500) == "2.5 us"
+    and format_ns(3500000) == "3.5 ms"
+    and format_ns(2000000000) == "2.0 s"
+}
+
+fn format_timed_throughput(ns_per_iter: i64, unit: bytes, scale: i64) -> bytes {
+  if scale <= 0 or ns_per_iter <= 0 { "-" }
+  else if unit == "bytes" {
+    let mb_tenths = (scale * 10000 + ns_per_iter / 2) / ns_per_iter;
+    (mb_tenths / 10).to_text() ++ "." ++ (mb_tenths % 10).to_text() ++ " MB/s"
+  } else if unit == "ops" {
+    let mops_tenths = (scale * 10000 + ns_per_iter / 2) / ns_per_iter;
+    (mops_tenths / 10).to_text() ++ "." ++ (mops_tenths % 10).to_text() ++ " Mops/s"
+  } else { "-" }
+}
+test format_timed_throughput_computes_mb_and_mops {
+  format_timed_throughput(1000, "bytes", 1000) == "1000.0 MB/s"
+    and format_timed_throughput(1000, "ops", 500) == "500.0 Mops/s"
+    and format_timed_throughput(0, "bytes", 100) == "-"
+}
+
+fn format_timed_table(rows: list[bench_timed_row]) -> bytes {
+  let header = pad_right("benchmark", 26)
+    ++ pad_left("median", 12) ++ pad_left("IQR", 11)
+    ++ pad_left("throughput", 15) ++ "  status\n";
+  header ++ format_timed_rows(rows)
+}
+
+fn format_timed_rows(rows: list[bench_timed_row]) -> bytes {
+  match rows {
+    nil() => "",
+    cons(r, tail) => {
+      let ordered = r.samples_ns.to_vec().sorted();
+      let med = median_sorted(ordered);
+      let iqr = iqr_sorted(ordered);
+      let per_iter = if r.iters > 0 { med / r.iters } else { med };
+      let iqr_per = if r.iters > 0 { iqr / r.iters } else { iqr };
+      let noisy = med > 0 and iqr * 20 > med;
+      pad_right(r.name, 26)
+        ++ pad_left(format_ns(per_iter), 12)
+        ++ pad_left(format_ns(iqr_per), 11)
+        ++ pad_left(format_timed_throughput(per_iter, r.unit, r.scale), 15)
+        ++ (if noisy { "  [noisy]" } else { "  ok" }) ++ "\n"
+        ++ format_timed_rows(tail)
+    }
+  }
+}
+test format_timed_table_shows_median_iqr_and_noisy_flag {
+  let clean = bench_timed_row(name: "a", unit: "bytes", scale: 1000, iters: 1, samples_ns: [1000, 1010, 1005, 1002, 1008]);
+  let noisy = bench_timed_row(name: "b", unit: "", scale: 0, iters: 1, samples_ns: [1000, 1500, 1000, 1500, 1000]);
+  let out = format_timed_table([clean, noisy]);
+  let rows_out = format_timed_rows([clean]);
+  text_contains(out, "ok", 0) and text_contains(out, "[noisy]", 0) and text_contains(rows_out, "ok", 0)
+}
+
+fn outer_rank_ci(n: i64, idx: i64, coeff: i64, below: i64, total: i64) -> i64 {
+  if (below + coeff) * bench_outside_share > total { idx }
+  else { outer_rank_ci(n, idx + 1, coeff * (n - idx) / (idx + 1), below + coeff, total) }
+}
+
+fn compute_ratio_ci(ratios: list[i64]) -> maybe[bench_ci] {
+  let ordered = ratios.to_vec().sorted();
+  let n = ordered.len();
+  if n < 6 { missing() } else {
+    let rank = outer_rank_ci(n, 0, 1, 0, 1 << n);
+    if rank == 0 or rank - 1 >= n - rank { missing() }
+    else {
+      found(value: bench_ci(
+        median_ppm: median_sorted(ordered),
+        lo_ppm: ordered.at(rank - 1),
+        hi_ppm: ordered.at(n - rank)))
+    }
+  }
+}
+test compute_ratio_ci_returns_95_percent_interval {
+  let xs = [900000, 910000, 920000, 930000, 940000, 950000, 960000, 970000, 980000, 990000];
+  let res = compute_ratio_ci(xs);
+  let valid = match res {
+    found(ci) => ci.median_ppm == 945000 and ci.lo_ppm <= ci.median_ppm and ci.hi_ppm >= ci.median_ppm,
+    missing() => false
+  };
+  valid == true
+}
+
+fn format_ratio_3(ppm: i64) -> bytes {
+  let m = (ppm + 500) / 1000;
+  let whole = m / 1000;
+  let frac = m % 1000;
+  let f1 = frac / 100;
+  let f2 = (frac / 10) % 10;
+  let f3 = frac % 10;
+  whole.to_text() ++ "." ++ f1.to_text() ++ f2.to_text() ++ f3.to_text() ++ "x"
+}
+test format_ratio_3_formats_three_decimals {
+  format_ratio_3(1000000) == "1.000x" and format_ratio_3(852400) == "0.852x"
+}
+
+fn ci_verdict(ci: bench_ci) -> bytes {
+  if ci.hi_ppm < bench_ratio_scale { "faster" }
+  else if ci.lo_ppm > bench_ratio_scale { "slower" }
+  else { "inconclusive" }
+}
+test ci_verdict_classifies_interval {
+  ci_verdict(bench_ci(median_ppm: 900000, lo_ppm: 850000, hi_ppm: 950000)) == "faster"
+    and ci_verdict(bench_ci(median_ppm: 1100000, lo_ppm: 1050000, hi_ppm: 1150000)) == "slower"
+    and ci_verdict(bench_ci(median_ppm: 1000000, lo_ppm: 980000, hi_ppm: 1020000)) == "inconclusive"
+}
+
+fn filter_counted_rows(rows: list[bench_row], filter: maybe[bytes]) -> list[bench_row] {
+  match rows {
+    nil() => [],
+    cons(head, tail) =>
+      if matches_bench_filter(head.name, filter) { cons(head: head, tail: filter_counted_rows(tail, filter)) }
+      else { filter_counted_rows(tail, filter) }
+  }
+}
+test filter_counted_rows_selects_matching_names {
+  let a = bench_row(name: "sha/64", unit: "", scale: 0, insns: 1, push_pop: 0, mem: 0, branch: 0, call: 0, div: 0, rep: 0, heap: 0);
+  let b = a with { name: "vec/64" };
+  filter_counted_rows([a, b], found(value: "sha")) == [a]
+    and filter_counted_rows([a, b], missing()) == [a, b]
+}
+
+fn filter_timed_rows(rows: list[bench_timed_row], filter: maybe[bytes]) -> list[bench_timed_row] {
+  match rows {
+    nil() => [],
+    cons(head, tail) =>
+      if matches_bench_filter(head.name, filter) { cons(head: head, tail: filter_timed_rows(tail, filter)) }
+      else { filter_timed_rows(tail, filter) }
+  }
+}
+test filter_timed_rows_selects_matching_names {
+  let a = bench_timed_row(name: "sha/64", unit: "", scale: 0, iters: 1, samples_ns: [10]);
+  let b = a with { name: "vec/64" };
+  filter_timed_rows([a, b], found(value: "vec")) == [b]
+    and filter_timed_rows([a, b], missing()) == [a, b]
+}
+
+fn qdx_files_in(dir: bytes, names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) =>
+      if head.ends_with(".qdx") { cons(head: dir ++ "/" ++ head, tail: qdx_files_in(dir, tail)) }
+      else { qdx_files_in(dir, tail) }
+  }
+}
+test qdx_files_in_keeps_only_qdx_sources {
+  qdx_files_in("benches", ["a.qdx", "README.md", "b.qdx"]) == ["benches/a.qdx", "benches/b.qdx"]
+}
+
+fn discover_bench_files(target: bytes) -> list[bytes] using (io@core/sys) {
+  let clean = target.trimmed_program();
+  if clean.ends_with(".qdx") { [clean] }
+  else if is_directory@std/io(clean) {
+    let names = file_names@std/io(clean).unwrap().to_vec().sorted().to_list();
+    qdx_files_in(clean, names)
+  } else {
+    fail_program@compiler/report("'" ++ clean ++ "' is neither a directory nor a .qdx file")
+  }
+}
+
+record compiled_bench {
+  image: bytes,
+  spec: bench_spec@compiler/check
+}
+
+fn compile_bench_file(file_path: bytes, mode: bench_mode@compiler/check,
+  counting: bool, layout_seed: maybe[i64]) -> compiled_bench using (io@core/sys) {
+  let source = loaded_bench_program_at@compiler/workspace(file_path);
+  let parsed = source.files.with_world_runtime().parse_program@compiler/parse(source.module);
+  let spec = match parsed.program_bench_spec@compiler/check() {
+    missing() => fail_program@compiler/report("'" ++ file_path ++ "' is not a benchmark (expected #[bench] on 'fn main')"),
+    found(s) => s
+  };
+  let named = parsed.with_names_resolved@compiler/resolve(source.module);
+  let checked = named.program.check_program_for_bench@compiler/check(
+    named.program.program_suggestions@compiler/resolve(), source.module, named.layers, mode);
+  let hashes = checked.hash_functions@compiler/hash();
+  let image = emitted_from_checked(checked, hashes, false, counting, false, layout_seed);
+  compiled_bench(image: image, spec: spec)
+}
+
+fn memfd_for_image(image: bytes) -> i64 using (io@core/sys) {
+  let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx bench"), 0, 0);
+  if fd < 0 { panic("cannot hold benchmark executable in memory") } else {
+    write_fully(fd, raw_addr(image), image.len());
+    fd
+  }
+}
+
+fn close_bench_fd(fd: i64) -> i64 using (io@core/sys) {
+  kernel_call@core/sys(sys_close@core/sys, fd, 0, 0)
+}
+
+fn bench_sizes_to_run(spec: bench_spec@compiler/check, size_flag: maybe[i64]) -> list[i64] {
+  match size_flag {
+    found(n) => [n],
+    missing() => if spec.sizes != [] { spec.sizes } else { [0] }
+  }
+}
+test bench_sizes_to_run_respects_override_and_default {
+  let s1 = bench_spec@compiler/check(sizes: [64, 1024], has_size_param: true, unit: "");
+  let s2 = bench_spec@compiler/check(sizes: [], has_size_param: false, unit: "");
+  bench_sizes_to_run(s1, missing()) == [64, 1024]
+    and bench_sizes_to_run(s1, found(value: 256)) == [256]
+    and bench_sizes_to_run(s2, missing()) == [0]
+}
+
+fn outcome_status(o: run_outcome@std/process) -> i64 {
+  match o {
+    exited(status) => status,
+    interrupted() => 130
+  }
+}
+test outcome_status_extracts_exit_code {
+  outcome_status(exited@std/process(status: 0)) == 0
+    and outcome_status(exited@std/process(status: 2)) == 2
+    and outcome_status(interrupted@std/process()) == 130
+}
+
+fn run_counted_sizes(fd: i64, stem: bytes, sizes: list[i64], has_size: bool,
+  acc: list[bench_row]) -> list[bench_row] using (io@core/sys) {
+  match sizes {
+    nil() => acc,
+    cons(sz, tail) => {
+      let out_path = bench_dir ++ "/.run.out";
+      let err_path = bench_dir ++ "/.run.err";
+      let args: list[bytes] = if has_size { ["--size", sz.to_text()] } else { [] };
+      let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
+      if status != 0 {
+        let err_text = read_file@std/io(err_path).unwrap_or("");
+        panic("benchmark '" ++ stem ++ "' failed (exit " ++ status.to_text() ++ "): " ++ err_text)
+      };
+      let out_text = read_file@std/io(out_path).unwrap_or("");
+      let rows = parse_counted_lines(split_byte(out_text, '\n', 0, []), stem, sz, has_size, []);
+      run_counted_sizes(fd, stem, tail, has_size, acc ++ rows)
+    }
+  }
+}
+
+fn run_counted_files(files: list[bytes], size_flag: maybe[i64], acc: list[bench_row]) -> list[bench_row] using (io@core/sys) {
+  match files {
+    nil() => acc,
+    cons(file, tail) => {
+      let stem = file_stem(file);
+      let compiled = compile_bench_file(file, bench_counted@compiler/check(), true, missing());
+      let fd = memfd_for_image(compiled.image);
+      let sizes = bench_sizes_to_run(compiled.spec, size_flag);
+      let rows = run_counted_sizes(fd, stem, sizes, compiled.spec.has_size_param, []);
+      close_bench_fd(fd);
+      run_counted_files(tail, size_flag, acc ++ rows)
+    }
+  }
+}
+
+fn run_timed_sizes(fd: i64, stem: bytes, sizes: list[i64], has_size: bool,
+  pin_cpu: i64, acc: list[bench_timed_row]) -> list[bench_timed_row] using (io@core/sys) {
+  match sizes {
+    nil() => acc,
+    cons(sz, tail) => {
+      let out_path = bench_dir ++ "/.run.out";
+      let err_path = bench_dir ++ "/.run.err";
+      let base_args: list[bytes] = ["--pin-cpu", pin_cpu.to_text()];
+      let args = if has_size { base_args ++ ["--size", sz.to_text()] } else { base_args };
+      let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
+      if status != 0 {
+        let err_text = read_file@std/io(err_path).unwrap_or("");
+        panic("benchmark '" ++ stem ++ "' failed (exit " ++ status.to_text() ++ "): " ++ err_text)
+      };
+      let out_text = read_file@std/io(out_path).unwrap_or("");
+      let rows = parse_timed_lines(split_byte(out_text, '\n', 0, []), stem, sz, has_size, []);
+      run_timed_sizes(fd, stem, tail, has_size, pin_cpu, acc ++ rows)
+    }
+  }
+}
+
+fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64,
+  save_bins_dir: maybe[bytes], acc: list[bench_timed_row]) -> list[bench_timed_row] using (io@core/sys) {
+  match files {
+    nil() => acc,
+    cons(file, tail) => {
+      let stem = file_stem(file);
+      let compiled = compile_bench_file(file, bench_timed@compiler/check(), false, missing());
+      match save_bins_dir {
+        found(dir) => {
+          let bin_path = dir ++ "/" ++ stem ++ ".bin";
+          write_file@std/io(bin_path, compiled.image, mode_executable@std/io).unwrap();
+          0
+        },
+        missing() => 0
+      };
+      let fd = memfd_for_image(compiled.image);
+      let sizes = bench_sizes_to_run(compiled.spec, size_flag);
+      let rows = run_timed_sizes(fd, stem, sizes, compiled.spec.has_size_param, pin_cpu, []);
+      close_bench_fd(fd);
+      run_timed_files(tail, size_flag, pin_cpu, save_bins_dir, acc ++ rows)
+    }
+  }
+}
+
+fn single_timed_ns(exe: bytes, fd: maybe[i64], args: list[bytes]) -> i64 using (io@core/sys) {
+  let out_path = bench_dir ++ "/.cmp.out";
+  let err_path = bench_dir ++ "/.cmp.err";
+  let status = match fd {
+    found(f) => outcome_status(run_image@std/process(f, args, ".", out_path, err_path).unwrap()),
+    missing() => run_program@std/process(exe, args, out_path, err_path).unwrap()
+  };
+  if status != 0 { panic("timed compare binary failed with status " ++ status.to_text()) };
+  let out = read_file@std/io(out_path).unwrap_or("");
+  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, false, []);
+  match rows {
+    nil() => 0,
+    cons(r, _) => match r.samples_ns {
+      nil() => 0,
+      cons(ns, _) => ns
+    }
+  }
+}
+
+fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_fd: i64,
+  args: list[bytes], acc: list[i64]) -> list[i64] using (io@core/sys) {
+  if remaining <= 0 { acc } else {
+    let old_first = idx % 2 == 0;
+    let old_ns = if old_first { single_timed_ns(old_bin, missing(), args) } else { 0 };
+    let new_ns = single_timed_ns("", found(value: new_fd), args);
+    let old_ns2 = if old_first { old_ns } else { single_timed_ns(old_bin, missing(), args) };
+    let next = if old_ns2 > 0 { cons(head: new_ns * bench_ratio_scale / old_ns2, tail: acc) } else { acc };
+    compare_timed_rounds(remaining - 1, idx + 1, old_bin, new_fd, args, next)
+  }
+}
+
+fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes,
+  args: list[bytes], acc: list[i64]) -> list[i64] using (io@core/sys) {
+  if seed >= total_seeds { acc } else {
+    let seed_opt: maybe[i64] = if total_seeds > 1 { found(value: seed + 1) } else { missing() };
+    let compiled = compile_bench_file(file, bench_timed@compiler/check(), false, seed_opt);
+    let fd = memfd_for_image(compiled.image);
+    let per_seed = bench_compare_rounds / total_seeds;
+    let rounds = if per_seed < 6 { 6 } else { per_seed };
+    let ratios = compare_timed_rounds(rounds, 0, old_bin, fd, args, acc);
+    close_bench_fd(fd);
+    compare_timed_seeds(seed + 1, total_seeds, file, old_bin, args, ratios)
+  }
+}
+
+fn compare_timed_files(files: list[bytes], base_name: bytes, size_flag: maybe[i64],
+  pin_cpu: i64, seeds: i64) -> i64 using (io@core/sys) {
+  let bins_dir = bench_dir ++ "/" ++ base_name ++ ".bins";
+  print(pad_right("benchmark", 24) ++ pad_left("ratio", 10) ++ pad_left("95% CI", 20) ++ "  verdict\n");
+  compare_timed_loop(files, bins_dir, size_flag, pin_cpu, seeds)
+}
+
+fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: maybe[i64],
+  pin_cpu: i64, seeds: i64) -> i64 using (io@core/sys) {
+  match files {
+    nil() => 0,
+    cons(file, tail) => {
+      let stem = file_stem(file);
+      let old_bin = bins_dir ++ "/" ++ stem ++ ".bin";
+      if is_file@std/io(old_bin) {
+        let probe = compile_bench_file(file, bench_timed@compiler/check(), false, missing());
+        let sizes = bench_sizes_to_run(probe.spec, size_flag);
+        compare_timed_sizes(file, stem, old_bin, sizes, probe.spec.has_size_param, pin_cpu, seeds);
+        0
+      } else {
+        print(pad_right(stem, 24) ++ "  (no saved timed binary in " ++ bins_dir ++ "; run --time --save " ++ bins_dir ++ ")\n");
+        0
+      };
+      compare_timed_loop(tail, bins_dir, size_flag, pin_cpu, seeds)
+    }
+  }
+}
+
+fn compare_timed_sizes(file: bytes, stem: bytes, old_bin: bytes, sizes: list[i64],
+  has_size: bool, pin_cpu: i64, seeds: i64) -> i64 using (io@core/sys) {
+  match sizes {
+    nil() => 0,
+    cons(sz, tail) => {
+      let base_args: list[bytes] = ["--pin-cpu", pin_cpu.to_text(), "--single-sample"];
+      let args = if has_size { base_args ++ ["--size", sz.to_text()] } else { base_args };
+      let ratios = compare_timed_seeds(0, seeds, file, old_bin, args, []);
+      let row_name = bench_row_name(stem, "", sz, has_size);
+      match compute_ratio_ci(ratios) {
+        found(ci) => {
+          let ci_text = "[" ++ format_ratio_3(ci.lo_ppm) ++ ", " ++ format_ratio_3(ci.hi_ppm) ++ "]";
+          print(pad_right(row_name, 24) ++ pad_left(format_ratio_3(ci.median_ppm), 10)
+            ++ pad_left(ci_text, 20) ++ "  " ++ ci_verdict(ci) ++ "\n");
+          0
+        },
+        missing() => {
+          print(pad_right(row_name, 24) ++ "  (insufficient samples)\n");
+          0
+        }
+      };
+      compare_timed_sizes(file, stem, old_bin, tail, has_size, pin_cpu, seeds)
+    }
+  }
+}
+
+fn bench_command(target: bytes, filter: maybe[bytes], size_flag: maybe[i64],
+  save: maybe[bytes], compare: maybe[bytes], fail_on_regression: bool,
+  time_mode: bool, layout_seeds: maybe[i64], pin_cpu: maybe[i64]) -> i64 using (io@core/sys) {
+  made_path_from(bench_dir, 0);
+  let files = discover_bench_files(target);
+  if files == [] { fail_program@compiler/report("no .qdx benchmark files found in '" ++ target ++ "'") };
+  if time_mode {
+    let cpu = pin_cpu.unwrap_or(0);
+    match compare {
+      found(base_name) => {
+        let seeds = layout_seeds.unwrap_or(1);
+        compare_timed_files(files, base_name, size_flag, cpu, if seeds < 1 { 1 } else { seeds })
+      },
+      missing() => {
+        let save_bins: maybe[bytes] = match save {
+          found(name) => {
+            let dir = bench_dir ++ "/" ++ name ++ ".bins";
+            made_path_from(dir, 0);
+            found(value: dir)
+          },
+          missing() => missing()
+        };
+        let rows = filter_timed_rows(run_timed_files(files, size_flag, cpu, save_bins, []), filter);
+        print(format_timed_table(rows));
+        0
+      }
+    }
+  } else {
+    let rows = filter_counted_rows(run_counted_files(files, size_flag, []), filter);
+    match save {
+      found(name) => {
+        let path = bench_dir ++ "/" ++ name ++ ".bench";
+        write_file@std/io(path, serialize_baseline_rows(rows), mode_plain@std/io).unwrap();
+        0
+      },
+      missing() => 0
+    };
+    let baseline: maybe[map[bytes, bench_row]] = match compare {
+      missing() => missing(),
+      found(name) => {
+        let path = bench_dir ++ "/" ++ name ++ ".bench";
+        let text = read_file@std/io(path).unwrap_or("");
+        if text.len() == 0 {
+          fail_program@compiler/report("no saved baseline '" ++ name ++ "' at " ++ path)
+        };
+        found(value: parse_baseline_lines(split_byte(text, '\n', 0, []), empty_map()))
+      }
+    };
+    print(format_counted_table(rows, baseline));
+    match baseline {
+      found(b) => if fail_on_regression and any_regression(rows, b) { 1 } else { 0 },
+      missing() => 0
+    }
+  }
+}

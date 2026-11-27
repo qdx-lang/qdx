@@ -405,7 +405,7 @@ fn check_self_is_no_field(self: context, f: func@compiler/ast, errors: list[byte
 
 fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, bytes],
   requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve,
-  embeds: list[bytes], wanted_test: bytes) -> program@compiler/checked {
+  embeds: list[bytes], wanted_test: bytes, mode: bench_mode) -> program@compiler/checked {
   let prog = self.with_closed_impls();
   prog.worlds.check_worlds(prog.components);
   let unions = prog.unions ++ prog.worlds.world_union_decls([]);
@@ -417,7 +417,8 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
     .declare_ambients(prog.ambients).declare_funcs(prog.funcs);
   let declared = context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
     suggestions: suggestions, module: "", derived: missing(), layers: layers, returning: missing(),
-    closed: prog.traits.closed_members_table(empty_map()), owner: no_owner(), mut_locals: empty_map());
+    closed: prog.traits.closed_members_table(empty_map()), owner: no_owner(), mut_locals: empty_map(),
+    bench_mode: mode, in_measure: false);
   let type_errors = region {
     symbols.check_record_params(prog.records);
     symbols.check_union_params(prog.unions);
@@ -437,7 +438,16 @@ fn check_resolved_program(self: program@compiler/ast, suggestions: map[bytes, by
   let ctx = written.with_symbols(symbols.declare_funcs(others.extra));
   let views = ctx.union_views(unions, ctx.record_views(prog.records, empty_map()));
   let shapes = prog.records.shapes_of@compiler/checked(unions, views, prog.worlds);
-  let entry = ctx.check_root(prog.funcs, requested_root, program_module);
+  let entry = match mode {
+    bench_none() => match prog.bench {
+      found(_) => fail_program@compiler/report("this program is a benchmark; run it with 'qdx bench'"),
+      missing() => ctx.check_root(prog.funcs, requested_root, program_module)
+    },
+    bench_counted() | bench_timed() => match prog.program_bench_spec() {
+      missing() => fail_program@compiler/report("this program is not a benchmark (expected #[bench] on 'fn main')"),
+      found(spec) => found(value: check_bench_root(prog.funcs, requested_root, spec, program_module))
+    }
+  };
   let fn_impls = ctx.fn_impl_map(prog.impls, empty_map());
   let part = core_module@compiler/names.identity_in@compiler/names(program_module, part_name@compiler/ast);
   let base_written = ctx.funcs_unfolded(ctx.with_fn_impls(others.funcs ++ others.extra, fn_impls), prog.impls, part,
@@ -487,7 +497,7 @@ test check_resolved_program_checks_records_unions_traits_and_closures {
   let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".");
   let named = parsed.with_names_resolved@compiler/resolve(".");
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "");
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "", bench_none());
   checked.funcs.len() > 0 and checked.root == "main"
 }
 
@@ -502,7 +512,15 @@ pub fn check_program_for_test(self: program@compiler/ast, suggestions: map[bytes
   -> program@compiler/checked using (io@core/sys) {
   let resolved = self.with_constants_resolved(|at, path| embedded_file(at, path));
   resolved.check_resolved_program(suggestions, requested_root, program_module, layers,
-    self.consts.collect_embed_paths(|at, path| embedded_file(at, path), |path| path.source_directory()), wanted_test)
+    self.consts.collect_embed_paths(|at, path| embedded_file(at, path), |path| path.source_directory()), wanted_test, bench_none())
+}
+
+pub fn check_program_for_bench(self: program@compiler/ast, suggestions: map[bytes, bytes],
+  program_module: bytes, layers: layers@compiler/resolve, mode: bench_mode)
+  -> program@compiler/checked using (io@core/sys) {
+  let resolved = self.with_constants_resolved(|at, path| embedded_file(at, path));
+  resolved.check_resolved_program(suggestions, "main", program_module, layers,
+    self.consts.collect_embed_paths(|at, path| embedded_file(at, path), |path| path.source_directory()), "", mode)
 }
 
 fn listed_type(self: map[bytes, symbol], candidates: list[bytes]) -> bytes {
