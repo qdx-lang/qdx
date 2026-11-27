@@ -180,21 +180,41 @@ fn parse_notes(self: type_names, tokens: list[token@compiler/lex])
   }
 }
 
-fn parse_note_items(self: type_names, tokens: list[token@compiler/lex])
+fn parse_note_items_until(self: type_names, tokens: list[token@compiler/lex], closer: bytes)
   -> parsed[list[note_decl@compiler/ast]] {
   let at = tokens.first().at;
   let name = tokens.expect_ident();
-  let item: parsed[note_decl@compiler/ast] = if name.rest.is_sym("=") {
+  let item: parsed[list[note_decl@compiler/ast]] = if name.rest.is_sym("=") {
     let val = self.parse_expr(name.rest.after());
-    parsed(value: note_decl(at: at, name: name.value, kind: nk_expr(value: val.value)), rest: val.rest)
+    parsed(value: [note_decl(at: at, name: name.value, kind: nk_expr(value: val.value))], rest: val.rest)
+  } else if name.value == "bench" and name.rest.is_sym("(") {
+    let after_open = name.rest.after();
+    if after_open.is_sym(")") {
+      parsed(value: [note_decl(at: at, name: name.value, kind: nk_flag())], rest: after_open.after())
+    } else {
+      let inner = self.parse_note_items_until(after_open, ")");
+      parsed(value: cons(head: note_decl(at: at, name: name.value, kind: nk_flag()), tail: inner.value), rest: inner.rest)
+    }
   } else {
-    parsed(value: note_decl(at: at, name: name.value, kind: nk_flag()), rest: name.rest)
+    parsed(value: [note_decl(at: at, name: name.value, kind: nk_flag())], rest: name.rest)
   };
   if item.rest.is_sym(",") {
-    let more = self.parse_note_items(item.rest.after());
-    parsed(value: cons(head: item.value, tail: more.value), rest: more.rest)
+    let more = self.parse_note_items_until(item.rest.after(), closer);
+    parsed(value: item.value ++ more.value, rest: more.rest)
   } else {
-    parsed(value: [item.value], rest: item.rest.expect_sym("]"))
+    parsed(value: item.value, rest: item.rest.expect_sym(closer))
+  }
+}
+
+fn parse_note_items(self: type_names, tokens: list[token@compiler/lex])
+  -> parsed[list[note_decl@compiler/ast]] {
+  self.parse_note_items_until(tokens, "]")
+}
+
+fn has_bench_note(notes: list[note_decl@compiler/ast]) -> bool {
+  match notes {
+    nil() => false,
+    cons(head, _) => head.name == "bench"
   }
 }
 
@@ -495,7 +515,7 @@ fn declared_name(self: list[token@compiler/lex]) -> bytes {
 
 fn empty_program() -> program@compiler/ast {
   program(records: [], unions: [], funcs: [], components: [], worlds: [], consts: [], ambients: [],
-    traits: [], impls: [], public: empty_map())
+    traits: [], impls: [], public: empty_map(), bench: missing())
 }
 
 fn with_func(self: program@compiler/ast, f: func@compiler/ast) -> program@compiler/ast {
@@ -818,7 +838,8 @@ fn starts_item(self: list[token@compiler/lex]) -> bool {
 fn in_source_order(self: program@compiler/ast) -> program@compiler/ast {
   program(records: self.records.reversed(), unions: self.unions.reversed(), funcs: self.funcs.reversed(),
     components: self.components.reversed(), worlds: self.worlds.reversed(), consts: self.consts.reversed(),
-    ambients: self.ambients.reversed(), traits: self.traits.reversed(), impls: self.impls.reversed(), public: self.public)
+    ambients: self.ambients.reversed(), traits: self.traits.reversed(), impls: self.impls.reversed(),
+    public: self.public, bench: self.bench)
 }
 
 fn parse_items(self: type_names, tokens: list[token@compiler/lex], later: list[list[token@compiler/lex]],
@@ -889,10 +910,15 @@ const opaque_word = "opaque"
 fn parse_item(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/ast, public: bool,
   opaque: bool, notes: list[note_decl@compiler/ast]) -> parsed[program@compiler/ast] {
   if tokens.is_kw("fn") {
-    refuse_notes_here(notes);
+    let is_bench = has_bench_note(notes);
+    if not is_bench { refuse_notes_here(notes); };
     let one = self.parse_func(tokens, public);
+    if is_bench and one.value.name.bare_name@compiler/names() != "main" {
+      fail@compiler/report(one.value.at, "#[bench] can only be attached to 'fn main'")
+    };
+    let next_bench = if is_bench { found(value: notes) } else { done.bench };
     let tests = self.parse_tests(one.rest, one.value.name);
-    parsed(value: done.with_func(one.value).with_funcs_parsed(tests.value.reversed())
+    parsed(value: (done with { bench: next_bench }).with_func(one.value).with_funcs_parsed(tests.value.reversed())
       .marked_public(one.value.name, public), rest: tests.rest)
   }
   else if tokens.is_kw("record") {

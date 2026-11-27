@@ -1,0 +1,327 @@
+const bench_count_offset = 40
+const bench_push_pop_offset = 48
+const bench_mem_offset = 56
+const bench_branch_offset = 64
+const bench_call_offset = 72
+const bench_div_offset = 80
+const bench_rep_offset = 88
+
+const timespec_size = 16
+const min_timed_ns = 10000000
+const default_warmup_runs = 3
+const default_timed_samples = 15
+
+pub record bench_snap {
+  insns: i64,
+  push_pop: i64,
+  mem: i64,
+  branch: i64,
+  call: i64,
+  div: i64,
+  rep: i64,
+  heap: i64
+}
+
+fn read_counted_snap() -> bench_snap {
+  let base = raw_args();
+  bench_snap(
+    insns: raw_word(base - bench_count_offset),
+    push_pop: raw_word(base - bench_push_pop_offset),
+    mem: raw_word(base - bench_mem_offset),
+    branch: raw_word(base - bench_branch_offset),
+    call: raw_word(base - bench_call_offset),
+    div: raw_word(base - bench_div_offset),
+    rep: raw_word(base - bench_rep_offset),
+    heap: heap_size())
+}
+
+fn non_negative(x: i64) -> i64 { if x < 0 { 0 } else { x } }
+test non_negative_clamps_below_zero {
+  non_negative(-5) == 0 and non_negative(0) == 0 and non_negative(7) == 7
+}
+
+fn snap_delta(before: bench_snap, after: bench_snap) -> bench_snap {
+  bench_snap(
+    insns: non_negative(after.insns - before.insns),
+    push_pop: non_negative(after.push_pop - before.push_pop),
+    mem: non_negative(after.mem - before.mem),
+    branch: non_negative(after.branch - before.branch),
+    call: non_negative(after.call - before.call),
+    div: non_negative(after.div - before.div),
+    rep: non_negative(after.rep - before.rep),
+    heap: non_negative(after.heap - before.heap))
+}
+test snap_delta_subtracts_each_counter {
+  let a = bench_snap(insns: 10, push_pop: 2, mem: 3, branch: 1, call: 1, div: 0, rep: 0, heap: 64);
+  let b = bench_snap(insns: 50, push_pop: 5, mem: 9, branch: 4, call: 2, div: 1, rep: 2, heap: 128);
+  snap_delta(a, b) == bench_snap(insns: 40, push_pop: 3, mem: 6, branch: 3, call: 1, div: 1, rep: 2, heap: 64)
+}
+
+pub fn bench_begin_counted() -> bench_snap {
+  read_counted_snap()
+}
+
+fn empty_end_snap(before: bench_snap, label: bytes, unit: bytes, scale: i64) -> bench_snap {
+  let after = read_counted_snap();
+  let ignore_l = label.len() + unit.len() + scale;
+  if ignore_l < -1 { before } else { snap_delta(before, after) }
+}
+
+fn calibrate_overhead() -> bench_snap {
+  let b1 = bench_begin_counted();
+  let c1 = empty_end_snap(b1, "", "", 0);
+  let b2 = bench_begin_counted();
+  let c2 = empty_end_snap(b2, "", "", 0);
+  if c1.insns < c2.insns { c1 } else { c2 }
+}
+
+fn format_counted_line(label: bytes, unit: bytes, scale: i64, d: bench_snap) -> bytes {
+  "__QDX_BENCH__\t" ++ label ++ "\t" ++ unit ++ "\t" ++ scale.to_text()
+    ++ "\t" ++ d.insns.to_text()
+    ++ "\t" ++ d.push_pop.to_text()
+    ++ "\t" ++ d.mem.to_text()
+    ++ "\t" ++ d.branch.to_text()
+    ++ "\t" ++ d.call.to_text()
+    ++ "\t" ++ d.div.to_text()
+    ++ "\t" ++ d.rep.to_text()
+    ++ "\t" ++ d.heap.to_text() ++ "\n"
+}
+test format_counted_line_builds_tab_separated_record {
+  let d = bench_snap(insns: 100, push_pop: 4, mem: 8, branch: 2, call: 1, div: 0, rep: 0, heap: 32);
+  format_counted_line("hash", "bytes", 64, d)
+    == "__QDX_BENCH__\thash\tbytes\t64\t100\t4\t8\t2\t1\t0\t0\t32\n"
+}
+
+fn write_all_stdout(data: bytes) -> i64 using (io@core/sys) {
+  let addr = raw_addr(data);
+  write_stdout_loop(addr, 0, data.len())
+}
+
+fn write_stdout_loop(addr: i64, off: i64, total: i64) -> i64 using (io@core/sys) {
+  if off >= total { 0 } else {
+    let n = kernel_call@core/sys(sys_write@core/sys, fd_stdout@core/sys, addr + off, total - off);
+    if n <= 0 { 0 } else { write_stdout_loop(addr, off + n, total) }
+  }
+}
+
+pub fn bench_end_counted(before: bench_snap, label: bytes, unit: bytes, scale: i64) -> i64 using (io@core/sys) {
+  let after = read_counted_snap();
+  let raw = snap_delta(before, after);
+  let cal = calibrate_overhead();
+  let net = snap_delta(cal, raw);
+  write_all_stdout(format_counted_line(label, unit, scale, net))
+}
+
+fn parse_pos_int(text: bytes, idx: i64, acc: i64) -> maybe[i64] {
+  if idx >= text.len() { if idx == 0 { missing() } else { found(value: acc) } }
+  else {
+    let c = text.byte_at(idx);
+    if c >= '0' and c <= '9' { parse_pos_int(text, idx + 1, acc * 10 + i64(c - '0')) }
+    else { missing() }
+  }
+}
+test parse_pos_int_parses_digits_and_rejects_bad {
+  parse_pos_int("1024", 0, 0) == found(value: 1024)
+    and parse_pos_int("", 0, 0) == missing()
+    and parse_pos_int("12a", 0, 0) == missing()
+}
+
+fn flag_int_from(args: list[bytes], flag: bytes, fallback: i64) -> i64 {
+  match args {
+    nil() => fallback,
+    cons(head, tail) =>
+      if head == flag {
+        match tail {
+          nil() => fallback,
+          cons(v, _) => parse_pos_int(v, 0, 0).unwrap_or(fallback)
+        }
+      } else { flag_int_from(tail, flag, fallback) }
+  }
+}
+test flag_int_from_reads_matching_flag_or_fallback {
+  flag_int_from(["--size", "512", "--iters", "10"], "--size", 64) == 512
+    and flag_int_from(["--size", "512"], "--iters", 1) == 1
+    and flag_int_from(["--size"], "--size", 64) == 64
+}
+
+fn has_flag_in(args: list[bytes], flag: bytes) -> bool {
+  match args {
+    nil() => false,
+    cons(head, tail) => head == flag or has_flag_in(tail, flag)
+  }
+}
+test has_flag_in_detects_presence {
+  has_flag_in(["--a", "--single-sample"], "--single-sample")
+    and not has_flag_in(["--a"], "--single-sample")
+}
+
+fn collect_cli_args(idx: i64, total: i64) -> list[bytes] {
+  if idx >= total { [] } else { cons(head: arg(idx), tail: collect_cli_args(idx + 1, total)) }
+}
+
+fn cli_args() -> list[bytes] {
+  collect_cli_args(1, arg_count())
+}
+
+pub fn bench_selected_size(default_size: i64) -> i64 {
+  flag_int_from(cli_args(), "--size", default_size)
+}
+
+pub fn bench_verify(ok: bool) -> i64 {
+  if ok { 0 } else { panic("benchmark main returned false") }
+}
+test bench_verify_returns_zero_on_true {
+  bench_verify(true) == 0
+}
+
+fn monotonic_ns() -> i64 using (io@core/sys) {
+  let buf = raw_alloc(timespec_size);
+  let addr = raw_addr(buf);
+  kernel_call@core/sys(sys_clock_gettime@core/sys, clock_monotonic@core/sys, addr, 0);
+  let sec = raw_word(addr);
+  let nsec = raw_word(addr + word_size@core/sys);
+  sec * nanoseconds_per_second@core/sys + nsec
+}
+
+fn pin_to_cpu(cpu: i64) -> i64 using (io@core/sys) {
+  if cpu < 0 { 0 } else {
+    let mask = raw_alloc(word_size@core/sys);
+    raw_store(raw_addr(mask), 1 << (cpu & 63));
+    kernel_call@core/sys(sys_sched_setaffinity@core/sys, 0, word_size@core/sys, raw_addr(mask))
+  }
+}
+
+fn run_n_iters[T](remaining: i64, f: fn() -> T, last: T) -> T {
+  if remaining <= 0 { last } else { run_n_iters(remaining - 1, f, f()) }
+}
+test run_n_iters_runs_closure_specified_times {
+  run_n_iters(3, || 42, 0) == 42 and run_n_iters(0, || 42, 7) == 7
+}
+
+fn auto_scale_iters[T](iters: i64, f: fn() -> T) -> i64 using (io@core/sys) {
+  let t0 = monotonic_ns();
+  run_n_iters(iters, f, f());
+  let elapsed = monotonic_ns() - t0;
+  if elapsed >= min_timed_ns or iters >= 100000000 { iters }
+  else { auto_scale_iters(iters * 2, f) }
+}
+
+fn run_warmup[T](remaining: i64, iters: i64, f: fn() -> T, last: T) -> T {
+  if remaining <= 0 { last }
+  else { run_warmup(remaining - 1, iters, f, run_n_iters(iters - 1, f, f())) }
+}
+
+record timed_batch[T] {
+  samples: list[i64],
+  last: T
+}
+
+fn collect_timed_samples[T](remaining: i64, iters: i64, f: fn() -> T,
+  acc: list[i64], last: T) -> timed_batch[T] using (io@core/sys) {
+  if remaining <= 0 { timed_batch(samples: acc.reversed(), last: last) }
+  else {
+    let t0 = monotonic_ns();
+    let v = run_n_iters(iters - 1, f, f());
+    let elapsed = monotonic_ns() - t0;
+    collect_timed_samples(remaining - 1, iters, f, cons(head: elapsed, tail: acc), v)
+  }
+}
+
+fn join_ints(xs: list[i64]) -> bytes {
+  match xs {
+    nil() => "",
+    cons(head, tail) => match tail {
+      nil() => head.to_text(),
+      cons(_, _) => head.to_text() ++ "," ++ join_ints(tail)
+    }
+  }
+}
+test join_ints_formats_comma_separated_list {
+  join_ints([]) == "" and join_ints([5]) == "5" and join_ints([1, 2, 3]) == "1,2,3"
+}
+
+fn format_timed_line(label: bytes, unit: bytes, scale: i64, iters: i64, samples: list[i64]) -> bytes {
+  "__QDX_BENCH_TIME__\t" ++ label ++ "\t" ++ unit ++ "\t" ++ scale.to_text()
+    ++ "\t" ++ iters.to_text() ++ "\t" ++ join_ints(samples) ++ "\n"
+}
+test format_timed_line_builds_tab_separated_record {
+  format_timed_line("sha", "bytes", 64, 100, [1000, 1050])
+    == "__QDX_BENCH_TIME__\tsha\tbytes\t64\t100\t1000,1050\n"
+}
+
+pub fn bench_time[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T using (io@core/sys) {
+  let args = cli_args();
+  let cpu = flag_int_from(args, "--pin-cpu", -1);
+  pin_to_cpu(cpu);
+  let explicit_iters = flag_int_from(args, "--iters", 0);
+  let iters = if explicit_iters > 0 { explicit_iters } else { auto_scale_iters(1, f) };
+  let single = has_flag_in(args, "--single-sample");
+  let warmup = if single { 1 } else { flag_int_from(args, "--warmup", default_warmup_runs) };
+  let n_samples = if single { 1 } else { flag_int_from(args, "--samples", default_timed_samples) };
+  let first = run_warmup(warmup, iters, f, f());
+  let batch = collect_timed_samples(n_samples, iters, f, [], first);
+  write_all_stdout(format_timed_line(label, unit, scale, iters, batch.samples));
+  batch.last
+}
+
+fn fill_pattern(addr: i64, i: i64, n: i64) -> i64 {
+  if i >= n { 0 } else {
+    raw_poke(addr + i, (i * 31 + 17) & 255);
+    fill_pattern(addr, i + 1, n)
+  }
+}
+
+pub fn pattern_bytes(n: i64) -> bytes {
+  if n <= 0 { "" } else {
+    let out = raw_alloc(n);
+    fill_pattern(raw_addr(out), 0, n);
+    out
+  }
+}
+test pattern_bytes_is_deterministic_and_exact_length {
+  let a = pattern_bytes(16);
+  let b = pattern_bytes(16);
+  pattern_bytes(0) == "" and a == b and a.len() == 16
+    and a.byte_at(0) == 17 and a.byte_at(1) == 48
+}
+
+fn next_prng(state: u64) -> u64 {
+  let a = state ^ (state >> 12);
+  let b = a ^ (a << 25);
+  b ^ (b >> 27)
+}
+
+fn fill_random_vec(v: vec[i64], remaining: i64, state: u64) -> vec[i64] {
+  if remaining <= 0 { v } else {
+    let s = next_prng(state);
+    fill_random_vec(v.vec_pushed(i64(s)), remaining - 1, s)
+  }
+}
+
+pub fn random_i64_vec(n: i64, seed: i64) -> vec[i64] {
+  let s0 = if seed == 0 { u64(0x9e3779b97f4a7c15) } else { u64(seed) };
+  fill_random_vec(vec_with_capacity[i64](if n < 0 { 0 } else { n }), n, s0)
+}
+test random_i64_vec_is_deterministic_and_exact_length {
+  let a = random_i64_vec(8, 42);
+  let b = random_i64_vec(8, 42);
+  let c = random_i64_vec(8, 0);
+  a == b and a.len() == 8 and c.len() == 8 and a.at(0) != a.at(1)
+}
+
+fn build_random_list(remaining: i64, state: u64, acc: list[i64]) -> list[i64] {
+  if remaining <= 0 { acc.reversed() } else {
+    let s = next_prng(state);
+    build_random_list(remaining - 1, s, cons(head: i64(s), tail: acc))
+  }
+}
+
+pub fn random_i64_list(n: i64, seed: i64) -> list[i64] {
+  let s0 = if seed == 0 { u64(0x9e3779b97f4a7c15) } else { u64(seed) };
+  build_random_list(n, s0, [])
+}
+test random_i64_list_is_deterministic_and_exact_length {
+  let a = random_i64_list(6, 7);
+  let b = random_i64_list(6, 7);
+  a == b and a.len() == 6 and random_i64_list(0, 0) == []
+}
