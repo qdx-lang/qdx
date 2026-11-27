@@ -1,13 +1,30 @@
+record add_const { base: atom@compiler/ir, disp: i64, kind: int_kind@compiler/ast }
+
 record pending { appends: map[bytes, value@compiler/ir], compares: map[bytes, value@compiler/ir],
   shorts: map[bytes, value@compiler/ir], complements: map[bytes, atom@compiler/ir], append_pieces: map[bytes, bool],
-  conditions: map[bytes, bool], masked: map[bytes, bool], widths: width_state }
+  conditions: map[bytes, bool], masked: map[bytes, bool], added_to: map[bytes, bool],
+  add_blocked: map[bytes, bool], add_consts: map[bytes, add_const], widths: width_state }
 
 record width_state { narrow: map[bytes, bool], now: bool, fed: map[bytes, bool], sums: map[bytes, value@compiler/ir] }
 
 fn no_pending() -> pending {
   pending(appends: empty_map(), compares: empty_map(), shorts: empty_map(), complements: empty_map(), append_pieces: empty_map(),
-    conditions: empty_map(), masked: empty_map(),
+    conditions: empty_map(), masked: empty_map(), added_to: empty_map(), add_blocked: empty_map(), add_consts: empty_map(),
     widths: width_state(narrow: empty_map(), now: false, fed: empty_map(), sums: empty_map()))
+}
+
+fn add_const_of(self: pending, a: atom@compiler/ir) -> maybe[add_const] {
+  match a.atom_name() {
+    found(name) => self.add_consts.value_of(name),
+    missing() => missing()
+  }
+}
+
+fn add_operand(self: pending, a: atom@compiler/ir) -> atom@compiler/ir {
+  match self.add_const_of(a) {
+    found(ac) => ac.base,
+    missing() => self.and_operand(a)
+  }
 }
 
 fn with_widths(self: pending, widths: width_state) -> pending {
@@ -549,17 +566,89 @@ fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, boo
   }
 }
 
+fn with_atom_names(self: map[bytes, bool], xs: list[atom@compiler/ir]) -> map[bytes, bool] {
+  match xs {
+    nil() => self,
+    cons(head, tail) => self.with_atom_name(head).with_atom_names(tail)
+  }
+}
+
+fn with_placed_names(self: map[bytes, bool], xs: list[placed_atom@compiler/ir]) -> map[bytes, bool] {
+  match xs {
+    nil() => self,
+    cons(head, tail) => self.with_atom_name(head.value).with_placed_names(tail)
+  }
+}
+
+fn note_add_use(self: pending, a: atom@compiler/ir) -> pending {
+  match a.atom_name() {
+    missing() => self,
+    found(name) =>
+      if self.added_to.contains(name) { self with { add_blocked: self.add_blocked.with_entry(name, true) } }
+      else { self with { added_to: self.added_to.with_entry(name, true) } }
+  }
+}
+
+fn block_atoms_in_value(self: map[bytes, bool], v: value@compiler/ir) -> map[bytes, bool] {
+  match v.kind {
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => self.with_atom_name(a),
+    v_binary(_, _, _, l, r) | v_compare(_, _, l, r) => self.with_atom_name(l).with_atom_name(r),
+    v_short(_, l, r) => self.with_atom_name(l).block_atoms_in_term(r),
+    v_if(c, t, e) => self.with_atom_name(c).block_atoms_in_term(t).block_atoms_in_term(e),
+    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => self.with_atom_names(args),
+    v_call_indirect(c, args) => self.with_atom_name(c).with_atom_names(args),
+    v_make(_, _, fields) => self.with_placed_names(fields),
+    v_block(b) | v_region(b, _, _) => self.block_atoms_in_term(b),
+    v_switch(s, arms) => self.with_atom_name(s).block_atoms_in_arms(arms)
+  }
+}
+
+fn block_atoms_in_arms(self: map[bytes, bool], arms: list[ir_arm@compiler/ir]) -> map[bytes, bool] {
+  match arms {
+    nil() => self,
+    cons(head, tail) => self.block_atoms_in_term(head.body).block_atoms_in_arms(tail)
+  }
+}
+
+fn block_atoms_in_steps(self: map[bytes, bool], steps: list[step@compiler/ir]) -> map[bytes, bool] {
+  match steps {
+    nil() => self,
+    cons(head, tail) => match head {
+      st_let(_, _, v) | st_run(v) | st_fields(_, v) => self.block_atoms_in_value(v).block_atoms_in_steps(tail)
+    }
+  }
+}
+
+fn block_atoms_in_term(self: map[bytes, bool], t: term@compiler/ir) -> map[bytes, bool] {
+  self.block_atoms_in_steps(t.steps).block_atoms_in_value(t.result)
+}
+
 fn noted_value(self: pending, v: value@compiler/ir) -> pending {
   match v.kind {
-    v_binary(op, _, _, left, right) => if op == arith_append@compiler/checked() {
-      self with { append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right) }
+    v_binary(op, kind, _, left, right) => if op == arith_append@compiler/checked() {
+      self with { append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right),
+        add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) }
     } else if op == arith_bit_and@compiler/checked() {
-      self with { masked: self.masked.with_atom_name(left).with_atom_name(right) }
-    } else { self },
-    v_if(cond, _, _) => self with { conditions: self.conditions.with_atom_name(cond) },
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => self
+      self with { masked: self.masked.with_atom_name(left).with_atom_name(right),
+        add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) }
+    } else if op == arith_add@compiler/checked()
+      and (kind == ik_u32@compiler/ast() or kind == ik_i32@compiler/ast()
+        or kind == ik_u64@compiler/ast() or kind == ik_i64@compiler/ast()) {
+      self.note_add_use(left).note_add_use(right)
+    } else { self with { add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) } },
+    v_if(cond, t, e) => self with { conditions: self.conditions.with_atom_name(cond),
+      add_blocked: self.add_blocked.with_atom_name(cond).block_atoms_in_term(t).block_atoms_in_term(e) },
+    v_short(_, a, r) => self with { add_blocked: self.add_blocked.with_atom_name(a).block_atoms_in_term(r) },
+    v_switch(a, arms) => self with { add_blocked: self.add_blocked.with_atom_name(a).block_atoms_in_arms(arms) },
+    v_block(b) | v_region(b, _, _) => self with { add_blocked: self.add_blocked.block_atoms_in_term(b) },
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) =>
+      self with { add_blocked: self.add_blocked.with_atom_name(a) },
+    v_compare(_, _, l, r) => self with { add_blocked: self.add_blocked.with_atom_name(l).with_atom_name(r) },
+    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) =>
+      self with { add_blocked: self.add_blocked.with_atom_names(args) },
+    v_call_indirect(c, args) =>
+      self with { add_blocked: self.add_blocked.with_atom_name(c).with_atom_names(args) },
+    v_make(_, _, fields) => self with { add_blocked: self.add_blocked.with_placed_names(fields) }
   }
 }
 
@@ -730,6 +819,19 @@ fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> may
       } else if op == arith_bit_xor@compiler/checked() and right.written_int() == found(value: kind.complement_mask())
         and self.masked.contains(name) and left.written_int() == missing() {
         found(value: self with { complements: self.complements.with_entry(name, left) })
+      } else if op == arith_add@compiler/checked() and self.added_to.contains(name)
+        and not self.add_blocked.contains(name) and not self.masked.contains(name)
+        and self.add_const_of(left) == missing()
+        and (kind == ik_u32@compiler/ast() or kind == ik_i32@compiler/ast()
+          or kind == ik_u64@compiler/ast() or kind == ik_i64@compiler/ast())
+        and left.written_int() == missing() {
+        match right.written_int() {
+          found(k) =>
+            if kind.int_bits() == narrow_width or (k >= -2147483648 and k <= 2147483647) {
+              found(value: self with { add_consts: self.add_consts.with_entry(name, add_const(base: left, disp: k, kind: kind)) })
+            } else { missing() },
+          missing() => missing()
+        }
       } else { missing() },
       v_compare(_, _, _, _) => if self.conditions.contains(name) {
         found(value: self with { compares: self.compares.with_entry(name, v) })
@@ -1029,8 +1131,11 @@ fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@com
   op: arith_op@compiler/checked, kind: int_kind@compiler/ast, shift_signed: bool, left: atom@compiler/ir,
   right: atom@compiler/ir) -> code {
   match op {
-    arith_add() => env.combined(adding().sized(arith_is_wide(kind, p)), left, right)
-      .seq(canonicalize_32_into(register_rax, kind)),
+    arith_add() => match env.add_into(p, register_rax, kind, left, right) {
+      found(c) => c.seq(canonicalize_32_into(register_rax, kind)),
+      missing() => env.combined(adding().sized(arith_is_wide(kind, p)), left, right)
+        .seq(canonicalize_32_into(register_rax, kind))
+    },
     arith_sub() => env.combined(subtracting().sized(arith_is_wide(kind, p)), left, right)
       .seq(canonicalize_32_into(register_rax, kind)),
     arith_mul() => env.combined(multiplying().sized(arith_is_wide(kind, p)), left, right)
@@ -2944,7 +3049,7 @@ fn live_value(self: live, p: pending, v: value@compiler/ir) -> live {
             | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
             | v_region(_, _, _) | v_switch(_, _) => panic("a deferred sum is not an operation")
         },
-        missing() => s.used_at(p.and_operand(left), at).used_at(p.and_operand(right), at)
+        missing() => s.used_at(p.add_operand(left), at).used_at(p.add_operand(right), at)
           .scratch_at(s.binary_uses_rcx(p, op, kind, left, right), op.divides(), at)
       }
     },

@@ -105,6 +105,80 @@ fn summed_into(target: i64, base: i64, s: source, wide: bool) -> maybe[code] {
   }
 }
 
+fn summed_three_into(target: i64, base: i64, index: i64, disp: i64, wide: bool) -> maybe[code] {
+  let b = if index == 4 or index == 12 { index } else { base };
+  let x = if index == 4 or index == 12 { base } else { index };
+  if x == 4 or x == 12 { missing() }
+  else {
+    found(value: (lea_rex(wide, target, x, b) ++ lea_rm
+      ++ u8(modrm_with_sib_disp32 | reg_bits(target)).byte()
+      ++ u8(((x & register_low_bits) << sib_index_shift) | (b & register_low_bits)).byte()
+      ++ disp.imm32()).raw())
+  }
+}
+
+fn add_three_into(self: map[bytes, place], target: i64, base: atom@compiler/ir, other: atom@compiler/ir,
+  disp: i64, wide: bool) -> maybe[code] {
+  let sb = self.sized_source_of(base, wide)?;
+  let so = self.sized_source_of(other, wide)?;
+  let op = adding().sized(wide);
+  match sb {
+    from_register(rb) => match so {
+      from_register(ro) => match summed_three_into(target, rb, ro, disp, wide) {
+        found(c) => found(value: c),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_frame(df) => match summed_into(target, rb, from_immediate(value: disp), wide) {
+        found(c) => found(value: c.seq(op.applied_into(target, from_frame(disp: df)))),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_immediate(v) =>
+        if not wide or (disp + v >= -2147483648 and disp + v <= 2147483647) {
+          summed_into(target, rb, from_immediate(value: disp + v), wide)
+        } else {
+          found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+        }
+    },
+    from_frame(db) => match so {
+      from_register(ro) => match summed_into(target, ro, from_immediate(value: disp), wide) {
+        found(c) => found(value: c.seq(op.applied_into(target, from_frame(disp: db)))),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_frame(_) | from_immediate(_) =>
+        found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+    },
+    from_immediate(_) =>
+      found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+  }
+}
+
+fn add_into(self: map[bytes, place], p: pending, target: i64, kind: int_kind@compiler/ast,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code] {
+  let wide = arith_is_wide(kind, p);
+  match p.add_const_of(left) {
+    found(ac1) => match p.add_const_of(right) {
+      found(ac2) =>
+        if ac1.kind == kind and ac2.kind == kind
+          and (not wide or (ac1.disp + ac2.disp >= -2147483648 and ac1.disp + ac2.disp <= 2147483647)) {
+          self.add_three_into(target, ac1.base, ac2.base, ac1.disp + ac2.disp, wide)
+        } else {
+          let op = adding().sized(wide);
+          let c1 = self.add_three_into(target, ac1.base, ac2.base, ac1.disp, wide)?;
+          found(value: c1.seq(op.applied_into(target, from_immediate(value: ac2.disp))))
+        },
+      missing() =>
+        if ac1.kind == kind { self.add_three_into(target, ac1.base, right, ac1.disp, wide) }
+        else { self.operated_into(adding().sized(wide), target, left, right) }
+    },
+    missing() => match p.add_const_of(right) {
+      found(ac) =>
+        if ac.kind == kind { self.add_three_into(target, ac.base, left, ac.disp, wide) }
+        else { self.operated_into(adding().sized(wide), target, left, right) },
+      missing() => self.operated_into(adding().sized(wide), target, left, right)
+    }
+  }
+}
+
 fn is_adding(self: operation) -> bool { self.from_rm == adding().from_rm }
 
 fn applied_into(self: operation, target: i64, s: source) -> code {
@@ -295,7 +369,12 @@ fn not_and_into(self: map[bytes, place], target: i64, inverted: atom@compiler/ir
   -> maybe[code] {
   match self.source_of(inverted)? {
     from_register(number) => found(value: andn_into(target, number, self.rm_of(kept)?, wide)),
-    from_frame(_) | from_immediate(_) => missing()
+    from_frame(disp) =>
+      if self.sized_source_of(kept, wide).is_register(target) { missing() }
+      else {
+        found(value: mov_register_from_frame(target, disp).seq(andn_into(target, target, self.rm_of(kept)?, wide)))
+      },
+    from_immediate(_) => missing()
   }
 }
 
@@ -348,7 +427,7 @@ fn shift_into(self: map[bytes, place], target: i64, op: arith_op@compiler/checke
 fn binary_into(self: map[bytes, place], p: pending, target: i64, op: arith_op@compiler/checked,
   kind: int_kind@compiler/ast, left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code] {
   match op {
-    arith_add() => found(value: self.operated_into(adding().sized(arith_is_wide(kind, p)), target, left, right)?
+    arith_add() => found(value: self.add_into(p, target, kind, left, right)?
       .seq(canonicalize_32_into(target, kind))),
     arith_sub() => found(value: self.operated_into(subtracting().sized(arith_is_wide(kind, p)), target, left, right)?
       .seq(canonicalize_32_into(target, kind))),
