@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `layout.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -9,6 +9,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
 | `K1` | Partial | Move library knowledge out of the compiler (`opaque` and benchmarks in `std/bench`), and fix the numbers, messages and tests from the 24 to 27 November review, and measure Landlock against the static test check | `primitives.md` | none | Measuring `P10e` onward on the library form of `measure` |
+| `K2` | Open | Compiler layout: one traversal per tree, `check/` split by returning wants instead of calling back, the backend split into `x86`, `codegen`, `os/*` and formats, tool commands in their own directories, large files split by concern | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Open | Targets `x86_64-linux` and `x86_64-windows`, `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `core/sys` sockets | Remote `qdx get`; drives streaming byte/hash traits |
@@ -26,13 +27,14 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 ## Suggested order
 
 1. **Back to primitives (`K1`).** Finish this before more optimizations, because it changes how benchmarks are written and measured.
-2. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
-3. **Performance Stage 1 (`P10e`–`P10g`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
-4. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
-5. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-6. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-7. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
-8. **Proposals & deferred (`A1`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+2. **Compiler layout (`K2`).** The traversals come first, since they shrink every pass, and the backend step builds the Linux runtime module that `O1` needs.
+3. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
+4. **Performance Stage 1 (`P10e`–`P10g`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
+5. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+6. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
+7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
+9. **Proposals & deferred (`A1`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
