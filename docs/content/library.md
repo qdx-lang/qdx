@@ -704,6 +704,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **Permissions:** `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values`, `cache_line_size`, the bytes the processor's caches move as one line, and `longest_path`, the most bytes the kernel accepts in a path.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, how many words below the address `raw_args()` gives each count of `--count-instructions` is kept, which the code generator writes and `std/bench` reads.
 
 One helper passes this program's environment to a program it starts.
 
