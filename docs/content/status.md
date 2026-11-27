@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 25 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 27 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -39,6 +39,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Compile-and-run from memory, with arguments.
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
+- Deterministic benchmarking (`qdx bench`) with `#[bench]`, `measure`, exact instruction/`P1a`/heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -112,6 +113,7 @@ Newest first. A change that can break an existing program is marked.
 
 **27 November 2026**
 
+- Added `P10d` (static constant data in `.rodata` via deduplicated `to_const(data: bytes)` + `c_rip` `lea`/32-byte-aligned `vmovdqu` for bytes literals, empty `vec`, SIMD constants, and pointer-free constant `v_make` values): `blake3/65536` dropped **-3.5% instructions** (`411,812 → 397,344`) and **-85.0% branches** (`34,054 → 5,118`, **`1,973.4 MB/s`**; `blake3/16384` **`2,177.6 MB/s`**), with zero regressions.
 - Added `P10c` (intra-function ephemeral union unboxing in `compiler/ir/unions.qdx`, fusing direct `v_make` and branch-produced `v_if`/`v_block` unions with their matching `v_switch`): `vec/pop/10000` dropped **-40.0% instructions** (`60.0 → 36.0 insns/op`), **-52.6% memory ops**, **-75.0% heap** (`312.5 KB → 78.1 KB`, `0 B` per pop, **254 Mops/s**), with zero regressions.
 - Added `P10b` (2-pass branch-free inlining in `compiler/ir/inline.qdx`, 3-operand `lea disp32(base, index, 1)` fusion in `compiler/codegen/direct.qdx` + `emit.qdx`, and frame-source `andn`): `sha256_parameters/65536` dropped **-4.5% instructions** (`56.2 → 53.7 insns/B`, **-167K instructions**, calls `18,700 → 2,316`) and reached **`414.7 MB/s`** (`158.0 µs`, up from `385.0 MB/s`); `sha256_records` (`-1.1%`), `sha256_lists` (`-0.6%`), and `blake3` (`-0.4%` to `-1.3%`) all improved with zero regressions.
 - Added `P10a` (bounds-check elimination + loop-invariant `len` hoisting in `compiler/ir/checks.qdx`, register-keeping `m_vec_at`, and direct x86-64 SIB loads for `m_vec_at_unchecked` / `m_byte_at_unchecked`): `vec/sum/10000` dropped **-70.8% instructions** (`24.0 → 7.0 insns/op`), **-90.9% memory ops** (`11.0 → 1.0 mem/op`), and sped up **3.8×** (`6.8 µs / 1.47 Gops/s → 1.8 µs / 5.49 Gops/s`, `0 B` heap).
