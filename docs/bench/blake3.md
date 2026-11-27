@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`P10d`).
+Updated in place on every change (`1163792`).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -22,16 +22,16 @@ Updated in place on every change (`P10d`).
 | `26d0f3a` | Zero-alloc scalar (`compress_words` + register `cv4`) | 25.3/B (`64 KiB`) | 48 B |
 | `26d0f3a` | 8-way AVX2 chunk compression (`S2`, `u32x8`) | 6.3/B (`64 KiB`) | 48 B |
 | `fd55ff1` | `qdx bench` (`B1`, `measure`-only) | 6.3/B (`64 KiB`) | 48 B |
-| `P10d` | Static `.rodata` constants (`to_const` + 32B-aligned `vmovdqu`) | 6.1/B (`64 KiB`) | 48 B |
+| `1163792` | `P10d`: static `.rodata` constants (`to_const` + 32B-aligned `vmovdqu`) | 6.1/B (`64 KiB`) | 48 B |
 
 ## Wall-clock (`--time`, per machine)
 
 | Machine | Commit | Benchmark | Median | IQR | Throughput |
 | --- | --- | --- | ---: | ---: | ---: |
-| Intel Core i7-14650HX (WSL2) | `P10d` | `blake3/64` | 1.1 us | 5 ns | 56.0 MB/s |
-| Intel Core i7-14650HX (WSL2) | `P10d` | `blake3/1024` | 2.0 us | 39 ns | 519.0 MB/s |
-| Intel Core i7-14650HX (WSL2) | `P10d` | `blake3/16384` | 7.5 us | 130 ns | 2,177.6 MB/s |
-| Intel Core i7-14650HX (WSL2) | `P10d` | `blake3/65536` | 33.2 us | 1.2 us | 1,973.4 MB/s |
+| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/64` | 1.1 us | 5 ns | 56.0 MB/s |
+| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/1024` | 2.0 us | 39 ns | 519.0 MB/s |
+| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/16384` | 7.5 us | 130 ns | 2,177.6 MB/s |
+| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/65536` | 33.2 us | 1.2 us | 1,973.4 MB/s |
 
 ## Notes
 

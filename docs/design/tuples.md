@@ -1,6 +1,6 @@
 # First-class tuples (`L2`)
 
-Status: decided 26 November 2026, not yet built. Prerequisite for `C1` (`ambient.md`) and cleans up multi-value returns across `core`, `std`, `compiler` and `P11` (`join`).
+Status: built 26 November 2026. Prerequisite for `C1` (`ambient.md`) and cleans up multi-value returns across `core`, `std`, `compiler` and `P11` (`join`).
 
 ## Motivation
 

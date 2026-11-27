@@ -1,6 +1,6 @@
 # Deterministic Benchmarking Infrastructure (`B1`)
 
-Status: proposed 27 November 2026. Replaces ad-hoc benchmark wrappers and `/tmp` scripts with a first-class, zero-noise, compiler-backed `qdx bench` family that lives in standalone benchmark files (never mixed into library source files).
+Status: built 27 November 2026 (`ff486f8`..`fd55ff1`). Replaced ad-hoc benchmark wrappers and `/tmp` scripts with a first-class, zero-noise, compiler-backed `qdx bench` family that lives in standalone benchmark files (never mixed into library source files).
 
 ## Motivation
 

@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 26 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `testing.md`, `tuples.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `testing.md`, `tuples.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -16,18 +16,19 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | `D1` | Partial | Growing stacks on Windows and per-worker stacks (Linux growing stack and general tail calls built) | `stack.md` | none | Cross-platform deep recursion; prerequisite for `P11` |
 | `P11` | Open | Deterministic fork-join parallelism (`join(f, g)` over atomic heap chunks and worker stacks) | `parallelism.md` | `D1` worker stacks | Multi-core `world` steps, parallel `tasks -- check`, 10+ GiB/s BLAKE3 |
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat $O(1)$ inline buffers without heap indirection |
-| `C1` | Open | Compiler-threaded ambient values and capabilities (`ambient`, `ambient mut`, `ambient collect`, `with`, `using`) | `ambient.md` | none | Eliminates `got_*` state threading and 5+ param context passing; unifies `test`/`P11` purity and `T3` DST |
-| `P10` | Deferred | Condition-proven bounds/division check removal | `performance.md` | none | Drops redundant checks once `M2` codecs or `A1` arrays justify it |
+| `C1` | Partial | Phase 4: deterministic `ambient collect`/`reduce` with `P11` `join` (Phases 1–3 `ambient`, `ambient mut`, `with`, `using`, `io@core/sys` built) | `ambient.md` | `P11` | Parallel deterministic accumulation without locks |
+| `P10` | Active | Stage 1 general-purpose optimisations (`P10a`–`P10d` built; `P10e`–`P10g` next, ahead of Stage 2 `P12`–`P14`) | `performance.md` | none | Exhausts general-purpose headroom against `gcc -O2` before qdx-specific superpowers |
 | `U3` | Deferred | Nested union patterns (`found(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |
 
 ## Suggested order
 
-1. **Tuples & Ambients (`L2` -> `C1`).** First-class arbitrary-arity tuples first, then compiler-threaded ambient values, auto-threaded `mut` state, `io` capabilities and deterministic `collect`/`reduce`.
-2. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-3. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-4. **Parallelism (`D1` worker stacks -> `P11`).** Per-worker stacks and deterministic fork-join `join(f, g)`.
-5. **Proposals & deferred (`A1`, `P10`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+1. **Performance Stage 1 (`P10e`–`P10g`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
+2. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+3. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
+4. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+5. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
+6. **Proposals & deferred (`A1`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
