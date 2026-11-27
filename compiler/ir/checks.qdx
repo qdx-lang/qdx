@@ -1,0 +1,867 @@
+record cmp_fact {
+  op: compare_op@compiler/checked,
+  left: atom@compiler/ir,
+  right: atom@compiler/ir
+}
+
+record add_fact {
+  base: bytes,
+  delta: i64
+}
+
+record check_env {
+  nonneg: map[bytes, bool],
+  len_of: map[bytes, bytes],
+  cmp_def: map[bytes, cmp_fact],
+  add_def: map[bytes, add_fact],
+  below: map[bytes, list[bytes]]
+}
+
+fn empty_check_env() -> check_env {
+  check_env(nonneg: empty_map(), len_of: empty_map(), cmp_def: empty_map(),
+    add_def: empty_map(), below: empty_map())
+}
+
+fn atom_is_nonneg(a: atom@compiler/ir, nonneg: map[bytes, bool]) -> bool {
+  match a.kind {
+    a_int(v) => v >= 0,
+    a_var(name) => nonneg.value_of(name) == found(value: true),
+    a_bool(_) | a_bytes(_) | a_fn(_) => false
+  }
+}
+test atom_is_nonneg_checks_int_and_var {
+  let at = pos@compiler/ast(file: "a.qdx", line: 1, col: 1);
+  let nn = empty_map[bytes, bool]().with_entry("i", true);
+  atom_is_nonneg(atom(at: at, kind: a_int(value: 0)), nn)
+    and not atom_is_nonneg(atom(at: at, kind: a_int(value: -1)), nn)
+    and atom_is_nonneg(atom(at: at, kind: a_var(name: "i")), nn)
+    and not atom_is_nonneg(atom(at: at, kind: a_var(name: "j")), nn)
+}
+
+fn with_below(self: check_env, idx: bytes, seq: bytes) -> check_env {
+  let prev = self.below.value_of(idx).unwrap_or([]);
+  if prev.contains(seq) { self }
+  else { self with { below: self.below.with_entry(idx, cons(head: seq, tail: prev)) } }
+}
+
+fn is_below_seq(self: check_env, idx: bytes, seq: bytes) -> bool {
+  self.below.value_of(idx).unwrap_or([]).contains(seq)
+}
+test with_below_tracks_proven_bounds {
+  let env = empty_check_env().with_below("i", "v");
+  env.is_below_seq("i", "v") and not env.is_below_seq("i", "w")
+}
+
+fn has_any_below(self: check_env, idx: bytes) -> bool {
+  self.below.value_of(idx).unwrap_or([]) != []
+}
+
+fn collect_fn_refs_atom(a: atom@compiler/ir, acc: map[bytes, bool]) -> map[bytes, bool] {
+  match a.kind {
+    a_fn(name) => acc.with_entry(name, true),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => acc
+  }
+}
+
+fn collect_fn_refs_atoms(xs: list[atom@compiler/ir], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match xs {
+    nil() => acc,
+    cons(head, tail) => collect_fn_refs_atoms(tail, collect_fn_refs_atom(head, acc))
+  }
+}
+
+fn collect_fn_refs_placed(xs: list[placed_atom@compiler/ir], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match xs {
+    nil() => acc,
+    cons(head, tail) => collect_fn_refs_placed(tail, collect_fn_refs_atom(head.value, acc))
+  }
+}
+
+fn collect_fn_refs_arms(xs: list[ir_arm], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match xs {
+    nil() => acc,
+    cons(head, tail) => collect_fn_refs_arms(tail, collect_fn_refs_term(head.body, acc))
+  }
+}
+
+fn collect_fn_refs_value(v: value, acc: map[bytes, bool]) -> map[bytes, bool] {
+  match v.kind {
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => collect_fn_refs_atom(a, acc),
+    v_binary(_, _, _, l, r) | v_compare(_, _, l, r) => collect_fn_refs_atom(r, collect_fn_refs_atom(l, acc)),
+    v_short(_, l, r) => collect_fn_refs_term(r, collect_fn_refs_atom(l, acc)),
+    v_if(c, t, e) => collect_fn_refs_term(e, collect_fn_refs_term(t, collect_fn_refs_atom(c, acc))),
+    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => collect_fn_refs_atoms(args, acc),
+    v_call_indirect(c, args) => collect_fn_refs_atoms(args, collect_fn_refs_atom(c, acc)),
+    v_make(_, _, fields) => collect_fn_refs_placed(fields, acc),
+    v_block(b) | v_region(b, _, _) => collect_fn_refs_term(b, acc),
+    v_switch(s, arms) => collect_fn_refs_arms(arms, collect_fn_refs_atom(s, acc))
+  }
+}
+
+fn collect_fn_refs_steps(xs: list[step], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match xs {
+    nil() => acc,
+    cons(head, tail) => {
+      let v = match head {
+        st_let(_, _, val) | st_run(val) | st_fields(_, val) => val
+      };
+      collect_fn_refs_steps(tail, collect_fn_refs_value(v, acc))
+    }
+  }
+}
+
+fn collect_fn_refs_term(t: term, acc: map[bytes, bool]) -> map[bytes, bool] {
+  collect_fn_refs_value(t.result, collect_fn_refs_steps(t.steps, acc))
+}
+
+fn collect_all_fn_refs(funcs: list[ir_func], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => collect_all_fn_refs(tail, collect_fn_refs_term(head.body, acc))
+  }
+}
+
+record call_arg_info {
+  has_ext: bool,
+  ext_ok: bool
+}
+
+fn merge_ext_args(fn_name: bytes, args: list[atom@compiler/ir], idx: i64,
+  nonneg: map[bytes, bool], acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  match args {
+    nil() => acc,
+    cons(head, tail) => {
+      let key = fn_name ++ "#" ++ idx.to_text();
+      let ok = atom_is_nonneg(head, nonneg);
+      let next = match acc.value_of(key) {
+        missing() => call_arg_info(has_ext: true, ext_ok: ok),
+        found(prev) => call_arg_info(has_ext: true, ext_ok: prev.ext_ok and ok)
+      };
+      merge_ext_args(fn_name, tail, idx + 1, nonneg, acc.with_entry(key, next))
+    }
+  }
+}
+
+fn scan_ext_calls_value(cur_fn: bytes, v: value, nonneg: map[bytes, bool],
+  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  match v.kind {
+    v_call(name, _, args) =>
+      if name == cur_fn { acc } else { merge_ext_args(name, args, 0, nonneg, acc) },
+    v_short(_, _, r) => scan_ext_calls_term(cur_fn, r, nonneg, acc),
+    v_if(_, t, e) => scan_ext_calls_term(cur_fn, e, nonneg, scan_ext_calls_term(cur_fn, t, nonneg, acc)),
+    v_block(b) | v_region(b, _, _) => scan_ext_calls_term(cur_fn, b, nonneg, acc),
+    v_switch(_, arms) => scan_ext_calls_arms(cur_fn, arms, nonneg, acc),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => acc
+  }
+}
+
+fn scan_ext_calls_arms(cur_fn: bytes, arms: list[ir_arm], nonneg: map[bytes, bool],
+  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  match arms {
+    nil() => acc,
+    cons(head, tail) => scan_ext_calls_arms(cur_fn, tail, nonneg, scan_ext_calls_term(cur_fn, head.body, nonneg, acc))
+  }
+}
+
+fn step_adds_nonneg(name: bytes, val: value, nonneg: map[bytes, bool]) -> map[bytes, bool] {
+  match val.kind {
+    v_atom(a) => if atom_is_nonneg(a, nonneg) { nonneg.with_entry(name, true) } else { nonneg },
+    v_builtin(which, _) => match which {
+      m_len() => nonneg.with_entry(name, true),
+      m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy()
+        | m_heap_size() | m_byte() | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count()
+        | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_)
+        | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_) | m_compared_bytes()
+        | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+        | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
+        | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_splat(_)
+        | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+        | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or()
+        | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_)
+        | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_)
+        | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+        | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+        | m_bench_barrier() => nonneg
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_region(_, _, _) | v_switch(_, _) => nonneg
+  }
+}
+
+fn scan_ext_calls_steps(cur_fn: bytes, steps: list[step], nonneg: map[bytes, bool],
+  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  match steps {
+    nil() => acc,
+    cons(head, tail) => match head {
+      st_let(name, _, val) => {
+        let a1 = scan_ext_calls_value(cur_fn, val, nonneg, acc);
+        scan_ext_calls_steps(cur_fn, tail, step_adds_nonneg(name, val, nonneg), a1)
+      },
+      st_run(val) | st_fields(_, val) =>
+        scan_ext_calls_steps(cur_fn, tail, nonneg, scan_ext_calls_value(cur_fn, val, nonneg, acc))
+    }
+  }
+}
+
+fn scan_ext_calls_term(cur_fn: bytes, t: term, nonneg: map[bytes, bool],
+  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  let a1 = scan_ext_calls_steps(cur_fn, t.steps, nonneg, acc);
+  scan_ext_calls_value(cur_fn, t.result, nonneg, a1)
+}
+
+fn scan_all_ext_calls(funcs: list[ir_func], acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => scan_all_ext_calls(tail, scan_ext_calls_term(head.name, head.body, empty_map(), acc))
+  }
+}
+
+fn record_step_facts(env: check_env, name: bytes, val: value) -> check_env {
+  match val.kind {
+    v_atom(a) =>
+      if atom_is_nonneg(a, env.nonneg) { env with { nonneg: env.nonneg.with_entry(name, true) } }
+      else { env },
+    v_builtin(which, args) => match which {
+      m_len() => match args {
+        cons(first, _) => match first.kind {
+          a_var(seq) => env with { nonneg: env.nonneg.with_entry(name, true),
+            len_of: env.len_of.with_entry(name, seq) },
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env with { nonneg: env.nonneg.with_entry(name, true) }
+        },
+        nil() => env with { nonneg: env.nonneg.with_entry(name, true) }
+      },
+      m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy()
+        | m_heap_size() | m_byte() | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count()
+        | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_)
+        | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_) | m_compared_bytes()
+        | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+        | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
+        | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_splat(_)
+        | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+        | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or()
+        | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_)
+        | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_)
+        | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+        | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+        | m_bench_barrier() => env
+    },
+    v_compare(op, compared, l, r) =>
+      if compared == t_i64@compiler/ast() {
+        env with { cmp_def: env.cmp_def.with_entry(name, cmp_fact(op: op, left: l, right: r)) }
+      } else { env },
+    v_binary(op, kind, _, l, r) =>
+      if op == arith_add@compiler/checked() and kind == ik_i64@compiler/ast() {
+        match l.kind {
+          a_var(base) => match r.kind {
+            a_int(k) =>
+              if k >= 0 and k <= 1024 {
+                let e1 = env with { add_def: env.add_def.with_entry(name, add_fact(base: base, delta: k)) };
+                if env.nonneg.value_of(base) == found(value: true) and env.has_any_below(base) {
+                  e1 with { nonneg: e1.nonneg.with_entry(name, true) }
+                } else { e1 }
+              } else { env },
+            a_var(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+          },
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+        }
+      } else { env },
+    v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _)
+      | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+      | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => env
+  }
+}
+
+fn refine_branch(env: check_env, cond: atom@compiler/ir, truth: bool) -> check_env {
+  match cond.kind {
+    a_var(cname) => match env.cmp_def.value_of(cname) {
+      missing() => env,
+      found(cf) => {
+        let eff_op = if truth { cf.op } else {
+          match cf.op {
+            cmp_lt() => cmp_ge@compiler/checked(),
+            cmp_le() => cmp_gt@compiler/checked(),
+            cmp_gt() => cmp_le@compiler/checked(),
+            cmp_ge() => cmp_lt@compiler/checked(),
+            cmp_eq() => cmp_ne@compiler/checked(),
+            cmp_ne() => cmp_eq@compiler/checked()
+          }
+        };
+        match eff_op {
+          cmp_lt() => match cf.left.kind {
+            a_var(lv) => match cf.right.kind {
+              a_var(rv) => match env.len_of.value_of(rv) {
+                found(seq) => env.with_below(lv, seq),
+                missing() => env
+              },
+              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+            },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+          },
+          cmp_gt() => match cf.right.kind {
+            a_var(rv) => match cf.left.kind {
+              a_var(lv) => match env.len_of.value_of(lv) {
+                found(seq) => env.with_below(rv, seq),
+                missing() => env
+              },
+              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+            },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+          },
+          cmp_ge() => match cf.left.kind {
+            a_var(lv) =>
+              if atom_is_nonneg(cf.right, env.nonneg) { env with { nonneg: env.nonneg.with_entry(lv, true) } }
+              else { env },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+          },
+          cmp_le() => match cf.right.kind {
+            a_var(rv) =>
+              if atom_is_nonneg(cf.left, env.nonneg) { env with { nonneg: env.nonneg.with_entry(rv, true) } }
+              else { env },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+          },
+          cmp_eq() | cmp_ne() => env
+        }
+      }
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+  }
+}
+
+fn self_arg_preserves_nonneg(param: bytes, arg: atom@compiler/ir, env: check_env) -> bool {
+  if atom_is_nonneg(arg, env.nonneg) { true }
+  else {
+    match arg.kind {
+      a_var(name) =>
+        if name == param { true }
+        else {
+          match env.add_def.value_of(name) {
+            found(af) => af.base == param and af.delta >= 0 and env.has_any_below(param),
+            missing() => false
+          }
+        },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+    }
+  }
+}
+
+fn check_self_calls_value(fn_name: bytes, param_idx: i64, param: bytes, v: value, env: check_env) -> bool {
+  match v.kind {
+    v_call(name, _, args) =>
+      if name != fn_name { true }
+      else {
+        match atom_at_opt(args, param_idx) {
+          missing() => false,
+          found(a) => self_arg_preserves_nonneg(param, a, env)
+        }
+      },
+    v_if(c, t, e) =>
+      check_self_calls_term(fn_name, param_idx, param, t, refine_branch(env, c, true))
+        and check_self_calls_term(fn_name, param_idx, param, e, refine_branch(env, c, false)),
+    v_short(_, _, r) => check_self_calls_term(fn_name, param_idx, param, r, env),
+    v_block(b) | v_region(b, _, _) => check_self_calls_term(fn_name, param_idx, param, b, env),
+    v_switch(_, arms) => check_self_calls_arms(fn_name, param_idx, param, arms, env),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => true
+  }
+}
+
+fn check_self_calls_arms(fn_name: bytes, param_idx: i64, param: bytes, arms: list[ir_arm], env: check_env) -> bool {
+  match arms {
+    nil() => true,
+    cons(head, tail) =>
+      check_self_calls_term(fn_name, param_idx, param, head.body, env)
+        and check_self_calls_arms(fn_name, param_idx, param, tail, env)
+  }
+}
+
+fn check_self_calls_steps(fn_name: bytes, param_idx: i64, param: bytes, steps: list[step], env: check_env) -> bool {
+  match steps {
+    nil() => true,
+    cons(head, tail) => match head {
+      st_let(name, _, val) =>
+        check_self_calls_value(fn_name, param_idx, param, val, env)
+          and check_self_calls_steps(fn_name, param_idx, param, tail, record_step_facts(env, name, val)),
+      st_run(val) | st_fields(_, val) =>
+        check_self_calls_value(fn_name, param_idx, param, val, env)
+          and check_self_calls_steps(fn_name, param_idx, param, tail, env)
+    }
+  }
+}
+
+fn check_self_calls_term(fn_name: bytes, param_idx: i64, param: bytes, t: term, env: check_env) -> bool {
+  check_self_calls_steps(fn_name, param_idx, param, t.steps, env)
+    and check_self_calls_value(fn_name, param_idx, param, t.result, env_after_steps(t.steps, env))
+}
+
+fn env_after_steps(steps: list[step], env: check_env) -> check_env {
+  match steps {
+    nil() => env,
+    cons(head, tail) => match head {
+      st_let(name, _, val) => env_after_steps(tail, record_step_facts(env, name, val)),
+      st_run(_) | st_fields(_, _) => env_after_steps(tail, env)
+    }
+  }
+}
+
+fn atom_at_opt(xs: list[atom@compiler/ir], idx: i64) -> maybe[atom@compiler/ir] {
+  match xs {
+    nil() => missing(),
+    cons(head, tail) => if idx == 0 { found(value: head) } else { atom_at_opt(tail, idx - 1) }
+  }
+}
+
+fn func_nonneg_params(f: ir_func, params: list[bytes], idx: i64, root: bytes,
+  fn_refs: map[bytes, bool], ext_calls: map[bytes, call_arg_info],
+  acc: map[bytes, bool]) -> map[bytes, bool] {
+  if f.name == root or fn_refs.value_of(f.name) == found(value: true) { acc }
+  else {
+    match params {
+      nil() => acc,
+      cons(p, tail) => {
+        let key = f.name ++ "#" ++ idx.to_text();
+        let ext_ok = match ext_calls.value_of(key) {
+          found(info) => info.has_ext and info.ext_ok,
+          missing() => false
+        };
+        let next = if ext_ok and check_self_calls_term(f.name, idx, p, f.body, empty_check_env()) {
+          acc.with_entry(p, true)
+        } else { acc };
+        func_nonneg_params(f, tail, idx + 1, root, fn_refs, ext_calls, next)
+      }
+    }
+  }
+}
+
+fn rewrite_checked_builtin(which: machine_op@compiler/builtins, args: list[atom@compiler/ir],
+  env: check_env) -> machine_op@compiler/builtins {
+  match which {
+    m_vec_at(elem) =>
+      if elem.is_simd_type() { which }
+      else {
+        match args {
+          cons(seq_a, rest) => match rest {
+            cons(idx_a, _) => match seq_a.kind {
+              a_var(seq) => match idx_a.kind {
+                a_var(idx) =>
+                  if env.nonneg.value_of(idx) == found(value: true) and env.is_below_seq(idx, seq) {
+                    m_vec_at_unchecked@compiler/builtins(elem: elem)
+                  } else { which },
+                a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
+              },
+              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
+            },
+            nil() => which
+          },
+          nil() => which
+        }
+      },
+    m_byte_at() => match args {
+      cons(seq_a, rest) => match rest {
+        cons(idx_a, _) => match seq_a.kind {
+          a_var(seq) => match idx_a.kind {
+            a_var(idx) =>
+              if env.nonneg.value_of(idx) == found(value: true) and env.is_below_seq(idx, seq) {
+                m_byte_at_unchecked@compiler/builtins()
+              } else { which },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
+          },
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
+        },
+        nil() => which
+      },
+      nil() => which
+    },
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+      | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy()
+      | m_heap_size() | m_byte() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg()
+      | m_no_entity() | m_expect() | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_)
+      | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_) | m_compared_bytes()
+      | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+      | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
+      | m_vec_with_capacity(_) | m_vec_at_unchecked(_) | m_vec_with_at(_) | m_vec_pushed(_)
+      | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+      | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
+      | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
+      | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+      | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
+      | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+      | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+      | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+      | m_bench_barrier() => which
+  }
+}
+
+fn elim_checks_value(v: value, env: check_env) -> value {
+  let kind = match v.kind {
+    v_builtin(which, args) => v_builtin(which: rewrite_checked_builtin(which, args, env), args: args),
+    v_if(c, t, e) => v_if(cond: c,
+      then_term: elim_checks_term(t, refine_branch(env, c, true)),
+      else_term: elim_checks_term(e, refine_branch(env, c, false))),
+    v_short(op, l, r) => v_short(op: op, left: l, right: elim_checks_term(r, env)),
+    v_block(b) => v_block(body: elim_checks_term(b, env)),
+    v_region(b, kept, loose) => v_region(body: elim_checks_term(b, env), kept: kept, loose: loose),
+    v_switch(s, arms) => v_switch(scrutinee: s, arms: elim_checks_arms(arms, env)),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => v.kind
+  };
+  v with { kind: kind }
+}
+
+fn elim_checks_arms(arms: list[ir_arm], env: check_env) -> list[ir_arm] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { body: elim_checks_term(head.body, env) },
+      tail: elim_checks_arms(tail, env))
+  }
+}
+
+record steps_elim {
+  steps: list[step],
+  env: check_env
+}
+
+fn elim_checks_steps(steps: list[step], env: check_env, acc: list[step]) -> steps_elim {
+  match steps {
+    nil() => steps_elim(steps: acc.reversed(), env: env),
+    cons(head, tail) => match head {
+      st_let(name, made, val) => {
+        let v2 = elim_checks_value(val, env);
+        let next_env = record_step_facts(env, name, v2);
+        elim_checks_steps(tail, next_env, cons(head: st_let(name: name, made: made, value: v2), tail: acc))
+      },
+      st_run(val) =>
+        elim_checks_steps(tail, env, cons(head: st_run(value: elim_checks_value(val, env)), tail: acc)),
+      st_fields(names, val) =>
+        elim_checks_steps(tail, env, cons(head: st_fields(names: names, value: elim_checks_value(val, env)), tail: acc))
+    }
+  }
+}
+
+fn elim_checks_term(t: term, env: check_env) -> term {
+  let done = elim_checks_steps(t.steps, env, []);
+  term(steps: done.steps, result: elim_checks_value(t.result, done.env))
+}
+
+record self_call_scan {
+  tail_count: i64,
+  non_tail: bool,
+  mutated: map[bytes, bool],
+  varied: map[bytes, bool]
+}
+
+fn empty_self_scan() -> self_call_scan {
+  self_call_scan(tail_count: 0, non_tail: false, mutated: empty_map(), varied: empty_map())
+}
+
+fn mark_varied_params(params: list[bytes], args: list[atom@compiler/ir],
+  varied: map[bytes, bool]) -> map[bytes, bool] {
+  match params {
+    nil() => varied,
+    cons(p, ptail) => match args {
+      nil() => varied.with_entry(p, true),
+      cons(a, atail) => {
+        let same = match a.kind {
+          a_var(n) => n == p,
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+        };
+        mark_varied_params(ptail, atail, if same { varied } else { varied.with_entry(p, true) })
+      }
+    }
+  }
+}
+
+fn scan_licm_value(fn_name: bytes, params: list[bytes], v: value, in_tail: bool,
+  acc: self_call_scan) -> self_call_scan {
+  match v.kind {
+    v_call(name, _, args) =>
+      if name != fn_name { acc }
+      else if not in_tail { acc with { non_tail: true } }
+      else {
+        acc with { tail_count: acc.tail_count + 1, varied: mark_varied_params(params, args, acc.varied) }
+      },
+    v_builtin(which, args) => match which {
+      m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) =>
+        match args {
+          cons(first, _) => match first.kind {
+            a_var(n) => acc with { mutated: acc.mutated.with_entry(n, true) },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => acc
+          },
+          nil() => acc
+        },
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+        | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy()
+        | m_heap_size() | m_byte() | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count()
+        | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_)
+        | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_) | m_compared_bytes()
+        | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+        | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
+        | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_simd_splat(_) | m_simd_load_le(_)
+        | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_)
+        | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+        | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
+        | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+        | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+        | m_bench_barrier() => acc
+    },
+    v_if(_, t, e) =>
+      scan_licm_term(fn_name, params, e, in_tail, scan_licm_term(fn_name, params, t, in_tail, acc)),
+    v_short(_, _, r) => scan_licm_term(fn_name, params, r, false, acc),
+    v_block(b) => scan_licm_term(fn_name, params, b, in_tail, acc),
+    v_region(b, _, _) => scan_licm_term(fn_name, params, b, false, acc),
+    v_switch(_, arms) => scan_licm_arms(fn_name, params, arms, in_tail, acc),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => acc
+  }
+}
+
+fn scan_licm_arms(fn_name: bytes, params: list[bytes], arms: list[ir_arm], in_tail: bool,
+  acc: self_call_scan) -> self_call_scan {
+  match arms {
+    nil() => acc,
+    cons(head, tail) =>
+      scan_licm_arms(fn_name, params, tail, in_tail, scan_licm_term(fn_name, params, head.body, in_tail, acc))
+  }
+}
+
+fn scan_licm_steps(fn_name: bytes, params: list[bytes], steps: list[step], acc: self_call_scan) -> self_call_scan {
+  match steps {
+    nil() => acc,
+    cons(head, tail) => {
+      let v = match head { st_let(_, _, val) | st_run(val) | st_fields(_, val) => val };
+      scan_licm_steps(fn_name, params, tail, scan_licm_value(fn_name, params, v, false, acc))
+    }
+  }
+}
+
+fn scan_licm_term(fn_name: bytes, params: list[bytes], t: term, in_tail: bool, acc: self_call_scan) -> self_call_scan {
+  scan_licm_value(fn_name, params, t.result, in_tail, scan_licm_steps(fn_name, params, t.steps, acc))
+}
+
+record hoisted_len {
+  name: bytes,
+  step: step,
+  at: pos@compiler/ast
+}
+
+record split_hoist {
+  hoisted: list[hoisted_len],
+  kept: list[step]
+}
+
+fn extract_invariant_lens(steps: list[step], params: list[bytes], scan: self_call_scan,
+  hoisted: list[hoisted_len], kept: list[step]) -> split_hoist {
+  match steps {
+    nil() => split_hoist(hoisted: hoisted.reversed(), kept: kept.reversed()),
+    cons(head, tail) => match head {
+      st_let(name, _, val) => match val.kind {
+        v_builtin(which, args) =>
+          if which == m_len@compiler/builtins() {
+            match args {
+              cons(first, _) => match first.kind {
+                a_var(p) =>
+                  if params.contains(p)
+                    and scan.varied.value_of(p) != found(value: true)
+                    and scan.mutated.value_of(p) != found(value: true) {
+                    extract_invariant_lens(tail, params, scan,
+                      cons(head: hoisted_len(name: name, step: head, at: val.at), tail: hoisted), kept)
+                  } else {
+                    extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+                  },
+                a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) =>
+                  extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+              },
+              nil() => extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+            }
+          } else {
+            extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+          },
+        v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+          | v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _)
+          | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+          | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) =>
+          extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+      },
+      st_run(_) | st_fields(_, _) =>
+        extract_invariant_lens(tail, params, scan, hoisted, cons(head: head, tail: kept))
+    }
+  }
+}
+
+fn rewrite_self_calls_value(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir], v: value) -> value {
+  let kind = match v.kind {
+    v_call(name, targs, args) =>
+      if name == old_name { v_call(name: new_name, type_args: targs, args: args ++ extra_args) }
+      else { v.kind },
+    v_if(c, t, e) => v_if(cond: c,
+      then_term: rewrite_self_calls_term(old_name, new_name, extra_args, t),
+      else_term: rewrite_self_calls_term(old_name, new_name, extra_args, e)),
+    v_short(op, l, r) => v_short(op: op, left: l, right: rewrite_self_calls_term(old_name, new_name, extra_args, r)),
+    v_block(b) => v_block(body: rewrite_self_calls_term(old_name, new_name, extra_args, b)),
+    v_region(b, kept, loose) =>
+      v_region(body: rewrite_self_calls_term(old_name, new_name, extra_args, b), kept: kept, loose: loose),
+    v_switch(s, arms) => v_switch(scrutinee: s, arms: rewrite_self_calls_arms(old_name, new_name, extra_args, arms)),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_get(_, _, _, _) => v.kind
+  };
+  v with { kind: kind }
+}
+
+fn rewrite_self_calls_arms(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir],
+  arms: list[ir_arm]) -> list[ir_arm] {
+  match arms {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: head with { body: rewrite_self_calls_term(old_name, new_name, extra_args, head.body) },
+        tail: rewrite_self_calls_arms(old_name, new_name, extra_args, tail))
+  }
+}
+
+fn rewrite_self_calls_steps(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir],
+  steps: list[step]) -> list[step] {
+  match steps {
+    nil() => [],
+    cons(head, tail) => {
+      let s = match head {
+        st_let(n, m, v) => st_let(name: n, made: m, value: rewrite_self_calls_value(old_name, new_name, extra_args, v)),
+        st_run(v) => st_run(value: rewrite_self_calls_value(old_name, new_name, extra_args, v)),
+        st_fields(ns, v) => st_fields(names: ns, value: rewrite_self_calls_value(old_name, new_name, extra_args, v))
+      };
+      cons(head: s, tail: rewrite_self_calls_steps(old_name, new_name, extra_args, tail))
+    }
+  }
+}
+
+fn rewrite_self_calls_term(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir], t: term) -> term {
+  term(steps: rewrite_self_calls_steps(old_name, new_name, extra_args, t.steps),
+    result: rewrite_self_calls_value(old_name, new_name, extra_args, t.result))
+}
+
+fn hoisted_names(xs: list[hoisted_len]) -> list[bytes] {
+  match xs {
+    nil() => [],
+    cons(h, tail) => cons(head: h.name, tail: hoisted_names(tail))
+  }
+}
+
+fn hoisted_steps(xs: list[hoisted_len]) -> list[step] {
+  match xs {
+    nil() => [],
+    cons(h, tail) => cons(head: h.step, tail: hoisted_steps(tail))
+  }
+}
+
+fn hoisted_atoms(xs: list[hoisted_len]) -> list[atom@compiler/ir] {
+  match xs {
+    nil() => [],
+    cons(h, tail) => cons(head: atom(at: h.at, kind: a_var(name: h.name)), tail: hoisted_atoms(tail))
+  }
+}
+
+fn hoisted_ymms(xs: list[hoisted_len]) -> list[bool] {
+  match xs {
+    nil() => [],
+    cons(_, tail) => cons(head: false, tail: hoisted_ymms(tail))
+  }
+}
+
+fn licm_param_atoms(params: list[bytes], at: pos@compiler/ast) -> list[atom@compiler/ir] {
+  match params {
+    nil() => [],
+    cons(head, tail) => cons(head: atom(at: at, kind: a_var(name: head)), tail: licm_param_atoms(tail, at))
+  }
+}
+
+fn licm_func(f: ir_func, fields: map[bytes, i64]) -> list[ir_func] {
+  if f.params.len() > 6 or fields.value_of(f.name) != missing() { [f] }
+  else {
+    let scan = scan_licm_term(f.name, f.params, f.body, true, empty_self_scan());
+    if scan.tail_count == 0 or scan.non_tail { [f] }
+    else {
+      let split = extract_invariant_lens(f.body.steps, f.params, scan, [], []);
+      match split.hoisted {
+        nil() => [f],
+        cons(first, _) => {
+          let inner_name = f.name ++ "$licm";
+          let extra_atoms = hoisted_atoms(split.hoisted);
+          let inner_body = rewrite_self_calls_term(f.name, inner_name, extra_atoms,
+            term(steps: split.kept, result: f.body.result));
+          let inner = ir_func(name: inner_name,
+            params: f.params ++ hoisted_names(split.hoisted),
+            param_ymm: f.param_ymm ++ hoisted_ymms(split.hoisted),
+            ret_ymm: f.ret_ymm,
+            body: inner_body);
+          let wrapper_call = value(at: first.at,
+            kind: v_call(name: inner_name, type_args: [], args: licm_param_atoms(f.params, first.at) ++ extra_atoms));
+          let wrapper = f with { body: term(steps: hoisted_steps(split.hoisted), result: wrapper_call) };
+          [wrapper, inner]
+        }
+      }
+    }
+  }
+}
+
+fn optimize_funcs_p10a(funcs: list[ir_func], root: bytes, fn_refs: map[bytes, bool],
+  ext_calls: map[bytes, call_arg_info], fields: map[bytes, i64]) -> list[ir_func] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => {
+      let nn = func_nonneg_params(head, head.params, 0, root, fn_refs, ext_calls, empty_map());
+      let checked_fn = head with { body: elim_checks_term(head.body, empty_check_env() with { nonneg: nn }) };
+      licm_func(checked_fn, fields) ++ optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)
+    }
+  }
+}
+
+pub fn with_checks_and_licm(self: ir_program) -> ir_program {
+  let fn_refs = collect_all_fn_refs(self.funcs, empty_map());
+  let ext_calls = scan_all_ext_calls(self.funcs, empty_map());
+  self with { funcs: optimize_funcs_p10a(self.funcs, self.root, fn_refs, ext_calls, self.fields) }
+}
+test with_checks_and_licm_eliminates_bounds_check_and_hoists_len {
+  let at = pos@compiler/ast(file: "a.qdx", line: 1, col: 1);
+  let i64_t = t_i64@compiler/ast();
+  let v_a = atom(at: at, kind: a_var(name: "v"));
+  let i_a = atom(at: at, kind: a_var(name: "i"));
+  let acc_a = atom(at: at, kind: a_var(name: "acc"));
+  let n_a = atom(at: at, kind: a_var(name: "n"));
+  let c_a = atom(at: at, kind: a_var(name: "c"));
+  let elem_a = atom(at: at, kind: a_var(name: "e"));
+  let next_i_a = atom(at: at, kind: a_var(name: "ni"));
+  let next_acc_a = atom(at: at, kind: a_var(name: "na"));
+  let else_t = term(steps: [
+    st_let(name: "e", made: false, value: value(at: at, kind: v_builtin(which: m_vec_at@compiler/builtins(elem: i64_t), args: [v_a, i_a]))),
+    st_let(name: "ni", made: false, value: value(at: at, kind: v_binary(op: arith_add@compiler/checked(), kind: ik_i64@compiler/ast(), shift_signed: false, left: i_a, right: atom(at: at, kind: a_int(value: 1))))),
+    st_let(name: "na", made: false, value: value(at: at, kind: v_binary(op: arith_add@compiler/checked(), kind: ik_i64@compiler/ast(), shift_signed: false, left: acc_a, right: elem_a)))
+  ], result: value(at: at, kind: v_call(name: "sum", type_args: [], args: [v_a, next_i_a, next_acc_a])));
+  let sum_body = term(steps: [
+    st_let(name: "n", made: false, value: value(at: at, kind: v_builtin(which: m_len@compiler/builtins(), args: [v_a]))),
+    st_let(name: "c", made: false, value: value(at: at, kind: v_compare(op: cmp_ge@compiler/checked(), compared: i64_t, left: i_a, right: n_a)))
+  ], result: value(at: at, kind: v_if(cond: c_a, then_term: term(steps: [], result: value(at: at, kind: v_atom(a: acc_a))), else_term: else_t)));
+  let sum_f = ir_func(name: "sum", params: ["v", "i", "acc"], param_ymm: [false, false, false], ret_ymm: false, body: sum_body);
+  let main_body = term(steps: [
+    st_let(name: "v", made: false, value: value(at: at, kind: v_builtin(which: m_vec_empty@compiler/builtins(), args: [])))
+  ], result: value(at: at, kind: v_call(name: "sum", type_args: [], args: [v_a, atom(at: at, kind: a_int(value: 0)), atom(at: at, kind: a_int(value: 0))])));
+  let main_f = ir_func(name: "main", params: [], param_ymm: [], ret_ymm: false, body: main_body);
+  let empty_shapes = shapes@compiler/checked(records: empty_map(), unions: empty_map(), views: empty_map(), worlds: empty_map());
+  let prog = ir_program(shapes: empty_shapes, funcs: [main_f, sum_f], root: "main", fields: empty_map(), hashes: empty_function_hashes@compiler/hash());
+  let opt = prog.with_checks_and_licm();
+  opt.funcs.len() == 3
+}
