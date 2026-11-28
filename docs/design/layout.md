@@ -63,7 +63,7 @@ compiler/
 
 ## Walks derived from the tree
 
-The sets of functions that each pass writes today, such as `escaped_in_term`, `escaped_in_steps`, `escaped_in_arms` and `escaped_in_value` in `ir/unroll.qdx`, become a trait with a derived body and one `impl` for the type whose cases the pass handles, with `others => derived` for the rest, as `walks.md` lays out. The checked tree, the IR and the AST are all walked this way.
+The sets of functions that each pass writes today, such as `escaped_in_term`, `escaped_in_steps`, `escaped_in_arms` and `escaped_in_value` in `ir/unroll.qdx`, become one function for the type whose cases the pass handles, ending its `match` in `others => derived`, with the rest of the walk derived from its signature, as `walks.md` lays out. The checked tree, the IR and the AST are all walked this way.
 
 The first attempt gave each tree traversals that take a closure, and 37 walker functions in `ir/` moved onto them, with `tasks` byte for byte the same. Those traversals cost one more dispatch per value, since the traversal and the closure each match on the kind, which on a walk that reaches every function, such as `fn_refs` in `ir/checks.qdx`, was 98,600 instructions, 0.019% of building `tasks`, and each shape of walk needed four more functions written by hand. They stay until `walks.md` is built and those passes are rewritten, and no more walkers move onto them.
 
