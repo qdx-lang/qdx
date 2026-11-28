@@ -32,9 +32,9 @@ This deletes `e_measure` and its cases across the compiler, the `#[bench]` parsi
 
 ## Numbers picked by feel
 
-- **`mutant_timeout_ms = 1000`** in `compiler/mutants.qdx`. A mutant that loops forever has to be stopped, but a fixed second is too long for most tests and too short for a slow one. The bound will be the unmutated test's own instruction count times a factor that is stated and justified, checked with the counting the compiler already has, so the result is the same on every machine.
+- **`mutant_timeout_ms = 1000`** in `compiler/test/mutants/mutants.qdx`. A mutant that loops forever has to be stopped, but a fixed second is too long for most tests and too short for a slow one. The bound will be the unmutated test's own instruction count times a factor that is stated and justified, checked with the counting the compiler already has, so the result is the same on every machine.
 - **Two inlining passes** in `compiler/ir/inline.qdx` (`inline_once().inline_once()`, from `P10b`). A second pass was added because one pass left calls that only became inlinable after it, and nothing shows that two is always enough, so the count is a number picked by feel. Every pass removes each function it inlines, so repeating until a pass inlines nothing always ends, and the result no longer depends on how deep a chain is. The extra compile time is measured on `compiler_builds_tasks` before it lands.
-- **`bench_compare_rounds = 30`, `default_warmup_runs = 3`, `default_timed_samples = 15` and `min_timed_ns`** in `compiler/bench.qdx` and `std/bench`. Each needs a stated reason or a derivation, such as stopping when the confidence interval is narrow enough, and otherwise becomes a required option. `bench_outside_share = 40` follows from the 95% interval and stays, with that reason written next to its use in `docs/content/commands.md`.
+- **`bench_compare_rounds = 30`, `default_warmup_runs = 3`, `default_timed_samples = 15` and `min_timed_ns`** in `compiler/bench/bench.qdx` and `std/bench`. Each needs a stated reason or a derivation, such as stopping when the confidence interval is narrow enough, and otherwise becomes a required option. `bench_outside_share = 40` follows from the 95% interval and stays, with that reason written next to its use in `docs/content/commands.md`.
 
 ## Tests that pin no rule
 
@@ -55,8 +55,8 @@ Tests were confined to their directory with Landlock on 24 November, and on 26 N
 
 - A block statement whose value is `()` can still be written with `;` after its brace, so `if a { b(); };` and `if a { b(); }` are two forms of one thing. Refusing the `;` would follow the one-form rule, and the tree has about 700 lines ending in `};`, many of them `let` statements that keep theirs. The owner decides before anything is refused.
 
-- `qdx test`, `--coverage` and `--mutants` build their programs from `run_tests@std/testing` and exclude `@std/testing` from mutation (`compiler/testing.qdx`, `compiler/coverage.qdx`, `compiler/mutants.qdx`). That is the command layer naming its runner, as `qdx bench` will name its own, rather than the language naming a library. It may be acceptable there, and reflection over declarations (`R2`) could remove it later.
-- The statistics in `compiler/bench.qdx` (886 lines) compare runs from separate processes, so they belong to the tool and not to `std/bench`. Whether they stay in the compiler binary or move to `tasks/` is open.
+- `qdx test`, `--coverage` and `--mutants` build their programs from `run_tests@std/testing` and exclude `@std/testing` from mutation (`compiler/test/run/run.qdx`, `compiler/test/coverage/coverage.qdx`, `compiler/test/mutants/mutants.qdx`). That is the command layer naming its runner, as `qdx bench` will name its own, rather than the language naming a library. It may be acceptable there, and reflection over declarations (`R2`) could remove it later.
+- The statistics in `compiler/bench/bench.qdx` (886 lines) compare runs from separate processes, so they belong to the tool and not to `std/bench`. Whether they stay in the compiler binary or move to `tasks/` is open.
 
 ## Order of work
 

@@ -168,7 +168,7 @@ Deterministic, human-readable, and easy to parse in pure qdx with zero external 
    - Constant integer-list note values (`sizes = [64, 1024, ...]`) in `compiler/parse/items.qdx`.
    - `measure ["label"] [(unit: expr)] { ... }` AST, typecheck, IR `v_measure` barrier, and exact counter gating in `compiler/codegen/count.qdx`.
    - `#[bench(...)] fn main([n: i64]) -> bool` validation and harness generation.
-   - `qdx bench <path> [filter]` CLI subcommand (`compiler/bench.qdx`) + `std/bench/bench.qdx` generators (`pattern_bytes`, `random_i64_vec`, `random_i64_list`).
+   - `qdx bench <path> [filter]` CLI subcommand (`compiler/bench/bench.qdx`) + `std/bench/bench.qdx` generators (`pattern_bytes`, `random_i64_vec`, `random_i64_list`).
    - Output table: `name`, `size`, `instructions`, `inst/unit`, `P1a` classes, `heap`.
 2. **Phase 2 — Baselines & regression gate:**
    - `--save <name>`, `--compare <name>`, `--fail-on-regression`, and `--size <n>`.
