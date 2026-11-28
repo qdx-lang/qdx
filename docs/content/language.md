@@ -946,7 +946,36 @@ fn main() -> i64 {
 0
 ```
 
-`others` is allowed only as the last arm of a `match` in an `impl`, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand.
+`others` is allowed only as the last arm of a `match` in an `impl` or in a function of a family with a derived function, below, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand.
+
+### Derived functions without a trait
+
+Functions that take `self` and share a name, as described under calls with `self`, can have a derived function of their own. It is written once, with `self` and no type, followed by `derived` and a body, as a trait function's derived body is, and it serves every record and union for which no function of the family is written. The family's other functions take what it takes, with `self` given a type, and a call on a type with its own function uses that one.
+
+```qdx
+record leaf { n: i64 }
+
+union tree { node(left: tree, right: tree), tip(value: leaf, weight: i64) }
+
+fn leaves(self, sum: i64) -> i64 derived {
+  fold field in self from s = sum { if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s } }
+}
+
+fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
+
+fn leaves(self: i64, sum: i64) -> i64 { sum + self }
+
+fn main() -> i64 {
+  let t = node(left: tip(value: leaf(n: 2), weight: 7), right: tip(value: leaf(n: 3), weight: 9));
+  t.leaves(0)
+}
+```
+
+```status
+5
+```
+
+Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `list[i64]`, which then comes before the derived function for that instance while other lists use the derived one. As for a trait, a type gets the derived function only when every field's type has the function, so `i64` above has one even though the derived body never calls it.
 
 ## Lists
 

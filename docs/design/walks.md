@@ -78,7 +78,7 @@ The rules `others` has stay. It is the last arm, it stands alone, and its body i
 ## Order of work
 
 1. Built: `type_holds[A, B]()`, `field.type` in a `fold`, and an `if` on a condition known once a derived body is unrolled keeping only the branch it takes, documented under derived functions and shape functions in `language.md`.
-2. A derived function in a family, with `others` in the family's other functions, checked and unrolled as a trait's derived body is.
+2. Built: a derived function in a family, with `others` in the family's other functions and functions for one instance of a generic type, lowered to a trait whose name no source can write and whose `impl`s are the family's written functions, documented under derived functions without a trait in `language.md`.
 3. A type needs a derived function only on the fields the unrolled body uses. The derivation check today asks every field's type for the function before the body is unrolled. It will unroll the body for the type with one field's value replaced by a name nothing else uses, and count the field as used when that name is left. The search for that name is written as a derived function of step 2, which is why this step follows it.
 4. `others` in a `match` on a union field of `self`, with each case's derived body unrolled for that case, in families and in `impl`s.
 5. `fn_refs` in `ir/checks.qdx` rewritten in this form and measured against the walk written by hand, which it must match, before any other pass moves.
