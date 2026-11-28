@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`1163792`).
+Updated in place on every change (`185052d`).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
