@@ -13,56 +13,34 @@ record field_view {
   notes: list[note_decl@compiler/ast]
 }
 
-record others_site { trait_func: bytes, derived_name: bytes, cases: list[case_decl@compiler/ast],
-  unrolled: maybe[unrolled_others] }
-
-record unrolled_others { derived: trait_func@compiler/ast, decl: shape_decl, types: map[bytes, ty@compiler/ast],
-  params: list[param@compiler/ast] }
+record others_site {
+  trait: trait_decl@compiler/ast, trait_name: bytes, func: trait_func@compiler/ast, written: func@compiler/ast,
+  for_type: ty@compiler/ast, derived_name: bytes, decl: shape_decl, types: map[bytes, ty@compiler/ast],
+  impls: list[impl_decl@compiler/ast]
+}
 
 record known_case { case: case_decl@compiler/ast, binders: list[bytes] }
 
+record known_field { name: bytes, func: bytes, callee: bytes, binders: list[bytes] }
+
+union others_target {
+  on_self(cases: list[case_decl@compiler/ast]),
+  on_field(name: bytes, decl: shape_decl, types: map[bytes, ty@compiler/ast],
+    cases: list[case_decl@compiler/ast], unrolled: bool)
+}
+
+record others_match { at: pos@compiler/ast, scrutinee: expr@compiler/ast, written: list[bytes], last: bool }
+
 const known_mark = "#known#"
+
+const known_field_mark = "#known_field"
+
+const field_case_mark = "#in"
 
 fn is_self_var(self: list[expr@compiler/ast]) -> bool {
   match self {
     cons(only, rest) => rest == [] and only.kind == e_var(name: self_param@compiler/ast),
     nil() => false
-  }
-}
-
-fn renamed_params(self: list[param@compiler/ast], written: list[param@compiler/ast], at: pos@compiler/ast)
-  -> list[stmt@compiler/ast] {
-  match self {
-    nil() => [],
-    cons(head, tail) => match written {
-      nil() => [],
-      cons(given, later) =>
-        if head.name == given.name { tail.renamed_params(later, at) }
-        else { cons(head: s_let(at: at, name: head.name, annotation: missing(), value: var_node(at, given.name)),
-          tail: tail.renamed_params(later, at)) }
-    }
-  }
-}
-
-fn unrolled_arms(self: unrolled_others, ctx: context, cases: list[case_decl@compiler/ast], written: list[bytes],
-  at: pos@compiler/ast) -> list[arm@compiler/ast] {
-  match cases {
-    nil() => [],
-    cons(head, tail) => {
-      let bare = head.name.bare_name@compiler/names();
-      let later = self.unrolled_arms(ctx, tail, written, at);
-      if written.contains(bare) { later }
-      else {
-        let binders = head.fields.binders_named(known_mark, 0);
-        let sw = swap(ctx: ctx, decl: self.decl, types: self.types, fields: empty_map(), reflect: true, others: missing(),
-          part: self.derived.derived_part(), refuse_at: head.at, probe: missing(),
-          known: found(value: known_case(case: head, binders: binders)));
-        let body = sw.expanded_block(self.derived.derived_block());
-        let renames = self.derived.params.after_self().renamed_params(self.params.after_self(), at);
-        cons(head: single_arm@compiler/ast(at, bare, binders,
-          node_at(at, e_block(body: body with { stmts: renames ++ body.stmts }))), tail: later)
-      }
-    }
   }
 }
 
@@ -73,10 +51,210 @@ fn after_self(self: list[param@compiler/ast]) -> list[param@compiler/ast] {
   }
 }
 
+fn others_matches(self, seen: list[others_match]) -> list[others_match] derived {
+  fold field in self from s = seen {
+    if type_holds[field.type, expr_kind@compiler/ast]() { field.value.others_matches(s) } else { s }
+  }
+}
+
+fn others_matches(self: expr_kind@compiler/ast, seen: list[others_match]) -> list[others_match] {
+  match self {
+    e_match(scrutinee, arms) => {
+      let inner = arms.others_matches(scrutinee.others_matches(seen));
+      if not arms.arm_names().contains(others_arm@compiler/ast) { inner }
+      else {
+        match arms.last_arm() {
+          missing() => inner,
+          found(last) => cons(head: others_match(at: last.at, scrutinee: scrutinee, written: arms.without_last().arm_names(),
+            last: last.is_others_arm()), tail: inner)
+        }
+      }
+    },
+    others => derived self.others_matches(seen)
+  }
+}
+
+fn field_of_self(self: expr@compiler/ast) -> maybe[bytes] {
+  match self.kind {
+    e_field(target, name) => if target.kind == e_var(name: self_param@compiler/ast) { found(value: name) } else { missing() },
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
+      | e_make(_, _, _) | e_update(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
+      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) | e_measure(_, _, _, _) => missing()
+  }
+}
+
+fn unrolls(self: others_site) -> bool { self.func.type_params == [] }
+
+fn has_own(self: others_site, t: ty@compiler/ast) -> bool {
+  self.impls.any(|i| i.trait == self.trait_name and i.for_type.base_name() == t.base_name())
+}
+
+fn others_on(self: others_site, ctx: context, scrutinee: expr@compiler/ast, at: pos@compiler/ast) -> others_target {
+  if scrutinee.kind == e_var(name: self_param@compiler/ast) {
+    match self.decl {
+      sd_union(u) => on_self(cases: u.cases),
+      sd_record(_) | sd_tuple(_) | sd_fn(_, _, _) => others_refused(at, "'" ++ self.for_type.type_name() ++ "' is not a union")
+    }
+  } else {
+    let field = match scrutinee.field_of_self() {
+      found(name) => match self.decl {
+        sd_record(r) => r.fields.first_where(|p| p.name == name),
+        sd_union(_) | sd_tuple(_) | sd_fn(_, _, _) => missing()
+      },
+      missing() => missing()
+    };
+    match field {
+      missing() => others_refused(at, "its 'match' is on neither 'self' nor a field of 'self'"),
+      found(p) => {
+        let t = p.type.substituted(self.types);
+        match ctx.shape_decl_of(t) {
+          found(decl) => match decl {
+            sd_union(u) => {
+              let types = decl.decl_params().bindings_of@compiler/ast(t.type_args_of()).with_entry(self_param@compiler/ast, t);
+              let blocked = match ctx.whole_blocker(self.trait, decl) {
+                found(_) => true,
+                missing() => false
+              };
+              on_field(name: p.name, decl: decl, types: types, cases: u.cases,
+                unrolled: self.unrolls() and not self.has_own(t) and not blocked and not decl.decl_hidden().opaque)
+            },
+            sd_record(_) | sd_tuple(_) | sd_fn(_, _, _) => not_a_union_field(at, p.name, t)
+          },
+          missing() => not_a_union_field(at, p.name, t)
+        }
+      }
+    }
+  }
+}
+
+fn not_a_union_field(at: pos@compiler/ast, name: bytes, t: ty@compiler/ast) -> never {
+  others_refused(at, "the field '" ++ name ++ "' of 'self' has the type '" ++ t.type_name() ++ "', which is not a union")
+}
+
+fn binder_params(self: list[param@compiler/ast], binders: list[bytes], types: map[bytes, ty@compiler/ast])
+  -> list[param@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match binders {
+      nil() => [],
+      cons(name, rest) => cons(head: head with { name: name, type: head.type.substituted(types), notes: [] },
+        tail: tail.binder_params(rest, types))
+    }
+  }
+}
+
+fn known_name(self: others_site, field: bytes, case: case_decl@compiler/ast) -> bytes {
+  self.derived_name ++ known_mark ++ (if field == "" { "" } else { field ++ "#" }) ++ case.name.bare_name@compiler/names()
+}
+
+fn known_func(self: others_site, ctx: context, name: bytes, decl: shape_decl, types: map[bytes, ty@compiler/ast],
+  case: case_decl@compiler/ast, front: list[param@compiler/ast], field: maybe[known_field]) -> func@compiler/ast {
+  let binders = case.fields.binders_named(known_mark, 0);
+  let known = match field {
+    found(_) => missing(),
+    missing() => found(value: known_case(case: case, binders: binders))
+  };
+  let sw = swap(ctx: ctx, decl: decl, types: types, fields: empty_map(), reflect: true, others: missing(),
+    part: self.func.derived_part(), refuse_at: case.at, probe: missing(), known: known, known_field: field);
+  let params = self.func.params.fields_substituted@compiler/ast(types);
+  let own = match params {
+    cons(head, _) => head,
+    nil() => panic("a derived function has no self")
+  };
+  self.written with {
+    name: name,
+    params: cons(head: own, tail: front ++ case.fields.binder_params(binders, types) ++ params.after_self()),
+    ret: self.func.ret.substituted(types),
+    body: sw.expanded_block(self.func.derived_block()),
+    test: missing()
+  }
+}
+
+fn known_funcs(self: others_site, ctx: context, m: others_match) -> list[func@compiler/ast] {
+  if not m.last or not self.unrolls() { [] }
+  else {
+    match self.others_on(ctx, m.scrutinee, m.at) {
+      on_self(cases) => cases.filtered(|c| not m.written.contains(c.name.bare_name@compiler/names()))
+        .mapped(|c| self.known_func(ctx, self.known_name("", c), self.decl, self.types, c, [], missing())),
+      on_field(name, decl, types, cases, unrolled) =>
+        if not unrolled { [] }
+        else {
+          cases.filtered(|c| not m.written.contains(c.name.bare_name@compiler/names())).folded([], |made, c| {
+            let outer = self.known_name(name, c);
+            let inner = outer ++ field_case_mark;
+            let held = param@compiler/ast(at: m.at, name: known_field_mark, type: decl.decl_type().substituted(types), notes: []);
+            let kf = known_field(name: name, func: self.func.name.bare_name@compiler/names(), callee: inner,
+              binders: c.fields.binders_named(known_mark, 0));
+            made ++ [self.known_func(ctx, outer, self.decl, self.types, c, [held], found(value: kf)),
+              self.known_func(ctx, inner, decl, types, c, [], missing())]
+          })
+        }
+    }
+  }
+}
+
+fn written_args(self: others_site, at: pos@compiler/ast) -> list[expr@compiler/ast] {
+  self.written.params.after_self().mapped(|p| var_node(at, p.name))
+}
+
+fn known_arms(self: others_site, cases: list[case_decl@compiler/ast], written: list[bytes], field: bytes,
+  front: list[expr@compiler/ast], at: pos@compiler/ast) -> list[arm@compiler/ast] {
+  cases.filtered(|c| not written.contains(c.name.bare_name@compiler/names())).mapped(|c| {
+    let binders = c.fields.binders_named(known_mark, 0);
+    single_arm@compiler/ast(at, c.name.bare_name@compiler/names(), binders,
+      node_at(at, e_call(name: self.known_name(field, c), type_args: [],
+        args: cons(head: var_node(at, self_param@compiler/ast), tail: front ++ binders.vars_named(at) ++ self.written_args(at)),
+        dotted: true, lookup: by_name())))
+  })
+}
+
 record swap {
   ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/ast], fields: map[bytes, field_view],
   reflect: bool, others: maybe[others_site], part: bytes, refuse_at: pos@compiler/ast, probe: maybe[param@compiler/ast],
-  known: maybe[known_case]
+  known: maybe[known_case], known_field: maybe[known_field]
+}
+
+fn known_call(self: swap, at: pos@compiler/ast, name: bytes, dotted: bool, args: list[expr@compiler/ast])
+  -> maybe[expr@compiler/ast] {
+  match self.known_field {
+    missing() => missing(),
+    found(kf) =>
+      if not dotted or name.bare_name@compiler/names() != kf.func { missing() }
+      else {
+        match args {
+          nil() => missing(),
+          cons(first, rest) =>
+            if self.expanded(first).kind != e_var(name: known_field_mark) { missing() }
+            else {
+              found(value: node_at(at, e_call(name: kf.callee, type_args: [],
+                args: cons(head: var_node(at, known_field_mark), tail: kf.binders.vars_named(at) ++ self.expanded_all(rest)),
+                dotted: true, lookup: by_name())))
+            }
+        }
+      }
+  }
+}
+
+fn known_values(self: swap, fields: list[param@compiler/ast], olds: list[expr@compiler/ast], whole: list[expr@compiler/ast],
+  at: pos@compiler/ast) -> list[expr@compiler/ast] {
+  match self.known_field {
+    missing() => olds,
+    found(kf) => if whole.is_self_var() { fields.marked_field(olds, kf.name, at) } else { olds }
+  }
+}
+
+fn marked_field(self: list[param@compiler/ast], olds: list[expr@compiler/ast], name: bytes, at: pos@compiler/ast)
+  -> list[expr@compiler/ast] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match olds {
+      nil() => [],
+      cons(old, rest) => cons(head: if head.name == name { var_node(at, known_field_mark) } else { old },
+        tail: tail.marked_field(rest, name, at))
+    }
+  }
 }
 
 const probe_name = "#probe"
@@ -119,7 +297,8 @@ fn field_called(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fie
       let b = cons(head: self_param@compiler/ast, tail: head.type_params)
         .bindings_of@compiler/ast(cons(head: decl.decl_type(), tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
-        part: head.derived_part(), refuse_at: decl.decl_at(), probe: found(value: field), known: missing());
+        part: head.derived_part(), refuse_at: decl.decl_at(), probe: found(value: field), known: missing(),
+        known_field: missing());
       sw.expanded_block(head.derived_block()).calls_on_probe(names)
     }
   })
@@ -646,25 +825,9 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
             else_block: self.expanded_block(else_block)))
       }
     },
-    e_call(name, type_args, args, dotted, lookup) => {
-      let at = if self.reflect and not dotted and name.bare_name@compiler/names() == refuse_shape { self.refuse_at }
-        else { e.at };
-      let types = self.types_now(type_args);
-      match types {
-        cons(outer, rest) => match rest {
-          cons(inner, more) =>
-            if not dotted and args == [] and more == [] and name.bare_name@compiler/names() == type_holds_shape
-              and not outer.mentions_param() and not inner.mentions_param() {
-              node_at(at, e_bool(value: self.ctx.type_holds(outer, inner)))
-            } else {
-              node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted, lookup: lookup))
-            },
-          nil() => node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted,
-            lookup: lookup))
-        },
-        nil() => node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted,
-          lookup: lookup))
-      }
+    e_call(name, type_args, args, dotted, lookup) => match self.known_call(e.at, name, dotted, args) {
+      found(call) => call,
+      missing() => self.call_expanded(e.at, name, type_args, args, dotted, lookup)
     },
     e_call_expr(callee, args) =>
       node_at(e.at, e_call_expr(callee: self.expanded(callee), args: self.expanded_all(args))),
@@ -679,7 +842,7 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
       missing() => node_at(e.at, e_field(target: self.expanded(target), name: name))
     },
     e_match(scrutinee, arms) =>
-      node_at(e.at, e_match(scrutinee: self.expanded(scrutinee), arms: self.others_filled(self.expanded_arms(arms)))),
+      self.others_filled(e.at, self.expanded(scrutinee), self.expanded_arms(arms)),
     e_block(body) => node_at(e.at, e_block(body: self.expanded_block(body))),
     e_region(body) => node_at(e.at, e_region(body: self.expanded_block(body))),
     e_list(items, empty, item) => node_at(e.at, e_list(items: self.expanded_all(items), empty: empty, item: item)),
@@ -701,6 +864,28 @@ fn expanded(self: swap, e: expr@compiler/ast) -> expr@compiler/ast {
       },
       body: self.expanded_block(body))),
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => e
+  }
+}
+
+fn call_expanded(self: swap, written_at: pos@compiler/ast, name: bytes, type_args: list[ty@compiler/ast],
+  args: list[expr@compiler/ast], dotted: bool, lookup: call_lookup@compiler/ast) -> expr@compiler/ast {
+  let at = if self.reflect and not dotted and name.bare_name@compiler/names() == refuse_shape { self.refuse_at }
+    else { written_at };
+  let types = self.types_now(type_args);
+  match types {
+    cons(outer, rest) => match rest {
+      cons(inner, more) =>
+        if not dotted and args == [] and more == [] and name.bare_name@compiler/names() == type_holds_shape
+          and not outer.mentions_param() and not inner.mentions_param() {
+          node_at(at, e_bool(value: self.ctx.type_holds(outer, inner)))
+        } else {
+          node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted, lookup: lookup))
+        },
+      nil() => node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted,
+        lookup: lookup))
+    },
+    nil() => node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted,
+      lookup: lookup))
   }
 }
 
@@ -757,7 +942,7 @@ fn without_last(self: list[arm@compiler/ast]) -> list[arm@compiler/ast] {
 fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast) -> expr@compiler/ast {
   match body.kind {
     e_call(name, _, args, dotted, _) =>
-      if name == self.trait_func or name == self.trait_func.bare_name@compiler/names() {
+      if name == self.func.name or name == self.func.name.bare_name@compiler/names() {
         node_at(at, e_call(name: self.derived_name, type_args: [], args: args, dotted: dotted, lookup: by_name()))
       } else { self.not_the_derived_call(at) },
     e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_)
@@ -770,8 +955,8 @@ fn derived_call(self: others_site, at: pos@compiler/ast, body: expr@compiler/ast
 }
 
 fn not_the_derived_call(self: others_site, at: pos@compiler/ast) -> never {
-  fail@compiler/report(at, "an 'others' arm calls the derived version of '" ++ self.trait_func.bare_name@compiler/names()
-    ++ "' itself, as in others => derived self." ++ self.trait_func.bare_name@compiler/names() ++ "(...)")
+  fail@compiler/report(at, "an 'others' arm calls the derived version of '" ++ self.func.name.bare_name@compiler/names()
+    ++ "' itself, as in others => derived self." ++ self.func.name.bare_name@compiler/names() ++ "(...)")
 }
 
 fn others_arms(self: list[case_decl@compiler/ast], written: list[bytes], call: expr@compiler/ast)
@@ -787,86 +972,31 @@ fn others_arms(self: list[case_decl@compiler/ast], written: list[bytes], call: e
   }
 }
 
-fn others_filled(self: swap, arms: list[arm@compiler/ast]) -> list[arm@compiler/ast] {
+fn others_filled(self: swap, at: pos@compiler/ast, scrutinee: expr@compiler/ast, arms: list[arm@compiler/ast])
+  -> expr@compiler/ast {
+  let plain = node_at(at, e_match(scrutinee: scrutinee, arms: arms));
   match self.others {
-    missing() => arms,
+    missing() => plain,
     found(site) => match arms.last_arm() {
-      missing() => arms,
+      missing() => plain,
       found(last) =>
-        if not last.is_others_arm() { arms }
+        if not last.is_others_arm() { plain }
         else {
           let rest = arms.without_last();
+          let written = rest.arm_names();
           let call = site.derived_call(last.at, last.body);
-          match site.unrolled {
-            found(u) => rest ++ u.unrolled_arms(self.ctx, site.cases, rest.arm_names(), last.at),
-            missing() => rest ++ site.cases.others_arms(rest.arm_names(), call)
+          match site.others_on(self.ctx, scrutinee, last.at) {
+            on_self(cases) => node_at(at, e_match(scrutinee: scrutinee, arms: rest ++
+              if site.unrolls() { site.known_arms(cases, written, "", [], last.at) } else { cases.others_arms(written, call) })),
+            on_field(name, _, _, cases, unrolled) =>
+              if unrolled {
+                let held = var_node(at, known_field_mark);
+                block_at(at, [bind_at(at, known_field_mark, scrutinee)],
+                  node_at(at, e_match(scrutinee: held, arms: rest ++ site.known_arms(cases, written, name, [held], last.at))))
+              } else { node_at(at, e_match(scrutinee: scrutinee, arms: rest ++ cases.others_arms(written, call))) }
           }
         }
     }
-  }
-}
-
-fn has_others(self: expr@compiler/ast) -> bool {
-  match self.kind {
-    e_match(scrutinee, arms) => scrutinee.has_others() or arms.arm_names().contains(others_arm@compiler/ast) or arms.arms_have_others(),
-    e_neg(operand) | e_complement(operand) | e_not(operand) | e_try(operand, _) => operand.has_others(),
-    e_binary(_, left, right) => left.has_others() or right.has_others(),
-    e_if(cond, then_block, else_block) => cond.has_others() or then_block.block_has_others() or else_block.block_has_others(),
-    e_call(_, _, args, _, _) => args.any_has_others(),
-    e_call_expr(callee, args) => callee.has_others() or args.any_has_others(),
-    e_closure(_, body, _) => body.has_others(),
-    e_make(_, _, inits) => inits.inits_have_others(),
-    e_update(base, inits) => base.has_others() or inits.inits_have_others(),
-    e_field(target, _) => target.has_others(),
-    e_block(body) | e_region(body) => body.block_has_others(),
-    e_list(items, _, _) | e_tuple(items) => items.any_has_others(),
-    e_tuple_index(target, _) => target.has_others(),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_fold(_, _, _, _, _, _)
-      | e_build(_, _, _, _, _) => false,
-    e_with(bindings, body) => bindings.ambient_binds_have_others() or body.block_has_others(),
-    e_assign(_, value) => value.has_others(),
-    e_measure(_, _, scale, body) => (match scale { missing() => false, found(sc) => sc.has_others() }) or body.block_has_others()
-  }
-}
-
-fn ambient_binds_have_others(self: list[ambient_bind@compiler/ast]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.has_others() or tail.ambient_binds_have_others()
-  }
-}
-
-fn any_has_others(self: list[expr@compiler/ast]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.has_others() or tail.any_has_others()
-  }
-}
-
-fn inits_have_others(self: list[init@compiler/ast]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.has_others() or tail.inits_have_others()
-  }
-}
-
-fn arms_have_others(self: list[arm@compiler/ast]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.body.has_others() or tail.arms_have_others()
-  }
-}
-
-fn block_has_others(self: block@compiler/ast) -> bool {
-  self.stmts.stmts_have_others() or self.result.has_others()
-}
-
-fn stmts_have_others(self: list[stmt@compiler/ast]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head {
-      s_let(_, _, _, value) | s_let_mut(_, _, _, value) | s_let_tuple(_, _, _, value) | s_expr(value) | s_block(value) => value.has_others()
-    } or tail.stmts_have_others()
   }
 }
 
@@ -1007,7 +1137,8 @@ fn fold_expanded(self: swap, at: pos@compiler/ast, field: bytes, values: list[ex
   let left = var_node(at, fold_mark ++ field ++ "#0");
   let right = var_node(at, fold_mark ++ field ++ "#1");
   match self.decl {
-    sd_record(decl) => (stmts ++ self.fold_steps(at, field, decl.fields, 0, decl.fields.fields_of_value(at, left),
+    sd_record(decl) => (stmts ++ self.fold_steps(at, field, decl.fields, 0,
+      self.known_values(decl.fields, decl.fields.fields_of_value(at, left), values, at),
       if paired { decl.fields.fields_of_value(at, right) } else { [] }, state, body)).state_block(at, state),
     sd_tuple(items) => (stmts ++ self.fold_steps(at, field, items.tuple_fields(0), 0,
       items.tuple_values_of(at, left, 0),
@@ -1182,7 +1313,8 @@ fn build_expanded(self: swap, at: pos@compiler/ast, form: build_form@compiler/as
     },
     b_like(value) => match self.decl {
       sd_record(decl) => block_at(at, [bind_at(at, like_mark, self.expanded(value)), start_bind],
-        self.built_case(at, decl.name, decl.fields, decl.fields.fields_of_value(at, var_node(at, like_mark)), state, body)),
+        self.built_case(at, decl.name, decl.fields,
+          self.known_values(decl.fields, decl.fields.fields_of_value(at, var_node(at, like_mark)), [value], at), state, body)),
       sd_tuple(items) => block_at(at, [bind_at(at, like_mark, self.expanded(value)), start_bind],
         self.built_case(at, self.decl.decl_name(), items.tuple_fields(0),
           items.tuple_values_of(at, var_node(at, like_mark), 0), state, body)),
@@ -1397,7 +1529,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let b = cons(head: self_param@compiler/ast, tail: head.type_params)
         .bindings_of@compiler/ast(cons(head: own, tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
-        part: head.derived_part(), refuse_at: at, probe: missing(), known: missing());
+        part: head.derived_part(), refuse_at: at, probe: missing(), known: missing(), known_field: missing());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
       let name = head.name.impl_label@compiler/ast(decl.decl_label_type()) ++ suffix;
@@ -1452,10 +1584,10 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
           others_refused(f.at, "'" ++ i.trait ++ "' has a function without a derived body")
         } else {
           match self.shape_decl_named(i.for_type.base_name()) {
-            missing() => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union"),
+            missing() => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
             found(decl) => match decl {
-              sd_record(_) | sd_tuple(_) | sd_fn(_, _, _) => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union"),
-              sd_union(u) => match self.whole_blocker(t, decl) {
+              sd_tuple(_) | sd_fn(_, _, _) => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
+              sd_record(_) | sd_union(_) => match self.whole_blocker(t, decl) {
                 found(reason) => others_refused(f.at, "it cannot be made: " ++ reason),
                 missing() => {
                   let written = i.funcs.written_name_of(f.name);
@@ -1463,22 +1595,22 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
                     missing() => panic("an impl function names no trait function"),
                     found(tf) => tf
                   };
-                  let trait_func_name = trait_func.name;
                   let types = decl.decl_params().bindings_of@compiler/ast(i.for_type.type_args_of())
                     .with_entry(self_param@compiler/ast, i.for_type);
-                  let unrolled = if trait_func.type_params == [] {
-                    found(value: unrolled_others(derived: trait_func, decl: decl, types: types, params: f.params))
-                  } else { missing() };
-                  let site = others_site(trait_func: trait_func_name,
-                    derived_name: trait_func_name.impl_label@compiler/ast(i.for_type) ++ derived_suffix, cases: u.cases,
-                    unrolled: unrolled);
+                  let site = others_site(trait: t, trait_name: i.trait, func: trait_func, written: f, for_type: i.for_type,
+                    derived_name: trait_func.name.impl_label@compiler/ast(i.for_type) ++ derived_suffix, decl: decl,
+                    types: types, impls: impls);
                   let sw = swap(ctx: self, decl: decl, types: empty_map(), fields: empty_map(), reflect: false,
-                    others: found(value: site), part: "", refuse_at: f.at, probe: missing(), known: missing());
+                    others: found(value: site), part: "", refuse_at: f.at, probe: missing(), known: missing(),
+                    known_field: missing());
                   let key = t.name.impl_key(i.for_type);
-                  let extra = if done.seen.contains(key) { done.extra }
+                  let derived = if done.seen.contains(key) { done.extra }
                     else { self.derived_funcs(t, decl, t.funcs, decl.decl_needs(t), derived_suffix).funcs ++ done.extra };
+                  let known = f.body.others_matches([]).folded([], |made, m| made ++ site.known_funcs(self, m));
+                  let fresh = known.folded([], |kept, k|
+                    if done.seen.contains(k.name) or kept.any(|o| o.name == k.name) { kept } else { kept ++ [k] });
                   others_done(funcs: cons(head: f.with_body(sw.expanded_block(f.body)), tail: done.funcs),
-                    extra: extra, seen: cons(head: key, tail: done.seen))
+                    extra: fresh ++ derived, seen: cons(head: key, tail: fresh.mapped(|k| k.name) ++ done.seen))
                 }
               }
             }
@@ -1493,7 +1625,7 @@ fn with_others(self: context, funcs: list[func@compiler/ast], impls: list[impl_d
   match funcs {
     nil() => others_done(funcs: done.funcs.reversed(), extra: done.extra, seen: done.seen),
     cons(head, tail) => self.with_others(tail, impls,
-      if head.body.block_has_others() { self.func_with_others(head, impls, done) }
+      if head.body.others_matches([]).len() > 0 { self.func_with_others(head, impls, done) }
       else { others_done(funcs: cons(head: head, tail: done.funcs), extra: done.extra, seen: done.seen) })
   }
 }

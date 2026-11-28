@@ -42,18 +42,22 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - A closure that copying for known arguments has made a direct call, such as the atom visitor inside `fn_refs` in `ir/checks.qdx`, is still called once per atom, because the inliner leaves it as a call.
    - *First:* write `fn_refs` by hand as one walk with the visitor's cases merged in and measure it against the traversal, to confirm that these two account for the 98,600 instructions (0.019% of building `tasks`) that the traversal costs.
    - *Target:* a walk written with a traversal and a closure costs what the walk written by hand costs, for the compiler (Requirement 6) and for any library.
+5. **`P10i`, a `match` on a field read kept in a register, and names bound to names.**
+   - `match self.kind` keeps the field it reads in the frame and loads it again for each case it tests, while `let k = self.kind; match k` keeps `k` in a register. On a tree walk of 2^16 nodes the second form ran 3.5% fewer instructions, so the temporary a `match` reads should be kept as a named value is.
+   - A `let` whose value is another name, such as the start of a derived `fold` (`let s = total`), is copied through a frame slot and read back, three instructions where reading `total` would be one. Reading the original name, when neither is bound again while the copy is in use, removes the copy.
+   - *Target:* `match self.kind` costs what `match k` costs, and a derived walk costs no more than the same walk written by hand on the same tree.
 
 ### Stage 2, qdx-specific passes beyond what C and Rust can do
 
 Start only after Stage 1 general-purpose opportunities are exhausted:
 
-5. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers; pass 8–12 arguments and return multi-word values directly in registers across internal calls.
+6. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers; pass 8–12 arguments and return multi-word values directly in registers across internal calls.
    - *Target:* 15–25% fewer instructions/spills across non-inlined hot calls and self-compilation.
-6. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
+7. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
    - *Target:* Zero-overhead `mapped`/`folded`/`sorted_by` matching hand-written loops.
-7. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
+8. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15–20 Gops/s, 3–4× faster than scalar C).
-8. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
+9. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
     - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10–15 GB/s` (multi-core RAM ceiling).
 
 ## Rejected
