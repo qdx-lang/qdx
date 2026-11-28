@@ -37,18 +37,23 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - *Target:* `vec/sum` `7.0 → 4.0 insns/op` (`-43%`, ~8–9 Gops/s scalar), `-50%` loop branches across `vec/*`, `allocation`, and crypto loops.
 3. **`P10g`, parity between records and flattened parameters (`sha256_records` against `sha256_parameters`).**
    - Inspect disassembly of `sha256_records` (`58.7/B`, `5.3 KB` heap) vs `sha256_parameters` (`53.7/B`, `48 B` heap) and close the remaining 5 insns/B and 5.3 KB heap gap via general-purpose IR/codegen passes (Requirement 1).
+4. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
+   - When a closure given to a traversal is inlined, its `match` on a value's kind is followed by the traversal's `match` on the same kind, and the second one tests the case again because the first one's arms join before it. Pushing the second `match` into each arm of the first leaves one arm in each, as functional compilers do with case-of-case and a known case. Copying a `match` into each arm grows the code, so it is done only where the size it adds is measured from the arms that survive.
+   - A closure that copying for known arguments has made a direct call, such as the atom visitor inside `fn_refs` in `ir/checks.qdx`, is still called once per atom, because the inliner leaves it as a call.
+   - *First:* write `fn_refs` by hand as one walk with the visitor's cases merged in and measure it against the traversal, to confirm that these two account for the 98,600 instructions (0.019% of building `tasks`) that the traversal costs.
+   - *Target:* a walk written with a traversal and a closure costs what the walk written by hand costs, for the compiler (Requirement 6) and for any library.
 
 ### Stage 2, qdx-specific passes beyond what C and Rust can do
 
 Start only after Stage 1 general-purpose opportunities are exhausted:
 
-4. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers; pass 8–12 arguments and return multi-word values directly in registers across internal calls.
+5. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers; pass 8–12 arguments and return multi-word values directly in registers across internal calls.
    - *Target:* 15–25% fewer instructions/spills across non-inlined hot calls and self-compilation.
-5. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
+6. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
    - *Target:* Zero-overhead `mapped`/`folded`/`sorted_by` matching hand-written loops.
-6. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
+7. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15–20 Gops/s, 3–4× faster than scalar C).
-7. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
+8. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
     - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10–15 GB/s` (multi-core RAM ceiling).
 
 ## Rejected
