@@ -535,6 +535,8 @@ pub union io_error {
 | `read_stdin_line@std/io()` | `result[maybe[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `missing()` at end of input. |
 | `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
 | `make_directory@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
+| `make_directories@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
+| `remove_tree@std/io(path: bytes)` | `result[(), io_error@std/io]` | Removes a file, or a directory with everything inside it. A path that does not exist is already removed, so it succeeds. |
 | `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
 | `stat_file@std/io(path: bytes)` | `result[file_stat@std/io, io_error@std/io]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
 | `rename_file@std/io(from: bytes, to: bytes)` | `result[(), io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
@@ -584,6 +586,11 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[i64, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
+| `image_of@std/process(code: bytes)` | `result[i64, io_error@std/io]` | Holds the bytes of an executable in memory and gives the file descriptor for it, which `run_image` and `exec_image` take, with no file written to disk. |
+| `own_image@std/process()` | `result[i64, io_error@std/io]` | The file descriptor of this program's own executable, so it can run itself again. |
+| `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
+| `close_image@std/process(image: i64)` | `result[(), io_error@std/io]` | Closes an image once nothing will run it again. |
+| `exec_image@std/process(image: i64, arguments: list[bytes])` | `io_error@std/io` | Replaces this program with the executable held in `image`, keeping the environment, so `arguments` start with the name the program sees as its own. It returns only when that fails, giving the reason. |
 | `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
 | `run_image_confined@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Like `run_image`, and confines the child process to `directory` with Linux Landlock so any filesystem access outside it fails with `permission_denied`. |
 | `run_image_confined_timeout@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes, timeout_ms: i64)` | `result[timed_outcome@std/process, io_error@std/io]` | Like `run_image_confined`, and kills the child process with `SIGKILL` after `timeout_ms` milliseconds, giving `timed_exited(status)`, `timed_out()` or `timed_interrupted()`. |
