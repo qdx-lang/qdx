@@ -88,26 +88,18 @@ fn merge_ext_args(fn_name: bytes, args: list[atom@compiler/ir], idx: i64,
   }
 }
 
-fn scan_ext_calls_value(cur_fn: bytes, v: value, nonneg: map[bytes, bool],
-  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
-  match v.kind {
-    v_call(name, _, args) =>
-      if name == cur_fn { acc } else { merge_ext_args(name, args, 0, nonneg, acc) },
-    v_short(_, _, r) => scan_ext_calls_term(cur_fn, r, nonneg, acc),
-    v_if(_, t, e) => scan_ext_calls_term(cur_fn, e, nonneg, scan_ext_calls_term(cur_fn, t, nonneg, acc)),
-    v_block(b) | v_region(b, _, _) => scan_ext_calls_term(cur_fn, b, nonneg, acc),
-    v_switch(_, arms) => scan_ext_calls_arms(cur_fn, arms, nonneg, acc),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => acc
+fn ext_calls_scanned(self, cur_fn: bytes, nonneg: map[bytes, bool], acc: map[bytes, call_arg_info])
+  -> map[bytes, call_arg_info] derived {
+  fold field in self from s = acc {
+    if type_holds[field.type, value]() { field.value.ext_calls_scanned(cur_fn, nonneg, s) } else { s }
   }
 }
 
-fn scan_ext_calls_arms(cur_fn: bytes, arms: list[ir_arm], nonneg: map[bytes, bool],
-  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
-  match arms {
-    nil() => acc,
-    cons(head, tail) => scan_ext_calls_arms(cur_fn, tail, nonneg, scan_ext_calls_term(cur_fn, head.body, nonneg, acc))
+fn ext_calls_scanned(self: value, cur_fn: bytes, nonneg: map[bytes, bool], acc: map[bytes, call_arg_info])
+  -> map[bytes, call_arg_info] {
+  match self.kind {
+    v_call(name, _, args) => if name == cur_fn { acc } else { merge_ext_args(name, args, 0, nonneg, acc) },
+    others => derived self.ext_calls_scanned(cur_fn, nonneg, acc)
   }
 }
 
@@ -148,25 +140,24 @@ fn scan_ext_calls_steps(cur_fn: bytes, steps: list[step], nonneg: map[bytes, boo
     nil() => acc,
     cons(head, tail) => match head {
       st_let(name, _, val) => {
-        let a1 = scan_ext_calls_value(cur_fn, val, nonneg, acc);
+        let a1 = val.ext_calls_scanned(cur_fn, nonneg, acc);
         scan_ext_calls_steps(cur_fn, tail, step_adds_nonneg(name, val, nonneg), a1)
       },
       st_run(val) | st_fields(_, val) =>
-        scan_ext_calls_steps(cur_fn, tail, nonneg, scan_ext_calls_value(cur_fn, val, nonneg, acc))
+        scan_ext_calls_steps(cur_fn, tail, nonneg, val.ext_calls_scanned(cur_fn, nonneg, acc))
     }
   }
 }
 
-fn scan_ext_calls_term(cur_fn: bytes, t: term, nonneg: map[bytes, bool],
-  acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
-  let a1 = scan_ext_calls_steps(cur_fn, t.steps, nonneg, acc);
-  scan_ext_calls_value(cur_fn, t.result, nonneg, a1)
+fn ext_calls_scanned(self: term, cur_fn: bytes, nonneg: map[bytes, bool], acc: map[bytes, call_arg_info])
+  -> map[bytes, call_arg_info] {
+  self.result.ext_calls_scanned(cur_fn, nonneg, scan_ext_calls_steps(cur_fn, self.steps, nonneg, acc))
 }
 
 fn scan_all_ext_calls(funcs: list[ir_func], acc: map[bytes, call_arg_info]) -> map[bytes, call_arg_info] {
   match funcs {
     nil() => acc,
-    cons(head, tail) => scan_all_ext_calls(tail, scan_ext_calls_term(head.name, head.body, empty_map(), acc))
+    cons(head, tail) => scan_all_ext_calls(tail, head.body.ext_calls_scanned(head.name, empty_map(), acc))
   }
 }
 
@@ -302,8 +293,16 @@ fn self_arg_preserves_nonneg(param: bytes, arg: atom@compiler/ir, env: check_env
   }
 }
 
-fn check_self_calls_value(fn_name: bytes, param_idx: i64, param: bytes, v: value, env: check_env) -> bool {
-  match v.kind {
+fn self_calls_keep_nonneg(self, fn_name: bytes, param_idx: i64, param: bytes, env: check_env) -> bool derived {
+  fold field in self from ok = true {
+    if not ok { ok }
+    else if type_holds[field.type, value]() { field.value.self_calls_keep_nonneg(fn_name, param_idx, param, env) }
+    else { ok }
+  }
+}
+
+fn self_calls_keep_nonneg(self: value, fn_name: bytes, param_idx: i64, param: bytes, env: check_env) -> bool {
+  match self.kind {
     v_call(name, _, args) =>
       if name != fn_name { true }
       else {
@@ -313,23 +312,9 @@ fn check_self_calls_value(fn_name: bytes, param_idx: i64, param: bytes, v: value
         }
       },
     v_if(c, t, e) =>
-      check_self_calls_term(fn_name, param_idx, param, t, refine_branch(env, c, true))
-        and check_self_calls_term(fn_name, param_idx, param, e, refine_branch(env, c, false)),
-    v_short(_, _, r) => check_self_calls_term(fn_name, param_idx, param, r, env),
-    v_block(b) | v_region(b, _, _) => check_self_calls_term(fn_name, param_idx, param, b, env),
-    v_switch(_, arms) => check_self_calls_arms(fn_name, param_idx, param, arms, env),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => true
-  }
-}
-
-fn check_self_calls_arms(fn_name: bytes, param_idx: i64, param: bytes, arms: list[ir_arm], env: check_env) -> bool {
-  match arms {
-    nil() => true,
-    cons(head, tail) =>
-      check_self_calls_term(fn_name, param_idx, param, head.body, env)
-        and check_self_calls_arms(fn_name, param_idx, param, tail, env)
+      t.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, true))
+        and e.self_calls_keep_nonneg(fn_name, param_idx, param, refine_branch(env, c, false)),
+    others => derived self.self_calls_keep_nonneg(fn_name, param_idx, param, env)
   }
 }
 
@@ -338,18 +323,18 @@ fn check_self_calls_steps(fn_name: bytes, param_idx: i64, param: bytes, steps: l
     nil() => true,
     cons(head, tail) => match head {
       st_let(name, _, val) =>
-        check_self_calls_value(fn_name, param_idx, param, val, env)
+        val.self_calls_keep_nonneg(fn_name, param_idx, param, env)
           and check_self_calls_steps(fn_name, param_idx, param, tail, record_step_facts(env, name, val)),
       st_run(val) | st_fields(_, val) =>
-        check_self_calls_value(fn_name, param_idx, param, val, env)
+        val.self_calls_keep_nonneg(fn_name, param_idx, param, env)
           and check_self_calls_steps(fn_name, param_idx, param, tail, env)
     }
   }
 }
 
-fn check_self_calls_term(fn_name: bytes, param_idx: i64, param: bytes, t: term, env: check_env) -> bool {
-  check_self_calls_steps(fn_name, param_idx, param, t.steps, env)
-    and check_self_calls_value(fn_name, param_idx, param, t.result, env_after_steps(t.steps, env))
+fn self_calls_keep_nonneg(self: term, fn_name: bytes, param_idx: i64, param: bytes, env: check_env) -> bool {
+  check_self_calls_steps(fn_name, param_idx, param, self.steps, env)
+    and self.result.self_calls_keep_nonneg(fn_name, param_idx, param, env_after_steps(self.steps, env))
 }
 
 fn env_after_steps(steps: list[step], env: check_env) -> check_env {
@@ -382,7 +367,7 @@ fn func_nonneg_params(f: ir_func, params: list[bytes], idx: i64, root: bytes,
           found(info) => info.has_ext and info.ext_ok,
           missing() => false
         };
-        let next = if ext_ok and check_self_calls_term(f.name, idx, p, f.body, empty_check_env()) {
+        let next = if ext_ok and f.body.self_calls_keep_nonneg(f.name, idx, p, empty_check_env()) {
           acc.with_entry(p, true)
         } else { acc };
         func_nonneg_params(f, tail, idx + 1, root, fn_refs, ext_calls, next)
@@ -450,28 +435,21 @@ fn rewrite_checked_builtin(which: machine_op@compiler/check/builtins, args: list
   }
 }
 
-fn elim_checks_value(v: value, env: check_env) -> value {
-  let kind = match v.kind {
-    v_builtin(which, args) => v_builtin(which: rewrite_checked_builtin(which, args, env), args: args),
-    v_if(c, t, e) => v_if(cond: c,
-      then_term: elim_checks_term(t, refine_branch(env, c, true)),
-      else_term: elim_checks_term(e, refine_branch(env, c, false))),
-    v_short(op, l, r) => v_short(op: op, left: l, right: elim_checks_term(r, env)),
-    v_block(b) => v_block(body: elim_checks_term(b, env)),
-    v_region(b, kept, loose) => v_region(body: elim_checks_term(b, env), kept: kept, loose: loose),
-    v_switch(s, arms) => v_switch(scrutinee: s, arms: elim_checks_arms(arms, env)),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => v.kind
+fn checks_eliminated(self, env: check_env) -> self derived {
+  let rebuilt = build like self from state = env {
+    part(value: if type_holds[field.type, value]() { field.value.checks_eliminated(state) } else { field.value },
+      state: state)
   };
-  v with { kind: kind }
+  rebuilt.value
 }
 
-fn elim_checks_arms(arms: list[ir_arm], env: check_env) -> list[ir_arm] {
-  match arms {
-    nil() => [],
-    cons(head, tail) => cons(head: head with { body: elim_checks_term(head.body, env) },
-      tail: elim_checks_arms(tail, env))
+fn checks_eliminated(self: value, env: check_env) -> value {
+  match self.kind {
+    v_builtin(which, args) => self with { kind: v_builtin(which: rewrite_checked_builtin(which, args, env), args: args) },
+    v_if(c, t, e) => self with { kind: v_if(cond: c,
+      then_term: t.checks_eliminated(refine_branch(env, c, true)),
+      else_term: e.checks_eliminated(refine_branch(env, c, false))) },
+    others => derived self.checks_eliminated(env)
   }
 }
 
@@ -485,21 +463,21 @@ fn elim_checks_steps(steps: list[step], env: check_env, acc: list[step]) -> step
     nil() => steps_elim(steps: acc.reversed(), env: env),
     cons(head, tail) => match head {
       st_let(name, made, val) => {
-        let v2 = elim_checks_value(val, env);
+        let v2 = val.checks_eliminated(env);
         let next_env = record_step_facts(env, name, v2);
         elim_checks_steps(tail, next_env, cons(head: st_let(name: name, made: made, value: v2), tail: acc))
       },
       st_run(val) =>
-        elim_checks_steps(tail, env, cons(head: st_run(value: elim_checks_value(val, env)), tail: acc)),
+        elim_checks_steps(tail, env, cons(head: st_run(value: val.checks_eliminated(env)), tail: acc)),
       st_fields(names, val) =>
-        elim_checks_steps(tail, env, cons(head: st_fields(names: names, value: elim_checks_value(val, env)), tail: acc))
+        elim_checks_steps(tail, env, cons(head: st_fields(names: names, value: val.checks_eliminated(env)), tail: acc))
     }
   }
 }
 
-fn elim_checks_term(t: term, env: check_env) -> term {
-  let done = elim_checks_steps(t.steps, env, []);
-  term(steps: done.steps, result: elim_checks_value(t.result, done.env))
+fn checks_eliminated(self: term, env: check_env) -> term {
+  let done = elim_checks_steps(self.steps, env, []);
+  term(steps: done.steps, result: self.result.checks_eliminated(done.env))
 }
 
 record self_call_scan {
@@ -530,9 +508,14 @@ fn mark_varied_params(params: list[bytes], args: list[atom@compiler/ir],
   }
 }
 
-fn scan_licm_value(fn_name: bytes, params: list[bytes], v: value, in_tail: bool,
-  acc: self_call_scan) -> self_call_scan {
-  match v.kind {
+fn licm_scanned(self, fn_name: bytes, params: list[bytes], in_tail: bool, acc: self_call_scan) -> self_call_scan derived {
+  fold field in self from s = acc {
+    if type_holds[field.type, value]() { field.value.licm_scanned(fn_name, params, in_tail, s) } else { s }
+  }
+}
+
+fn licm_scanned(self: value, fn_name: bytes, params: list[bytes], in_tail: bool, acc: self_call_scan) -> self_call_scan {
+  match self.kind {
     v_call(name, _, args) =>
       if name != fn_name { acc }
       else if not in_tail { acc with { non_tail: true } }
@@ -565,24 +548,9 @@ fn scan_licm_value(fn_name: bytes, params: list[bytes], v: value, in_tail: bool,
         | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
         | m_bench_barrier() => acc
     },
-    v_if(_, t, e) =>
-      scan_licm_term(fn_name, params, e, in_tail, scan_licm_term(fn_name, params, t, in_tail, acc)),
-    v_short(_, _, r) => scan_licm_term(fn_name, params, r, false, acc),
-    v_block(b) => scan_licm_term(fn_name, params, b, in_tail, acc),
-    v_region(b, _, _) => scan_licm_term(fn_name, params, b, false, acc),
-    v_switch(_, arms) => scan_licm_arms(fn_name, params, arms, in_tail, acc),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => acc
-  }
-}
-
-fn scan_licm_arms(fn_name: bytes, params: list[bytes], arms: list[ir_arm], in_tail: bool,
-  acc: self_call_scan) -> self_call_scan {
-  match arms {
-    nil() => acc,
-    cons(head, tail) =>
-      scan_licm_arms(fn_name, params, tail, in_tail, scan_licm_term(fn_name, params, head.body, in_tail, acc))
+    v_short(_, _, r) => r.licm_scanned(fn_name, params, false, acc),
+    v_region(b, _, _) => b.licm_scanned(fn_name, params, false, acc),
+    others => derived self.licm_scanned(fn_name, params, in_tail, acc)
   }
 }
 
@@ -591,13 +559,13 @@ fn scan_licm_steps(fn_name: bytes, params: list[bytes], steps: list[step], acc: 
     nil() => acc,
     cons(head, tail) => {
       let v = match head { st_let(_, _, val) | st_run(val) | st_fields(_, val) => val };
-      scan_licm_steps(fn_name, params, tail, scan_licm_value(fn_name, params, v, false, acc))
+      scan_licm_steps(fn_name, params, tail, v.licm_scanned(fn_name, params, false, acc))
     }
   }
 }
 
-fn scan_licm_term(fn_name: bytes, params: list[bytes], t: term, in_tail: bool, acc: self_call_scan) -> self_call_scan {
-  scan_licm_value(fn_name, params, t.result, in_tail, scan_licm_steps(fn_name, params, t.steps, acc))
+fn licm_scanned(self: term, fn_name: bytes, params: list[bytes], in_tail: bool, acc: self_call_scan) -> self_call_scan {
+  self.result.licm_scanned(fn_name, params, in_tail, scan_licm_steps(fn_name, params, self.steps, acc))
 }
 
 record hoisted_len {
@@ -650,54 +618,21 @@ fn extract_invariant_lens(steps: list[step], params: list[bytes], scan: self_cal
   }
 }
 
-fn rewrite_self_calls_value(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir], v: value) -> value {
-  let kind = match v.kind {
-    v_call(name, targs, args) =>
-      if name == old_name { v_call(name: new_name, type_args: targs, args: args ++ extra_args) }
-      else { v.kind },
-    v_if(c, t, e) => v_if(cond: c,
-      then_term: rewrite_self_calls_term(old_name, new_name, extra_args, t),
-      else_term: rewrite_self_calls_term(old_name, new_name, extra_args, e)),
-    v_short(op, l, r) => v_short(op: op, left: l, right: rewrite_self_calls_term(old_name, new_name, extra_args, r)),
-    v_block(b) => v_block(body: rewrite_self_calls_term(old_name, new_name, extra_args, b)),
-    v_region(b, kept, loose) =>
-      v_region(body: rewrite_self_calls_term(old_name, new_name, extra_args, b), kept: kept, loose: loose),
-    v_switch(s, arms) => v_switch(scrutinee: s, arms: rewrite_self_calls_arms(old_name, new_name, extra_args, arms)),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => v.kind
+fn self_calls_renamed(self, old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir]) -> self derived {
+  let rebuilt = build like self from state = old_name {
+    part(value: if type_holds[field.type, value]() { field.value.self_calls_renamed(state, new_name, extra_args) }
+      else { field.value }, state: state)
   };
-  v with { kind: kind }
+  rebuilt.value
 }
 
-fn rewrite_self_calls_arms(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir],
-  arms: list[ir_arm]) -> list[ir_arm] {
-  match arms {
-    nil() => [],
-    cons(head, tail) =>
-      cons(head: head with { body: rewrite_self_calls_term(old_name, new_name, extra_args, head.body) },
-        tail: rewrite_self_calls_arms(old_name, new_name, extra_args, tail))
+fn self_calls_renamed(self: value, old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir]) -> value {
+  match self.kind {
+    v_call(name, targs, args) =>
+      if name == old_name { self with { kind: v_call(name: new_name, type_args: targs, args: args ++ extra_args) } }
+      else { self },
+    others => derived self.self_calls_renamed(old_name, new_name, extra_args)
   }
-}
-
-fn rewrite_self_calls_steps(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir],
-  steps: list[step]) -> list[step] {
-  match steps {
-    nil() => [],
-    cons(head, tail) => {
-      let s = match head {
-        st_let(n, m, v) => st_let(name: n, made: m, value: rewrite_self_calls_value(old_name, new_name, extra_args, v)),
-        st_run(v) => st_run(value: rewrite_self_calls_value(old_name, new_name, extra_args, v)),
-        st_fields(ns, v) => st_fields(names: ns, value: rewrite_self_calls_value(old_name, new_name, extra_args, v))
-      };
-      cons(head: s, tail: rewrite_self_calls_steps(old_name, new_name, extra_args, tail))
-    }
-  }
-}
-
-fn rewrite_self_calls_term(old_name: bytes, new_name: bytes, extra_args: list[atom@compiler/ir], t: term) -> term {
-  term(steps: rewrite_self_calls_steps(old_name, new_name, extra_args, t.steps),
-    result: rewrite_self_calls_value(old_name, new_name, extra_args, t.result))
 }
 
 fn hoisted_names(xs: list[hoisted_len]) -> list[bytes] {
@@ -738,7 +673,7 @@ fn licm_param_atoms(params: list[bytes], at: pos@compiler/source) -> list[atom@c
 fn licm_func(f: ir_func, fields: map[bytes, i64]) -> list[ir_func] {
   if f.params.len() > 6 or fields.value_of(f.name) != missing() { [f] }
   else {
-    let scan = scan_licm_term(f.name, f.params, f.body, true, empty_self_scan());
+    let scan = f.body.licm_scanned(f.name, f.params, true, empty_self_scan());
     if scan.tail_count == 0 or scan.non_tail { [f] }
     else {
       let split = extract_invariant_lens(f.body.steps, f.params, scan, [], []);
@@ -747,8 +682,7 @@ fn licm_func(f: ir_func, fields: map[bytes, i64]) -> list[ir_func] {
         cons(first, _) => {
           let inner_name = f.name ++ "$licm";
           let extra_atoms = hoisted_atoms(split.hoisted);
-          let inner_body = rewrite_self_calls_term(f.name, inner_name, extra_atoms,
-            term(steps: split.kept, result: f.body.result));
+          let inner_body = term(steps: split.kept, result: f.body.result).self_calls_renamed(f.name, inner_name, extra_atoms);
           let inner = ir_func(name: inner_name,
             params: f.params ++ hoisted_names(split.hoisted),
             param_ymm: f.param_ymm ++ hoisted_ymms(split.hoisted),
@@ -770,7 +704,7 @@ fn optimize_funcs_p10a(funcs: list[ir_func], root: bytes, fn_refs: map[bytes, bo
     nil() => [],
     cons(head, tail) => {
       let nn = func_nonneg_params(head, head.params, 0, root, fn_refs, ext_calls, empty_map());
-      let checked_fn = head with { body: elim_checks_term(head.body, empty_check_env() with { nonneg: nn }) };
+      let checked_fn = head with { body: head.body.checks_eliminated(empty_check_env() with { nonneg: nn }) };
       licm_func(checked_fn, fields) ++ optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)
     }
   }
