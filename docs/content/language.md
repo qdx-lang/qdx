@@ -946,7 +946,7 @@ fn main() -> i64 {
 0
 ```
 
-`others` is allowed only as the last arm of a `match` in an `impl` or in a function of a family with a derived function, below, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand. Each case `others` stands for runs the derived body unrolled for that case, so the value's case is read once, and the derived body's parameters stand for the function's own in order, whatever they are named.
+`others` is allowed only as the last arm of a `match` in an `impl` or in a function of a family with a derived function, below, and its body is the derived call of that same function, written after `derived`. The `match` is on `self`, or on a field of `self` whose type is a union, and every other `match` still covers each case by hand. Each case `others` stands for runs the derived body unrolled for that case, so the value's case is read once, and the derived body's parameters stand for the function's own in order, whatever they are named.
 
 ### Derived functions without a trait
 
@@ -974,6 +974,38 @@ fn main() -> i64 {
 ```
 
 Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `list[i64]`, which then comes before the derived function for that instance while other lists use the derived one. The `weight` above needs no `leaves`, since the derived body calls it only on fields that can hold a `leaf`.
+
+A record that keeps its case in one field, beside fields every case shares, is walked by matching on that field. Each case `others` stands for runs the derived body of the record with the field's case already known, so the call the body makes on that field goes straight to the derived body of the field's type for that case, unless the field's type has a function of its own, which the call then reaches as usual.
+
+```qdx
+record leaf { n: i64 }
+
+union form { tip(value: leaf), fork(left: node, right: node), hidden(inner: node) }
+
+record node { line: i64, form: form }
+
+fn leaves(self, sum: i64) -> i64 derived {
+  fold field in self from s = sum { if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s } }
+}
+
+fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
+
+fn leaves(self: node, sum: i64) -> i64 {
+  match self.form {
+    hidden(_) => sum,
+    others => derived self.leaves(sum)
+  }
+}
+
+fn main() -> i64 {
+  let hiding = node(line: 3, form: hidden(inner: node(line: 4, form: tip(value: leaf(n: 3)))));
+  node(line: 1, form: fork(left: node(line: 2, form: tip(value: leaf(n: 2))), right: hiding)).leaves(0)
+}
+```
+
+```status
+2
+```
 
 ## Lists
 

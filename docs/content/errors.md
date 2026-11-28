@@ -1685,7 +1685,7 @@ fn main() -> i64 { 0 }
 an 'others' arm calls the derived version of its function, but only a function in an impl has one
 ```
 
-The same message, with its own reason, comes when the arm is written without `derived` and a call of the same function, or when the type cannot have the derived version, for example because a field type lacks the trait.
+The same message, with its own reason, comes when the arm is written without `derived` and a call of the same function, when the type cannot have the derived version, for example because a field type lacks the trait, or when the `match` is on neither `self` nor a field of `self` whose type is a union.
 
 ### component ... cannot take type parameters
 

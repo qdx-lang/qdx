@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **28 November 2026**
 
+- `others` can end a `match` on a field of `self` whose type is a union, such as `match self.kind` in a record that keeps its position beside its case, in an `impl` and in a family function. Each case it stands for runs the derived body of the record with that field's case known, so the case is read once. A `match` on anything other than `self` or such a field is refused with a message saying so, where before `others` took the cases of `self`'s type whatever the `match` was on. An `others` arm whose written function names its parameters as the derived body does, but in another order, passed them crossed, which is fixed. The compiler, built by itself, builds `tasks` in 0.99999 of the instructions, and benchmarks are unchanged.
+
 - An `if` whose condition is known once a generic function is copied for its types, such as `type_holds[T, leaf]()` in a derived body for `list[T]`, keeps only the branch it takes, where it used to test a constant at run time.
 
 - A `match` arm no longer loads a field whose name the function never reads, so `pair(a, b, c)` with only `a` used costs what `pair(a, _, _)` does, two fewer memory reads per match in that example. Benchmarks are unchanged, since they write `_`, and the compiler, built by itself, builds `tasks` in 0.99997 of the instructions.
