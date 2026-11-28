@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **28 November 2026**
 
+- An `if` whose condition is known once a generic function is copied for its types, such as `type_holds[T, leaf]()` in a derived body for `list[T]`, keeps only the branch it takes, where it used to test a constant at run time.
+
 - A `match` arm no longer loads a field whose name the function never reads, so `pair(a, b, c)` with only `a` used costs what `pair(a, _, _)` does, two fewer memory reads per match in that example. Benchmarks are unchanged, since they write `_`, and the compiler, built by itself, builds `tasks` in 0.99997 of the instructions.
 
 - A derived function needs the trait or family function only on the fields its body, unrolled for the type, calls it on, so a field it leaves out with `type_holds` or keeps as it is needs nothing written for its type. Before, every field's type needed it. The compiler builds `tasks` in 1.00001 of the instructions, since a field is looked at more closely only when its type lacks the function.
