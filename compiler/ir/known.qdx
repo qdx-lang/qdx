@@ -30,30 +30,6 @@ fn index_in(self: list[bytes], name: bytes, at: i64) -> i64 {
   }
 }
 
-fn escaped_atom(self: atom, params: list[bytes], acc: list[i64]) -> list[i64] {
-  match self.kind {
-    a_var(name) => {
-      let idx = params.index_in(name, 0);
-      if idx < 0 or acc.contains(idx) { acc } else { cons(head: idx, tail: acc) }
-    },
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => acc
-  }
-}
-
-fn escaped_atoms(self: list[atom], params: list[bytes], acc: list[i64]) -> list[i64] {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.escaped_atoms(params, head.escaped_atom(params, acc))
-  }
-}
-
-fn escaped_placed(self: list[placed_atom], params: list[bytes], acc: list[i64]) -> list[i64] {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.escaped_placed(params, head.value.escaped_atom(params, acc))
-  }
-}
-
 fn passes_of(self: list[atom], params: list[bytes], label: bytes, index: i64, acc: list[pass_edge]) -> list[pass_edge] {
   match self {
     nil() => acc,
@@ -67,33 +43,26 @@ fn passes_of(self: list[atom], params: list[bytes], label: bytes, index: i64, ac
   }
 }
 
-fn facts_in_term(self: term, params: list[bytes], facts: param_facts) -> param_facts {
-  self.steps.facts_in_steps(params, self.result.facts_in_value(params, facts))
+fn facts_in(self, params: list[bytes], facts: param_facts) -> param_facts derived {
+  fold field in self from s = facts { if type_holds[field.type, atom]() { field.value.facts_in(params, s) } else { s } }
 }
 
-fn facts_in_steps(self: list[step], params: list[bytes], facts: param_facts) -> param_facts {
-  match self {
-    nil() => facts,
-    cons(head, tail) => tail.facts_in_steps(params, match head {
-      st_let(_, _, bound) | st_fields(_, bound) => bound.facts_in_value(params, facts),
-      st_run(ran) => ran.facts_in_value(params, facts)
-    })
+fn facts_in(self: atom, params: list[bytes], facts: param_facts) -> param_facts {
+  match self.kind {
+    a_var(name) => {
+      let idx = params.index_in(name, 0);
+      if idx < 0 or facts.escaped.contains(idx) { facts } else { facts with { escaped: cons(head: idx, tail: facts.escaped) } }
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => facts
   }
 }
 
-fn facts_in_arms(self: list[ir_arm], params: list[bytes], facts: param_facts) -> param_facts {
-  match self {
-    nil() => facts,
-    cons(head, tail) => tail.facts_in_arms(params, head.body.facts_in_term(params, facts))
-  }
-}
-
-fn facts_in_value(self: value, params: list[bytes], facts: param_facts) -> param_facts {
+fn facts_in(self: value, params: list[bytes], facts: param_facts) -> param_facts {
   match self.kind {
     v_call(name, type_args, args) =>
       facts with { passes: args.passes_of(params, name.call_label(type_args), 0, facts.passes) },
     v_call_indirect(callee, args) => {
-      let with_args = facts with { escaped: args.escaped_atoms(params, facts.escaped) };
+      let with_args = args.facts_in(params, facts);
       match callee.kind {
         a_var(name) => {
           let index = params.index_in(name, 0);
@@ -102,21 +71,7 @@ fn facts_in_value(self: value, params: list[bytes], facts: param_facts) -> param
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => with_args
       }
     },
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) =>
-      facts with { escaped: a.escaped_atom(params, facts.escaped) },
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      facts with { escaped: right.escaped_atom(params, left.escaped_atom(params, facts.escaped)) },
-    v_short(_, left, right) =>
-      right.facts_in_term(params, facts with { escaped: left.escaped_atom(params, facts.escaped) }),
-    v_if(cond, then_term, else_term) =>
-      else_term.facts_in_term(params,
-        then_term.facts_in_term(params, facts with { escaped: cond.escaped_atom(params, facts.escaped) })),
-    v_builtin(_, args) | v_world(_, _, _, _, args) =>
-      facts with { escaped: args.escaped_atoms(params, facts.escaped) },
-    v_make(_, _, fields) => facts with { escaped: fields.escaped_placed(params, facts.escaped) },
-    v_block(body) | v_region(body, _, _) => body.facts_in_term(params, facts),
-    v_switch(scrutinee, arms) =>
-      arms.facts_in_arms(params, facts with { escaped: scrutinee.escaped_atom(params, facts.escaped) })
+    others => derived self.facts_in(params, facts)
   }
 }
 
@@ -124,7 +79,7 @@ fn funcs_facts(self: list[ir_func]) -> list[func_facts] {
   match self {
     nil() => [],
     cons(head, tail) => cons(head: func_facts(label: head.name, params: head.params,
-      facts: head.body.facts_in_term(head.params, param_facts(called: [], escaped: [], passes: [])),
+      facts: head.body.facts_in(head.params, param_facts(called: [], escaped: [], passes: [])),
       rebound: head.body.names_bound([])), tail: tail.funcs_facts())
   }
 }
@@ -245,22 +200,12 @@ fn unboxable_table(self: list[func_facts], callable: map[bytes, list[i64]], esca
   }
 }
 
-fn atoms_mention_name(self: list[atom], name: bytes) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head.kind {
-      a_var(v) => v == name or tail.atoms_mention_name(name),
-      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.atoms_mention_name(name)
-    }
-  }
-}
-
 fn closures_without_name(self: list[map_entry[bytes, local_closure]], name: bytes,
   acc: map[bytes, local_closure]) -> map[bytes, local_closure] {
   match self {
     nil() => acc,
     cons(head, tail) => tail.closures_without_name(name,
-      if head.key == name or head.value.caps.atoms_mention_name(name) { acc }
+      if head.key == name or head.value.caps.mentions(name) { acc }
       else { acc.with_entry(head.key, head.value) })
   }
 }
@@ -465,49 +410,38 @@ fn request_of(self: value, rules: known_rules, closures: map[bytes, local_closur
   }
 }
 
-fn requests_in_term(self: term, rules: known_rules, closures: map[bytes, local_closure],
-  acc: list[copy_request]) -> list[copy_request] {
-  self.steps.requests_in_steps(self.result, rules, closures, acc)
+fn requests(self, rules: known_rules, closures: map[bytes, local_closure], acc: list[copy_request])
+  -> list[copy_request] derived {
+  fold field in self from s = acc { if type_holds[field.type, value]() { field.value.requests(rules, closures, s) } else { s } }
 }
 
-fn requests_in_steps(self: list[step], result: value, rules: known_rules, closures: map[bytes, local_closure],
-  acc: list[copy_request]) -> list[copy_request] {
-  match self {
-    nil() => result.requests_in_value(rules, closures, acc),
-    cons(head, tail) => {
-      let next_acc = match head {
-        st_let(_, _, bound) | st_fields(_, bound) => bound.requests_in_value(rules, closures, acc),
-        st_run(ran) => ran.requests_in_value(rules, closures, acc)
-      };
-      tail.requests_in_steps(result, rules, closures.closures_after_step(head), next_acc)
-    }
-  }
+fn requests(self: term, rules: known_rules, closures: map[bytes, local_closure], acc: list[copy_request])
+  -> list[copy_request] {
+  self.steps.requests_before(self.result, rules, closures, acc)
 }
 
-fn requests_in_arms(self: list[ir_arm], rules: known_rules, closures: map[bytes, local_closure],
+fn requests_before(self: list[step], result: value, rules: known_rules, closures: map[bytes, local_closure],
   acc: list[copy_request]) -> list[copy_request] {
   match self {
-    nil() => acc,
+    nil() => result.requests(rules, closures, acc),
     cons(head, tail) =>
-      tail.requests_in_arms(rules, closures,
-        head.body.requests_in_term(rules, closures.without_bound_names(head.bound_names()), acc))
+      tail.requests_before(result, rules, closures.closures_after_step(head), head.requests(rules, closures, acc))
   }
 }
 
-fn requests_in_value(self: value, rules: known_rules, closures: map[bytes, local_closure],
-  acc: list[copy_request]) -> list[copy_request] {
+fn requests(self: ir_arm, rules: known_rules, closures: map[bytes, local_closure], acc: list[copy_request])
+  -> list[copy_request] {
+  self.body.requests(rules, closures.without_bound_names(self.bound_names()), acc)
+}
+
+fn requests(self: value, rules: known_rules, closures: map[bytes, local_closure], acc: list[copy_request])
+  -> list[copy_request] {
   match self.kind {
     v_call(_, _, _) => match self.request_of(rules, closures) {
       found(request) => cons(head: request, tail: acc),
       missing() => acc
     },
-    v_short(_, _, right) => right.requests_in_term(rules, closures, acc),
-    v_if(_, then_term, else_term) =>
-      else_term.requests_in_term(rules, closures, then_term.requests_in_term(rules, closures, acc)),
-    v_block(body) | v_region(body, _, _) => body.requests_in_term(rules, closures, acc),
-    v_switch(_, arms) => arms.requests_in_arms(rules, closures, acc),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => acc
+    others => derived self.requests(rules, closures, acc)
   }
 }
 
@@ -537,60 +471,6 @@ fn is_closure_value(self: value) -> bool {
   }
 }
 
-fn atom_uses_name(self: atom, name: bytes) -> bool {
-  match self.kind {
-    a_var(v) => v == name,
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
-  }
-}
-
-fn placed_uses_name(self: list[placed_atom], name: bytes) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.atom_uses_name(name) or tail.placed_uses_name(name)
-  }
-}
-
-fn arms_use_name(self: list[ir_arm], name: bytes) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) =>
-      (not head.bound_names().contains(name) and head.body.term_uses_name(name))
-        or tail.arms_use_name(name)
-  }
-}
-
-fn value_uses_name(self: value, name: bytes) -> bool {
-  match self.kind {
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => a.atom_uses_name(name),
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      left.atom_uses_name(name) or right.atom_uses_name(name),
-    v_short(_, left, right) => left.atom_uses_name(name) or right.term_uses_name(name),
-    v_if(cond, then_term, else_term) =>
-      cond.atom_uses_name(name) or then_term.term_uses_name(name) or else_term.term_uses_name(name),
-    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => args.atoms_mention_name(name),
-    v_call_indirect(callee, args) => callee.atom_uses_name(name) or args.atoms_mention_name(name),
-    v_make(_, _, fields) => fields.placed_uses_name(name),
-    v_block(body) | v_region(body, _, _) => body.term_uses_name(name),
-    v_switch(scrutinee, arms) => scrutinee.atom_uses_name(name) or arms.arms_use_name(name)
-  }
-}
-
-fn steps_use_name(self: list[step], result: value, name: bytes) -> bool {
-  match self {
-    nil() => result.value_uses_name(name),
-    cons(head, tail) => match head {
-      st_let(bound_name, _, bound) =>
-        bound.value_uses_name(name) or (bound_name != name and tail.steps_use_name(result, name)),
-      st_fields(names, bound) =>
-        bound.value_uses_name(name) or (not names.contains(name) and tail.steps_use_name(result, name)),
-      st_run(ran) => ran.value_uses_name(name) or tail.steps_use_name(result, name)
-    }
-  }
-}
-
-fn term_uses_name(self: term, name: bytes) -> bool { self.steps.steps_use_name(self.result, name) }
-
 fn calls_redirected_term(self: term, rules: known_rules, closures: map[bytes, local_closure]) -> term {
   self.steps.calls_redirected_steps(self.result, rules, closures)
 }
@@ -604,7 +484,7 @@ fn calls_redirected_steps(self: list[step], result: value, rules: known_rules,
       let rest = tail.calls_redirected_steps(result, rules, next_closures);
       match head {
         st_let(name, made, bound) =>
-          if bound.is_closure_value() and not rest.term_uses_name(name) { rest }
+          if bound.is_closure_value() and not rest.mentions(name) { rest }
           else {
             rest with { steps: cons(head: st_let(name: name, made: made,
               value: bound.calls_redirected_value(rules, closures)), tail: rest.steps) }
@@ -748,7 +628,7 @@ fn copies_made(self: list[copy_request], table: map[bytes, ir_func], rules: know
               param_ymm: f.param_ymm.without_known_bools(head.known, 0) ++ extra_params.all_false_bools(),
               ret_ymm: f.ret_ymm,
               body: body.calls_redirected_term(rules, cl_map));
-            body.requests_in_term(rules, cl_map, tail)
+            body.requests(rules, cl_map, tail)
               .copies_made(table, rules, made.with_entry(head.key, true), cons(head: copy, tail: done))
           }
         }
@@ -783,7 +663,7 @@ fn funcs_redirected(self: list[ir_func], rules: known_rules) -> list[ir_func] {
 fn funcs_requests(self: list[ir_func], rules: known_rules, acc: list[copy_request]) -> list[copy_request] {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.funcs_requests(rules, head.body.requests_in_term(rules, empty_map(), acc))
+    cons(head, tail) => tail.funcs_requests(rules, head.body.requests(rules, empty_map(), acc))
   }
 }
 
