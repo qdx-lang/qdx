@@ -55,7 +55,7 @@ compiler/
 - **Whatever can stand alone inside a component is its own module.** A part that the rest of its component uses, and that uses nothing of the rest, becomes a directory inside it, and only parts that truly call each other stay together. A module is also a namespace, so a small module can use short names. Inside `check/ambient`, `scan_amb_expr` can be `scanned`, where today 14,000 lines of `check/` share one set of names and every name carries a prefix to stay apart. A split starts by moving the shared base down, since a part can only leave when what it needs sits below it.
 - **A file holds one concern and is named for it.** Files in one directory share a namespace, so splitting a file costs nothing. There is no limit on lines, since any number would be picked by feel. A file that holds two concerns is two files.
 - **A lower layer returns requests instead of calling up.** When a stage finds that something more is needed, it says so in its result, and the stage above acts on it. This is what breaks the cycles in `check/`.
-- **A pass writes only the cases it cares about.** The rest of the walk is derived from the tree's types, as `walks.md` describes, so no pass walks a tree by hand.
+- **A pass writes only the cases it cares about.** The rest of the walk is derived from the tree's types, as derived functions without a trait in `docs/content/language.md` describe, so no pass walks a tree by hand.
 - **The OS is chosen once, at the bottom.** The compiler meets two OSes. The host, which it runs on, appears only at the two ends, reading sources and writing or running the result, and the target, which it builds for, appears only in `codegen/exec`. The rest is pure.
   - **The host** is reached through `std`, whose system layer holds the one `target os` block, as `targets.md` describes, so the compiler has no OS code and no `target os` block.
   - **The target** is a value that `main` makes from `--target` and passes only to `codegen`. Each part of `codegen/exec` is one job, such as starting the program or growing its memory, with one `match` on the target's OS that forwards to a module per OS inside it, such as `exec/start/linux` and later `exec/start/windows`. The versions of one job sit together where they can be compared, Linux is not the default with Windows beside it, and a third OS turns each job's `match` into a compile error, which is the list of what it needs.
@@ -63,9 +63,13 @@ compiler/
 
 ## Walks derived from the tree
 
-The sets of functions that each pass writes today, such as `escaped_in_term`, `escaped_in_steps`, `escaped_in_arms` and `escaped_in_value` in `ir/unroll.qdx`, become a derived function written once over fields, which leaves out the fields that cannot hold a `value`, and one function for the type whose cases the pass handles, ending its `match` in `others => derived`, as `walks.md` lays out. The checked tree, the IR and the AST are all walked this way.
+The sets of functions that a pass writes by hand, one for each type it walks through, become a derived function written once over fields, which leaves out the fields that cannot hold what the pass looks for, and one function for the type whose cases the pass handles, ending its `match` in `others => derived`. `escaped`, `sites` and `calls` in `ir/unroll.qdx` and `names_read` in `ir/unbox.qdx` are written this way, and the checked tree and the AST are walked the same way.
 
-The first attempt gave each tree traversals that take a closure, and 37 walker functions in `ir/` moved onto them, with `tasks` byte for byte the same. Those traversals cost one more dispatch per value, since the traversal and the closure each match on the kind, which on a walk that reaches every function, such as `fn_refs` in `ir/checks.qdx`, was 98,600 instructions, 0.019% of building `tasks`, and each shape of walk needed four more functions written by hand. They stay until `walks.md` is built and those passes are rewritten, and no more walkers move onto them.
+- **A pass whose arguments do not change on the way down** writes the derived function and the functions for the types whose cases it handles.
+- **A pass whose `let` changes what later steps see**, such as `sites`, also writes its function for `term`, passing the scope from each step to the next and giving the result the scope after the steps, and its function for `ir_arm` when an arm's binders matter.
+- **A pass that splices steps in front of a value**, such as `simplified` in `ir/unroll.qdx`, returns them with the value and writes the functions for `list[step]` and `term` that place them.
+
+The first attempt gave the IR traversals that take a closure. They cost one more dispatch per value, since the traversal and the closure each matched on the kind, which on `fn_refs` in `ir/checks.qdx` was 98,600 instructions, 0.019% of building `tasks`, and each shape of walk needed four more functions written by hand. The passes on them became derived functions, which build `tasks` in 4,112 more instructions than the traversals did, 0.0008%, from testing a value's cases one after another (`P10i` in `performance.md`), and the traversals are gone.
 
 This is the change with the largest effect on size, and it comes before the files are split, since what remains to split is much smaller afterwards.
 
@@ -105,7 +109,7 @@ These are the seams each large file already has. They are checked again after th
 
 ## Order of work
 
-1. `walks.md`, then the walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
+1. The walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
 2. The tree of components, moving today's directories and loose files to their places above with no change to their code, and the compiler's system calls behind `std`.
 3. `codegen/`, with `x86` at its bottom, `exec` and its `linux` modules as step 3 of `targets.md`, and the rest of `emit.qdx` split from `places` up.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
