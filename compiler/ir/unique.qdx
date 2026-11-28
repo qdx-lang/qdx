@@ -95,92 +95,30 @@ record call_sites_info {
   called: map[bytes, bool]
 }
 
-fn mark_atom_indirect(self: atom, info: call_sites_info) -> call_sites_info {
+fn call_sites(self, info: call_sites_info) -> call_sites_info derived {
+  fold field in self from s = info { if type_holds[field.type, atom]() { field.value.call_sites(s) } else { s } }
+}
+
+fn call_sites(self: atom, info: call_sites_info) -> call_sites_info {
   match self.kind {
     a_fn(name) => info with { indirect: info.indirect.with_entry(name, true) },
     a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => info
   }
 }
 
-fn mark_atoms_indirect(self: list[atom], info: call_sites_info) -> call_sites_info {
+fn call_sites(self: machine_op@compiler/check/builtins, info: call_sites_info) -> call_sites_info {
   match self {
-    nil() => info,
-    cons(head, tail) => tail.mark_atoms_indirect(head.mark_atom_indirect(info))
+    m_closure(label) => info with { indirect: info.indirect.with_entry(label, true) },
+    others => derived self.call_sites(info)
   }
 }
 
-fn mark_placed_indirect(self: list[placed_atom], info: call_sites_info) -> call_sites_info {
-  match self {
-    nil() => info,
-    cons(head, tail) => tail.mark_placed_indirect(head.value.mark_atom_indirect(info))
-  }
-}
-
-fn scan_sites_value(self: value, info: call_sites_info) -> call_sites_info {
+fn call_sites(self: value, info: call_sites_info) -> call_sites_info {
   match self.kind {
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => a.mark_atom_indirect(info),
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      right.mark_atom_indirect(left.mark_atom_indirect(info)),
-    v_short(_, left, right) => right.scan_sites_term(left.mark_atom_indirect(info)),
-    v_if(cond, then_t, else_t) =>
-      else_t.scan_sites_term(then_t.scan_sites_term(cond.mark_atom_indirect(info))),
-    v_call(name, type_args, args) => {
-      let label = name.instance_label@compiler/source(type_args);
-      args.mark_atoms_indirect(info with { called: info.called.with_entry(label, true) })
-    },
-    v_call_indirect(callee, args) => args.mark_atoms_indirect(callee.mark_atom_indirect(info)),
-    v_builtin(which, args) => {
-      let with_cl = match which {
-        m_closure(label) => info with { indirect: info.indirect.with_entry(label, true) },
-        m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
-          | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
-          | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)
-          | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
-          | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
-          | m_function_hash_at(_, _) | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_)
-          | m_vec_with_at(_) | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
-          | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
-          | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
-          | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
-          | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
-          | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
-          | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
-          | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => info
-      };
-      args.mark_atoms_indirect(with_cl)
-    },
-    v_world(_, _, _, _, args) => args.mark_atoms_indirect(info),
-    v_make(_, _, fields) => fields.mark_placed_indirect(info),
-    v_block(body) | v_region(body, _, _) => body.scan_sites_term(info),
-    v_switch(scrutinee, arms) => arms.scan_sites_arms(scrutinee.mark_atom_indirect(info))
-  }
-}
-
-fn scan_sites_arms(self: list[ir_arm], info: call_sites_info) -> call_sites_info {
-  match self {
-    nil() => info,
-    cons(head, tail) => tail.scan_sites_arms(head.body.scan_sites_term(info))
-  }
-}
-
-fn scan_sites_steps(self: list[step], info: call_sites_info) -> call_sites_info {
-  match self {
-    nil() => info,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) =>
-        tail.scan_sites_steps(bound.scan_sites_value(info))
-    }
-  }
-}
-
-fn scan_sites_term(self: term, info: call_sites_info) -> call_sites_info {
-  self.result.scan_sites_value(self.steps.scan_sites_steps(info))
-}
-
-fn scan_sites_funcs(self: list[ir_func], info: call_sites_info) -> call_sites_info {
-  match self {
-    nil() => info,
-    cons(head, tail) => tail.scan_sites_funcs(head.body.scan_sites_term(info))
+    v_call(name, type_args, args) =>
+      args.call_sites(info with { called: info.called.with_entry(name.instance_label@compiler/source(type_args), true) }),
+    v_builtin(which, args) => args.call_sites(which.call_sites(info)),
+    others => derived self.call_sites(info)
   }
 }
 
@@ -1084,7 +1022,7 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
 pub fn with_unique_vecs_in_place(self: ir_program) -> ir_program {
   if not self.funcs.has_vec_update() { self }
   else {
-    let sites = self.funcs.scan_sites_funcs(call_sites_info(
+    let sites = self.funcs.call_sites(call_sites_info(
       indirect: empty_map().with_entry(self.root, true),
       called: empty_map()));
     let init = init_facts(self.funcs, sites, self.fields, empty_map(), empty_map(), empty_map());
