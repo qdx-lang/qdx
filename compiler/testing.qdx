@@ -16,31 +16,6 @@ fn selected_tests(self: list[checked_test@compiler/check/checked], wanted: bytes
   }
 }
 
-fn made_path_from(path: bytes, at: i64) -> i64 {
-  let end = path.index_of_byte('/', at);
-  make_directory@std/io(path.slice(0, end));
-  if end >= path.len() { 0 } else { made_path_from(path, end + 1) }
-}
-
-fn removed_entries(directory: bytes, names: list[bytes]) -> i64 {
-  match names {
-    nil() => 0,
-    cons(head, tail) => {
-      removed_tree(directory ++ "/" ++ head);
-      removed_entries(directory, tail)
-    }
-  }
-}
-
-fn removed_tree(path: bytes) -> i64 {
-  if is_directory@std/io(path) {
-    removed_entries(path, file_names@std/io(path).unwrap());
-    kernel_call@core/sys(sys_rmdir@core/sys, raw_addr(path), 0, 0)
-  } else if is_file@std/io(path) {
-    kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0)
-  } else { 0 }
-}
-
 fn first_line_of(self: bytes) -> bytes { self.slice(0, self.index_of_byte('\n', 0)) }
 
 const error_marker = ": error: "
@@ -115,7 +90,7 @@ fn test_ran_ok(image: i64, base: bytes, t: checked_test@compiler/check/checked) 
     let directory = base ++ "/" ++ t.name;
     let printed_path = base ++ "/" ++ t.name ++ ".out";
     let written_path = base ++ "/" ++ t.name ++ ".err";
-    removed_tree(directory);
+    remove_tree@std/io(directory);
     make_directory@std/io(directory);
     match run_image_confined@std/process(image, [t.name], directory, printed_path, written_path).unwrap() {
       interrupted() => {
@@ -125,7 +100,7 @@ fn test_ran_ok(image: i64, base: bytes, t: checked_test@compiler/check/checked) 
       exited(status) => {
         let written = read_file@std/io(written_path).unwrap();
         if t.passed_test(status, written) {
-          removed_tree(directory);
+          remove_tree@std/io(directory);
           true
         } else {
           print(t.failure_report(status, read_file@std/io(printed_path).unwrap(), written) ++ files_line(directory));
@@ -161,13 +136,20 @@ fn summary_of(self: tally) -> bytes {
   else { self.failed.to_text() ++ " failed, " ++ self.passed.to_text() ++ " passed\n" }
 }
 
+fn runner_image() -> i64 {
+  match own_image@std/process() {
+    ok(image) => image,
+    err(_) => panic("cannot open the compiler itself to run each directory's tests")
+  }
+}
+
 fn image_fd_from(checked: program@compiler/check/checked, hashes: function_hashes@compiler/check/hash) -> i64 {
   region {
     let image = emitted_from_checked(checked, hashes, false, false, false, missing());
-    let fd = kernel_call@core/sys(sys_memfd_create@core/sys, raw_addr("qdx test"), 0, 0);
-    if fd < 0 { panic("cannot hold the compiled tests in memory") };
-    write_fully(fd, raw_addr(image), image.len());
-    fd
+    match image_of@std/process(image) {
+      ok(held) => held,
+      err(_) => panic("cannot hold the compiled tests in memory")
+    }
   }
 }
 
@@ -271,9 +253,9 @@ fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
       };
       let fd = image_fd_from(pruned, stage.hashes);
       let base = test_output_root ++ program;
-      made_path_from(base, 0);
+      make_directories@std/io(base);
       let ran = ran_tests(fd, base, part.missed, run_tally(passed: part.cached, failed: 0, passed_keys: []));
-      kernel_call@core/sys(sys_close@core/sys, fd, 0, 0);
+      close_image@std/process(fd);
       ran
     }
   };
@@ -378,7 +360,7 @@ fn is_counts_line(self: bytes) -> bool { self.ends_with(" passed") }
 fn ran_directory(runner: i64, directory: bytes, no_cache: bool, so_far: tally) -> tally {
   region {
     let base = test_output_root ++ directory;
-    made_path_from(base, 0);
+    make_directories@std/io(base);
     let printed_path = base ++ "/.directory.out";
     let written_path = base ++ "/.directory.err";
     let args = if no_cache { [test_subcommand, directory, "--no-cache"] } else { [test_subcommand, directory] };
@@ -416,9 +398,9 @@ fn tested_workspace(no_cache: bool) -> i64 {
   let result = match scanned.to_run {
     nil() => start,
     cons(_, _) => {
-      let runner = kernel_call@core/sys(sys_open@core/sys, raw_addr("/proc/self/exe"), open_read_only@core/sys, 0);
+      let runner = runner_image();
       let r = ran_directories(runner, scanned.to_run, no_cache, start);
-      kernel_call@core/sys(sys_close@core/sys, runner, 0, 0);
+      close_image@std/process(runner);
       r
     }
   };
