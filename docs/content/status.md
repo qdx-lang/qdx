@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 28 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 29 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -110,6 +110,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**29 November 2026**
+
+- Building the compiler takes 6.1 s and 2.2 GiB, where it took 10.7 s and 10.3 GiB, and `tasks -- check` takes 28.6 s where it took 43 s. Each function family with a derived body made the parser copy the program's list of functions once per function, and it now passes over them once. Deciding whether a derived function can be made for a type walked every path through the types its fields reach, and it now settles each type once per question and frees what the search made when it ends. Programs compile to the same code.
 
 **28 November 2026**
 
