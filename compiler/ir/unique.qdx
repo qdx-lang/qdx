@@ -174,13 +174,17 @@ record unique_facts {
   fresh_ret: map[bytes, bool],
   fresh_fields: map[bytes, list[bool]],
   field_counts: map[bytes, i64],
-  changed: bool
+  changed: bool,
+  callers: map[bytes, list[bytes]],
+  dirty: map[bytes, bool]
 }
 
 fn init_facts(funcs: list[ir_func], sites: call_sites_info, fields: map[bytes, i64],
-  up: map[bytes, list[bool]], fr: map[bytes, bool], ff: map[bytes, list[bool]]) -> unique_facts {
+  up: map[bytes, list[bool]], fr: map[bytes, bool], ff: map[bytes, list[bool]], callers: map[bytes, list[bytes]],
+  dirty: map[bytes, bool]) -> unique_facts {
   match funcs {
-    nil() => unique_facts(unique_params: up, fresh_ret: fr, fresh_fields: ff, field_counts: fields, changed: false),
+    nil() => unique_facts(unique_params: up, fresh_ret: fr, fresh_fields: ff, field_counts: fields, changed: false,
+      callers: callers, dirty: dirty),
     cons(head, tail) => {
       let allow_params = not sites.indirect.contains(head.name) and sites.called.contains(head.name);
       let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
@@ -189,8 +193,35 @@ fn init_facts(funcs: list[ir_func], sites: call_sites_info, fields: map[bytes, i
         found(n) => ff.with_entry(head.name, repeat_bools(n, true)),
         missing() => ff
       };
-      init_facts(tail, sites, fields, next_up, next_fr, next_ff)
+      let called = head.body.call_sites(call_sites_info(indirect: empty_map(), called: empty_map())).called;
+      init_facts(tail, sites, fields, next_up, next_fr, next_ff, callers.with_caller(head.name, called.map_entries()),
+        dirty.with_entry(head.name, true))
     }
+  }
+}
+
+fn with_caller(self: map[bytes, list[bytes]], caller: bytes, callees: list[map_entry[bytes, bool]])
+  -> map[bytes, list[bytes]] {
+  match callees {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.key, cons(head: caller, tail: match self.value_of(head.key) {
+      found(known) => known,
+      missing() => []
+    })).with_caller(caller, tail)
+  }
+}
+
+fn marked_dirty(self: map[bytes, bool], names: list[bytes]) -> map[bytes, bool] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, true).marked_dirty(tail)
+  }
+}
+
+fn callers_dirty(self: unique_facts, name: bytes) -> map[bytes, bool] {
+  match self.callers.value_of(name) {
+    found(names) => self.dirty.marked_dirty(names),
+    missing() => self.dirty
   }
 }
 
@@ -199,13 +230,18 @@ fn kill_param(self: unique_facts, callee: bytes, idx: i64) -> unique_facts {
     missing() => self,
     found(flags) =>
       if not flags.bool_at(idx) { self }
-      else { self with { unique_params: self.unique_params.with_entry(callee, flags.with_bool_at(idx, false)), changed: true } }
+      else {
+        self with { unique_params: self.unique_params.with_entry(callee, flags.with_bool_at(idx, false)), changed: true,
+          dirty: self.dirty.with_entry(callee, true) }
+      }
   }
 }
 
 fn kill_ret(self: unique_facts, name: bytes) -> unique_facts {
   match self.fresh_ret.value_of(name) {
-    found(v) => if v { self with { fresh_ret: self.fresh_ret.with_entry(name, false), changed: true } } else { self },
+    found(v) =>
+      if v { self with { fresh_ret: self.fresh_ret.with_entry(name, false), changed: true, dirty: self.callers_dirty(name) } }
+      else { self },
     missing() => self
   }
 }
@@ -215,7 +251,10 @@ fn kill_field(self: unique_facts, name: bytes, slot: i64) -> unique_facts {
     missing() => self,
     found(flags) =>
       if not flags.bool_at(slot) { self }
-      else { self with { fresh_fields: self.fresh_fields.with_entry(name, flags.with_bool_at(slot, false)), changed: true } }
+      else {
+        self with { fresh_fields: self.fresh_fields.with_entry(name, flags.with_bool_at(slot, false)), changed: true,
+          dirty: self.callers_dirty(name) }
+      }
   }
 }
 
@@ -831,7 +870,12 @@ fn check_func_once(facts: unique_facts, f: ir_func) -> unique_facts {
 fn check_funcs_once(facts: unique_facts, funcs: list[ir_func]) -> unique_facts {
   match funcs {
     nil() => facts,
-    cons(head, tail) => check_funcs_once(region { check_func_once(facts, head) }, tail)
+    cons(head, tail) =>
+      if not facts.dirty.is_owned(head.name) { check_funcs_once(facts, tail) }
+      else {
+        check_funcs_once(region { check_func_once(facts with { dirty: facts.dirty.with_entry(head.name, false) }, head) },
+          tail)
+      }
   }
 }
 
@@ -1077,7 +1121,7 @@ pub fn with_unique_vecs_in_place(self: ir_program) -> ir_program {
     let sites = self.funcs.call_sites(call_sites_info(
       indirect: empty_map().with_entry(self.root, true),
       called: empty_map()));
-    let init = init_facts(self.funcs, sites, self.fields, empty_map(), empty_map(), empty_map());
+    let init = init_facts(self.funcs, sites, self.fields, empty_map(), empty_map(), empty_map(), empty_map(), empty_map());
     let solved = solve_unique(init, self.funcs);
     self with { funcs: rewrite_funcs(solved, self.funcs) }
   }
