@@ -17,7 +17,88 @@ record others_site { trait_func: bytes, derived_name: bytes, cases: list[case_de
 
 record swap {
   ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/ast], fields: map[bytes, field_view],
-  reflect: bool, others: maybe[others_site], part: bytes, refuse_at: pos@compiler/ast
+  reflect: bool, others: maybe[others_site], part: bytes, refuse_at: pos@compiler/ast, probe: maybe[param@compiler/ast]
+}
+
+const probe_name = "#probe"
+
+fn probed(self: swap, field: param@compiler/ast, view: field_view, at: pos@compiler/ast) -> field_view {
+  match self.probe {
+    found(chosen) =>
+      if chosen.name == field.name and chosen.at == field.at {
+        view with { value: var_node(at, probe_name), right: var_node(at, probe_name) }
+      } else { view },
+    missing() => view
+  }
+}
+
+fn calls_on_probe(self: expr@compiler/ast, names: list[bytes]) -> bool {
+  match self.kind {
+    e_call(name, _, args, _, _) => match args {
+      cons(first, _) => (names.contains(name.bare_name@compiler/names()) and first.kind == e_var(name: probe_name))
+        or args.any(|a| a.calls_on_probe(names)),
+      nil() => false
+    },
+    e_var(_) | e_fn_ref(_, _) | e_int(_, _, _) | e_bool(_) | e_bytes(_) => false,
+    e_closure(_, body, _) => body.calls_on_probe(names),
+    e_neg(operand) | e_complement(operand) | e_not(operand) | e_field(operand, _) | e_tuple_index(operand, _)
+      | e_try(operand, _) | e_assign(_, operand) => operand.calls_on_probe(names),
+    e_binary(_, left, right) => left.calls_on_probe(names) or right.calls_on_probe(names),
+    e_if(cond, then_block, else_block) => cond.calls_on_probe(names) or then_block.calls_on_probe(names)
+      or else_block.calls_on_probe(names),
+    e_call_expr(callee, args) => callee.calls_on_probe(names) or args.any(|a| a.calls_on_probe(names)),
+    e_make(_, _, inits) => inits.any(|i| i.value.calls_on_probe(names)),
+    e_update(base, inits) => base.calls_on_probe(names) or inits.any(|i| i.value.calls_on_probe(names)),
+    e_match(scrutinee, arms) => scrutinee.calls_on_probe(names) or arms.any(|a| a.body.calls_on_probe(names)),
+    e_block(body) | e_region(body) => body.calls_on_probe(names),
+    e_list(items, _, _) | e_tuple(items) => items.any(|a| a.calls_on_probe(names)),
+    e_fold(_, values, _, start, body, other) => values.any(|a| a.calls_on_probe(names)) or start.calls_on_probe(names)
+      or body.calls_on_probe(names) or other.any_calls_on_probe(names),
+    e_build(form, _, start, body, other) => form.calls_on_probe(names) or start.calls_on_probe(names)
+      or body.calls_on_probe(names) or other.any_calls_on_probe(names),
+    e_with(bindings, body) => bindings.any(|b| b.value.calls_on_probe(names)) or body.calls_on_probe(names),
+    e_measure(_, _, scale, body) => match scale {
+      found(sc) => sc.calls_on_probe(names),
+      missing() => false
+    } or body.calls_on_probe(names)
+  }
+}
+
+fn calls_on_probe(self: block@compiler/ast, names: list[bytes]) -> bool {
+  self.result.calls_on_probe(names) or self.stmts.any(|s| match s {
+    s_let(_, _, _, value) | s_let_mut(_, _, _, value) | s_let_tuple(_, _, _, value) | s_expr(value) | s_block(value) =>
+      value.calls_on_probe(names)
+  })
+}
+
+fn calls_on_probe(self: build_form@compiler/ast, names: list[bytes]) -> bool {
+  match self {
+    b_record() => false,
+    b_case(index) => index.calls_on_probe(names),
+    b_like(value) => value.calls_on_probe(names)
+  }
+}
+
+fn any_calls_on_probe(self: maybe[block@compiler/ast], names: list[bytes]) -> bool {
+  match self {
+    found(b) => b.calls_on_probe(names),
+    missing() => false
+  }
+}
+
+fn field_called(self: context, t: trait_decl@compiler/ast, decl: shape_decl, field: param@compiler/ast) -> bool {
+  let names = t.funcs.mapped(|f| f.name.bare_name@compiler/names());
+  t.funcs.any(|head| match head.derived {
+    missing() => false,
+    found(_) => {
+      let fresh = head.type_params.apart_from(decl.decl_params());
+      let b = cons(head: self_param@compiler/ast, tail: head.type_params)
+        .bindings_of@compiler/ast(cons(head: decl.decl_type(), tail: fresh.as_params()));
+      let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
+        part: head.derived_part(), refuse_at: decl.decl_at(), probe: found(value: field));
+      sw.expanded_block(head.derived_block()).calls_on_probe(names)
+    }
+  })
 }
 
 const derived_suffix = "#derived"
@@ -293,7 +374,7 @@ fn decl_blocker(self: context, t: trait_decl@compiler/ast, decl: shape_decl, vis
   }
   else {
     let assumed = self.with_constraints(decl.decl_needs(t));
-    assumed.field_types_blocker(t, decl.decl_fields(), visiting)
+    assumed.field_types_blocker(t, decl, decl.decl_fields(), visiting)
   }
 }
 
@@ -334,15 +415,17 @@ fn field_text(self: param@compiler/ast) -> bytes {
   "field '" ++ self.name ++ "' has type '" ++ self.type.type_name() ++ "', "
 }
 
-fn field_types_blocker(self: context, t: trait_decl@compiler/ast, fields: list[param@compiler/ast], visiting: list[bytes])
-  -> maybe[bytes] {
+fn field_types_blocker(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fields: list[param@compiler/ast],
+  visiting: list[bytes]) -> maybe[bytes] {
   match fields {
     nil() => missing(),
     cons(head, tail) => match self.derive_blocker(t, head.type, visiting) {
-      found(_) => found(value: head.field_text() ++ "which has no " ++ t.name.trait_text()),
+      found(_) =>
+        if self.field_called(t, decl, head) { found(value: head.field_text() ++ "which has no " ++ t.name.trait_text()) }
+        else { self.field_types_blocker(t, decl, tail, visiting) },
       missing() => match self.needs_blocker(t.funcs.trait_needs(), head, visiting) {
         found(reason) => found(value: reason),
-        missing() => self.field_types_blocker(t, tail, visiting)
+        missing() => self.field_types_blocker(t, decl, tail, visiting)
       }
     }
   }
@@ -779,8 +862,8 @@ fn fold_steps(self: swap, at: pos@compiler/ast, field: bytes, fields: list[param
   match fields {
     nil() => [],
     cons(head, tail) => {
-      let view = field_view(name: head.name, index: index, type: head.type, value: values.item_or(at),
-        right: rights.item_or(at), notes: head.notes);
+      let view = self.probed(head, field_view(name: head.name, index: index, type: head.type, value: values.item_or(at),
+        right: rights.item_or(at), notes: head.notes), at);
       let field_sw = (self with { refuse_at: if head.at.line > 0 { head.at } else { self.refuse_at } }).with_field(field, view);
       let step = node_at(at, e_block(body: field_sw.expanded_block(body)));
       cons(head: bind_at(at, state, step),
@@ -969,8 +1052,8 @@ fn build_steps(self: swap, at: pos@compiler/ast, fields: list[param@compiler/ast
   match fields {
     nil() => [],
     cons(head, tail) => {
-      let view = field_view(name: head.name, index: index, type: head.type, value: olds.item_or(at), right: olds.item_or(at),
-        notes: head.notes);
+      let view = self.probed(head, field_view(name: head.name, index: index, type: head.type, value: olds.item_or(at),
+        right: olds.item_or(at), notes: head.notes), at);
       let field_sw = (self with { refuse_at: if head.at.line > 0 { head.at } else { self.refuse_at } }).with_field(build_field@compiler/ast, view);
       let step = build_mark ++ index.to_text();
       cons(head: bind_at(at, step, node_at(at, e_block(body: field_sw.expanded_block(body)))),
@@ -1266,7 +1349,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/ast, decl: shape_decl, fu
       let b = cons(head: self_param@compiler/ast, tail: head.type_params)
         .bindings_of@compiler/ast(cons(head: own, tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
-        part: head.derived_part(), refuse_at: at);
+        part: head.derived_part(), refuse_at: at, probe: missing());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
       let name = head.name.impl_label@compiler/ast(decl.decl_label_type()) ++ suffix;
@@ -1335,7 +1418,7 @@ fn func_with_others(self: context, f: func@compiler/ast, impls: list[impl_decl@c
                   let site = others_site(trait_func: trait_func_name,
                     derived_name: trait_func_name.impl_label@compiler/ast(i.for_type) ++ derived_suffix, cases: u.cases);
                   let sw = swap(ctx: self, decl: decl, types: empty_map(), fields: empty_map(), reflect: false,
-                    others: found(value: site), part: "", refuse_at: f.at);
+                    others: found(value: site), part: "", refuse_at: f.at, probe: missing());
                   let key = t.name.impl_key(i.for_type);
                   let extra = if done.seen.contains(key) { done.extra }
                     else { self.derived_funcs(t, decl, t.funcs, decl.decl_needs(t), derived_suffix).funcs ++ done.extra };
