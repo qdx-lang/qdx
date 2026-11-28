@@ -1418,7 +1418,7 @@ fn main() -> i64 { 0 }
 an impl takes no 'pub': it is visible wherever its trait and type are
 ```
 
-### 'self' needs its type
+### A function with an untyped 'self' needs a derived body
 
 ```qdx
 fn doubled(self) -> i64 { 2 }
@@ -1427,7 +1427,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'self' needs its type, as in 'self: point'; only a function in a trait leaves it out
+a function whose 'self' has no type is written once for every type that has no function of its own, so it needs a derived body, as in fn f(self) -> bytes derived { ... }
 ```
 
 ### 'self' can only be the first parameter

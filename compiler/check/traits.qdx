@@ -92,7 +92,8 @@ fn type_home(self: context, t: ty@compiler/ast) -> maybe[bytes] {
 fn check_impl_place(self: context, i: impl_decl@compiler/ast, trait: trait_decl@compiler/ast) -> i64 {
   let here = i.at.file.module_of@compiler/names();
   let type_text = i.for_type.type_name();
-  if i.for_type.params_in_order().len() != i.for_type.type_args_of().len() {
+  if i.for_type.params_in_order().len() != i.for_type.type_args_of().len()
+    and not (i.trait.is_derived_family() and i.for_type.has_concrete_args()) {
     fail@compiler/report(i.at, "an impl for a generic type takes the type's parameters, as in impl[T] "
       ++ i.trait ++ " for list[T], but this one is for '" ++ type_text ++ "'")
   }
@@ -261,7 +262,9 @@ fn check_impl_func(self: context, i: impl_decl@compiler/ast, trait: trait_decl@c
       if fits { 0 }
       else {
         let b = [self_param@compiler/ast].bindings_of@compiler/ast([i.for_type]);
-        fail@compiler/report(at, "'" ++ part.written ++ "' in this impl must be written fn " ++ part.written
+        let place = if i.trait.is_derived_family() { "' takes what its derived function takes, so it must be written fn " }
+          else { "' in this impl must be written fn " };
+        fail@compiler/report(at, "'" ++ part.written ++ place ++ part.written
           ++ wanted.type_params.type_params_text(wanted.constraints) ++ "("
           ++ wanted.params.fields_substituted@compiler/ast(b).params_text() ++ ") -> " ++ wanted.ret.substituted(b).type_name())
       }
@@ -284,7 +287,7 @@ fn check_impls_distinct(self: list[impl_decl@compiler/ast], seen: map[bytes, pos
   match self {
     nil() => 0,
     cons(head, tail) => {
-      let key = head.trait.impl_key(head.for_type);
+      let key = head.trait.declared_impl_key(head.for_type);
       match seen.value_of(key) {
         found(earlier) => fail@compiler/report(head.at, "'" ++ head.trait ++ "' already has an impl for '"
           ++ head.for_type.type_name() ++ "' at " ++ position_text@compiler/report(earlier)),
@@ -307,7 +310,7 @@ fn impl_table(self: context, impls: list[impl_decl@compiler/ast], table: map[byt
       self.check_impl_place(head, trait);
       self.check_impl_funcs(head, trait, head.funcs);
       head.check_every_func_given(trait.funcs);
-      self.impl_table(tail, table.with_entry(head.trait.impl_key(head.for_type), head))
+      self.impl_table(tail, table.with_entry(head.trait.declared_impl_key(head.for_type), head))
     }
   }
 }
@@ -360,7 +363,8 @@ fn impl_for(self: context, trait: bytes, arg: ty@compiler/ast) -> maybe[impl_dec
       found(key) => self.impls.value_of(key)
     },
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_param(_) | t_vec(_) | t_simd(_) | t_tuple(_) => self.impls.value_of(trait.impl_key(arg))
+      | t_union(_, _) | t_world(_) | t_param(_) | t_vec(_) | t_simd(_) | t_tuple(_) =>
+      if self.instance_impls { self.impl_named(trait, arg) } else { self.impls.value_of(trait.impl_key(arg)) }
   }
 }
 
@@ -412,11 +416,21 @@ fn check_impl_exists(self: context, at: pos@compiler/ast, name: bytes, param: by
           self.check_impl_constraints(at, "derived " ++ trait ++ " for " ++ made.for_type.type_name(), b,
             made.constraints)
         },
-        missing() => fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
-          ++ arg.type_name() ++ "'" ++ self.lacking_text(trait) ++ match self.derive_refusal(trait, arg) {
-            missing() => "",
-            found(reason) => ", and cannot derive one: " ++ reason
-          })
+        missing() =>
+          if trait.is_derived_family() {
+            fail@compiler/report(at, "'" ++ arg.type_name() ++ "' has no " ++ trait.trait_text()
+              ++ " of its own" ++ match self.derive_refusal(trait, arg) {
+                missing() => "",
+                found(reason) => ", and the derived one cannot be made for it: " ++ reason
+              })
+          }
+          else {
+            fail@compiler/report(at, "'" ++ name ++ "' needs '" ++ param ++ "' to have '" ++ trait ++ "', but '"
+              ++ arg.type_name() ++ "'" ++ self.lacking_text(trait) ++ match self.derive_refusal(trait, arg) {
+                missing() => "",
+                found(reason) => ", and cannot derive one: " ++ reason
+              })
+          }
       },
       found(i) => {
         let b = i.for_type.params_in_order().bindings_of@compiler/ast(arg.type_args_of());

@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **28 November 2026**
 
+- Functions that take `self` and share a name can have a derived function, written once as `fn f(self, ...) -> T derived { ... }`, which serves every record and union with no function of the family written for it, and the family's other functions can end a `match` with `others => derived self.f(...)`. A function of the family can be for one instance of a generic type, such as `list[i64]`, and comes before the derived one there. **Breaking:** a function whose `self` has no type was refused with a message saying `self` needs its type, and is now read as a derived function, so without a derived body the message says it needs one. Programs without such functions compile to the same code, and the compiler builds `tasks` in 1.00024 of the instructions, about half of it from the parser reading each function's parameters through one more step.
+
 - `type_holds[A, B]()` says whether a value of `A` can contain a `B`, and `field.type` works in a `fold` as in a `build`. In a derived body, an `if` on a condition known once the body is unrolled for a type keeps only its branch, so `if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s }` walks only the fields that can hold a `leaf`. A type still needs the trait on every field until a derived body is asked only about the fields it uses. Programs that do not use `type_holds` compile to the same code, and the compiler builds `tasks` in 1.00005 of the instructions.
 
 **27 November 2026**
