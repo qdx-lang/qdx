@@ -45,70 +45,34 @@ fn counted_bindings(self: map[bytes, source_count], names: list[bytes]) -> map[b
   }
 }
 
-fn sources_in_steps(self: list[step], result: value, sources: map[bytes, source_count]) -> map[bytes, source_count] {
+fn copy_sources(self, sources: map[bytes, source_count]) -> map[bytes, source_count] derived {
+  fold field in self from s = sources { if type_holds[field.type, step]() { field.value.copy_sources(s) } else { s } }
+}
+
+fn copy_sources(self: step, sources: map[bytes, source_count]) -> map[bytes, source_count] {
   match self {
-    nil() => result.sources_in_value(sources),
-    cons(head, tail) => tail.sources_in_steps(result, match head {
-      st_let(_, _, bound) => match bound.copied_atom() {
-        found(source) => if sources.contains(source) { sources } else { sources.with_entry(source, source_count(bindings: 0, made: false)) },
-        missing() => bound.sources_in_value(sources)
-      },
-      st_run(ran) => ran.sources_in_value(sources),
-      st_fields(_, bound) => bound.sources_in_value(sources)
-    })
+    st_let(_, _, bound) => match bound.copied_atom() {
+      found(source) => if sources.contains(source) { sources } else { sources.with_entry(source, source_count(bindings: 0, made: false)) },
+      missing() => bound.copy_sources(sources)
+    },
+    others => derived self.copy_sources(sources)
   }
 }
 
-fn sources_in_arms(self: list[ir_arm], sources: map[bytes, source_count]) -> map[bytes, source_count] {
+fn binding_counts(self, counts: map[bytes, source_count]) -> map[bytes, source_count] derived {
+  fold field in self from s = counts { if type_holds[field.type, step]() { field.value.binding_counts(s) } else { s } }
+}
+
+fn binding_counts(self: step, counts: map[bytes, source_count]) -> map[bytes, source_count] {
   match self {
-    nil() => sources,
-    cons(head, tail) => tail.sources_in_arms(head.body.steps.sources_in_steps(head.body.result, sources))
+    st_let(name, made, bound) => bound.binding_counts(counts).counted_binding(name, made),
+    st_fields(names, bound) => bound.binding_counts(counts).counted_bindings(names),
+    others => derived self.binding_counts(counts)
   }
 }
 
-fn sources_in_value(self: value, sources: map[bytes, source_count]) -> map[bytes, source_count] {
-  match self.kind {
-    v_short(_, _, right) => right.steps.sources_in_steps(right.result, sources),
-    v_if(_, then_term, else_term) => else_term.steps.sources_in_steps(else_term.result,
-      then_term.steps.sources_in_steps(then_term.result, sources)),
-    v_block(body) | v_region(body, _, _) => body.steps.sources_in_steps(body.result, sources),
-    v_switch(_, arms) => arms.sources_in_arms(sources),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => sources
-  }
-}
-
-fn bindings_in_steps(self: list[step], result: value, counts: map[bytes, source_count]) -> map[bytes, source_count] {
-  match self {
-    nil() => result.bindings_in_value(counts),
-    cons(head, tail) => tail.bindings_in_steps(result, match head {
-      st_let(name, made, bound) => bound.bindings_in_value(counts).counted_binding(name, made),
-      st_run(ran) => ran.bindings_in_value(counts),
-      st_fields(names, bound) => bound.bindings_in_value(counts).counted_bindings(names)
-    })
-  }
-}
-
-fn bindings_in_arms(self: list[ir_arm], counts: map[bytes, source_count]) -> map[bytes, source_count] {
-  match self {
-    nil() => counts,
-    cons(head, tail) => tail.bindings_in_arms(head.body.steps.bindings_in_steps(head.body.result,
-      counts.counted_bindings(head.bound_names())))
-  }
-}
-
-fn bindings_in_value(self: value, counts: map[bytes, source_count]) -> map[bytes, source_count] {
-  match self.kind {
-    v_short(_, _, right) => right.steps.bindings_in_steps(right.result, counts),
-    v_if(_, then_term, else_term) => else_term.steps.bindings_in_steps(else_term.result,
-      then_term.steps.bindings_in_steps(then_term.result, counts)),
-    v_block(body) | v_region(body, _, _) => body.steps.bindings_in_steps(body.result, counts),
-    v_switch(_, arms) => arms.bindings_in_arms(counts),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => counts
-  }
+fn binding_counts(self: ir_arm, counts: map[bytes, source_count]) -> map[bytes, source_count] {
+  self.body.binding_counts(counts.counted_bindings(self.bound_names()))
 }
 
 fn kept_sources(self: list[map_entry[bytes, source_count]], once: map[bytes, bool]) -> map[bytes, bool] {
@@ -120,8 +84,8 @@ fn kept_sources(self: list[map_entry[bytes, source_count]], once: map[bytes, boo
 }
 
 fn sources_bound_once(self: ir_func) -> map[bytes, bool] {
-  let sources = self.body.steps.sources_in_steps(self.body.result, empty_map());
-  self.body.steps.bindings_in_steps(self.body.result, sources.counted_bindings(self.params)).map_entries()
+  let sources = self.body.copy_sources(empty_map());
+  self.body.binding_counts(sources.counted_bindings(self.params)).map_entries()
     .kept_sources(empty_map())
 }
 
@@ -188,45 +152,19 @@ fn copied_value(self: value, c: copying) -> value {
   })
 }
 
-fn has_copy_in_steps(self: list[step], result: value) -> bool {
-  match self {
-    nil() => result.has_copy_in_value(),
-    cons(head, tail) => match head {
-      st_let(_, _, bound) => match bound.kind {
-        v_atom(a) => match a.kind {
-          a_var(_) => true,
-          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.has_copy_in_steps(result)
-        },
-        v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _, _)
-          | v_switch(_, _) => bound.has_copy_in_value() or tail.has_copy_in_steps(result),
-        v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-          | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-          | v_make(_, _, _) | v_get(_, _, _, _) => tail.has_copy_in_steps(result)
-      },
-      st_run(ran) => ran.has_copy_in_value() or tail.has_copy_in_steps(result),
-      st_fields(_, bound) => bound.has_copy_in_value() or tail.has_copy_in_steps(result)
-    }
+fn has_copy(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, step]() { field.value.has_copy() } else { seen }
   }
 }
 
-fn has_copy(self: term) -> bool { self.steps.has_copy_in_steps(self.result) }
-
-fn has_copy_in_arms(self: list[ir_arm]) -> bool {
+fn has_copy(self: step) -> bool {
   match self {
-    nil() => false,
-    cons(head, tail) => head.body.has_copy() or tail.has_copy_in_arms()
-  }
-}
-
-fn has_copy_in_value(self: value) -> bool {
-  match self.kind {
-    v_short(_, _, right) => right.has_copy(),
-    v_if(_, then_term, else_term) => then_term.has_copy() or else_term.has_copy(),
-    v_block(body) | v_region(body, _, _) => body.has_copy(),
-    v_switch(_, arms) => arms.has_copy_in_arms(),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => false
+    st_let(_, _, bound) => match bound.copied_atom() {
+      found(_) => true,
+      missing() => bound.has_copy()
+    },
+    others => derived self.has_copy()
   }
 }
 
