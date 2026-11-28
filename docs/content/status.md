@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
 
+- The uniqueness pass works out which names the rest of a term reads in one pass from its end, where it collected them again at every `if`, block and `match`. Building the compiler takes 3.7 s where it took 5.5 s. Programs compile to the same code.
+
 - The compiler frees what each stage makes once the stage is done, and what the uniqueness pass makes for each function, keeping only the results. Building the compiler peaks at 637 MiB where it peaked at 2.2 GiB, and takes 5.5 s where it took 6.1 s. Programs compile to the same code.
 
 - Building the compiler takes 6.1 s and 2.2 GiB, where it took 10.7 s and 10.3 GiB, and `tasks -- check` takes 28.6 s where it took 43 s. Each function family with a derived body made the parser copy the program's list of functions once per function, and it now passes over them once. Deciding whether a derived function can be made for a type walked every path through the types its fields reach, and it now settles each type once per question and frees what the search made when it ends. Programs compile to the same code.

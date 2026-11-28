@@ -274,7 +274,7 @@ fn count_var_in_placed(self: list[placed_atom], name: bytes) -> i64 {
 
 fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom], args: list[atom], idx: i64,
   owned: map[bytes, bool], after_steps: list[step], after_result: value, has_after: bool,
-  outer_read: map[bytes, bool]) -> unique_facts {
+  outer_read: list[map[bytes, bool]]) -> unique_facts {
   match args {
     nil() => facts,
     cons(head, tail) => {
@@ -282,7 +282,7 @@ fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom], arg
         a_var(v) =>
           owned.is_owned(v)
             and all_args.count_var_in_atoms(v) == 1
-            and not outer_read.is_owned(v)
+            and not outer_read.read_later(v)
             and (not has_after or not after_steps.mentions_before(after_result, v)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
@@ -298,7 +298,7 @@ record case_slots {
 }
 
 fn placed_slot_fresh(all_fields: list[placed_atom], slot: i64, owned: map[bytes, bool],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> bool {
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> bool {
   match all_fields {
     nil() => false,
     cons(head, tail) =>
@@ -307,7 +307,7 @@ fn placed_slot_fresh(all_fields: list[placed_atom], slot: i64, owned: map[bytes,
           a_var(v) =>
             owned.is_owned(v)
               and all_fields.count_var_in_placed(v) == 1
-              and not outer_read.is_owned(v)
+              and not outer_read.read_later(v)
               and (not has_after or not after_steps.mentions_before(after_result, v)),
           a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
         }
@@ -318,7 +318,7 @@ fn placed_slot_fresh(all_fields: list[placed_atom], slot: i64, owned: map[bytes,
 }
 
 fn placed_fresh_list(all_fields: list[placed_atom], slot: i64, count: i64, owned: map[bytes, bool],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> list[bool] {
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[bool] {
   if slot >= count { [] }
   else {
     cons(
@@ -405,10 +405,10 @@ fn drop_names_cases(self: map[bytes, list[case_slots]], names: list[bytes]) -> m
 }
 
 fn switch_cases_for(scrutinee: atom, owned_cases: map[bytes, list[case_slots]],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> list[case_slots] {
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[case_slots] {
   match scrutinee.kind {
     a_var(name) =>
-      if outer_read.is_owned(name) or (has_after and after_steps.mentions_before(after_result, name)) { [] }
+      if outer_read.read_later(name) or (has_after and after_steps.mentions_before(after_result, name)) { [] }
       else {
         match owned_cases.value_of(name) {
           found(cs) => cs,
@@ -429,13 +429,14 @@ record value_check {
 
 fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
   owned_cases: map[bytes, list[case_slots]],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> value_check {
+  after_steps: list[step], after_result: value, has_after: bool, later: map[bytes, bool],
+  outer_read: list[map[bytes, bool]]) -> value_check {
   match v.kind {
     v_atom(a) => {
       let is_f = match a.kind {
         a_var(name) =>
           owned.is_owned(name)
-            and not outer_read.is_owned(name)
+            and not outer_read.read_later(name)
             and (not has_after or not after_steps.mentions_before(after_result, name)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
@@ -454,7 +455,7 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
       r with { fresh: false, cases: [] }
     },
     v_if(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let rt = check_term_val(facts, then_t, base_owned, base_cases, next_outer);
@@ -494,15 +495,15 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
     },
     v_block(body) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       check_term_val(facts, body, owned, owned_cases, next_outer)
     },
     v_region(body, _, _) => {
-      let r = check_term_val(facts, body, empty_map(), empty_map(), empty_map());
+      let r = check_term_val(facts, body, empty_map(), empty_map(), []);
       r with { owned: owned, owned_cases: owned_cases }
     },
     v_switch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
@@ -581,17 +582,59 @@ fn mark_term_read(self: map[bytes, bool], t: term) -> map[bytes, bool] {
   self.mark_steps_read(t.steps, t.result)
 }
 
-fn collect_after_reads(outer: map[bytes, bool], owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]], after_steps: list[step], after_result: value, has_after: bool)
-  -> map[bytes, bool] {
-  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0) {
-    outer.mark_steps_read(after_steps, after_result)
-  } else { outer }
+fn collect_after_reads(outer: list[map[bytes, bool]], owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]], later: map[bytes, bool], has_after: bool) -> list[map[bytes, bool]] {
+  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0) { cons(head: later, tail: outer) }
+  else { outer }
+}
+
+fn read_later(self: list[map[bytes, bool]], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.is_owned(name) or tail.read_later(name)
+  }
+}
+
+fn bound_value(self: step) -> value {
+  match self {
+    st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound
+  }
+}
+
+fn reads_after(self: list[step], result: value) -> list[map[bytes, bool]] {
+  match self {
+    nil() => [],
+    cons(_, tail) => {
+      let rest = tail.reads_after(result);
+      let here = match tail {
+        nil() => empty_map().mark_value_read(result),
+        cons(next, _) => match rest {
+          nil() => empty_map().mark_value_read(result),
+          cons(after_next, _) => after_next.mark_value_read(next.bound_value())
+        }
+      };
+      cons(head: here, tail: rest)
+    }
+  }
+}
+
+fn first_reads(self: list[map[bytes, bool]]) -> map[bytes, bool] {
+  match self {
+    nil() => empty_map(),
+    cons(head, _) => head
+  }
+}
+
+fn rest_reads(self: list[map[bytes, bool]]) -> list[map[bytes, bool]] {
+  match self {
+    nil() => [],
+    cons(_, tail) => tail
+  }
 }
 
 fn check_arms_val(facts: unique_facts, arms: list[ir_arm], base_owned: map[bytes, bool],
   base_cases: map[bytes, list[case_slots]], sc_cases: list[case_slots],
-  outer_read: map[bytes, bool], all_fresh: bool, acc_owned: map[bytes, bool],
+  outer_read: list[map[bytes, bool]], all_fresh: bool, acc_owned: map[bytes, bool],
   acc_cases: list[case_slots]) -> value_check {
   match arms {
     nil() => value_check(facts: facts, owned: acc_owned, owned_cases: base_cases, fresh: all_fresh, cases: acc_cases),
@@ -614,48 +657,51 @@ fn bind_fresh_fields(self: map[bytes, bool], names: list[bytes], flags: list[boo
   }
 }
 
-fn check_steps_val(facts: unique_facts, steps: list[step], result: value,
-  owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]], outer_read: map[bytes, bool]) -> value_check {
+fn check_steps_val(facts: unique_facts, steps: list[step], result: value, reads: list[map[bytes, bool]],
+  owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> value_check {
   match steps {
-    nil() => check_value(facts, result, owned, owned_cases, [], result, false, outer_read),
-    cons(head, tail) => match head {
-      st_let(name, _, bound) => {
-        let r = check_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        let next_owned = r.owned.with_entry(name, r.fresh);
-        let next_cases = match r.cases {
-          nil() => r.owned_cases.with_entry(name, []),
-          cons(_, _) => r.owned_cases.with_entry(name, r.cases)
-        };
-        check_steps_val(r.facts, tail, result, next_owned, next_cases, outer_read)
-      },
-      st_run(bound) => {
-        let r = check_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        check_steps_val(r.facts, tail, result, r.owned, r.owned_cases, outer_read)
-      },
-      st_fields(names, bound) => {
-        let r = check_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        let next_owned = match bound.kind {
-          v_call(callee, type_args, _) => {
-            let label = callee.instance_label@compiler/source(type_args);
-            match r.facts.fresh_fields.value_of(label) {
-              found(flags) => r.owned.bind_fresh_fields(names, flags),
-              missing() => r.owned.drop_names_owned(names)
-            }
-          },
-          v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-            | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
-            | v_switch(_, _) => r.owned.drop_names_owned(names)
-        };
-        check_steps_val(r.facts, tail, result, next_owned, r.owned_cases.drop_names_cases(names), outer_read)
+    nil() => check_value(facts, result, owned, owned_cases, [], result, false, empty_map(), outer_read),
+    cons(head, tail) => {
+      match head {
+        st_let(name, _, bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = r.owned.with_entry(name, r.fresh);
+          let next_cases = match r.cases {
+            nil() => r.owned_cases.with_entry(name, []),
+            cons(_, _) => r.owned_cases.with_entry(name, r.cases)
+          };
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), next_owned, next_cases, outer_read)
+        },
+        st_run(bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), r.owned, r.owned_cases, outer_read)
+        },
+        st_fields(names, bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = match bound.kind {
+            v_call(callee, type_args, _) => {
+              let label = callee.instance_label@compiler/source(type_args);
+              match r.facts.fresh_fields.value_of(label) {
+                found(flags) => r.owned.bind_fresh_fields(names, flags),
+                missing() => r.owned.drop_names_owned(names)
+              }
+            },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => r.owned.drop_names_owned(names)
+          };
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), next_owned,
+            r.owned_cases.drop_names_cases(names), outer_read)
+        }
       }
     }
   }
 }
 
 fn check_term_val(facts: unique_facts, t: term, owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]], outer_read: map[bytes, bool]) -> value_check {
-  check_steps_val(facts, t.steps, t.result, owned, owned_cases, outer_read)
+  owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> value_check {
+  check_steps_val(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, outer_read)
 }
 
 fn check_returned_fields_make(facts: unique_facts, fn_name: bytes, all_fields: list[placed_atom],
@@ -675,38 +721,41 @@ fn check_returned_fields_make(facts: unique_facts, fn_name: bytes, all_fields: l
 
 fn check_returned_fields_term(facts: unique_facts, fn_name: bytes, count: i64, t: term,
   owned: map[bytes, bool]) -> unique_facts {
-  check_returned_fields_steps(facts, fn_name, count, t.steps, t.result, owned)
+  check_returned_fields_steps(facts, fn_name, count, t.steps, t.result, t.steps.reads_after(t.result), owned)
 }
 
 fn check_returned_fields_steps(facts: unique_facts, fn_name: bytes, count: i64, steps: list[step],
-  result: value, owned: map[bytes, bool]) -> unique_facts {
+  result: value, reads: list[map[bytes, bool]], owned: map[bytes, bool]) -> unique_facts {
   match steps {
     nil() => check_returned_fields_val(facts, fn_name, count, result, owned),
-    cons(head, tail) => match head {
-      st_let(name, _, bound) => {
-        let r = check_value(facts, bound, owned, empty_map(), tail, result, true, empty_map());
-        check_returned_fields_steps(r.facts, fn_name, count, tail, result, r.owned.with_entry(name, r.fresh))
-      },
-      st_run(bound) => {
-        let r = check_value(facts, bound, owned, empty_map(), tail, result, true, empty_map());
-        check_returned_fields_steps(r.facts, fn_name, count, tail, result, r.owned)
-      },
-      st_fields(names, bound) => {
-        let r = check_value(facts, bound, owned, empty_map(), tail, result, true, empty_map());
-        let next_owned = match bound.kind {
-          v_call(callee, type_args, _) => {
-            let label = callee.instance_label@compiler/source(type_args);
-            match r.facts.fresh_fields.value_of(label) {
-              found(flags) => r.owned.bind_fresh_fields(names, flags),
-              missing() => r.owned.drop_names_owned(names)
-            }
-          },
-          v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-            | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
-            | v_switch(_, _) => r.owned.drop_names_owned(names)
-        };
-        check_returned_fields_steps(r.facts, fn_name, count, tail, result, next_owned)
+    cons(head, tail) => {
+      match head {
+        st_let(name, _, bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(),
+            r.owned.with_entry(name, r.fresh))
+        },
+        st_run(bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(), r.owned)
+        },
+        st_fields(names, bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          let next_owned = match bound.kind {
+            v_call(callee, type_args, _) => {
+              let label = callee.instance_label@compiler/source(type_args);
+              match r.facts.fresh_fields.value_of(label) {
+                found(flags) => r.owned.bind_fresh_fields(names, flags),
+                missing() => r.owned.drop_names_owned(names)
+              }
+            },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => r.owned.drop_names_owned(names)
+          };
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(), next_owned)
+        }
       }
     }
   }
@@ -771,7 +820,7 @@ fn check_func_once(facts: unique_facts, f: ir_func) -> unique_facts {
     missing() => []
   };
   let start_owned = params_owned(f.params, flags, empty_map());
-  let r = check_term_val(facts, f.body, start_owned, empty_map(), empty_map());
+  let r = check_term_val(facts, f.body, start_owned, empty_map(), []);
   let after_ret = if r.fresh { r.facts } else { r.facts.kill_ret(f.name) };
   match after_ret.field_counts.value_of(f.name) {
     found(count) => check_returned_fields_term(after_ret, f.name, count, f.body, start_owned),
@@ -800,14 +849,14 @@ record rewrite_res {
 }
 
 fn can_update_in_place(args: list[atom], owned: map[bytes, bool],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> bool {
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> bool {
   match args {
     nil() => false,
     cons(recv, rest) => match recv.kind {
       a_var(v) =>
         owned.is_owned(v)
           and not rest.mentions(v)
-          and not outer_read.is_owned(v)
+          and not outer_read.read_later(v)
           and (not has_after or not after_steps.mentions_before(after_result, v)),
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
     }
@@ -816,13 +865,14 @@ fn can_update_in_place(args: list[atom], owned: map[bytes, bool],
 
 fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
   owned_cases: map[bytes, list[case_slots]],
-  after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> rewrite_res {
+  after_steps: list[step], after_result: value, has_after: bool, later: map[bytes, bool],
+  outer_read: list[map[bytes, bool]]) -> rewrite_res {
   match v.kind {
     v_atom(a) => {
       let is_f = match a.kind {
         a_var(name) =>
           owned.is_owned(name)
-            and not outer_read.is_owned(name)
+            and not outer_read.read_later(name)
             and (not has_after or not after_steps.mentions_before(after_result, name)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
@@ -842,7 +892,7 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned: r.owned, owned_cases: r.owned_cases, fresh: false, cases: [])
     },
     v_if(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
       let rt = rewrite_term(facts, then_t, base_owned, base_cases, next_outer);
@@ -893,18 +943,18 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
     },
     v_block(body) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       let r = rewrite_term(facts, body, owned, owned_cases, next_outer);
       rewrite_res(value: value(at: v.at, kind: v_block(body: r.term)),
         owned: r.owned, owned_cases: r.owned_cases, fresh: r.fresh, cases: r.cases)
     },
     v_region(body, kept, loose) => {
-      let r = rewrite_term(facts, body, empty_map(), empty_map(), empty_map());
+      let r = rewrite_term(facts, body, empty_map(), empty_map(), []);
       rewrite_res(value: value(at: v.at, kind: v_region(body: r.term, kept: kept, loose: loose)),
         owned: owned, owned_cases: owned_cases, fresh: r.fresh, cases: r.cases)
     },
     v_switch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, after_steps, after_result, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
       let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
@@ -936,7 +986,7 @@ record rewrite_arms_res {
 
 fn rewrite_arms(facts: unique_facts, arms: list[ir_arm], base_owned: map[bytes, bool],
   base_cases: map[bytes, list[case_slots]], sc_cases: list[case_slots],
-  outer_read: map[bytes, bool], done: list[ir_arm], all_fresh: bool, acc_owned: map[bytes, bool],
+  outer_read: list[map[bytes, bool]], done: list[ir_arm], all_fresh: bool, acc_owned: map[bytes, bool],
   acc_cases: list[case_slots]) -> rewrite_arms_res {
   match arms {
     nil() => rewrite_arms_res(arms: done.reversed(), owned: acc_owned, fresh: all_fresh, cases: acc_cases),
@@ -950,55 +1000,57 @@ fn rewrite_arms(facts: unique_facts, arms: list[ir_arm], base_owned: map[bytes, 
   }
 }
 
-fn rewrite_steps(facts: unique_facts, steps: list[step], result: value,
+fn rewrite_steps(facts: unique_facts, steps: list[step], result: value, reads: list[map[bytes, bool]],
   owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]],
-  outer_read: map[bytes, bool], done: list[step]) -> rewrite_term_res {
+  outer_read: list[map[bytes, bool]], done: list[step]) -> rewrite_term_res {
   match steps {
     nil() => {
-      let r = rewrite_value(facts, result, owned, owned_cases, [], result, false, outer_read);
+      let r = rewrite_value(facts, result, owned, owned_cases, [], result, false, empty_map(), outer_read);
       rewrite_term_res(term: term(steps: done.reversed(), result: r.value),
         owned: r.owned, owned_cases: r.owned_cases, fresh: r.fresh, cases: r.cases)
     },
-    cons(head, tail) => match head {
-      st_let(name, made, bound) => {
-        let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        let next_cases = match r.cases {
-          nil() => r.owned_cases.with_entry(name, []),
-          cons(_, _) => r.owned_cases.with_entry(name, r.cases)
-        };
-        rewrite_steps(facts, tail, result, r.owned.with_entry(name, r.fresh), next_cases, outer_read,
-          cons(head: st_let(name: name, made: made, value: r.value), tail: done))
-      },
-      st_run(bound) => {
-        let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        rewrite_steps(facts, tail, result, r.owned, r.owned_cases, outer_read,
-          cons(head: st_run(value: r.value), tail: done))
-      },
-      st_fields(names, bound) => {
-        let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, outer_read);
-        let next_owned = match bound.kind {
-          v_call(callee, type_args, _) => {
-            let label = callee.instance_label@compiler/source(type_args);
-            match facts.fresh_fields.value_of(label) {
-              found(flags) => r.owned.bind_fresh_fields(names, flags),
-              missing() => r.owned.drop_names_owned(names)
-            }
-          },
-          v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-            | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
-            | v_switch(_, _) => r.owned.drop_names_owned(names)
-        };
-        rewrite_steps(facts, tail, result, next_owned, r.owned_cases.drop_names_cases(names), outer_read,
-          cons(head: st_fields(names: names, value: r.value), tail: done))
+    cons(head, tail) => {
+      match head {
+        st_let(name, made, bound) => {
+          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_cases = match r.cases {
+            nil() => r.owned_cases.with_entry(name, []),
+            cons(_, _) => r.owned_cases.with_entry(name, r.cases)
+          };
+          rewrite_steps(facts, tail, result, reads.rest_reads(), r.owned.with_entry(name, r.fresh), next_cases,
+            outer_read, cons(head: st_let(name: name, made: made, value: r.value), tail: done))
+        },
+        st_run(bound) => {
+          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          rewrite_steps(facts, tail, result, reads.rest_reads(), r.owned, r.owned_cases, outer_read,
+            cons(head: st_run(value: r.value), tail: done))
+        },
+        st_fields(names, bound) => {
+          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = match bound.kind {
+            v_call(callee, type_args, _) => {
+              let label = callee.instance_label@compiler/source(type_args);
+              match facts.fresh_fields.value_of(label) {
+                found(flags) => r.owned.bind_fresh_fields(names, flags),
+                missing() => r.owned.drop_names_owned(names)
+              }
+            },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => r.owned.drop_names_owned(names)
+          };
+          rewrite_steps(facts, tail, result, reads.rest_reads(), next_owned, r.owned_cases.drop_names_cases(names),
+            outer_read, cons(head: st_fields(names: names, value: r.value), tail: done))
+        }
       }
     }
   }
 }
 
 fn rewrite_term(facts: unique_facts, t: term, owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]], outer_read: map[bytes, bool]) -> rewrite_term_res {
-  rewrite_steps(facts, t.steps, t.result, owned, owned_cases, outer_read, [])
+  owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> rewrite_term_res {
+  rewrite_steps(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, outer_read, [])
 }
 
 fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
@@ -1013,7 +1065,7 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
           missing() => []
         };
         let start_owned = params_owned(head.params, flags, empty_map());
-        let r = rewrite_term(facts, head.body, start_owned, empty_map(), empty_map());
+        let r = rewrite_term(facts, head.body, start_owned, empty_map(), []);
         cons(head: head with { body: r.term }, tail: rewrite_funcs(facts, tail))
       }
   }
