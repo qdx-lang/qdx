@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 27 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 28 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -110,6 +110,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**28 November 2026**
+
+- `type_holds[A, B]()` says whether a value of `A` can contain a `B`, and `field.type` works in a `fold` as in a `build`. In a derived body, an `if` on a condition known once the body is unrolled for a type keeps only its branch, so `if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s }` walks only the fields that can hold a `leaf`. A type still needs the trait on every field until a derived body is asked only about the fields it uses. Programs that do not use `type_holds` compile to the same code, and the compiler builds `tasks` in 1.00005 of the instructions.
 
 **27 November 2026**
 
