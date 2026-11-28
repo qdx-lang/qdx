@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **28 November 2026**
 
+- A `match` arm no longer loads a field whose name the function never reads, so `pair(a, b, c)` with only `a` used costs what `pair(a, _, _)` does, two fewer memory reads per match in that example. Benchmarks are unchanged, since they write `_`, and the compiler, built by itself, builds `tasks` in 0.99997 of the instructions.
+
 - A derived function needs the trait or family function only on the fields its body, unrolled for the type, calls it on, so a field it leaves out with `type_holds` or keeps as it is needs nothing written for its type. Before, every field's type needed it. The compiler builds `tasks` in 1.00001 of the instructions, since a field is looked at more closely only when its type lacks the function.
 
 - Functions that take `self` and share a name can have a derived function, written once as `fn f(self, ...) -> T derived { ... }`, which serves every record and union with no function of the family written for it, and the family's other functions can end a `match` with `others => derived self.f(...)`. A function of the family can be for one instance of a generic type, such as `list[i64]`, and comes before the derived one there. **Breaking:** a function whose `self` has no type was refused with a message saying `self` needs its type, and is now read as a derived function, so without a derived body the message says it needs one. Programs without such functions compile to the same code, and the compiler builds `tasks` in 1.00024 of the instructions, about half of it from the parser reading each function's parameters through one more step.
