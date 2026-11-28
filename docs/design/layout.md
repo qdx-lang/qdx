@@ -109,8 +109,8 @@ These are the seams each large file already has. They are checked again after th
 
 ## Order of work
 
-1. The walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
-2. The tree of components, moving today's directories and loose files to their places above with no change to their code, and the compiler's system calls behind `std`.
+1. The tree of components, moving today's directories and loose files to their places above with no change to what they do, and the compiler's system calls behind `std`. It comes first so that every later step, the walkers included, is written in the place it ends up.
+2. The walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
 3. `codegen/`, with `x86` at its bottom, `exec` and its `linux` modules as step 3 of `targets.md`, and the rest of `emit.qdx` split from `places` up.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.

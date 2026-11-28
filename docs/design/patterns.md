@@ -43,7 +43,7 @@ match self.declared_named(name) {
 
 ## Code
 
-`U3` lives in the front end (`compiler/ast`, `compiler/parse` and `compiler/check`), and `compiler/checked`, `compiler/ir` and `compiler/codegen` do not change. A `match` whose arms are all flat goes through the existing path. A `match` with any nested pattern runs the usefulness check and becomes a decision tree of the flat switches that already exist, nested inside each other.
+`U3` lives in the front end (`compiler/ast`, `compiler/parse` and `compiler/check`), and `compiler/check/checked`, `compiler/ir` and `compiler/codegen` do not change. A `match` whose arms are all flat goes through the existing path. A `match` with any nested pattern runs the usefulness check and becomes a decision tree of the flat switches that already exist, nested inside each other.
 
 ## Order of work
 
