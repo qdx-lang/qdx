@@ -117,6 +117,8 @@ Newest first. A change that can break an existing program is marked.
 
 - `--profile-regions` no longer changes what a program computes when a region's record is returned in registers. The count read a register that held part of the record and wrote over two others, so the record came back wrong and the region's bytes were reported as a number near 2^64.
 
+- A call given the wrong number of arguments is reported even when its result is used by a later dot call. The call is now typed by what its function returns, where before the later call failed first and its message hid the real one.
+
 **28 November 2026**
 
 - `std/io` makes and removes whole directory trees with `make_directories` and `remove_tree`, and `std/process` holds an executable in memory with `image_of`, opens a program's own executable with `own_image` and `own_path`, closes an image with `close_image`, and replaces the running program with `exec_image`. The compiler uses them in place of its own system calls, so it makes none of its own, and `tasks` uses them in place of its own copies. Programs compile to the same code.
