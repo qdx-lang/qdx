@@ -184,50 +184,18 @@ fn flattened_steps(self: list[step], done: list[step], result: value) -> term {
 
 fn flattened_term(self: term) -> term { self.steps.flattened_steps([], self.result) }
 
-fn atom_use(self: atom, param: bytes, u: param_use) -> param_use {
+fn param_use_in(self, param: bytes, u: param_use) -> param_use derived {
+  fold field in self from s = u { if type_holds[field.type, atom]() { field.value.param_use_in(param, s) } else { s } }
+}
+
+fn param_use_in(self: atom, param: bytes, u: param_use) -> param_use {
   match self.kind {
     a_var(name) => if name == param { param_use(whole: true, fields: u.fields) } else { u },
     a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
   }
 }
 
-fn atoms_use(self: list[atom], param: bytes, u: param_use) -> param_use {
-  match self {
-    nil() => u,
-    cons(head, tail) => tail.atoms_use(param, head.atom_use(param, u))
-  }
-}
-
-fn placed_use(self: list[placed_atom], param: bytes, u: param_use) -> param_use {
-  match self {
-    nil() => u,
-    cons(head, tail) => tail.placed_use(param, head.value.atom_use(param, u))
-  }
-}
-
-fn arms_use(self: list[ir_arm], param: bytes, u: param_use) -> param_use {
-  match self {
-    nil() => u,
-    cons(head, tail) => tail.arms_use(param, head.body.term_use(param, u))
-  }
-}
-
-fn steps_use(self: list[step], param: bytes, u: param_use) -> param_use {
-  match self {
-    nil() => u,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) =>
-        tail.steps_use(param, bound.value_use(param, u)),
-      st_run(ran) => tail.steps_use(param, ran.value_use(param, u))
-    }
-  }
-}
-
-fn term_use(self: term, param: bytes, u: param_use) -> param_use {
-  self.result.value_use(param, self.steps.steps_use(param, u))
-}
-
-fn value_use(self: value, param: bytes, u: param_use) -> param_use {
+fn param_use_in(self: value, param: bytes, u: param_use) -> param_use {
   match self.kind {
     v_get(target, index, off, is_ymm) => match target.kind {
       a_var(name) => if name == param {
@@ -239,19 +207,7 @@ fn value_use(self: value, param: bytes, u: param_use) -> param_use {
       } else { u },
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
     },
-    v_atom(a) => a.atom_use(param, u),
-    v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => operand.atom_use(param, u),
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      right.atom_use(param, left.atom_use(param, u)),
-    v_short(_, left, right) => right.term_use(param, left.atom_use(param, u)),
-    v_if(cond, then_term, else_term) =>
-      else_term.term_use(param, then_term.term_use(param, cond.atom_use(param, u))),
-    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) =>
-      args.atoms_use(param, u),
-    v_call_indirect(callee, args) => args.atoms_use(param, callee.atom_use(param, u)),
-    v_make(_, _, fields) => fields.placed_use(param, u),
-    v_switch(scrutinee, arms) => arms.arms_use(param, scrutinee.atom_use(param, u)),
-    v_block(body) | v_region(body, _, _) => body.term_use(param, u)
+    others => derived self.param_use_in(param, u)
   }
 }
 
@@ -266,7 +222,7 @@ fn without_repeats(self: list[i64]) -> list[i64] {
 }
 
 fn param_plan_of(self: bytes, body: term) -> param_plan {
-  let u = body.term_use(self, param_use(whole: false, fields: []));
+  let u = body.param_use_in(self, param_use(whole: false, fields: []));
   if u.whole or body.names_bound([]).contains(self) { p_kept() }
   else { p_split(indexes: u.fields.sorted().without_repeats()) }
 }
@@ -373,38 +329,17 @@ fn funcs_sites(self: list[ir_func], done: scanned) -> scanned {
   }
 }
 
-fn calls_any_of_in_arms[V](self: list[ir_arm], labels: map[bytes, V]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => if head.body.calls_any_of(labels) { true } else { tail.calls_any_of_in_arms(labels) }
+fn calls_any_of[V](self, labels: map[bytes, V]) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value]() { field.value.calls_any_of(labels) } else { seen }
   }
 }
 
-fn calls_any_of_in_value[V](self: value, labels: map[bytes, V]) -> bool {
+fn calls_any_of[V](self: value, labels: map[bytes, V]) -> bool {
   match self.kind {
     v_call(name, type_args, _) => labels.contains(name.call_label(type_args)),
-    v_short(_, _, right) => right.calls_any_of(labels),
-    v_if(_, then_term, else_term) => if then_term.calls_any_of(labels) { true } else { else_term.calls_any_of(labels) },
-    v_block(body) | v_region(body, _, _) => body.calls_any_of(labels),
-    v_switch(_, arms) => arms.calls_any_of_in_arms(labels),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
+    others => derived self.calls_any_of(labels)
   }
-}
-
-fn calls_any_of_in_steps[V](self: list[step], labels: map[bytes, V], result: value) -> bool {
-  match self {
-    nil() => result.calls_any_of_in_value(labels),
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) =>
-        if bound.calls_any_of_in_value(labels) { true } else { tail.calls_any_of_in_steps(labels, result) },
-      st_run(ran) => if ran.calls_any_of_in_value(labels) { true } else { tail.calls_any_of_in_steps(labels, result) }
-    }
-  }
-}
-
-fn calls_any_of[V](self: term, labels: map[bytes, V]) -> bool {
-  self.steps.calls_any_of_in_steps(labels, self.result)
 }
 
 fn splits_any(self: list[param_plan]) -> bool {
@@ -675,40 +610,21 @@ fn names_read(self: atom, used: map[bytes, bool]) -> map[bytes, bool] {
   }
 }
 
-fn record_block_in_arms(self: list[ir_arm]) -> bool {
+fn has_record_block(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, step]() { field.value.has_record_block() } else { seen }
+  }
+}
+
+fn has_record_block(self: step) -> bool {
   match self {
-    nil() => false,
-    cons(head, tail) => if head.body.has_record_block() { true } else { tail.record_block_in_arms() }
+    st_let(_, _, bound) => match bound.block_body() {
+      found(body) => body.makes_record() or body.has_record_block(),
+      missing() => bound.has_record_block()
+    },
+    others => derived self.has_record_block()
   }
 }
-
-fn record_block_in_value(self: value) -> bool {
-  match self.kind {
-    v_short(_, _, right) => right.has_record_block(),
-    v_if(_, then_term, else_term) => if then_term.has_record_block() { true } else { else_term.has_record_block() },
-    v_block(body) | v_region(body, _, _) => body.has_record_block(),
-    v_switch(_, arms) => arms.record_block_in_arms(),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => false
-  }
-}
-
-fn record_block_in_steps(self: list[step], result: value) -> bool {
-  match self {
-    nil() => result.record_block_in_value(),
-    cons(head, tail) => match head {
-      st_let(_, _, bound) => match bound.block_body() {
-        found(body) => if body.makes_record() or body.has_record_block() { true } else { tail.record_block_in_steps(result) },
-        missing() => if bound.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
-      },
-      st_run(ran) => if ran.record_block_in_value() { true } else { tail.record_block_in_steps(result) },
-      st_fields(_, bound) => if bound.record_block_in_value() { true } else { tail.record_block_in_steps(result) }
-    }
-  }
-}
-
-fn has_record_block(self: term) -> bool { self.steps.record_block_in_steps(self.result) }
 
 record pruning { used: map[bytes, bool], pinned: map[bytes, bool], removing: bool }
 
