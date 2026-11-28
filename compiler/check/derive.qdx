@@ -157,7 +157,7 @@ fn known_func(self: others_site, ctx: context, name: bytes, decl: shape_decl, ty
     missing() => found(value: known_case(case: case, binders: binders))
   };
   let sw = swap(ctx: ctx, decl: decl, types: types, fields: empty_map(), reflect: true, others: missing(),
-    part: self.func.derived_part(), refuse_at: case.at, probe: missing(), known: known, known_field: field);
+    part: self.func.derived_part(), refuse_at: case.at, probing: false, known: known, known_field: field);
   let params = self.func.params.fields_substituted@compiler/source(types);
   let own = match params {
     cons(head, _) => head,
@@ -212,7 +212,7 @@ fn known_arms(self: others_site, cases: list[case_decl@compiler/source], written
 
 record swap {
   ctx: context, decl: shape_decl, types: map[bytes, ty@compiler/source], fields: map[bytes, field_view],
-  reflect: bool, others: maybe[others_site], part: bytes, refuse_at: pos@compiler/source, probe: maybe[param@compiler/source],
+  reflect: bool, others: maybe[others_site], part: bytes, refuse_at: pos@compiler/source, probing: bool,
   known: maybe[known_case], known_field: maybe[known_field]
 }
 
@@ -259,47 +259,60 @@ fn marked_field(self: list[param@compiler/source], olds: list[expr@compiler/sour
 
 const probe_name = "#probe"
 
+fn probe_of(self: param@compiler/source) -> bytes {
+  probe_name ++ self.name ++ "#" ++ self.at.file ++ ":" ++ self.at.line.to_text() ++ ":" ++ self.at.col.to_text()
+}
+
 fn probed(self: swap, field: param@compiler/source, view: field_view, at: pos@compiler/source) -> field_view {
-  match self.probe {
-    found(chosen) =>
-      if chosen.name == field.name and chosen.at == field.at {
-        view with { value: var_node(at, probe_name), right: var_node(at, probe_name) }
-      } else { view },
-    missing() => view
+  if self.probing { view with { value: var_node(at, field.probe_of()), right: var_node(at, field.probe_of()) } }
+  else { view }
+}
+
+fn held_var(self: expr@compiler/source) -> maybe[bytes] {
+  match self.kind {
+    e_var(name) => found(value: name),
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_field(_, _) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
+      | e_make(_, _, _) | e_update(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
+      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) | e_measure(_, _, _, _) => missing()
   }
 }
 
-fn calls_on_probe(self, names: list[bytes]) -> bool derived {
-  fold field in self from seen = false {
-    if seen { seen }
-    else if type_holds[field.type, expr_kind@compiler/source]() { field.value.calls_on_probe(names) }
-    else { seen }
+fn probes_called(self, names: list[bytes], seen: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = seen {
+    if type_holds[field.type, expr_kind@compiler/source]() { field.value.probes_called(names, s) } else { s }
   }
 }
 
-fn calls_on_probe(self: expr_kind@compiler/source, names: list[bytes]) -> bool {
+fn probes_called(self: expr_kind@compiler/source, names: list[bytes], seen: list[bytes]) -> list[bytes] {
   match self {
-    e_call(name, _, args, _, _) => match args {
-      cons(first, _) => (names.contains(name.bare_name@compiler/source()) and first.kind == e_var(name: probe_name))
-        or args.calls_on_probe(names),
-      nil() => false
+    e_call(name, _, args, _, _) => {
+      let inner = args.probes_called(names, seen);
+      match args {
+        cons(first, _) => match first.held_var() {
+          found(held) => if names.contains(name.bare_name@compiler/source()) { cons(head: held, tail: inner) } else { inner },
+          missing() => inner
+        },
+        nil() => inner
+      }
     },
-    others => derived self.calls_on_probe(names)
+    others => derived self.probes_called(names, seen)
   }
 }
 
-fn field_called(self: context, t: trait_decl@compiler/source, decl: shape_decl, field: param@compiler/source) -> bool {
+fn called_fields(self: context, t: trait_decl@compiler/source, decl: shape_decl) -> list[bytes] {
   let names = t.funcs.mapped(|f| f.name.bare_name@compiler/source());
-  t.funcs.any(|head| match head.derived {
-    missing() => false,
+  t.funcs.folded([], |called, head| match head.derived {
+    missing() => called,
     found(_) => {
       let fresh = head.type_params.apart_from(decl.decl_params());
       let b = cons(head: self_param@compiler/source, tail: head.type_params)
         .bindings_of@compiler/source(cons(head: decl.decl_type(), tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
-        part: head.derived_part(), refuse_at: decl.decl_at(), probe: found(value: field), known: missing(),
+        part: head.derived_part(), refuse_at: decl.decl_at(), probing: true, known: missing(),
         known_field: missing());
-      sw.expanded_block(head.derived_block()).calls_on_probe(names)
+      sw.expanded_block(head.derived_block()).probes_called(names, called)
     }
   })
 }
@@ -602,7 +615,7 @@ fn decl_blocker(self: context, t: trait_decl@compiler/source, decl: shape_decl, 
   }
   else {
     let assumed = self.with_constraints(decl.decl_needs(t));
-    assumed.field_types_blocker(t, decl, decl.decl_fields(), visiting, unblocked)
+    assumed.field_types_blocker(t, decl, decl.decl_fields(), visiting, unblocked, missing())
   }
 }
 
@@ -644,22 +657,27 @@ fn field_text(self: param@compiler/source) -> bytes {
 }
 
 fn field_types_blocker(self: context, t: trait_decl@compiler/source, decl: shape_decl, fields: list[param@compiler/source],
-  visiting: list[bytes], unblocked: map[bytes, bool]) -> blocking {
+  visiting: list[bytes], unblocked: map[bytes, bool], called: maybe[list[bytes]]) -> blocking {
   match fields {
     nil() => not_blocked(unblocked),
     cons(head, tail) => {
       let own = self.derive_blocker(t, head.type, visiting, unblocked);
       match own.reason {
-        found(_) =>
-          if self.field_called(t, decl, head) {
+        found(_) => {
+          let known = match called {
+            found(names) => names,
+            missing() => self.called_fields(t, decl)
+          };
+          if known.contains(head.probe_of()) {
             blocked_by(head.field_text() ++ "which has no " ++ t.name.trait_text(), own.unblocked)
           }
-          else { self.field_types_blocker(t, decl, tail, visiting, own.unblocked) },
+          else { self.field_types_blocker(t, decl, tail, visiting, own.unblocked, found(value: known)) }
+        },
         missing() => {
           let needed = self.needs_blocker(t.funcs.trait_needs(), head, visiting, own.unblocked);
           match needed.reason {
             found(_) => needed,
-            missing() => self.field_types_blocker(t, decl, tail, visiting, needed.unblocked)
+            missing() => self.field_types_blocker(t, decl, tail, visiting, needed.unblocked, called)
           }
         }
       }
@@ -1564,7 +1582,7 @@ fn derived_funcs(self: context, t: trait_decl@compiler/source, decl: shape_decl,
       let b = cons(head: self_param@compiler/source, tail: head.type_params)
         .bindings_of@compiler/source(cons(head: own, tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: missing(),
-        part: head.derived_part(), refuse_at: at, probe: missing(), known: missing(), known_field: missing());
+        part: head.derived_part(), refuse_at: at, probing: false, known: missing(), known_field: missing());
       let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
       let name = head.name.impl_label@compiler/source(decl.decl_label_type()) ++ suffix;
@@ -1636,7 +1654,7 @@ fn func_with_others(self: context, f: func@compiler/source, impls: list[impl_dec
                     derived_name: trait_func.name.impl_label@compiler/source(i.for_type) ++ derived_suffix, decl: decl,
                     types: types, impls: impls);
                   let sw = swap(ctx: self, decl: decl, types: empty_map(), fields: empty_map(), reflect: false,
-                    others: found(value: site), part: "", refuse_at: f.at, probe: missing(), known: missing(),
+                    others: found(value: site), part: "", refuse_at: f.at, probing: false, known: missing(),
                     known_field: missing());
                   let key = t.name.impl_key(i.for_type);
                   let derived = if done.seen.contains(key) { done.extra }
