@@ -803,7 +803,7 @@ fn main() -> i64 {
 
 ### Derived functions
 
-A trait function can have a `derived` body, written once over a type's fields. Every record and union without its own `impl` of the trait then has the trait, provided every field type has it too, so adding a field or a case needs no edit anywhere else.
+A trait function can have a `derived` body, written once over a type's fields. Every record and union without its own `impl` of the trait then has the trait, provided every field the body calls the trait on has it too, so adding a field or a case needs no edit anywhere else.
 
 ```qdx
 trait shown {
@@ -903,7 +903,7 @@ fn main() -> i64 {
 
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
 
-- **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the trait and the needs. Otherwise a use of the trait for it is refused with the field that lacks it.
+- **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the needs and have the trait wherever the body, unrolled for the type, calls a trait function on the field. A field the body only passes along, or leaves out with a branch that is known once the body is unrolled, needs nothing. Otherwise a use of the trait for it is refused with the field that lacks it.
 - **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so a `map` is shown as its entries. An opaque type without a view needs an `impl` beside it.
 - **Cost.** Each `fold` and `build` becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
 
@@ -963,8 +963,6 @@ fn leaves(self, sum: i64) -> i64 derived {
 
 fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
 
-fn leaves(self: i64, sum: i64) -> i64 { sum + self }
-
 fn main() -> i64 {
   let t = node(left: tip(value: leaf(n: 2), weight: 7), right: tip(value: leaf(n: 3), weight: 9));
   t.leaves(0)
@@ -975,7 +973,7 @@ fn main() -> i64 {
 5
 ```
 
-Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `list[i64]`, which then comes before the derived function for that instance while other lists use the derived one. As for a trait, a type gets the derived function only when every field's type has the function, so `i64` above has one even though the derived body never calls it.
+Everything about derived bodies holds for it unchanged, and a function of the family can end a `match` with `others => derived self.f(...)`, which gives the cases it does not write to the derived function. A function of the family may be for one instance of a generic type, such as `list[i64]`, which then comes before the derived function for that instance while other lists use the derived one. The `weight` above needs no `leaves`, since the derived body calls it only on fields that can hold a `leaf`.
 
 ## Lists
 
