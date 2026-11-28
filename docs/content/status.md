@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
 
+- Generating code frees what it makes for each function once its code is made. Building the compiler peaks at 405 MiB where it peaked at 637 MiB. Programs compile to the same code.
+
 - Unrolling known calls frees what it makes for each function once that function is done, so the stage holds at most 51 MB at once where it held 228 MB. Programs compile to the same code.
 
 - Finding which fields a derived body calls a function on takes one expansion of the body for each type, where it took one for each field that lacked the function. Building the compiler takes 2.8 s where it took 3.15 s. Programs compile to the same code.
