@@ -493,7 +493,13 @@ fn cases_have_ymm(self: list[ir_case@compiler/ir]) -> bool {
   }
 }
 
-fn uses_simd_value(self: value@compiler/ir, sigs: simd_sigs) -> bool {
+fn uses_simd(self, sigs: simd_sigs) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir]() { field.value.uses_simd(sigs) } else { seen }
+  }
+}
+
+fn uses_simd(self: value@compiler/ir, sigs: simd_sigs) -> bool {
   match self.kind {
     v_builtin(which, _) => which.is_simd_builtin() or which.is_wide_vec_builtin(),
     v_call(name, type_args, _) => {
@@ -501,34 +507,12 @@ fn uses_simd_value(self: value@compiler/ir, sigs: simd_sigs) -> bool {
       sigs.ret_ymm.contains(label) or sigs.param_ymm.contains(label)
     },
     v_get(_, _, _, is_ymm) => is_ymm,
-    v_if(_, then_t, else_t) => then_t.uses_simd_term(sigs) or else_t.uses_simd_term(sigs),
-    v_short(_, _, right) => right.uses_simd_term(sigs),
-    v_block(body) | v_region(body, _, _) => body.uses_simd_term(sigs),
-    v_switch(_, arms) => arms.uses_simd_arms(sigs),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) => false
+    others => derived self.uses_simd(sigs)
   }
 }
 
-fn uses_simd_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.cases.cases_have_ymm() or head.body.uses_simd_term(sigs) or tail.uses_simd_arms(sigs)
-  }
-}
-
-fn uses_simd_steps(self: list[step@compiler/ir], sigs: simd_sigs) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head {
-      st_let(_, _, v) | st_run(v) | st_fields(_, v) => v.uses_simd_value(sigs) or tail.uses_simd_steps(sigs)
-    }
-  }
-}
-
-fn uses_simd_term(self: term@compiler/ir, sigs: simd_sigs) -> bool {
-  self.steps.uses_simd_steps(sigs) or self.result.uses_simd_value(sigs)
+fn uses_simd(self: ir_arm@compiler/ir, sigs: simd_sigs) -> bool {
+  self.cases.cases_have_ymm() or self.body.uses_simd(sigs)
 }
 
 fn param_ymm_map(params: list[bytes], flags: list[bool], acc: map[bytes, bool]) -> map[bytes, bool] {
@@ -591,24 +575,12 @@ fn term_returns_ymm(self: term@compiler/ir, sigs: simd_sigs, vars: map[bytes, bo
   self.result.value_returns_ymm(sigs, inner)
 }
 
-fn collect_ymm_value(self: value@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
-  match self.kind {
-    v_if(_, then_t, else_t) => else_t.collect_ymm_term(sigs, then_t.collect_ymm_term(sigs, vars)),
-    v_short(_, _, right) => right.collect_ymm_term(sigs, vars),
-    v_block(body) | v_region(body, _, _) => body.collect_ymm_term(sigs, vars),
-    v_switch(_, arms) => arms.collect_ymm_arms(sigs, vars),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => vars
-  }
+fn ymm_collected(self, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = vars { if type_holds[field.type, value@compiler/ir]() { field.value.ymm_collected(sigs, s) } else { s } }
 }
 
-fn collect_ymm_arms(self: list[ir_arm@compiler/ir], sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
-  match self {
-    nil() => vars,
-    cons(head, tail) =>
-      tail.collect_ymm_arms(sigs, head.body.collect_ymm_term(sigs, head.cases.bind_cases_ymm(vars)))
-  }
+fn ymm_collected(self: ir_arm@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  self.body.ymm_collected(sigs, self.cases.bind_cases_ymm(vars))
 }
 
 fn env_as_ymm_vars(self: list[map_entry[bytes, place]], acc: map[bytes, bool]) -> map[bytes, bool] {
@@ -640,24 +612,24 @@ fn collect_ymm_steps(self: list[step@compiler/ir], sigs: simd_sigs, vars: map[by
     nil() => vars,
     cons(head, tail) => match head {
       st_let(name, _, v) => {
-        let v_vars = v.collect_ymm_value(sigs, vars);
+        let v_vars = v.ymm_collected(sigs, vars);
         let next = if v.value_returns_ymm(sigs, v_vars) { v_vars.with_entry(name, true) } else { v_vars };
         tail.collect_ymm_steps(sigs, next)
       },
-      st_run(v) | st_fields(_, v) => tail.collect_ymm_steps(sigs, v.collect_ymm_value(sigs, vars))
+      st_run(v) | st_fields(_, v) => tail.collect_ymm_steps(sigs, v.ymm_collected(sigs, vars))
     }
   }
 }
 
-fn collect_ymm_term(self: term@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
-  self.result.collect_ymm_value(sigs, self.steps.collect_ymm_steps(sigs, vars))
+fn ymm_collected(self: term@compiler/ir, sigs: simd_sigs, vars: map[bytes, bool]) -> map[bytes, bool] {
+  self.result.ymm_collected(sigs, self.steps.collect_ymm_steps(sigs, vars))
 }
 
 fn ymm_vars_of(f: ir_func@compiler/ir, sigs: simd_sigs) -> map[bytes, bool] {
-  if not f.has_ymm_sig() and not f.body.uses_simd_term(sigs) { empty_map() }
+  if not f.has_ymm_sig() and not f.body.uses_simd(sigs) { empty_map() }
   else {
     let start = param_ymm_map(f.params, f.param_ymm, empty_map());
-    f.body.collect_ymm_term(sigs, start)
+    f.body.ymm_collected(sigs, start)
   }
 }
 

@@ -567,20 +567,6 @@ fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, boo
   }
 }
 
-fn with_atom_names(self: map[bytes, bool], xs: list[atom@compiler/ir]) -> map[bytes, bool] {
-  match xs {
-    nil() => self,
-    cons(head, tail) => self.with_atom_name(head).with_atom_names(tail)
-  }
-}
-
-fn with_placed_names(self: map[bytes, bool], xs: list[placed_atom@compiler/ir]) -> map[bytes, bool] {
-  match xs {
-    nil() => self,
-    cons(head, tail) => self.with_atom_name(head.value).with_placed_names(tail)
-  }
-}
-
 fn note_add_use(self: pending, a: atom@compiler/ir) -> pending {
   match a.atom_name() {
     missing() => self,
@@ -590,39 +576,11 @@ fn note_add_use(self: pending, a: atom@compiler/ir) -> pending {
   }
 }
 
-fn block_atoms_in_value(self: map[bytes, bool], v: value@compiler/ir) -> map[bytes, bool] {
-  match v.kind {
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => self.with_atom_name(a),
-    v_binary(_, _, _, l, r) | v_compare(_, _, l, r) => self.with_atom_name(l).with_atom_name(r),
-    v_short(_, l, r) => self.with_atom_name(l).block_atoms_in_term(r),
-    v_if(c, t, e) => self.with_atom_name(c).block_atoms_in_term(t).block_atoms_in_term(e),
-    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => self.with_atom_names(args),
-    v_call_indirect(c, args) => self.with_atom_name(c).with_atom_names(args),
-    v_make(_, _, fields) => self.with_placed_names(fields),
-    v_block(b) | v_region(b, _, _) => self.block_atoms_in_term(b),
-    v_switch(s, arms) => self.with_atom_name(s).block_atoms_in_arms(arms)
-  }
+fn atoms_blocked(self, names: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = names { if type_holds[field.type, atom@compiler/ir]() { field.value.atoms_blocked(s) } else { s } }
 }
 
-fn block_atoms_in_arms(self: map[bytes, bool], arms: list[ir_arm@compiler/ir]) -> map[bytes, bool] {
-  match arms {
-    nil() => self,
-    cons(head, tail) => self.block_atoms_in_term(head.body).block_atoms_in_arms(tail)
-  }
-}
-
-fn block_atoms_in_steps(self: map[bytes, bool], steps: list[step@compiler/ir]) -> map[bytes, bool] {
-  match steps {
-    nil() => self,
-    cons(head, tail) => match head {
-      st_let(_, _, v) | st_run(v) | st_fields(_, v) => self.block_atoms_in_value(v).block_atoms_in_steps(tail)
-    }
-  }
-}
-
-fn block_atoms_in_term(self: map[bytes, bool], t: term@compiler/ir) -> map[bytes, bool] {
-  self.block_atoms_in_steps(t.steps).block_atoms_in_value(t.result)
-}
+fn atoms_blocked(self: atom@compiler/ir, names: map[bytes, bool]) -> map[bytes, bool] { names.with_atom_name(self) }
 
 fn noted_value(self: pending, v: value@compiler/ir) -> pending {
   match v.kind {
@@ -637,19 +595,12 @@ fn noted_value(self: pending, v: value@compiler/ir) -> pending {
         or kind == ik_u64@compiler/source() or kind == ik_i64@compiler/source()) {
       self.note_add_use(left).note_add_use(right)
     } else { self with { add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) } },
-    v_if(cond, t, e) => self with { conditions: self.conditions.with_atom_name(cond),
-      add_blocked: self.add_blocked.with_atom_name(cond).block_atoms_in_term(t).block_atoms_in_term(e) },
-    v_short(_, a, r) => self with { add_blocked: self.add_blocked.with_atom_name(a).block_atoms_in_term(r) },
-    v_switch(a, arms) => self with { add_blocked: self.add_blocked.with_atom_name(a).block_atoms_in_arms(arms) },
-    v_block(b) | v_region(b, _, _) => self with { add_blocked: self.add_blocked.block_atoms_in_term(b) },
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) =>
-      self with { add_blocked: self.add_blocked.with_atom_name(a) },
-    v_compare(_, _, l, r) => self with { add_blocked: self.add_blocked.with_atom_name(l).with_atom_name(r) },
-    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) =>
-      self with { add_blocked: self.add_blocked.with_atom_names(args) },
-    v_call_indirect(c, args) =>
-      self with { add_blocked: self.add_blocked.with_atom_name(c).with_atom_names(args) },
-    v_make(_, _, fields) => self with { add_blocked: self.add_blocked.with_placed_names(fields) }
+    v_if(cond, _, _) => self with { conditions: self.conditions.with_atom_name(cond),
+      add_blocked: v.atoms_blocked(self.add_blocked) },
+    v_short(_, _, _) | v_switch(_, _) | v_block(_) | v_region(_, _, _) | v_atom(_) | v_neg(_, _) | v_not(_)
+      | v_cast(_, _, _) | v_get(_, _, _, _) | v_compare(_, _, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_call_indirect(_, _) | v_make(_, _, _) =>
+      self with { add_blocked: v.atoms_blocked(self.add_blocked) }
   }
 }
 
@@ -2521,8 +2472,14 @@ fn arith_operands(self: value@compiler/ir) -> maybe[list[atom@compiler/ir]] {
   }
 }
 
-fn loop_facts_term(self: term@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
-  self.result.loop_facts_value(own, self.steps.loop_facts_steps(own, facts))
+fn loop_facts_in(self, own: bytes, facts: loop_facts) -> loop_facts derived {
+  fold field in self from s = facts {
+    if type_holds[field.type, value@compiler/ir]() { field.value.loop_facts_in(own, s) } else { s }
+  }
+}
+
+fn loop_facts_in(self: term@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  self.result.loop_facts_in(own, self.steps.loop_facts_steps(own, facts))
 }
 
 fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
@@ -2530,37 +2487,29 @@ fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts)
     nil() => facts,
     cons(head, tail) => tail.loop_facts_steps(own, match head {
       st_let(name, _, bound) => {
-        let inner = bound.loop_facts_value(own, facts).bound_by(name);
+        let inner = bound.loop_facts_in(own, facts).bound_by(name);
         match bound.arith_operands() {
           found(operands) => inner with { arith: inner.arith.with_entry(name, operands) },
           missing() => inner
         }
       },
-      st_run(ran) => ran.loop_facts_value(own, facts),
-      st_fields(names, bound) => bound.loop_facts_value(own, facts).all_bound_by(names)
+      st_run(ran) => ran.loop_facts_in(own, facts),
+      st_fields(names, bound) => bound.loop_facts_in(own, facts).all_bound_by(names)
     })
   }
 }
 
-fn loop_facts_arms(self: list[ir_arm@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
-  match self {
-    nil() => facts,
-    cons(head, tail) => tail.loop_facts_arms(own, head.body.loop_facts_term(own, facts.all_bound_by(head.bound_names())))
-  }
+fn loop_facts_in(self: ir_arm@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  self.body.loop_facts_in(own, facts.all_bound_by(self.bound_names()))
 }
 
-fn loop_facts_value(self: value@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+fn loop_facts_in(self: value@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
   match self.kind {
     v_call(name, type_args, args) => if name.instance_label@compiler/source(type_args) != own { facts } else {
       facts with { self_args: cons(head: args, tail: facts.self_args) }
     },
-    v_region(body, _, _) => body.loop_facts_term(own, facts) with { regions: true },
-    v_short(_, _, right) => right.loop_facts_term(own, facts),
-    v_if(_, then_term, else_term) => else_term.loop_facts_term(own, then_term.loop_facts_term(own, facts)),
-    v_block(body) => body.loop_facts_term(own, facts),
-    v_switch(_, arms) => arms.loop_facts_arms(own, facts),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => facts
+    v_region(body, _, _) => body.loop_facts_in(own, facts) with { regions: true },
+    others => derived self.loop_facts_in(own, facts)
   }
 }
 
@@ -2628,95 +2577,54 @@ fn both(self: loop_shape, other: loop_shape) -> loop_shape {
   loop_shape(has_region: self.has_region or other.has_region, calls_itself: self.calls_itself or other.calls_itself)
 }
 
-fn shape_term(self: term@compiler/ir, own: bytes) -> loop_shape {
-  self.steps.shape_steps(own, self.result.shape_value(own))
-}
-
-fn shape_steps(self: list[step@compiler/ir], own: bytes, after: loop_shape) -> loop_shape {
-  match self {
-    nil() => after,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) =>
-        bound.shape_value(own).both(tail.shape_steps(own, after)),
-      st_run(ran) => ran.shape_value(own).both(tail.shape_steps(own, after))
-    }
+fn loop_shape_of(self, own: bytes) -> loop_shape derived {
+  fold field in self from s = loop_shape(has_region: false, calls_itself: false) {
+    if type_holds[field.type, value@compiler/ir]() {
+      let inner = field.value.loop_shape_of(own);
+      loop_shape(has_region: s.has_region or inner.has_region, calls_itself: s.calls_itself or inner.calls_itself)
+    } else { s }
   }
 }
 
-fn shape_arms(self: list[ir_arm@compiler/ir], own: bytes) -> loop_shape {
-  match self {
-    nil() => loop_shape(has_region: false, calls_itself: false),
-    cons(head, tail) => head.body.shape_term(own).both(tail.shape_arms(own))
-  }
-}
-
-fn shape_value(self: value@compiler/ir, own: bytes) -> loop_shape {
+fn loop_shape_of(self: value@compiler/ir, own: bytes) -> loop_shape {
   match self.kind {
     v_call(name, type_args, _) => loop_shape(has_region: false, calls_itself: name.instance_label@compiler/source(type_args) == own),
-    v_region(body, _, _) => loop_shape(has_region: true, calls_itself: false).both(body.shape_term(own)),
-    v_short(_, _, right) => right.shape_term(own),
-    v_if(_, then_term, else_term) => then_term.shape_term(own).both(else_term.shape_term(own)),
-    v_block(body) => body.shape_term(own),
-    v_switch(_, arms) => arms.shape_arms(own),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) =>
-      loop_shape(has_region: false, calls_itself: false)
+    v_region(body, _, _) => loop_shape(has_region: true, calls_itself: false).both(body.loop_shape_of(own)),
+    others => derived self.loop_shape_of(own)
   }
 }
 
 fn loop_regions_of(self: ir_func@compiler/ir) -> maybe[loop_facts] {
-  let shape = self.body.shape_term(self.name);
+  let shape = self.body.loop_shape_of(self.name);
   if not (shape.has_region and shape.calls_itself) { missing() } else { self.loop_regions_walked() }
 }
 
 fn loop_regions_walked(self: ir_func@compiler/ir) -> maybe[loop_facts] {
-  let facts = self.body.loop_facts_term(self.name, loop_facts(regions: false, self_args: [], arith: empty_map(),
+  let facts = self.body.loop_facts_in(self.name, loop_facts(regions: false, self_args: [], arith: empty_map(),
     seen: self.params.names_true(empty_map()), twice: empty_map()));
   if facts.regions and facts.self_args != [] { found(value: facts) } else { missing() }
 }
 
-fn arms_block_const_make(arms: list[ir_arm@compiler/ir]) -> bool {
-  match arms {
-    nil() => false,
-    cons(head, tail) => head.body.term_blocks_const_make() or arms_block_const_make(tail)
+fn blocks_const_make(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir]() { field.value.blocks_const_make() } else { seen }
   }
 }
 
-fn value_blocks_const_make(self: value@compiler/ir) -> bool {
+fn blocks_const_make(self: value@compiler/ir) -> bool {
   match self.kind {
     v_builtin(which, _) => which == m_heap_size@compiler/check/builtins()
       or which == m_raw_store@compiler/check/builtins()
       or which == m_raw_poke@compiler/check/builtins()
       or which == m_raw_addr@compiler/check/builtins(),
-    v_short(_, _, right) => right.term_blocks_const_make(),
-    v_if(_, then_term, else_term) => then_term.term_blocks_const_make() or else_term.term_blocks_const_make(),
-    v_block(body) | v_region(body, _, _) => body.term_blocks_const_make(),
-    v_switch(_, arms) => arms_block_const_make(arms),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
+    others => derived self.blocks_const_make()
   }
-}
-
-fn steps_block_const_make(steps: list[step@compiler/ir]) -> bool {
-  match steps {
-    nil() => false,
-    cons(head, tail) => {
-      let here = match head {
-        st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound.value_blocks_const_make()
-      };
-      here or steps_block_const_make(tail)
-    }
-  }
-}
-
-fn term_blocks_const_make(self: term@compiler/ir) -> bool {
-  steps_block_const_make(self.steps) or self.result.value_blocks_const_make()
 }
 
 fn emitted_func(self: shapes@compiler/check/checked, profile: bool, returns_fields: bool, sigs: simd_sigs,
   named: ir_func@compiler/ir) -> code {
   let f = named;
-  let blocks_const_make = f.body.term_blocks_const_make();
+  let blocks_const_make = f.body.blocks_const_make();
   let ymm_vars = ymm_vars_of(f, sigs);
   let has_ymm_params = f.param_ymm.any_ymm();
   if not has_ymm_params and ymm_vars.map_height() == 0 {
