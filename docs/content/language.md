@@ -946,7 +946,7 @@ fn main() -> i64 {
 0
 ```
 
-`others` is allowed only as the last arm of a `match` in an `impl` or in a function of a family with a derived function, below, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand.
+`others` is allowed only as the last arm of a `match` in an `impl` or in a function of a family with a derived function, below, and its body is the derived call of that same function, written after `derived`. Every other `match` still covers each case by hand. Each case `others` stands for runs the derived body unrolled for that case, so the value's case is read once, and the derived body's parameters stand for the function's own in order, whatever they are named.
 
 ### Derived functions without a trait
 
