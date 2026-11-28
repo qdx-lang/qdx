@@ -77,43 +77,16 @@ fn is_pure_vec_read(self: machine_op@compiler/check/builtins) -> bool {
   }
 }
 
-fn has_vec_update_value(self: value) -> bool {
+fn has_vec_update(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value]() { field.value.has_vec_update() } else { seen }
+  }
+}
+
+fn has_vec_update(self: value) -> bool {
   match self.kind {
     v_builtin(which, _) => which.is_vec_update_op(),
-    v_short(_, _, right) => right.has_vec_update_term(),
-    v_if(_, then_t, else_t) => then_t.has_vec_update_term() or else_t.has_vec_update_term(),
-    v_block(body) | v_region(body, _, _) => body.has_vec_update_term(),
-    v_switch(_, arms) => arms.has_vec_update_arms(),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
-  }
-}
-
-fn has_vec_update_arms(self: list[ir_arm]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.body.has_vec_update_term() or tail.has_vec_update_arms()
-  }
-}
-
-fn has_vec_update_steps(self: list[step]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) =>
-        bound.has_vec_update_value() or tail.has_vec_update_steps()
-    }
-  }
-}
-
-fn has_vec_update_term(self: term) -> bool {
-  self.steps.has_vec_update_steps() or self.result.has_vec_update_value()
-}
-
-fn has_vec_update_funcs(self: list[ir_func]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.body.has_vec_update_term() or tail.has_vec_update_funcs()
+    others => derived self.has_vec_update()
   }
 }
 
@@ -211,68 +184,32 @@ fn scan_sites_funcs(self: list[ir_func], info: call_sites_info) -> call_sites_in
   }
 }
 
-fn u_atom_mentions(self: atom, name: bytes) -> bool {
+fn mentions(self, name: bytes) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, atom]() { field.value.mentions(name) } else { seen }
+  }
+}
+
+fn mentions(self: atom, name: bytes) -> bool {
   match self.kind {
     a_var(held) => held == name,
     a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
   }
 }
 
-fn u_atoms_mention(self: list[atom], name: bytes) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.u_atom_mentions(name) or tail.u_atoms_mention(name)
-  }
-}
+fn mentions(self: term, name: bytes) -> bool { self.steps.mentions_before(self.result, name) }
 
-fn u_placed_mention(self: list[placed_atom], name: bytes) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.u_atom_mentions(name) or tail.u_placed_mention(name)
-  }
-}
+fn mentions(self: ir_arm, name: bytes) -> bool { not self.bound_names().contains(name) and self.body.mentions(name) }
 
-fn u_value_mentions(self: value, name: bytes) -> bool {
-  match self.kind {
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => a.u_atom_mentions(name),
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      left.u_atom_mentions(name) or right.u_atom_mentions(name),
-    v_short(_, left, right) => left.u_atom_mentions(name) or right.u_term_mentions(name),
-    v_if(cond, then_t, else_t) =>
-      cond.u_atom_mentions(name) or then_t.u_term_mentions(name) or else_t.u_term_mentions(name),
-    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => args.u_atoms_mention(name),
-    v_call_indirect(callee, args) => callee.u_atom_mentions(name) or args.u_atoms_mention(name),
-    v_make(_, _, fields) => fields.u_placed_mention(name),
-    v_block(body) | v_region(body, _, _) => body.u_term_mentions(name),
-    v_switch(scrutinee, arms) => scrutinee.u_atom_mentions(name) or arms.u_arms_mention(name)
-  }
-}
-
-fn u_arms_mention(self: list[ir_arm], name: bytes) -> bool {
+fn mentions_before(self: list[step], result: value, name: bytes) -> bool {
   match self {
-    nil() => false,
-    cons(head, tail) => {
-      let shadowed = head.bound_names().contains(name);
-      (not shadowed and head.body.u_term_mentions(name)) or tail.u_arms_mention(name)
-    }
-  }
-}
-
-fn u_steps_mention(self: list[step], result: value, name: bytes) -> bool {
-  match self {
-    nil() => result.u_value_mentions(name),
+    nil() => result.mentions(name),
     cons(head, tail) => match head {
-      st_let(bound_name, _, bound) =>
-        bound.u_value_mentions(name) or (bound_name != name and tail.u_steps_mention(result, name)),
-      st_run(bound) => bound.u_value_mentions(name) or tail.u_steps_mention(result, name),
-      st_fields(names, bound) =>
-        bound.u_value_mentions(name) or (not names.contains(name) and tail.u_steps_mention(result, name))
+      st_let(bound_name, _, bound) => bound.mentions(name) or (bound_name != name and tail.mentions_before(result, name)),
+      st_run(bound) => bound.mentions(name) or tail.mentions_before(result, name),
+      st_fields(names, bound) => bound.mentions(name) or (not names.contains(name) and tail.mentions_before(result, name))
     }
   }
-}
-
-fn u_term_mentions(self: term, name: bytes) -> bool {
-  self.steps.u_steps_mention(self.result, name)
 }
 
 fn repeat_bools(n: i64, v: bool) -> list[bool] {
@@ -386,14 +323,14 @@ fn drop_names_owned(self: map[bytes, bool], names: list[bytes]) -> map[bytes, bo
 fn count_var_in_atoms(self: list[atom], name: bytes) -> i64 {
   match self {
     nil() => 0,
-    cons(head, tail) => (if head.u_atom_mentions(name) { 1 } else { 0 }) + tail.count_var_in_atoms(name)
+    cons(head, tail) => (if head.mentions(name) { 1 } else { 0 }) + tail.count_var_in_atoms(name)
   }
 }
 
 fn count_var_in_placed(self: list[placed_atom], name: bytes) -> i64 {
   match self {
     nil() => 0,
-    cons(head, tail) => (if head.value.u_atom_mentions(name) { 1 } else { 0 }) + tail.count_var_in_placed(name)
+    cons(head, tail) => (if head.value.mentions(name) { 1 } else { 0 }) + tail.count_var_in_placed(name)
   }
 }
 
@@ -408,7 +345,7 @@ fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom], arg
           owned.is_owned(v)
             and all_args.count_var_in_atoms(v) == 1
             and not outer_read.is_owned(v)
-            and (not has_after or not after_steps.u_steps_mention(after_result, v)),
+            and (not has_after or not after_steps.mentions_before(after_result, v)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
       let next_facts = if ok { facts } else { facts.kill_param(callee, idx) };
@@ -433,7 +370,7 @@ fn placed_slot_fresh(all_fields: list[placed_atom], slot: i64, owned: map[bytes,
             owned.is_owned(v)
               and all_fields.count_var_in_placed(v) == 1
               and not outer_read.is_owned(v)
-              and (not has_after or not after_steps.u_steps_mention(after_result, v)),
+              and (not has_after or not after_steps.mentions_before(after_result, v)),
           a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
         }
       } else {
@@ -533,7 +470,7 @@ fn switch_cases_for(scrutinee: atom, owned_cases: map[bytes, list[case_slots]],
   after_steps: list[step], after_result: value, has_after: bool, outer_read: map[bytes, bool]) -> list[case_slots] {
   match scrutinee.kind {
     a_var(name) =>
-      if outer_read.is_owned(name) or (has_after and after_steps.u_steps_mention(after_result, name)) { [] }
+      if outer_read.is_owned(name) or (has_after and after_steps.mentions_before(after_result, name)) { [] }
       else {
         match owned_cases.value_of(name) {
           found(cs) => cs,
@@ -561,7 +498,7 @@ fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         a_var(name) =>
           owned.is_owned(name)
             and not outer_read.is_owned(name)
-            and (not has_after or not after_steps.u_steps_mention(after_result, name)),
+            and (not has_after or not after_steps.mentions_before(after_result, name)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
       let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
@@ -931,9 +868,9 @@ fn can_update_in_place(args: list[atom], owned: map[bytes, bool],
     cons(recv, rest) => match recv.kind {
       a_var(v) =>
         owned.is_owned(v)
-          and not rest.u_atoms_mention(v)
+          and not rest.mentions(v)
           and not outer_read.is_owned(v)
-          and (not has_after or not after_steps.u_steps_mention(after_result, v)),
+          and (not has_after or not after_steps.mentions_before(after_result, v)),
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
     }
   }
@@ -948,7 +885,7 @@ fn rewrite_value(facts: unique_facts, v: value, owned: map[bytes, bool],
         a_var(name) =>
           owned.is_owned(name)
             and not outer_read.is_owned(name)
-            and (not has_after or not after_steps.u_steps_mention(after_result, name)),
+            and (not has_after or not after_steps.mentions_before(after_result, name)),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
       let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
@@ -1130,7 +1067,7 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
   match funcs {
     nil() => [],
     cons(head, tail) =>
-      if not head.body.has_vec_update_term() {
+      if not head.body.has_vec_update() {
         cons(head: head, tail: rewrite_funcs(facts, tail))
       } else {
         let flags = match facts.unique_params.value_of(head.name) {
@@ -1145,7 +1082,7 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func]) -> list[ir_func] {
 }
 
 pub fn with_unique_vecs_in_place(self: ir_program) -> ir_program {
-  if not self.funcs.has_vec_update_funcs() { self }
+  if not self.funcs.has_vec_update() { self }
   else {
     let sites = self.funcs.scan_sites_funcs(call_sites_info(
       indirect: empty_map().with_entry(self.root, true),

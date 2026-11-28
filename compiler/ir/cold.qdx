@@ -1,34 +1,18 @@
-fn value_stops(self: value, stops: map[bytes, bool]) -> bool {
+fn always_stops(self, stopping: map[bytes, bool]) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value]() { field.value.always_stops(stopping) } else { seen }
+  }
+}
+
+fn always_stops(self: value, stopping: map[bytes, bool]) -> bool {
   match self.kind {
     v_builtin(which, _) => which == m_halt@compiler/check/builtins() or which == m_stop@compiler/check/builtins(),
-    v_call(name, type_args, _) => stops.is_set(name.call_label(type_args)),
-    v_if(_, then_term, else_term) => then_term.term_stops(stops) and else_term.term_stops(stops),
-    v_switch(_, arms) => arms.all_stop(stops),
-    v_block(body) | v_region(body, _, _) => body.term_stops(stops),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
+    v_call(name, type_args, _) => stopping.is_set(name.call_label(type_args)),
+    v_if(_, then_term, else_term) => then_term.always_stops(stopping) and else_term.always_stops(stopping),
+    v_switch(_, arms) => arms.all(|arm| arm.body.always_stops(stopping)),
+    v_short(_, _, _) => false,
+    others => derived self.always_stops(stopping)
   }
-}
-
-fn all_stop(self: list[ir_arm], stops: map[bytes, bool]) -> bool {
-  match self {
-    nil() => true,
-    cons(head, tail) => head.body.term_stops(stops) and tail.all_stop(stops)
-  }
-}
-
-fn steps_stop(self: list[step], stops: map[bytes, bool]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) => bound.value_stops(stops) or tail.steps_stop(stops),
-      st_run(ran) => ran.value_stops(stops) or tail.steps_stop(stops)
-    }
-  }
-}
-
-fn term_stops(self: term, stops: map[bytes, bool]) -> bool {
-  self.steps.steps_stop(stops) or self.result.value_stops(stops)
 }
 
 record stopping { stops: map[bytes, bool], changed: bool }
@@ -36,7 +20,7 @@ record stopping { stops: map[bytes, bool], changed: bool }
 fn stops_round(self: list[ir_func], s: stopping) -> stopping {
   match self {
     nil() => s,
-    cons(head, tail) => tail.stops_round(if s.stops.is_set(head.name) or not head.body.term_stops(s.stops) { s }
+    cons(head, tail) => tail.stops_round(if s.stops.is_set(head.name) or not head.body.always_stops(s.stops) { s }
       else { stopping(stops: s.stops.with_entry(head.name, true), changed: true) })
   }
 }
@@ -49,7 +33,7 @@ fn stopping_funcs(self: list[ir_func], stops: map[bytes, bool]) -> map[bytes, bo
 fn going_arms(self: list[ir_arm], stops: map[bytes, bool], going: bool) -> list[ir_arm] {
   match self {
     nil() => [],
-    cons(head, tail) => if head.body.term_stops(stops) != going { cons(head: head, tail: tail.going_arms(stops, going)) }
+    cons(head, tail) => if head.body.always_stops(stops) != going { cons(head: head, tail: tail.going_arms(stops, going)) }
       else { tail.going_arms(stops, going) }
   }
 }
@@ -99,7 +83,7 @@ fn arranged_value(self: value, stops: map[bytes, bool], before: list[step]) -> a
       let then_arranged = then_term.arranged_term(stops);
       let else_arranged = else_term.arranged_term(stops);
       let flip = match cond.kind {
-        a_var(name) => before.compare_made(name) and then_arranged.term_stops(stops) and not else_arranged.term_stops(stops),
+        a_var(name) => before.compare_made(name) and then_arranged.always_stops(stops) and not else_arranged.always_stops(stops),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
       if flip {
