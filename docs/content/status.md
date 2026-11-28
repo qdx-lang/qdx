@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
 
+- Hashing frees what it makes for each group of functions that call each other, lowering frees what it makes for each function, and unboxing and inlining free what each of their passes makes. Building the compiler peaks at 368 MiB where it peaked at 405 MiB. Programs compile to the same code.
+
 - Generating code frees what it makes for each function once its code is made. Building the compiler peaks at 405 MiB where it peaked at 637 MiB. Programs compile to the same code.
 
 - Unrolling known calls frees what it makes for each function once that function is done, so the stage holds at most 51 MB at once where it held 228 MB. Programs compile to the same code.
