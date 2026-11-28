@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
 
+- Each round of the uniqueness pass checks only the functions whose parameters, or whose callees' results, changed since they were last checked, where it checked every function in every round. Building the compiler takes 3.15 s where it took 3.7 s. Programs compile to the same code.
+
 - The uniqueness pass works out which names the rest of a term reads in one pass from its end, where it collected them again at every `if`, block and `match`. Building the compiler takes 3.7 s where it took 5.5 s. Programs compile to the same code.
 
 - The compiler frees what each stage makes once the stage is done, and what the uniqueness pass makes for each function, keeping only the results. Building the compiler peaks at 637 MiB where it peaked at 2.2 GiB, and takes 5.5 s where it took 6.1 s. Programs compile to the same code.
