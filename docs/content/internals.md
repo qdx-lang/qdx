@@ -11,8 +11,7 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 
 | Directory | Exposes | Holds |
 | --- | --- | --- |
-| `compiler/names` | Identities and addresses, with `bare_name`, `identity_in` and `module_of`, and the names of `core` and the world runtime. | How a declaration's identity is written, and hiding `core`'s address in messages. |
-| `compiler/ast` | The syntax tree, and functions on types: `type_name`, `substituted`, `instance_label`. | What the parser makes and the checker reads. |
+| `compiler/source` | The syntax tree, functions on types such as `type_name`, `substituted` and `instance_label`, identities and addresses with `bare_name`, `identity_in` and `module_of`, and the names of `core` and the world runtime. | The program as written, which the parser makes and the checker reads, and how a declaration's identity is written, hiding `core`'s address in messages. |
 | `compiler/codegen/elf` | `elf_image` | The bytes of an executable file around the machine code. |
 | `compiler/report` | `fail`, `fail_program`, `position_text` | Writing an error and ending the compiler. |
 | `compiler/lex` | `token`, `tokenize`, `address_path_of` | Turning the bytes of a file into tokens, each with its file, line and column. |
