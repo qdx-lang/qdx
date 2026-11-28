@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 27 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `layout.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md`, `walks.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 28 November 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `bench.md`, `layout.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `primitives.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -9,7 +9,6 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
 | `K1` | Partial | Move library knowledge out of the compiler (`opaque` and benchmarks in `std/bench`), and fix the numbers, messages and tests from the 24 to 27 November review, and measure Landlock against the static test check | `primitives.md` | none | Measuring `P10e` onward on the library form of `measure` |
-| `R3` | Partial | Passes as derived functions (derived functions in families, `others` on `self` or a union field of `self` and `type_holds` built; the passes on closure traversals still to move) | `walks.md` | none | Passes that name only the cases they care about at the cost of a hand-written walk; step 1 of `K2` |
 | `K2` | Open | Compiler layout: walks derived from each tree's types, `check/` split by returning wants instead of calling back, the backend split into `x86`, `codegen`, `os/*` and formats, tool commands in their own directories, large files split by concern | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Open | Targets `x86_64-linux` and `x86_64-windows`, `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
@@ -28,7 +27,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 ## Suggested order
 
 1. **Back to primitives (`K1`).** Finish this before more optimizations, because it changes how benchmarks are written and measured.
-2. **Derived walks, then compiler layout (`R3` -> `K2`).** The walks come first, since they shrink every pass, and the backend step builds the Linux runtime module that `O1` needs.
+2. **Compiler layout (`K2`).** The derived walks come first, since they shrink every pass, and the backend step builds the Linux runtime module that `O1` needs.
 3. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
 4. **Performance Stage 1 (`P10e`–`P10i`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
 5. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.

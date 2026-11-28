@@ -180,9 +180,19 @@ fn all_bound_once_more(self: binds_seen, names: list[bytes]) -> binds_seen {
   }
 }
 
-fn bound_twice(self: term, b: binds_seen) -> binds_seen {
-  self.names_folded(b, |seen, name| seen.bound_once_more(name))
+fn bound_twice(self, b: binds_seen) -> binds_seen derived {
+  fold field in self from seen = b { if type_holds[field.type, step]() { field.value.bound_twice(seen) } else { seen } }
 }
+
+fn bound_twice(self: step, b: binds_seen) -> binds_seen {
+  match self {
+    st_let(name, _, bound) => bound.bound_twice(b).bound_once_more(name),
+    st_fields(names, bound) => bound.bound_twice(b).all_bound_once_more(names),
+    others => derived self.bound_twice(b)
+  }
+}
+
+fn bound_twice(self: ir_arm, b: binds_seen) -> binds_seen { self.body.bound_twice(b.all_bound_once_more(self.bound_names())) }
 
 fn var_name(self: atom) -> maybe[bytes] {
   match self.kind {
@@ -191,29 +201,33 @@ fn var_name(self: atom) -> maybe[bytes] {
   }
 }
 
-fn escaped(self: term, escaped: map[bytes, bool]) -> map[bytes, bool] {
-  self.values_folded(escaped, |seen, v| match v.kind {
-    v_binary(_, _, _, left, right) => right.atom_named(left.atom_named(seen)),
-    v_builtin(_, args) | v_world(_, _, _, _, args) => args.folded(seen, |more, a| a.atom_named(more)),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
-      | v_region(_, _, _) | v_switch(_, _) => seen
-  })
+fn escaped(self, seen: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = seen { if type_holds[field.type, value]() { field.value.escaped(s) } else { s } }
+}
+
+fn escaped(self: value, seen: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_binary(_, _, _, left, right) => right.names_read(left.names_read(seen)),
+    v_builtin(_, args) | v_world(_, _, _, _, args) => args.names_read(seen),
+    others => derived self.escaped(seen)
+  }
 }
 
 record switch_seen { scrutinee: bytes, binders: list[bytes] }
 
-fn switches(self: term) -> list[switch_seen] {
-  self.values_folded([], |seen, v| match v.kind {
-    v_switch(scrutinee, arms) => match scrutinee.var_name() {
+fn switches(self, seen: list[switch_seen]) -> list[switch_seen] derived {
+  fold field in self from s = seen { if type_holds[field.type, value]() { field.value.switches(s) } else { s } }
+}
+
+fn switches(self: value, seen: list[switch_seen]) -> list[switch_seen] {
+  match self.kind {
+    v_switch(scrutinee, arms) => arms.switches(match scrutinee.var_name() {
       found(name) => arms.folded(seen, |more, arm| cons(head: switch_seen(scrutinee: name, binders: arm.bound_names()),
         tail: more)),
       missing() => seen
-    },
-    v_call(_, _, _) | v_call_indirect(_, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _)
-      | v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _, _) => seen
-  })
+    }),
+    others => derived self.switches(seen)
+  }
 }
 
 fn binders_on(self: list[switch_seen], name: bytes) -> list[bytes] {
@@ -267,7 +281,7 @@ fn shrinking_funcs(self: list[func_calls], found_so_far: map[bytes, i64]) -> map
   match self {
     nil() => found_so_far,
     cons(head, tail) => tail.shrinking_funcs(if not head.sites.calls_label(head.func.name) { found_so_far } else {
-      match head.shrinking_from(head.func.body.switches(), head.func.params, 0) {
+      match head.shrinking_from(head.func.body.switches([]),head.func.params, 0) {
         found(index) => found_so_far.with_entry(head.func.name, index),
         missing() => found_so_far
       }
@@ -319,18 +333,30 @@ fn is_built(self: value, built: map[bytes, bool]) -> bool {
   }
 }
 
-fn calls(self: term) -> calls_seen {
-  self.values_and_lets_folded(calls_seen(sites: [], built: empty_map(), shaped: empty_map()), |seen, v| match v.kind {
+fn calls(self, seen: calls_seen) -> calls_seen derived {
+  fold field in self from s = seen { if type_holds[field.type, value]() { field.value.calls(s) } else { s } }
+}
+
+fn calls(self: step, seen: calls_seen) -> calls_seen {
+  match self {
+    st_let(name, _, bound) => {
+      let after = bound.calls(seen);
+      after with {
+        built: if bound.is_built(after.built) { after.built.with_entry(name, true) } else { after.built },
+        shaped: if bound.is_shaped(after.shaped) { after.shaped.with_entry(name, true) } else { after.shaped }
+      }
+    },
+    others => derived self.calls(seen)
+  }
+}
+
+fn calls(self: value, seen: calls_seen) -> calls_seen {
+  match self.kind {
     v_call(name, type_args, args) => seen with {
       sites: cons(head: call_site(label: name.call_label(type_args), args: args), tail: seen.sites)
     },
-    v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) | v_atom(_) | v_neg(_, _)
-      | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _) | v_call_indirect(_, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => seen
-  }, |seen, name, bound| seen with {
-    built: if bound.is_built(seen.built) { seen.built.with_entry(name, true) } else { seen.built },
-    shaped: if bound.is_shaped(seen.shaped) { seen.shaped.with_entry(name, true) } else { seen.shaped }
-  })
+    others => derived self.calls(seen)
+  }
 }
 
 record func_calls { func: ir_func, sites: list[call_site], built: map[bytes, bool], shaped: map[bytes, bool] }
@@ -339,7 +365,7 @@ fn with_calls(self: list[ir_func]) -> list[func_calls] {
   match self {
     nil() => [],
     cons(head, tail) => {
-      let seen = head.body.calls();
+      let seen = head.body.calls(calls_seen(sites: [], built: empty_map(), shaped: empty_map()));
       cons(head: func_calls(func: head, sites: seen.sites, built: seen.built, shaped: seen.shaped), tail: tail.with_calls())
     }
   }
@@ -702,15 +728,33 @@ fn entered(self: scope, s: step) -> scope {
 
 fn armed(self: scope, arm: ir_arm) -> scope { self.shadowed_by(arm.bound_names()) }
 
-fn sites(self: term, walk: site_walk, sc: scope, sites: map[bytes, list[passed_value]])
+fn sites(self, walk: site_walk, sc: scope, seen: map[bytes, list[passed_value]]) -> map[bytes, list[passed_value]]
+  derived {
+  fold field in self from s = seen { if type_holds[field.type, value]() { field.value.sites(walk, sc, s) } else { s } }
+}
+
+fn sites(self: term, walk: site_walk, sc: scope, seen: map[bytes, list[passed_value]]) -> map[bytes, list[passed_value]] {
+  self.steps.sites_before(walk, sc, seen, self.result)
+}
+
+fn sites_before(self: list[step], walk: site_walk, sc: scope, seen: map[bytes, list[passed_value]], result: value)
   -> map[bytes, list[passed_value]] {
-  self.values_folded_scoped(sc, sites, |inner, s| inner.entered(s), |inner, arm| inner.armed(arm),
-    |inner, seen, v| match v.kind {
-      v_call(name, type_args, args) => seen.sites_at_call(walk, inner.env, name.call_label(type_args), args),
-      v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) | v_atom(_) | v_neg(_, _)
-        | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _) | v_call_indirect(_, _)
-        | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => seen
-    })
+  match self {
+    nil() => result.sites(walk, sc, seen),
+    cons(head, tail) => tail.sites_before(walk, sc.entered(head), head.sites(walk, sc, seen), result)
+  }
+}
+
+fn sites(self: ir_arm, walk: site_walk, sc: scope, seen: map[bytes, list[passed_value]])
+  -> map[bytes, list[passed_value]] {
+  self.body.sites(walk, sc.armed(self), seen)
+}
+
+fn sites(self: value, walk: site_walk, sc: scope, seen: map[bytes, list[passed_value]]) -> map[bytes, list[passed_value]] {
+  match self.kind {
+    v_call(name, type_args, args) => seen.sites_at_call(walk, sc.env, name.call_label(type_args), args),
+    others => derived self.sites(walk, sc, seen)
+  }
 }
 
 fn params_scope(self: list[bytes], passed: list[maybe[fixed]], sc: scope) -> scope {
@@ -1114,19 +1158,38 @@ fn fixed_arg_at(self: unrolling, sc: scope, own: bytes, label: bytes, args: list
   }
 }
 
-fn has_fixed_call(self: unrolling, sc: scope, own: bytes, t: term) -> bool {
-  t.any_value_scoped(sc, |inner, s| inner.entered(s), |inner, arm| inner.armed(arm), |inner, v| match v.kind {
-    v_call(name, type_args, args) => self.fixed_arg_at(inner, own, name.call_label(type_args), args),
-    v_short(_, _, _) | v_if(_, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) | v_atom(_) | v_neg(_, _)
-      | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _) | v_call_indirect(_, _)
-      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) => false
-  })
+fn fixed_call(self, u: unrolling, sc: scope, own: bytes) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen }
+    else if type_holds[field.type, value]() { field.value.fixed_call(u, sc, own) }
+    else { seen }
+  }
+}
+
+fn fixed_call(self: term, u: unrolling, sc: scope, own: bytes) -> bool {
+  self.steps.fixed_call_before(u, sc, own, self.result)
+}
+
+fn fixed_call_before(self: list[step], u: unrolling, sc: scope, own: bytes, result: value) -> bool {
+  match self {
+    nil() => result.fixed_call(u, sc, own),
+    cons(head, tail) => head.fixed_call(u, sc, own) or tail.fixed_call_before(u, sc.entered(head), own, result)
+  }
+}
+
+fn fixed_call(self: ir_arm, u: unrolling, sc: scope, own: bytes) -> bool { self.body.fixed_call(u, sc.armed(self), own) }
+
+fn fixed_call(self: value, u: unrolling, sc: scope, own: bytes) -> bool {
+  match self.kind {
+    v_call(name, type_args, args) => u.fixed_arg_at(sc, own, name.call_label(type_args), args),
+    others => derived self.fixed_call(u, sc, own)
+  }
 }
 
 fn unrolled_func(self: unrolling, f: func_calls, params: map[bytes, list[maybe[fixed]]]) -> maybe[ir_func] {
   if not f.could_unroll(self.shrinking, self.possible) { missing() } else {
     let start = f.func.start_scope(params);
-    if not self.has_fixed_call(start, f.func.name, f.func.body) { missing() } else {
+    if not f.func.body.fixed_call(self, start, f.func.name) { missing() } else {
       let body = self.simplified_term(start, [active_unroll(label: f.func.name, size: 0)], 0, false, f.func.body);
       if body.unfolded {
         found(value: f.func with {
