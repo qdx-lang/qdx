@@ -39,10 +39,11 @@ compiler/
       machine/     the check for an older machine
       profile/     writing the region profile
       elf/         the Linux executable file, and pe/ later for Windows
-  test/        qdx test: running tests and reporting them
-    cache/       results kept between runs
-    mutants/     mutation runs
-    coverage/    the static coverage report
+  test/        qdx test: a plain run, mutants or coverage, picked from the command line
+    cache/       results kept between runs, under build/test/
+    run/         running a program's tests and reading their results
+    mutants/     mutation runs, on run/
+    coverage/    the static coverage report, on run/
   bench/       qdx bench
 ```
 
@@ -92,12 +93,6 @@ The order of the parts inside `check/`, from the bottom, is `checked`, `builtins
 
 The passes lean on helpers in `fields.qdx`, `inline.qdx` and `unbox.qdx`, which is why nearly every pass depends on those three. Once the walks are derived, the helpers that remain move into `ir.qdx` beside the tree they serve, and each pass then depends only on the tree. Whether a pass then becomes a module inside `ir/` is decided by measuring how much of it is left, since a module per pass is only worth having if it makes testing one pass faster.
 
-## `test/` and `bench/`
-
-`testing.qdx`, `cache.qdx`, `mutants.qdx` and `coverage.qdx` in the compiler's root become `test/` with its parts, since the cache keeps test results, mutation runs measure how well the tests catch a change, and coverage measures what the tests reach. `bench.qdx` becomes `bench/`. It counts what code costs rather than whether it is right, and shares nothing with running tests, and it shrinks first under `primitives.md`.
-
-Running a program from memory in `main.qdx`, with `memfd_create` and `execveat`, and finding the compiler's own path in `workspace`, through `/proc/self/exe`, move behind functions in `std/process` and `std/io`, so the compiler has no system call of its own.
-
 ## Large files after the walks
 
 These are the seams each large file already has. They are checked again after the derived walks land, since the walking is much of what makes them long.
@@ -110,7 +105,7 @@ These are the seams each large file already has. They are checked again after th
 
 ## Order of work
 
-1. The tree of components, moving today's directories and loose files to their places above with no change to what they do, and the compiler's system calls behind `std`. It comes first so that every later step, the walkers included, is written in the place it ends up.
+1. Built: the tree of components, with the stages run where they live, `test/` cut into `cache`, `run`, `mutants` and `coverage`, and the compiler's system calls behind `std`, each move leaving `tasks` and the examples byte for byte the same. `elf/` sits in `codegen/` until step 3 makes `exec/` and puts it there. It came first so that every later step, the walkers included, is written in the place it ends up.
 2. The walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
 3. `codegen/`, with `x86` at its bottom, `exec` and its `linux` modules as step 3 of `targets.md`, and the rest of `emit.qdx` split from `places` up.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
