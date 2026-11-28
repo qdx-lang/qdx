@@ -23,12 +23,14 @@ In order of importance:
 
 ## The derived version of a function
 
-Functions that take `self` share a name across types, as `language.md` describes under modules. Such a family is a walk when one of its functions has a `match` ending in `others => derived self.f(...)`. Its derived version for a type applies `f` to each field that leads to a type with a written function in the family, through every type a field can hold, and does nothing with the other fields. What it does with the results comes from the signature, which has one of two shapes.
+Functions that take `self` share a name across types, as `language.md` describes under modules. Such a family is a walk when one of its functions has a `match` ending in `others => derived self.f(...)`. Its derived version for a type applies `f` to each field that leads to a type with a written function in the family, through every type a field can hold, and does nothing with the other fields. What it does with the results comes from the signature, which has one of three shapes.
 
 - **A rewrite** gives `self`'s type, as `fn renamed(self: value, suffix: bytes) -> value`. The derived version makes the same case again with each such field replaced by `f` of it.
 - **A fold** gives the type of exactly one other parameter, as `fn escaped(self: value, seen: map[bytes, bool]) -> map[bytes, bool]`. The derived version passes that parameter through each such field in declaration order, so `then_term` is folded before `else_term` and the steps before the result.
 
-The other parameters go to every field unchanged. A signature of neither shape cannot have `others`, and the error names the two shapes.
+- **A test** gives `bool` and takes no `bool`, as `fn has_copy(self: value) -> bool`. The signature cannot tell whether some field must hold or every field, so the arm says which, as `others => derived any self.has_copy()` or `others => derived all self.has_copy()`. `any` stops at the first field that holds and `all` at the first that does not, and a case with no field that leads to a written function gives `false` for `any` and `true` for `all`, as `any` and `all` in `core/list.qdx` do on an empty list.
+
+The other parameters go to every field unchanged. A signature of none of the three shapes cannot have `others`, and the error names them. A test written without `any` or `all` is refused with both forms, since guessing one would make a pass that means the other wrong with no error. A function that gives `bool` and takes a `bool` is a fold, for a pass whose state is a `bool`.
 
 A call on a type with no written function, such as `f.body.escaped(empty_map())` on a `term`, uses the derived version when that type leads to a written one, so `term`, `list[step]`, `step`, `ir_arm` and `value_kind` need nothing written. On a type that leads to none, the call is refused as a call to a function that does not exist.
 
@@ -48,7 +50,7 @@ That is the whole of `escaped`, where `ir/unroll.qdx` has four walkers today and
 
 The `match` that ends in `others` may be on `self`, when `self` is a union, or on a field of `self` whose type is a union, as `self.kind` is in `value`. Each case not written out gets the derived version of `self`'s type unrolled with that field's case known, so the case's fields are reached directly and the case is read once. The same holds in an `impl`, which today allows the `match` only on `self`.
 
-The rules `others` has stay. It is the last arm, it stands alone, and its body is the derived call of the same function with the same arguments.
+The rules `others` has stay. It is the last arm, it stands alone, and its body is the derived call of the same function with the same arguments, with `any` or `all` after `derived` for a test.
 
 ## Passes that carry a scope
 
@@ -56,9 +58,9 @@ The derived version passes the same arguments to every field, so a pass whose `l
 
 A pass that splices steps in front of a value, such as `simplified` in `ir/unroll.qdx`, returns them with the value and writes the functions for `list[step]` and `term` that place them, in the same way.
 
-## Open question
+## Why a test names `any` or `all`
 
-A function that gives `bool` and takes no `bool`, such as `has_copy` in `ir/copies.qdx`, has neither shape, since its derived version could mean that some field holds or that every field does. About eight sets of walkers in `ir/` have this shape, judging by their names, six asking whether any field holds, such as `has_vec_update`, and two whether all do, `neither_branches_nor_calls` and `check_self_calls`, and each stops at the first answer. It could be written as a fold over a `bool`, which visits every field and loses the early stop, or the form could say which it is, as `others => derived any` and `others => derived all`. The count of such passes after the others move decides it.
+About eight sets of walkers in `ir/` are tests, judging by their names, six asking whether any field holds, such as `has_vec_update`, and two whether all do, `neither_branches_nor_calls` and `check_self_calls`, and each stops at the first answer. Written as a fold over a `bool`, a test would visit every field after its answer was known, so it would cost more than the walk written by hand. Taking `any` as the default and writing `all` as its negation would make a pass that means `all` but leaves out the negation wrong with no error, since every case not written would give `false`. Naming the word in the arm costs one word, uses the words `core` already has, and is what OCaml's `ppx_visitors` asks for its `reduce` visitors, which take the way results combine from the author.
 
 ## What happens to the closure traversals
 
@@ -68,7 +70,7 @@ A function that gives `bool` and takes no `bool`, such as `has_copy` in `ir/copi
 
 ## Order of work
 
-1. `others` in a function of a family, with the two shapes, the derived version made for each type that leads to a written function, and the docs under modules and derived functions in `language.md`.
+1. `others` in a function of a family, with the three shapes, the derived version made for each type that leads to a written function, and the docs under modules and derived functions in `language.md`.
 2. `others` in a `match` on a union field of `self`, with each case's derived version unrolled for that case, in functions and in `impl`s.
 3. `fn_refs` in `ir/checks.qdx` rewritten in this form and measured against the walk written by hand, which it must match, before any other pass moves.
-4. The passes already moved onto closure traversals rewritten in this form, then step 1 of `layout.md` continued, deleting each traversal when its last user goes, and the open question settled from the count.
+4. The passes already moved onto closure traversals rewritten in this form, then step 1 of `layout.md` continued, deleting each traversal when its last user goes.
