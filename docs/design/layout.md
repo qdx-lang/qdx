@@ -8,14 +8,15 @@ The top of `compiler/` holds the compiler's real components and nothing else. Ea
 
 ```text
 compiler/
-  main.qdx     reads the command line and runs a command
+  main.qdx     reads the command line and runs the command it names, holding no stage of its own
   report/      diagnostics: positions in messages, errors gathered and printed
   source/      the program as written: the AST, positions, names and addresses, from ast/ and names/
   workspace/   finding a program's directories and reading its files
   lex/         tokens
   parse/       tokens to the AST
+    runtime/     the world runtime's source, added to a program that declares a world, until worlds move into engine/
   resolve/     names to what they mean, and the layers between directories
-  check/       the AST to the checked, monomorphic program
+  check/       the AST to the checked, monomorphic program, and every stage up to it from a program's directory
     checked/     the checked tree, which ir/ reads
     builtins/    the built-in functions and their machine operations
     hash/        each function's identity by the BLAKE3 hash of its code
@@ -25,7 +26,7 @@ compiler/
     mono/        copies of generic functions, function-type variants, the closure flow analysis
     ambient/     inferring and lowering ambients
   ir/          the checked program to optimised IR, with the IR and one file per pass
-  codegen/     the IR to an executable
+  codegen/     the IR to an executable, and a checked program or a program's directory to one
     x86/         encoding instructions and the code tree, knowing nothing of qdx
     places/      where each value lives and how it moves between registers and the frame
     regalloc/    liveness and register allocation
@@ -38,7 +39,6 @@ compiler/
       machine/     the check for an older machine
       profile/     writing the region profile
       elf/         the Linux executable file, and pe/ later for Windows
-    runtime/     the world runtime, until worlds move into engine/
   test/        qdx test: running tests and reporting them
     cache/       results kept between runs
     mutants/     mutation runs
@@ -54,6 +54,7 @@ compiler/
 - **A directory is a module, a test unit and a layer.** The cache fingerprints a directory, `qdx test compiler/ir` builds all of it, and one test there takes 195 ms against 1.7 s for the whole directory. The rule that no two directories depend on each other is the only structure the compiler checks, so a boundary that matters is a directory boundary.
 - **Whatever can stand alone inside a component is its own module.** A part that the rest of its component uses, and that uses nothing of the rest, becomes a directory inside it, and only parts that truly call each other stay together. A module is also a namespace, so a small module can use short names. Inside `check/ambient`, `scan_amb_expr` can be `scanned`, where today 14,000 lines of `check/` share one set of names and every name carries a prefix to stay apart. A split starts by moving the shared base down, since a part can only leave when what it needs sits below it.
 - **A file holds one concern and is named for it.** Files in one directory share a namespace, so splitting a file costs nothing. There is no limit on lines, since any number would be picked by feel. A file that holds two concerns is two files.
+- **A command holds no stage.** The stages are run where they live, from a program's directory to the checked program by `check_and_hash` in `check/` and on to the executable by `compiled` in `codegen/`, so `main.qdx`, `test/` and `bench/` share them and no command depends on another or on `main.qdx`.
 - **A lower layer returns requests instead of calling up.** When a stage finds that something more is needed, it says so in its result, and the stage above acts on it. This is what breaks the cycles in `check/`.
 - **A pass writes only the cases it cares about.** The rest of the walk is derived from the tree's types, as derived functions without a trait in `docs/content/language.md` describe, so no pass walks a tree by hand.
 - **The OS is chosen once, at the bottom.** The compiler meets two OSes. The host, which it runs on, appears only at the two ends, reading sources and writing or running the result, and the target, which it builds for, appears only in `codegen/exec`. The rest is pure.
