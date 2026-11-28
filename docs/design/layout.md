@@ -63,7 +63,7 @@ compiler/
 
 ## One traversal per tree
 
-The checked tree, the IR and the AST each get their traversals in the module that defines them. For the IR the first one is built, `values_folded`, which reaches every value in steps, arms and nested terms and folds a closure over them. `any_value` and `values_mapped` follow, with forms that also pass the names bound on the way down for the passes that need scope.
+The checked tree, the IR and the AST each get their traversals in the module that defines them. For the IR these are built: `values_folded`, which reaches every value in steps, arms and nested terms and folds a closure over them, `names_folded` over every bound name, `values_and_lets_folded`, which also sees each `let` after the values inside it, and `values_folded_scoped` and `any_value_scoped`, which pass each value the scope that the steps and arm before it made. `values_mapped` follows for the passes that rewrite the tree. A pass that needs two of these at once uses the one that does both, since a second walk over each body cost the compiler building `tasks` 226,000 instructions where one walk cost 39,000.
 
 The sets of functions that each pass writes today, such as `escaped_in_term`, `escaped_in_steps`, `escaped_in_arms` and `escaped_in_value` in `ir/unroll.qdx`, become one call with a closure that handles the cases the pass cares about. Replacing those four with one `escaped` left `tasks` byte for byte the same and cost the compiler building `tasks` 1,552 more instructions, 0.0003%, so a closure written at the call is as cheap as the walk written by hand.
 
