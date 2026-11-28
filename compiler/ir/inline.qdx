@@ -28,7 +28,7 @@ fn funcs_by_label(self: list[ir_func], table: map[bytes, ir_func]) -> map[bytes,
   }
 }
 
-fn calls_itself(self: ir_func) -> bool { self.body.labels_in_term([]).contains(self.name) }
+fn calls_itself(self: ir_func) -> bool { self.body.labels_in(true, true, []).contains(self.name) }
 
 fn only_forwards(self: ir_func) -> bool {
   self.body.steps.len() == 0 and match self.body.result.kind {
@@ -39,28 +39,24 @@ fn only_forwards(self: ir_func) -> bool {
   }
 }
 
-fn neither_branches_nor_calls_value(self: value) -> bool {
-  match self.kind {
-    v_block(body) | v_region(body, _, _) => body.neither_branches_nor_calls(),
-    v_call(_, _, _) | v_call_indirect(_, _) | v_short(_, _, _) | v_if(_, _, _) | v_switch(_, _) => false,
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_builtin(_, _) | v_get(_, _, _, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => true
+fn branches_or_calls(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value]() { field.value.branches_or_calls() } else { seen }
   }
 }
 
-fn neither_branches_nor_calls_steps(self: list[step]) -> bool {
+fn branches_or_calls(self: step) -> bool {
   match self {
-    nil() => true,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) => bound.neither_branches_nor_calls_value() and tail.neither_branches_nor_calls_steps(),
-      st_run(ran) => ran.neither_branches_nor_calls_value() and tail.neither_branches_nor_calls_steps(),
-      st_fields(_, _) => false
-    }
+    st_fields(_, _) => true,
+    others => derived self.branches_or_calls()
   }
 }
 
-fn neither_branches_nor_calls(self: term) -> bool {
-  self.steps.neither_branches_nor_calls_steps() and self.result.neither_branches_nor_calls_value()
+fn branches_or_calls(self: value) -> bool {
+  match self.kind {
+    v_call(_, _, _) | v_call_indirect(_, _) | v_short(_, _, _) | v_if(_, _, _) | v_switch(_, _) => true,
+    others => derived self.branches_or_calls()
+  }
 }
 
 fn inlinable(self: inlining, label: bytes, active: list[bytes]) -> maybe[ir_func] {
@@ -80,7 +76,7 @@ fn candidates_of(self: list[map_entry[bytes, i64]], table: map[bytes, ir_func], 
           missing() => chosen,
           found(f) =>
             if f.calls_itself()
-              or (head.value != 1 and not f.only_forwards() and not f.body.neither_branches_nor_calls()) { chosen }
+              or (head.value != 1 and not f.only_forwards() and f.body.branches_or_calls()) { chosen }
             else { chosen.with_entry(head.key, f) }
         }
       })
@@ -225,39 +221,19 @@ fn param_bound(self: list[bytes], args: list[atom], suffix: bytes, done: list[st
     renames.with_entry(param, param ++ suffix), bound)
 }
 
-fn names_bound_in_term(self: term, later: list[bytes]) -> list[bytes] {
-  self.steps.names_bound_in_steps(self.result.names_bound_in_value(later))
+fn names_bound(self, seen: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = seen { if type_holds[field.type, step]() { field.value.names_bound(s) } else { s } }
 }
 
-fn names_bound_in_steps(self: list[step], later: list[bytes]) -> list[bytes] {
+fn names_bound(self: step, seen: list[bytes]) -> list[bytes] {
   match self {
-    nil() => later,
-    cons(head, tail) => match head {
-      st_let(name, _, bound) => cons(head: name, tail: bound.names_bound_in_value(tail.names_bound_in_steps(later))),
-      st_run(ran) => ran.names_bound_in_value(tail.names_bound_in_steps(later)),
-      st_fields(names, bound) => names ++ bound.names_bound_in_value(tail.names_bound_in_steps(later))
-    }
+    st_let(name, _, bound) => cons(head: name, tail: bound.names_bound(seen)),
+    st_fields(names, bound) => names ++ bound.names_bound(seen),
+    others => derived self.names_bound(seen)
   }
 }
 
-fn names_bound_in_arms(self: list[ir_arm], later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => head.bound_names() ++ head.body.names_bound_in_term(tail.names_bound_in_arms(later))
-  }
-}
-
-fn names_bound_in_value(self: value, later: list[bytes]) -> list[bytes] {
-  match self.kind {
-    v_short(_, _, right) => right.names_bound_in_term(later),
-    v_if(_, then_term, else_term) => then_term.names_bound_in_term(else_term.names_bound_in_term(later)),
-    v_block(body) | v_region(body, _, _) => body.names_bound_in_term(later),
-    v_switch(_, arms) => arms.names_bound_in_arms(later),
-    v_call(_, _, _) | v_call_indirect(_, _) | v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => later
-  }
-}
+fn names_bound(self: ir_arm, seen: list[bytes]) -> list[bytes] { self.body.names_bound(self.bound_names() ++ seen) }
 
 fn param_bindings(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
   renames: map[bytes, bytes], bound: list[bytes]) -> got_bindings {
@@ -280,7 +256,7 @@ record got_bindings { steps: list[step], renames: map[bytes, bytes] }
 
 fn inlined_call(self: inlining, active: list[bytes], v: value, f: ir_func, args: list[atom]) -> value {
   let suffix = inlined_mark ++ fresh_inline_id().to_text();
-  let bindings = f.params.param_bindings(args, suffix, [], empty_map(), f.body.names_bound_in_term([]));
+  let bindings = f.params.param_bindings(args, suffix, [], empty_map(), f.body.names_bound([]));
   let body = f.body.renamed_term(bindings.renames, suffix, false);
   let inner = self.inlined_term(cons(head: f.name, tail: active), body);
   value(at: v.at, kind: v_block(body: term(steps: bindings.steps ++ inner.steps, result: inner.result)))
@@ -368,8 +344,8 @@ fn reached_from(self: map[bytes, ir_func], pending: list[bytes], seen: map[bytes
         match self.value_of(head) {
           missing() => self.reached_from(tail, seen.with_entry(head, true), counting, counts),
           found(f) => {
-            let direct = f.body.term_calls(true, false, []);
-            let taken = f.body.term_calls(false, true, []);
+            let direct = f.body.labels_in(true, false, []);
+            let taken = f.body.labels_in(false, true, []);
             let calls = if taken == [] { direct } else { taken ++ direct };
             self.reached_from(calls ++ tail, seen.with_entry(head, true), counting,
               if counting { direct.with_counts(counts) } else { counts })
@@ -386,71 +362,35 @@ fn with_counts(self: list[bytes], counts: map[bytes, i64]) -> map[bytes, i64] {
   }
 }
 
-fn atom_calls(self: atom, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  if not include_fn_refs { later } else {
+fn labels_in(self, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = seen { if type_holds[field.type, atom]() { field.value.labels_in(direct, fn_refs, s) } else { s } }
+}
+
+fn labels_in(self: atom, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] {
+  if not fn_refs { seen } else {
     match self.kind {
-      a_fn(name) => cons(head: name, tail: later),
-      a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => later
+      a_fn(name) => cons(head: name, tail: seen),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => seen
     }
   }
 }
 
-fn atoms_calls(self: list[atom], include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => head.atom_calls(include_fn_refs, tail.atoms_calls(include_fn_refs, later))
-  }
-}
-
-fn placed_calls(self: list[placed_atom], include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => head.value.atom_calls(include_fn_refs, tail.placed_calls(include_fn_refs, later))
-  }
-}
-
-fn term_calls(self: term, include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  self.steps.steps_calls(include_direct, include_fn_refs, self.result.value_calls(include_direct, include_fn_refs, later))
-}
-
-fn steps_calls(self: list[step], include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => match head {
-      st_let(_, _, bound) | st_fields(_, bound) =>
-        bound.value_calls(include_direct, include_fn_refs, tail.steps_calls(include_direct, include_fn_refs, later)),
-      st_run(ran) => ran.value_calls(include_direct, include_fn_refs, tail.steps_calls(include_direct, include_fn_refs, later))
-    }
-  }
-}
-
-fn arms_calls(self: list[ir_arm], include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => later,
-    cons(head, tail) => head.body.term_calls(include_direct, include_fn_refs, tail.arms_calls(include_direct, include_fn_refs, later))
-  }
-}
-
-fn value_calls(self: value, include_direct: bool, include_fn_refs: bool, later: list[bytes]) -> list[bytes] {
+fn labels_in(self: value, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] {
   match self.kind {
-    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => a.atom_calls(include_fn_refs, later),
-    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
-      left.atom_calls(include_fn_refs, right.atom_calls(include_fn_refs, later)),
-    v_short(_, left, right) =>
-      left.atom_calls(include_fn_refs, right.term_calls(include_direct, include_fn_refs, later)),
-    v_if(cond, then_term, else_term) => cond.atom_calls(include_fn_refs,
-      then_term.term_calls(include_direct, include_fn_refs, else_term.term_calls(include_direct, include_fn_refs, later))),
     v_call(name, type_args, args) => {
-      let rest = args.atoms_calls(include_fn_refs, later);
-      if include_direct { cons(head: name.call_label(type_args), tail: rest) } else { rest }
+      let rest = args.labels_in(direct, fn_refs, seen);
+      if direct { cons(head: name.call_label(type_args), tail: rest) } else { rest }
     },
-    v_call_indirect(callee, args) => callee.atom_calls(include_fn_refs, args.atoms_calls(include_fn_refs, later)),
-    v_builtin(which, args) => match which {
-      m_function_at(_, entries) | m_function_hash_at(_, entries) =>
-        if include_fn_refs { entries ++ args.atoms_calls(include_fn_refs, later) }
-        else { args.atoms_calls(include_fn_refs, later) },
-      m_closure(label) => if include_fn_refs { cons(head: label, tail: args.atoms_calls(include_fn_refs, later)) }
-        else { args.atoms_calls(include_fn_refs, later) },
+    v_builtin(which, args) => which.labels_held(fn_refs, args.labels_in(direct, fn_refs, seen)),
+    others => derived self.labels_in(direct, fn_refs, seen)
+  }
+}
+
+fn labels_held(self: machine_op@compiler/check/builtins, fn_refs: bool, later: list[bytes]) -> list[bytes] {
+  if not fn_refs { later } else {
+    match self {
+      m_function_at(_, entries) | m_function_hash_at(_, entries) => entries ++ later,
+      m_closure(label) => cons(head: label, tail: later),
       m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
         | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_bench_barrier()
         | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)
@@ -464,25 +404,15 @@ fn value_calls(self: value, include_direct: bool, include_fn_refs: bool, later: 
         | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
         | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
         | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
-        | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() =>
-        args.atoms_calls(include_fn_refs, later)
-    },
-    v_world(_, _, _, _, args) => args.atoms_calls(include_fn_refs, later),
-    v_make(_, _, fields) => fields.placed_calls(include_fn_refs, later),
-    v_block(body) | v_region(body, _, _) => body.term_calls(include_direct, include_fn_refs, later),
-    v_switch(scrutinee, arms) =>
-      scrutinee.atom_calls(include_fn_refs, arms.arms_calls(include_direct, include_fn_refs, later))
+        | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => later
+    }
   }
-}
-
-fn labels_in_term(self: term, later: list[bytes]) -> list[bytes] {
-  self.term_calls(true, true, later)
 }
 
 pub fn fn_refs_in_funcs(self: list[ir_func], acc: list[bytes]) -> list[bytes] {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.fn_refs_in_funcs(head.body.term_calls(false, true, acc))
+    cons(head, tail) => tail.fn_refs_in_funcs(head.body.labels_in(false, true, acc))
   }
 }
 
