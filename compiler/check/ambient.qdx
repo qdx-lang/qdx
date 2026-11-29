@@ -213,16 +213,17 @@ fn scan_amb_expr(e: expr@compiler/check/checked, active: map[bytes, bool], info:
       let after_vals = scan_amb_binds(bindings, active, info, acc with { has_syntax: true });
       scan_amb_block(body, active.with_active_binds(bindings), info, after_vals)
     },
-    k_call(name, _, args) => {
+    k_call(name, type_args, args) => {
       let after_args = scan_amb_exprs(args, active, info, acc);
-      let rs = info.reads.value_of(name).unwrap_or([]);
-      let ms = info.muts.value_of(name).unwrap_or([]);
+      let label = name.instance_label@compiler/source(type_args);
+      let rs = info.reads.value_of(label).unwrap_or([]);
+      let ms = info.muts.value_of(label).unwrap_or([]);
       after_args with { reads: after_args.reads.merge_ambients(rs, active),
         muts: after_args.muts.merge_ambients(ms, active) }
     },
-    k_fn(name, _, _, captures) => {
+    k_fn(name, type_args, _, captures) => {
       let after_caps = scan_amb_captures(captures, active, info, acc);
-      let rs = info.reads.value_of(name).unwrap_or([]);
+      let rs = info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]);
       after_caps with { reads: after_caps.reads.merge_ambients(rs, active) }
     },
     k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
@@ -333,16 +334,17 @@ fn is_closure_func_name(name: bytes) -> bool {
 
 fn check_fn_refs_expr(e: expr@compiler/check/checked, info: amb_info) -> i64 {
   match e.kind {
-    k_fn(name, _, _, captures) => {
+    k_fn(name, type_args, _, captures) => {
       check_fn_refs_captures(captures, info);
+      let label = name.instance_label@compiler/source(type_args);
       if not is_closure_func_name(name) {
-        match info.reads.value_of(name).unwrap_or([]) {
+        match info.reads.value_of(label).unwrap_or([]) {
           nil() => 0,
           cons(first, _) => fail@compiler/report(e.at, "function '" ++ name.bare_name@compiler/source()
             ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' and cannot be used as a function value")
         }
       } else {
-        match info.muts.value_of(name).unwrap_or([]) {
+        match info.muts.value_of(label).unwrap_or([]) {
           nil() => 0,
           cons(first, _) => fail@compiler/report(e.at, "a closure cannot mutate ambient '"
             ++ first.bare_name@compiler/source() ++ "'")
@@ -592,8 +594,9 @@ fn scan_mut_keys_expr(e: expr@compiler/check/checked, info: amb_info, acc: list[
       scan_mut_keys_expr(right, info, scan_mut_keys_expr(left, info, acc)),
     k_if(cond, then_block, else_block) =>
       scan_mut_keys_block(else_block, info, scan_mut_keys_block(then_block, info, scan_mut_keys_expr(cond, info, acc))),
-    k_call(name, _, args) =>
-      amb_keys_of(info.muts.value_of(name).unwrap_or([]), scan_mut_keys_exprs(args, info, acc)),
+    k_call(name, type_args, args) =>
+      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]),
+        scan_mut_keys_exprs(args, info, acc)),
     k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
       scan_mut_keys_exprs(args, info, acc),
     k_call_indirect(callee, args) => scan_mut_keys_exprs(args, info, scan_mut_keys_expr(callee, info, acc)),
@@ -837,15 +840,16 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
     },
     k_call(name, type_args, args) => {
       let a = self.lower_amb_exprs(args, env, next);
-      let rs = runtime_ambs(self.info.reads.value_of(name).unwrap_or([]), self.types);
-      let ms = runtime_ambs(self.info.muts.value_of(name).unwrap_or([]), self.types);
+      let label = name.instance_label@compiler/source(type_args);
+      let rs = runtime_ambs(self.info.reads.value_of(label).unwrap_or([]), self.types);
+      let ms = runtime_ambs(self.info.muts.value_of(label).unwrap_or([]), self.types);
       let call_e = expr@compiler/check/checked(at: e.at,
         kind: k_call(name: name, type_args: type_args, args: a.exprs ++ extra_amb_args(rs, e.at, a.env)));
       match ms {
         nil() => amb_rw_expr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next),
         cons(_, _) => {
           let tmp_c = amb_call_prefix ++ a.next.to_text();
-          let ret_t = self.rets.value_of(name).unwrap_or(t_i64@compiler/source());
+          let ret_t = self.rets.value_of(label).unwrap_or(t_i64@compiler/source());
           let keys = amb_keys_of(ms, []);
           let tup_ty = t_tuple@compiler/source(items: cons(head: ret_t, tail: key_types(keys, self.types)));
           let ext = extract_keys(keys, e.at, tmp_c, tup_ty, 1, a.env, a.next + 1);
@@ -859,7 +863,8 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
     k_fn(name, type_args, fn_type, captures) => {
       let c = self.lower_amb_captures(captures, env, next);
       let extra = self.extra_amb_captures(
-        runtime_ambs(self.info.reads.value_of(name).unwrap_or([]), self.types), e.at, c.env);
+        runtime_ambs(self.info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), self.types),
+        e.at, c.env);
       amb_rw_expr(stmts: c.stmts, expr: expr@compiler/check/checked(at: e.at,
         kind: k_fn(name: name, type_args: type_args, fn_type: fn_type, captures: c.caps ++ extra)),
         env: c.env, next: c.next)
