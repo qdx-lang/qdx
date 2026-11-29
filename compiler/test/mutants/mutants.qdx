@@ -239,13 +239,17 @@ fn is_ordering_op(op: compare_op@compiler/check/checked) -> bool {
   }
 }
 
-fn collect_in_expr(self: expr@compiler/check/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
+fn collect_in(self, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants derived {
+  fold field in self from found = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.collect_in(nonzero, found) } else { found }
+  }
+}
+
+fn collect_in(self: expr@compiler/check/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self.kind {
-    k_int(_) | k_bytes(_) | k_var(_) => acc,
     k_bool(value) => acc.with_site_descs(self.at, [if value { "'true' -> 'false'" } else { "'false' -> 'true'" }]),
-    k_neg(_, operand) => operand.collect_in_expr(nonzero, acc.with_site_descs(self.at, ["'-x' -> 'x'"])),
-    k_not(operand) => operand.collect_in_expr(nonzero, acc.with_site_descs(self.at, ["'not x' -> 'x'"])),
-    k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) => operand.collect_in_expr(nonzero, acc),
+    k_neg(_, operand) => operand.collect_in(nonzero, acc.with_site_descs(self.at, ["'-x' -> 'x'"])),
+    k_not(operand) => operand.collect_in(nonzero, acc.with_site_descs(self.at, ["'not x' -> 'x'"])),
     k_binary(op, _, _, left, right) => {
       let here = match binary_mutant_desc(op) {
         missing() => acc,
@@ -257,7 +261,7 @@ fn collect_in_expr(self: expr@compiler/check/checked, nonzero: list[bytes], acc:
           | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
           | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => nonzero
       };
-      right.collect_in_expr(right_nz, left.collect_in_expr(nonzero, here))
+      right.collect_in(right_nz, left.collect_in(nonzero, here))
     },
     k_compare(op, _, left, right) => {
       let skip_boundary = is_ordering_op(op) and match var_compared_to_zero(left, right) {
@@ -265,15 +269,14 @@ fn collect_in_expr(self: expr@compiler/check/checked, nonzero: list[bytes], acc:
         found(name) => nonzero.contains(name)
       };
       let here = acc.with_compare_site(self.at, op, skip_boundary);
-      right.collect_in_expr(nonzero, left.collect_in_expr(nonzero, here))
+      right.collect_in(nonzero, left.collect_in(nonzero, here))
     },
     k_if(cond, then_block, else_block) => {
       let here = acc.with_site_descs(self.at, ["'if' -> always then", "'if' -> always else"]);
       let then_nz = nonzero_from_true(cond, nonzero);
       let else_nz = nonzero_from_false(cond, nonzero);
-      else_block.collect_in_block(else_nz, then_block.collect_in_block(then_nz, cond.collect_in_expr(nonzero, here)))
+      else_block.collect_in(else_nz, then_block.collect_in(then_nz, cond.collect_in(nonzero, here)))
     },
-    k_fn(_, _, _, captures) => captures.capture_values@compiler/check/checked().collect_in_exprs(nonzero, acc),
     k_builtin(which, args) => match which {
       m_vec_with_capacity(_) => acc,
       m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
@@ -290,56 +293,29 @@ fn collect_in_expr(self: expr@compiler/check/checked, nonzero: list[bytes], acc:
         | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
         | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
         | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
-        | m_simd_permute_lo128() | m_simd_permute_hi128() => args.collect_in_exprs(nonzero, acc)
+        | m_simd_permute_lo128() | m_simd_permute_hi128() => args.collect_in(nonzero, acc)
     },
-    k_call(_, _, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      args.collect_in_exprs(nonzero, acc),
-    k_call_indirect(callee, args) => args.collect_in_exprs(nonzero, callee.collect_in_expr(nonzero, acc)),
-    k_make(_, _, fields) => fields.collect_in_placed(nonzero, acc),
-    k_block(body) | k_region(body, _) => body.collect_in_block(nonzero, acc),
-    k_switch(scrutinee, arms, _) => arms.collect_in_arms(nonzero, scrutinee.collect_in_expr(nonzero, acc)),
-    k_by_type(_, machine, other) => other.collect_in_expr(nonzero, machine.collect_in_expr(nonzero, acc)),
-    k_ambient(_) | k_with(_, _) | k_set(_, _, _) => acc
+    k_ambient(_) | k_with(_, _) | k_set(_, _, _) => acc,
+    others => derived self.collect_in(nonzero, acc)
   }
 }
 
-fn collect_in_exprs(self: list[expr@compiler/check/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.collect_in_exprs(nonzero, head.collect_in_expr(nonzero, acc))
-  }
-}
-
-fn collect_in_placed(self: list[placed@compiler/check/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.collect_in_placed(nonzero, head.value.collect_in_expr(nonzero, acc))
-  }
-}
-
-fn collect_in_arms(self: list[arm@compiler/check/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.collect_in_arms(nonzero, head.body.collect_in_expr(nonzero, acc))
-  }
-}
-
-fn collect_in_stmts(self: list[stmt@compiler/check/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
+fn collect_in(self: list[stmt@compiler/check/checked], nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   match self {
     nil() => acc,
     cons(head, tail) => match head {
       s_bind(name, value) => {
         let next_nz = nonzero_from_divisors(value, nonzero).filtered(|n| n != name);
-        tail.collect_in_stmts(next_nz, value.collect_in_expr(nonzero, acc))
+        tail.collect_in(next_nz, value.collect_in(nonzero, acc))
       },
-      s_run(value) => tail.collect_in_stmts(nonzero_from_divisors(value, nonzero), value.collect_in_expr(nonzero, acc))
+      s_run(value) => tail.collect_in(nonzero_from_divisors(value, nonzero), value.collect_in(nonzero, acc))
     }
   }
 }
 
-fn collect_in_block(self: block@compiler/check/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
+fn collect_in(self: block@compiler/check/checked, nonzero: list[bytes], acc: collected_mutants) -> collected_mutants {
   let final_nz = self.stmts.shadowed_nonzero(nonzero);
-  self.result.collect_in_expr(final_nz, self.stmts.collect_in_stmts(nonzero, acc))
+  self.result.collect_in(final_nz, self.stmts.collect_in(nonzero, acc))
 }
 
 fn shadowed_nonzero(self: list[stmt@compiler/check/checked], nonzero: list[bytes]) -> list[bytes] {
@@ -805,7 +781,7 @@ fn eval_mutants_for_subjects(checked: program@compiler/check/checked, base_hashe
           let tests = checked.tests.subject_tests(fn_name);
           let subject_keep = tests.test_fn_names_set@compiler/test/run(empty_map());
           let base_tce_hash = tce_image_hash(checked, all_test_fns, subject_keep, base_hashes);
-          let specs = target.body.collect_in_block([], collected_mutants(next_site: 0, items: [])).items.reversed();
+          let specs = target.body.collect_in([], collected_mutants(next_site: 0, items: [])).items.reversed();
           eval_mutants(checked, base_hashes, all_test_fns, subject_keep, base_tce_hash,
             fn_name, tests, specs, base, rcache, mcache, no_cache, so_far)
         }
