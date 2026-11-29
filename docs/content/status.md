@@ -73,7 +73,7 @@ These are intended, and nothing below works today.
 - Pinned libraries in `build/libs/` with `qdx.lock`.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
-- Any target other than Linux on x86-64. Of those, qdx supports only what it calls x1, an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
+- Any target other than `x86_64-linux`. On it, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
 
 **The standard library**
 
@@ -112,6 +112,8 @@ These are intended, and nothing below works today.
 Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
+
+- `qdx build` and `qdx run` take `--target`, which names the processor and OS to build for, written as `x86_64-linux`. It is the one target today and the default. A name the compiler does not know stops the command with status 2 and lists the targets it can build for. A program on a machine older than its target now stops with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later`. `x1_needed@core/sys` is now `older_machine@core/sys`, made from the new `processor_level` and `linux_minimum`, and the positional argument of `qdx bench` shows as `<file-or-dir>`. **Breaking:** a program that names `x1_needed` must name `older_machine`.
 
 - A call to a copy of a generic function, such as a derived function for `list[arm]`, now passes the ambients that function uses. It passed none, so a derived function on a list that read an ambient was refused with an internal error, and one that changed an ambient could crash the program.
 

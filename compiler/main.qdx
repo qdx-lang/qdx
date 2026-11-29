@@ -24,7 +24,9 @@ union qdx_command {
     output: bytes,
     measure: maybe[build_measure],
     #[help = "Reorder and pad functions deterministically from this seed."]
-    layout_seed: maybe[i64]
+    layout_seed: maybe[i64],
+    #[help = "The processor and OS to build for, such as x86_64-linux. [default: the machine qdx runs on]"]
+    target: maybe[bytes]
   ),
   #[about = "Compile and run a program from memory."]
   run(
@@ -33,6 +35,8 @@ union qdx_command {
     measure: maybe[run_measure],
     #[help = "Reorder and pad functions deterministically from this seed."]
     layout_seed: maybe[i64],
+    #[help = "The processor and OS to build for, such as x86_64-linux. [default: the machine qdx runs on]"]
+    target: maybe[bytes],
     #[after_dash, help = "Arguments passed to the program."]
     arguments: list[bytes]
   ),
@@ -52,7 +56,7 @@ union qdx_command {
   #[about = "Run deterministic benchmarks."]
   bench(
     #[positional, help = "A .qdx benchmark file or directory of benchmark files."]
-    target: bytes,
+    file_or_dir: bytes,
     #[positional, help = "Only show benchmarks or measure labels containing this text."]
     filter: maybe[bytes],
     #[help = "Run only this size (for #[bench(sizes = [...])] benchmarks)."]
@@ -74,12 +78,28 @@ union qdx_command {
   clean()
 }
 
-fn run_command(program: maybe[bytes], measure: maybe[run_measure], layout_seed: maybe[i64],
+fn chosen_target(name: maybe[bytes]) -> target@compiler/codegen/target {
+  match name {
+    missing() => host_target@compiler/codegen/target(),
+    found(wanted) => match target_named@compiler/codegen/target(wanted) {
+      found(target) => target,
+      missing() => {
+        let message = "error: unknown target '" ++ wanted ++ "'\nqdx builds for " ++ target_names@compiler/codegen/target()
+          ++ "\n";
+        write_fully(fd_stderr@core/sys, raw_addr(message), message.len());
+        halt(status_bad_command_line@std/cli)
+      }
+    }
+  }
+}
+
+fn run_command(program: maybe[bytes], measure: maybe[run_measure], layout_seed: maybe[i64], target: maybe[bytes],
   arguments: list[bytes]) -> i64 {
   let program_name = program.unwrap_or(".").trimmed_program@compiler/workspace();
   let profile = measure == found(value: run_profile_regions());
   let counting = measure == found(value: run_count_instructions());
-  let image = compiled@compiler/codegen(program_name, profile, counting, false, layout_seed, "main");
+  let image = compiled@compiler/codegen(program_name, chosen_target(target), profile, counting, false, layout_seed,
+    "main");
   match image_of@std/process(image) {
     err(_) => panic("cannot hold the compiled program in memory"),
     ok(held) => {
@@ -96,12 +116,12 @@ fn ensure_parent_dir(path: bytes) -> i64 {
 }
 
 fn build_command(program: maybe[bytes], output: bytes, measure: maybe[build_measure],
-  layout_seed: maybe[i64]) -> i64 {
+  layout_seed: maybe[i64], target: maybe[bytes]) -> i64 {
   let profile = measure == found(value: profile_regions());
   let counting = measure == found(value: count_instructions());
   let symbols = measure == found(value: symbols());
-  let image = compiled@compiler/codegen(program.unwrap_or(".").trimmed_program@compiler/workspace(), profile, counting,
-    symbols, layout_seed, "main");
+  let image = compiled@compiler/codegen(program.unwrap_or(".").trimmed_program@compiler/workspace(),
+    chosen_target(target), profile, counting, symbols, layout_seed, "main");
   ensure_parent_dir(output);
   write_file@std/io(output, image, mode_executable@std/io).unwrap();
   0
@@ -128,11 +148,11 @@ fn clean_command() -> i64 {
 
 fn main() -> i64 {
   match parsed_command@std/cli[qdx_command]("qdx") {
-    build(program, output, measure, layout_seed) => build_command(program, output, measure, layout_seed),
-    run(program, measure, layout_seed, arguments) => run_command(program, measure, layout_seed, arguments),
+    build(program, output, measure, layout_seed, target) => build_command(program, output, measure, layout_seed, target),
+    run(program, measure, layout_seed, target, arguments) => run_command(program, measure, layout_seed, target, arguments),
     test(program, filter, no_cache, mutants, coverage) => test_command@compiler/test(program, filter, no_cache, mutants, coverage),
-    bench(target, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu) =>
-      bench_command@compiler/bench(target, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu),
+    bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu) =>
+      bench_command@compiler/bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu),
     clean() => clean_command()
   }
 }

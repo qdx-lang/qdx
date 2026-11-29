@@ -631,6 +631,8 @@ pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
 | `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
 | `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
 
+`status_bad_command_line@std/cli` is 2, the status `parsed_command` exits with on a bad command line, for a program that finds a mistake in a value after parsing.
+
 ## Testing
 
 In `core/report.qdx`, the trait `reported`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
@@ -698,7 +700,8 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)`.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_prctl`, `sys_landlock_create_ruleset`, `sys_landlock_add_rule`, `sys_landlock_restrict_self`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
-- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `x1_needed`, the message a program stops with when the machine is older than x1.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `older_machine`, the message a program stops with when the machine lacks something it needs.
+- **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
