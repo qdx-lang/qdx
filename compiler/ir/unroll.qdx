@@ -848,45 +848,22 @@ fn scalar_atom(self: atom, env: map[bytes, maybe[fixed]]) -> atom {
   }
 }
 
-fn scalar_atoms(self: list[atom], env: map[bytes, maybe[fixed]]) -> list[atom] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: head.scalar_atom(env), tail: tail.scalar_atoms(env))
-  }
+fn with_scalars(self, env: map[bytes, maybe[fixed]]) -> self derived {
+  let rebuilt = build like self from state = env {
+    part(value: if type_holds[field.type, atom]() { field.value.with_scalars(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
 }
 
-fn scalar_placed(self: list[placed_atom], env: map[bytes, maybe[fixed]]) -> list[placed_atom] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: placed_atom(slot: head.slot, value: head.value.scalar_atom(env)),
-      tail: tail.scalar_placed(env))
-  }
-}
+fn with_scalars(self: atom, env: map[bytes, maybe[fixed]]) -> atom { self.scalar_atom(env) }
+
+fn with_scalars(self: term, env: map[bytes, maybe[fixed]]) -> term { self }
 
 fn with_scalars(self: value, env: map[bytes, maybe[fixed]]) -> value {
-  value(at: self.at, kind: match self.kind {
-    v_atom(a) => v_atom(a: a.scalar_atom(env)),
-    v_neg(kind, operand) => v_neg(kind: kind, operand: operand.scalar_atom(env)),
-    v_not(operand) => v_not(operand: operand.scalar_atom(env)),
-    v_binary(op, kind, shift_signed, left, right) =>
-      v_binary(op: op, kind: kind, shift_signed: shift_signed, left: left.scalar_atom(env), right: right.scalar_atom(env)),
-    v_cast(from, to, operand) => v_cast(from: from, to: to, operand: operand.scalar_atom(env)),
-    v_short(op, left, right) => v_short(op: op, left: left.scalar_atom(env), right: right),
-    v_compare(op, compared, left, right) =>
-      v_compare(op: op, compared: compared, left: left.scalar_atom(env), right: right.scalar_atom(env)),
-    v_if(cond, then_term, else_term) => v_if(cond: cond.scalar_atom(env), then_term: then_term, else_term: else_term),
-    v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args.scalar_atoms(env)),
-    v_call_indirect(callee, args) =>
-      v_call_indirect(callee: callee.scalar_atom(env), args: args.scalar_atoms(env)),
-    v_builtin(which, args) => v_builtin(which: which, args: args.scalar_atoms(env)),
-    v_world(op, name, component_index, layout, args) => v_world(op: op, name: name, component_index: component_index,
-      layout: layout, args: args.scalar_atoms(env)),
-    v_make(tagged, case_index, fields) => v_make(tagged: tagged, case_index: case_index, fields: fields.scalar_placed(env)),
-    v_block(body) => v_block(body: body),
-    v_get(target, index, off, ymm) => v_get(target: target, index: index, offset: off, ymm: ymm),
-    v_region(body, kept, loose) => v_region(body: body, kept: kept, loose: loose),
-    v_switch(scrutinee, arms) => v_switch(scrutinee: scrutinee, arms: arms)
-  })
+  match self.kind {
+    v_get(_, _, _, _) | v_switch(_, _) => self,
+    others => derived self.with_scalars(env)
+  }
 }
 
 record matched_arm { binders: list[bytes], body: term }
@@ -1213,8 +1190,15 @@ fn reads_counted(self: atom, counts: map[bytes, i64]) -> map[bytes, i64] {
   }
 }
 
+fn dead_dropped(self) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, term]() { field.value.dead_dropped() } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
 fn dead_dropped(self: term) -> term {
-  let result = self.result.dead_dropped_inside();
+  let result = self.result.dead_dropped();
   term(steps: self.steps.reversed().live_steps_kept(result.names_read(empty_map()), []), result: result)
 }
 
@@ -1223,93 +1207,39 @@ fn live_steps_kept(self: list[step], used: map[bytes, bool], kept: list[step]) -
     nil() => kept,
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
-        let inner = bound.dead_dropped_inside();
+        let inner = bound.dead_dropped();
         if inner.is_pure() and not used.contains(name) { tail.live_steps_kept(used, kept) }
         else {
           tail.live_steps_kept(inner.names_read(used), cons(head: st_let(name: name, made: made, value: inner), tail: kept))
         }
       },
       st_run(ran) => {
-        let inner = ran.dead_dropped_inside();
+        let inner = ran.dead_dropped();
         tail.live_steps_kept(inner.names_read(used), cons(head: st_run(value: inner), tail: kept))
       },
       st_fields(names, bound) => {
-        let inner = bound.dead_dropped_inside();
+        let inner = bound.dead_dropped();
         tail.live_steps_kept(inner.names_read(used), cons(head: st_fields(names: names, value: inner), tail: kept))
       }
     }
   }
 }
 
-fn arms_dead_dropped(self: list[ir_arm]) -> list[ir_arm] {
+fn shared_unmade(self, counts: map[bytes, i64]) -> self derived {
+  let rebuilt = build like self from state = counts {
+    part(value: if type_holds[field.type, step]() { field.value.shared_unmade(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn shared_unmade(self: step, counts: map[bytes, i64]) -> step {
   match self {
-    nil() => [],
-    cons(head, tail) => cons(head: ir_arm(cases: head.cases, body: head.body.dead_dropped()),
-      tail: tail.arms_dead_dropped())
-  }
-}
-
-fn dead_dropped_inside(self: value) -> value {
-  value(at: self.at, kind: match self.kind {
-    v_short(op, left, right) => v_short(op: op, left: left, right: right.dead_dropped()),
-    v_if(cond, then_term, else_term) => v_if(cond: cond, then_term: then_term.dead_dropped(), else_term: else_term.dead_dropped()),
-    v_block(body) => v_block(body: body.dead_dropped()),
-    v_region(body, kept, loose) => v_region(body: body.dead_dropped(), kept: kept, loose: loose),
-    v_switch(scrutinee, arms) => v_switch(scrutinee: scrutinee, arms: arms.arms_dead_dropped()),
-    v_atom(a) => v_atom(a: a),
-    v_neg(kind, operand) => v_neg(kind: kind, operand: operand),
-    v_not(operand) => v_not(operand: operand),
-    v_binary(op, kind, shift_signed, left, right) => v_binary(op: op, kind: kind, shift_signed: shift_signed, left: left, right: right),
-    v_cast(from, to, operand) => v_cast(from: from, to: to, operand: operand),
-    v_compare(op, compared, left, right) => v_compare(op: op, compared: compared, left: left, right: right),
-    v_call(name, type_args, args) => v_call(name: name, type_args: type_args, args: args),
-    v_call_indirect(callee, args) => v_call_indirect(callee: callee, args: args),
-    v_builtin(which, args) => v_builtin(which: which, args: args),
-    v_world(op, name, component_index, layout, args) =>
-      v_world(op: op, name: name, component_index: component_index, layout: layout, args: args),
-    v_make(tagged, case_index, fields) => v_make(tagged: tagged, case_index: case_index, fields: fields),
-    v_get(target, index, off, ymm) => v_get(target: target, index: index, offset: off, ymm: ymm)
-  })
-}
-
-fn shared_unmade(self: term, counts: map[bytes, i64]) -> term {
-  term(steps: self.steps.steps_unmade(counts), result: self.result.value_unmade(counts))
-}
-
-fn steps_unmade(self: list[step], counts: map[bytes, i64]) -> list[step] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: match head {
-      st_let(name, made, bound) => st_let(name: name,
-        made: made and match counts.value_of(name) {
-          found(reads) => reads <= 1,
-          missing() => true
-        }, value: bound.value_unmade(counts)),
-      st_run(ran) => st_run(value: ran.value_unmade(counts)),
-      st_fields(names, bound) => st_fields(names: names, value: bound.value_unmade(counts))
-    }, tail: tail.steps_unmade(counts))
-  }
-}
-
-fn arms_unmade(self: list[ir_arm], counts: map[bytes, i64]) -> list[ir_arm] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: ir_arm(cases: head.cases,
-      body: head.body.shared_unmade(counts)), tail: tail.arms_unmade(counts))
-  }
-}
-
-fn value_unmade(self: value, counts: map[bytes, i64]) -> value {
-  match self.kind {
-    v_short(op, left, right) => value(at: self.at, kind: v_short(op: op, left: left, right: right.shared_unmade(counts))),
-    v_if(cond, then_term, else_term) => value(at: self.at,
-      kind: v_if(cond: cond, then_term: then_term.shared_unmade(counts), else_term: else_term.shared_unmade(counts))),
-    v_block(body) => value(at: self.at, kind: v_block(body: body.shared_unmade(counts))),
-    v_region(body, kept, loose) => value(at: self.at, kind: v_region(body: body.shared_unmade(counts), kept: kept, loose: loose)),
-    v_switch(scrutinee, arms) => value(at: self.at, kind: v_switch(scrutinee: scrutinee, arms: arms.arms_unmade(counts))),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => self
+    st_let(name, made, bound) => st_let(name: name,
+      made: made and match counts.value_of(name) {
+        found(reads) => reads <= 1,
+        missing() => true
+      }, value: bound.shared_unmade(counts)),
+    others => derived self.shared_unmade(counts)
   }
 }
 
