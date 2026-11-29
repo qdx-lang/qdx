@@ -203,7 +203,7 @@ fn shape_substituted(self: substitution, at: pos@compiler/source, name: bytes, w
     nil() => panic("a shape call lost its type"),
     cons(head, _) => head
   };
-  let args = raw_args.exprs_substituted(self);
+  let args = raw_args.instantiated(self);
   if name == refuse_shape { k_shape(name: refuse_shape, types: [t_never()], args: args) }
   else if name == closure_case_shape { k_builtin(which: m_fn_case_of@compiler/check/builtins(label: args.written_label()), args: []) }
   else if name == type_holds_shape {
@@ -362,14 +362,14 @@ fn closed_target(self: call_rules, name: bytes, type_args: list[ty@compiler/sour
 fn call_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/source],
   args: list[expr@compiler/check/checked]) -> expr_kind@compiler/check/checked {
   let target = self.resolved_call_target(name, type_args);
-  k_call(name: target.name, type_args: target.type_args, args: args.exprs_substituted(self))
+  k_call(name: target.name, type_args: target.type_args, args: args.instantiated(self))
 }
 
 fn fn_substituted(self: substitution, name: bytes, type_args: list[ty@compiler/source],
   fn_type: ty@compiler/source, captures: list[captured@compiler/check/checked]) -> expr_kind@compiler/check/checked {
   let target = self.resolved_call_target(name, type_args);
   k_fn(name: target.name, type_args: target.type_args, fn_type: fn_type.substituted(self.types),
-    captures: captures.captures_substituted(self))
+    captures: captures.instantiated(self))
 }
 
 fn has_type_param(self: list[ty@compiler/source]) -> bool {
@@ -379,127 +379,50 @@ fn has_type_param(self: list[ty@compiler/source]) -> bool {
   }
 }
 
-fn expr_substituted(self: expr@compiler/check/checked, b: substitution)
-  -> expr@compiler/check/checked {
-  expr(at: self.at, kind: match self.kind {
-    k_neg(kind, operand) => k_neg(kind: kind, operand: operand.expr_substituted(b)),
-    k_not(operand) => k_not(operand: operand.expr_substituted(b)),
-    k_binary(op, kind, shift_signed, left, right) =>
-      k_binary(op: op, kind: kind, shift_signed: shift_signed,
-        left: left.expr_substituted(b), right: right.expr_substituted(b)),
-    k_cast(from, to, operand) => k_cast(from: from, to: to, operand: operand.expr_substituted(b)),
-    k_compare(op, compared, left, right) => k_compare(op: op,
-      compared: compared.substituted(b.types),
-      left: left.expr_substituted(b), right: right.expr_substituted(b)),
-    k_if(cond, then_block, else_block) => k_if(cond: cond.expr_substituted(b),
-      then_block: then_block.block_substituted(b), else_block: else_block.block_substituted(b)),
-    k_call(name, type_args, args) => b.call_substituted(name, type_args, args),
-    k_fn(name, type_args, fn_type, captures) => b.fn_substituted(name, type_args, fn_type, captures),
-    k_call_indirect(callee, args) =>
-      k_call_indirect(callee: callee.expr_substituted(b), args: args.exprs_substituted(b)),
-    k_builtin(which, args) => k_builtin(which: which.substituted_op(b.types), args: args.exprs_substituted(b)),
-    k_world(op, name, component_index, layout, args) => k_world(op: op, name: name,
-      component_index: component_index, layout: layout, args: args.exprs_substituted(b)),
-    k_make(tagged, case_index, fields) => k_make(tagged: tagged, case_index: case_index,
-      fields: fields.fields_placed(b)),
-    k_block(body) => k_block(body: body.block_substituted(b)),
-    k_get(target, index, of) => k_get(target: target.expr_substituted(b), index: index, of: of.substituted(b.types)),
-    k_region(body, kept) =>
-      k_region(body: body.block_substituted(b), kept: kept.substituted(b.types)),
-    k_switch(scrutinee, arms, of) =>
-      k_switch(scrutinee: scrutinee.expr_substituted(b), arms: arms.arms_substituted(b), of: of.substituted(b.types)),
-    k_shape(name, types, args) => b.shape_substituted(self.at, name, types, args),
-    k_by_type(of, machine, other) => {
-      let t = of.substituted(b.types);
-      if t.is_type_param() {
-        k_by_type(of: t, machine: machine.expr_substituted(b), other: other.expr_substituted(b))
-      }
-      else if t.is_simd_type() {
-        match machine.expr_substituted(b).kind {
-          k_compare(op, _, l, r) =>
-            if op == cmp_eq@compiler/check/checked() { k_builtin(which: m_simd_eq@compiler/check/builtins(), args: [l, r]) }
-            else if op == cmp_ne@compiler/check/checked() { k_builtin(which: m_simd_ne@compiler/check/builtins(), args: [l, r]) }
-            else { other.expr_substituted(b).kind },
-          k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
-            | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
-            | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _)
-            | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _)
-            | k_ambient(_) | k_with(_, _) | k_set(_, _, _) =>
-            other.expr_substituted(b).kind
-        }
-      }
-      else if t.compared_by_machine() { machine.expr_substituted(b).kind }
-      else { other.expr_substituted(b).kind }
-    },
-    k_try(operand, shape) => k_try(operand: operand.expr_substituted(b),
-      shape: shape with { ok_type: shape.ok_type.substituted(b.types), error_type: shape.error_type.substituted(b.types) }),
-    k_with(bindings, body) => k_with(bindings: bindings.ambient_binds_substituted(b), body: body.block_substituted(b)),
-    k_set(name, is_ambient, value) => k_set(name: name, is_ambient: is_ambient, value: value.expr_substituted(b)),
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => self.kind
-  })
+fn instantiated(self, b: substitution) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/check/checked]() { field.value.instantiated(b) }
+      else if type_holds[field.type, ty@compiler/source]() { field.value.instantiated(b) }
+      else { field.value }, state: state)
+  };
+  rebuilt.value
 }
 
-fn ambient_binds_substituted(self: list[ambient_bind@compiler/check/checked], b: substitution)
-  -> list[ambient_bind@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: head with { value: head.value.expr_substituted(b) },
-      tail: tail.ambient_binds_substituted(b))
+fn instantiated(self: ty@compiler/source, b: substitution) -> ty@compiler/source { self.substituted(b.types) }
+
+fn instantiated(self: expr@compiler/check/checked, b: substitution) -> expr@compiler/check/checked {
+  match self.kind {
+    k_call(name, type_args, args) => self with { kind: b.call_substituted(name, type_args, args) },
+    k_fn(name, type_args, fn_type, captures) => self with { kind: b.fn_substituted(name, type_args, fn_type, captures) },
+    k_builtin(which, args) => self with { kind: k_builtin(which: which.substituted_op(b.types), args: args.instantiated(b)) },
+    k_shape(name, types, args) => self with { kind: b.shape_substituted(self.at, name, types, args) },
+    k_by_type(of, machine, other) => self with { kind: b.by_type_substituted(of, machine, other) },
+    others => derived self.instantiated(b)
   }
 }
 
-fn exprs_substituted(self: list[expr@compiler/check/checked], b: substitution)
-  -> list[expr@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) =>
-      cons(head: head.expr_substituted(b), tail: tail.exprs_substituted(b))
+fn by_type_substituted(self: substitution, of: ty@compiler/source, machine: expr@compiler/check/checked,
+  other: expr@compiler/check/checked) -> expr_kind@compiler/check/checked {
+  let t = of.substituted(self.types);
+  if t.is_type_param() {
+    k_by_type(of: t, machine: machine.instantiated(self), other: other.instantiated(self))
   }
-}
-
-fn captures_substituted(self: list[captured@compiler/check/checked], b: substitution) -> list[captured@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: captured(name: head.name, type: head.type.substituted(b.types), value: head.value.expr_substituted(b)),
-      tail: tail.captures_substituted(b))
+  else if t.is_simd_type() {
+    match machine.instantiated(self).kind {
+      k_compare(op, _, l, r) =>
+        if op == cmp_eq@compiler/check/checked() { k_builtin(which: m_simd_eq@compiler/check/builtins(), args: [l, r]) }
+        else if op == cmp_ne@compiler/check/checked() { k_builtin(which: m_simd_ne@compiler/check/builtins(), args: [l, r]) }
+        else { other.instantiated(self).kind },
+      k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_)
+        | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _)
+        | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _)
+        | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _)
+        | k_ambient(_) | k_with(_, _) | k_set(_, _, _) =>
+        other.instantiated(self).kind
+    }
   }
-}
-
-fn fields_placed(self: list[placed@compiler/check/checked], b: substitution)
-  -> list[placed@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: placed(slot: head.slot, value: head.value.expr_substituted(b)),
-      tail: tail.fields_placed(b))
-  }
-}
-
-fn arms_substituted(self: list[arm@compiler/check/checked], b: substitution)
-  -> list[arm@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: arm(cases: head.cases, body: head.body.expr_substituted(b)),
-      tail: tail.arms_substituted(b))
-  }
-}
-
-fn stmts_substituted(self: list[stmt@compiler/check/checked], b: substitution)
-  -> list[stmt@compiler/check/checked] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: match head {
-      s_bind(name, value) => s_bind(name: name, value: value.expr_substituted(b)),
-      s_run(value) => s_run(value: value.expr_substituted(b))
-    }, tail: tail.stmts_substituted(b))
-  }
-}
-
-fn block_substituted(self: block@compiler/check/checked, b: substitution)
-  -> block@compiler/check/checked {
-  block(stmts: self.stmts.stmts_substituted(b), result: self.result.expr_substituted(b))
+  else if t.compared_by_machine() { machine.instantiated(self).kind }
+  else { other.instantiated(self).kind }
 }
 
 fn is_generic(self: generic) -> bool { self.type_params.len() != 0 }
@@ -571,7 +494,7 @@ fn instance_func(self: generic, args: list[ty@compiler/source], label: bytes, ca
   let b = substitution(types: types, calls: calls, shapes: shapes);
   func(name: label, params: self.value.params,
     param_types: self.value.param_types, ret: self.value.ret, bindings: types,
-    body: self.value.body.block_substituted(b))
+    body: self.value.body.instantiated(b))
 }
 
 fn with_trait_calls_resolved(self: list[generic], calls: call_rules, shapes: shapes@compiler/check/checked)
