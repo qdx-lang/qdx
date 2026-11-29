@@ -209,74 +209,61 @@ fn variable_resolved(self: resolver, at: pos@compiler/source, name: bytes, bound
   if bound.contains(name) { name } else { self.name_resolved(at, name) }
 }
 
-fn resolved_in(self: resolver, bound: list[bytes], e: expr@compiler/source)
-  -> expr@compiler/source {
-  expr(at: e.at, kind: match e.kind {
-    e_var(name) => e_var(name: self.variable_resolved(e.at, name, bound)),
-    e_fn_ref(name, type_args) => e_fn_ref(name: self.variable_resolved(e.at, name, bound), type_args: type_args),
-    e_neg(operand) => e_neg(operand: self.resolved_in(bound, operand)),
-    e_complement(operand) => e_complement(operand: self.resolved_in(bound, operand)),
-    e_not(operand) => e_not(operand: self.resolved_in(bound, operand)),
-    e_binary(op, left, right) =>
-      e_binary(op: self.op_resolved(e.at, op), left: self.resolved_in(bound, left), right: self.resolved_in(bound, right)),
-    e_if(cond, then_block, else_block) => e_if(cond: self.resolved_in(bound, cond),
-      then_block: self.block_resolved(bound, then_block),
-      else_block: self.block_resolved(bound, else_block)),
-    e_call(name, type_args, args, dotted, lookup) => e_call(
-      name: if lookup.calls_local(dotted, name, bound) { name } else { self.name_resolved(e.at, name) },
-      type_args: type_args, args: self.exprs_resolved(bound, args), dotted: dotted,
-      lookup: if dotted and lookup == by_name() { by_type() } else { lookup }),
-    e_call_expr(callee, args) =>
-      e_call_expr(callee: self.resolved_in(bound, callee), args: self.exprs_resolved(bound, args)),
-    e_closure(params, body, _) => {
-      let resolved_body = self.resolved_in(params ++ bound, body);
-      e_closure(params: params, body: resolved_body, captures: resolved_body.captures_of(params, bound))
-    },
-    e_make(name, type_args, inits) => e_make(name: self.name_resolved(e.at, name),
-      type_args: type_args, inits: self.inits_resolved(bound, inits)),
-    e_update(base, inits) => e_update(base: self.resolved_in(bound, base), inits: self.inits_resolved(bound, inits)),
-    e_field(target, name) => e_field(target: self.resolved_in(bound, target), name: name),
-    e_match(scrutinee, arms) =>
-      e_match(scrutinee: self.resolved_in(bound, scrutinee), arms: self.arms_resolved(bound, arms)),
-    e_block(body) => e_block(body: self.block_resolved(bound, body)),
-    e_region(body) => e_region(body: self.block_resolved(bound, body)),
-    e_list(items, empty, item) => e_list(items: self.exprs_resolved(bound, items),
-      empty: self.name_resolved(e.at, empty), item: self.name_resolved(e.at, item)),
-    e_tuple(items) => e_tuple(items: self.exprs_resolved(bound, items)),
-    e_tuple_index(target, index) => e_tuple_index(target: self.resolved_in(bound, target), index: index),
-    e_fold(field, values, state, start, body, other) => e_fold(field: field,
-      values: self.exprs_resolved(bound, values), state: state, start: self.resolved_in(bound, start),
-      body: self.block_resolved(cons(head: field, tail: cons(head: state, tail: bound)), body),
-      other: self.other_resolved(bound, other)),
-    e_build(form, state, start, body, other) => e_build(form: self.form_resolved(bound, form),
-      state: state, start: self.resolved_in(bound, start),
-      body: self.block_resolved(cons(head: build_field@compiler/source, tail: cons(head: state, tail: bound)), body),
-      other: self.other_resolved(bound, other)),
-    e_try(operand, names) => e_try(operand: self.resolved_in(bound, operand),
-      names: try_names@compiler/source(ok: self.name_resolved(e.at, names.ok), err: self.name_resolved(e.at, names.err),
-        found: self.name_resolved(e.at, names.found), missing: self.name_resolved(e.at, names.missing))),
-    e_with(bindings, body) => e_with(bindings: self.ambient_binds_resolved(bound, bindings),
-      body: self.block_resolved(bound, body)),
-    e_assign(name, value) => e_assign(name: self.variable_resolved(e.at, name, bound),
-      value: self.resolved_in(bound, value)),
-    e_measure(label, unit, scale, body) => e_measure(label: label, unit: unit,
-      scale: match scale {
-        missing() => missing(),
-        found(sc) => found(value: self.resolved_in(bound, sc))
-      },
-      body: self.block_resolved(bound, body)),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) => e.kind
-  })
+fn resolved_by(self, r: resolver, bound: list[bytes]) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/source]() { field.value.resolved_by(r, bound) } else { field.value },
+      state: state)
+  };
+  rebuilt.value
 }
 
-fn ambient_binds_resolved(self: resolver, bound: list[bytes], bindings: list[ambient_bind@compiler/source])
-  -> list[ambient_bind@compiler/source] {
-  match bindings {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: head with { name: self.name_resolved(head.at, head.name), value: self.resolved_in(bound, head.value) },
-      tail: self.ambient_binds_resolved(bound, tail))
+fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[bytes]) -> expr@compiler/source {
+  let at = self.at;
+  match self.kind {
+    e_var(name) => self with { kind: e_var(name: r.variable_resolved(at, name, bound)) },
+    e_fn_ref(name, type_args) => self with { kind: e_fn_ref(name: r.variable_resolved(at, name, bound), type_args: type_args) },
+    e_binary(op, left, right) =>
+      self with { kind: e_binary(op: r.op_resolved(at, op), left: left.resolved_by(r, bound), right: right.resolved_by(r, bound)) },
+    e_call(name, type_args, args, dotted, lookup) => self with { kind: e_call(
+      name: if lookup.calls_local(dotted, name, bound) { name } else { r.name_resolved(at, name) },
+      type_args: type_args, args: args.resolved_by(r, bound), dotted: dotted,
+      lookup: if dotted and lookup == by_name() { by_type() } else { lookup }) },
+    e_closure(params, body, _) => {
+      let resolved_body = body.resolved_by(r, params ++ bound);
+      self with { kind: e_closure(params: params, body: resolved_body, captures: resolved_body.captures_of(params, bound)) }
+    },
+    e_make(name, type_args, inits) =>
+      self with { kind: e_make(name: r.name_resolved(at, name), type_args: type_args, inits: inits.resolved_by(r, bound)) },
+    e_list(items, empty, item) => self with { kind: e_list(items: items.resolved_by(r, bound),
+      empty: r.name_resolved(at, empty), item: r.name_resolved(at, item)) },
+    e_fold(field, values, state, start, body, other) => self with { kind: e_fold(field: field,
+      values: values.resolved_by(r, bound), state: state, start: start.resolved_by(r, bound),
+      body: body.resolved_by(r, cons(head: field, tail: cons(head: state, tail: bound))),
+      other: other.resolved_by(r, bound)) },
+    e_build(form, state, start, body, other) => self with { kind: e_build(form: form.resolved_by(r, bound),
+      state: state, start: start.resolved_by(r, bound),
+      body: body.resolved_by(r, cons(head: build_field@compiler/source, tail: cons(head: state, tail: bound))),
+      other: other.resolved_by(r, bound)) },
+    e_try(operand, names) => self with { kind: e_try(operand: operand.resolved_by(r, bound),
+      names: try_names@compiler/source(ok: r.name_resolved(at, names.ok), err: r.name_resolved(at, names.err),
+        found: r.name_resolved(at, names.found), missing: r.name_resolved(at, names.missing))) },
+    e_assign(name, value) =>
+      self with { kind: e_assign(name: r.variable_resolved(at, name, bound), value: value.resolved_by(r, bound)) },
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) => self,
+    others => derived self.resolved_by(r, bound)
   }
+}
+
+fn resolved_by(self: ambient_bind@compiler/source, r: resolver, bound: list[bytes]) -> ambient_bind@compiler/source {
+  self with { name: r.name_resolved(self.at, self.name), value: self.value.resolved_by(r, bound) }
+}
+
+fn resolved_by(self: arm@compiler/source, r: resolver, bound: list[bytes]) -> arm@compiler/source {
+  self with { body: self.body.resolved_by(r, self.arm_binders() ++ bound) }
+}
+
+fn resolved_by(self: block@compiler/source, r: resolver, bound: list[bytes]) -> block@compiler/source {
+  r.stmts_resolved(bound, self.stmts, [], self.result)
 }
 
 fn ambient_names_resolved(self: resolver, at: pos@compiler/source, names: list[bytes]) -> list[bytes] {
@@ -313,76 +300,30 @@ fn trait_funcs_resolved(self: resolver, funcs: list[trait_func@compiler/source])
     nil() => [],
     cons(head, tail) => cons(
       head: (head with { ambients: self.ambient_names_resolved(head.at, head.ambients) })
-        .with_derived_block(self.block_resolved(head.params.param_names@compiler/source(),
-          head.derived_block()), self.name_resolved(head.at, head.derived_part())),
+        .with_derived_block(head.derived_block().resolved_by(self, head.params.param_names@compiler/source()),
+          self.name_resolved(head.at, head.derived_part())),
       tail: self.trait_funcs_resolved(tail))
   }
-}
-
-fn other_resolved(self: resolver, bound: list[bytes], other: maybe[block@compiler/source]) -> maybe[block@compiler/source] {
-  match other {
-    missing() => missing(),
-    found(value) => found(value: self.block_resolved(bound, value))
-  }
-}
-
-fn form_resolved(self: resolver, bound: list[bytes], form: build_form@compiler/source) -> build_form@compiler/source {
-  match form {
-    b_record() => form,
-    b_case(index) => b_case(index: self.resolved_in(bound, index)),
-    b_like(value) => b_like(value: self.resolved_in(bound, value))
-  }
-}
-
-fn exprs_resolved(self: resolver, bound: list[bytes], exprs: list[expr@compiler/source]) -> list[expr@compiler/source] {
-  match exprs {
-    nil() => [],
-    cons(head, tail) =>
-      cons(head: self.resolved_in(bound, head), tail: self.exprs_resolved(bound, tail))
-  }
-}
-
-fn inits_resolved(self: resolver, bound: list[bytes], inits: list[init@compiler/source]) -> list[init@compiler/source] {
-  match inits {
-    nil() => [],
-    cons(head, tail) => cons(head: init(name: head.name, value: self.resolved_in(bound, head.value)),
-      tail: self.inits_resolved(bound, tail))
-  }
-}
-
-fn arms_resolved(self: resolver, bound: list[bytes], arms: list[arm@compiler/source]) -> list[arm@compiler/source] {
-  match arms {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: arm(at: head.at, patterns: head.patterns,
-        body: self.resolved_in(head.arm_binders() ++ bound, head.body)),
-      tail: self.arms_resolved(bound, tail))
-  }
-}
-
-fn block_resolved(self: resolver, bound: list[bytes], b: block@compiler/source)
-  -> block@compiler/source {
-  self.stmts_resolved(bound, b.stmts, [], b.result)
 }
 
 fn stmts_resolved(self: resolver, bound: list[bytes], remaining: list[stmt@compiler/source],
   done: list[stmt@compiler/source], result: expr@compiler/source) -> block@compiler/source {
   match remaining {
-    nil() => block(stmts: done.reversed(), result: self.resolved_in(bound, result)),
+    nil() => block(stmts: done.reversed(), result: result.resolved_by(self, bound)),
     cons(head, tail) => match head {
       s_let(at, name, annotation, value) => self.stmts_resolved(cons(head: name, tail: bound), tail,
         cons(head: s_let(at: at, name: name, annotation: annotation,
-          value: self.resolved_in(bound, value)), tail: done), result),
+          value: value.resolved_by(self, bound)), tail: done), result),
       s_let_mut(at, name, annotation, value) => self.stmts_resolved(cons(head: name, tail: bound), tail,
         cons(head: s_let_mut(at: at, name: name, annotation: annotation,
-          value: self.resolved_in(bound, value)), tail: done), result),
+          value: value.resolved_by(self, bound)), tail: done), result),
       s_let_tuple(at, pat, annotation, value) => self.stmts_resolved(pat.let_pattern_names() ++ bound, tail,
         cons(head: s_let_tuple(at: at, pat: pat, annotation: annotation,
-          value: self.resolved_in(bound, value)), tail: done), result),
+          value: value.resolved_by(self, bound)), tail: done), result),
       s_expr(value) => self.stmts_resolved(bound, tail,
-        cons(head: s_expr(value: self.resolved_in(bound, value)), tail: done), result),
+        cons(head: s_expr(value: value.resolved_by(self, bound)), tail: done), result),
       s_block(value) => self.stmts_resolved(bound, tail,
-        cons(head: s_block(value: self.resolved_in(bound, value)), tail: done), result)
+        cons(head: s_block(value: value.resolved_by(self, bound)), tail: done), result)
     }
   }
 }
@@ -393,7 +334,7 @@ fn funcs_resolved(self: resolver, funcs: list[func@compiler/source]) -> list[fun
     cons(head, tail) => {
       let here = self.in_module(head.at.file.module_of@compiler/source());
       cons(head: (head with { ambients: here.ambient_names_resolved(head.at, head.ambients) })
-          .with_body(here.block_resolved(head.params.param_names@compiler/source(), head.body)),
+          .with_body(head.body.resolved_by(here, head.params.param_names@compiler/source())),
         tail: self.funcs_resolved(tail))
     }
   }
@@ -404,7 +345,7 @@ fn consts_resolved(self: resolver, consts: list[const_decl@compiler/source]) -> 
     nil() => [],
     cons(head, tail) => {
       let here = self.in_module(head.at.file.module_of@compiler/source());
-      cons(head: const_decl(at: head.at, name: head.name, value: here.resolved_in([], head.value)),
+      cons(head: const_decl(at: head.at, name: head.name, value: head.value.resolved_by(here, [])),
         tail: self.consts_resolved(tail))
     }
   }
@@ -692,7 +633,7 @@ fn notes_resolved(self: resolver, notes: list[note_decl@compiler/source]) -> lis
   match notes {
     nil() => [],
     cons(head, tail) => cons(head: note_decl@compiler/source(at: head.at, name: head.name, kind: match head.kind {
-      nk_expr(value) => nk_expr(value: self.resolved_in([], value)),
+      nk_expr(value) => nk_expr(value: value.resolved_by(self, [])),
       nk_flag() | nk_text(_) | nk_int(_) | nk_bool(_) => head.kind
     }), tail: self.notes_resolved(tail))
   }
