@@ -4,6 +4,8 @@ const flat_mark = "%flat"
 
 const got_field_mark = "%field"
 
+const saved_mark = "%saved"
+
 record known { name: bytes, fields: list[placed_atom] }
 
 union param_plan { p_kept(), p_split(indexes: list[i64]) }
@@ -142,14 +144,17 @@ fn flattened_steps(self: list[step], done: list[step], result: value) -> term {
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
         let v = bound.flattened();
-        match v.block_body() {
-          found(body) => if body.makes_record() {
-            tail.flattened_steps(body.spliced_let(name, made, flat_mark ++ fresh_unbox_id().to_text(), done), result)
-          } else {
-            tail.flattened_steps(cons(head: st_let(name: name, made: made, value: v), tail: done), result)
-          },
-          missing() =>
-            tail.flattened_steps(cons(head: st_let(name: name, made: made, value: v), tail: done), result)
+        match v.read_at_join(name, tail, result) {
+          found(read) => term(steps: done.reversed(), result: read),
+          missing() => match v.block_body() {
+            found(body) => if body.makes_record() {
+              tail.flattened_steps(body.spliced_let(name, made, flat_mark ++ fresh_unbox_id().to_text(), done), result)
+            } else {
+              tail.flattened_steps(cons(head: st_let(name: name, made: made, value: v), tail: done), result)
+            },
+            missing() =>
+              tail.flattened_steps(cons(head: st_let(name: name, made: made, value: v), tail: done), result)
+          }
         }
       },
       st_run(ran) =>
@@ -161,6 +166,95 @@ fn flattened_steps(self: list[step], done: list[step], result: value) -> term {
 }
 
 fn flattened(self: term) -> term { self.steps.flattened_steps([], self.result) }
+
+fn read_at_join(self: value, name: bytes, later: list[step], result: value) -> maybe[value] {
+  match later {
+    cons(_, _) => missing(),
+    nil() => match result.kind {
+      v_get(target, index, _, is_ymm) => match target.kind {
+        a_var(read) => if is_ymm or read != name { missing() } else { self.read_in_branches(index) },
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
+      },
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) => missing()
+    }
+  }
+}
+
+fn joins_records(self: value) -> bool {
+  match self.kind {
+    v_make(_, _, _) => match self.record_fields() {
+      found(_) => true,
+      missing() => false
+    },
+    v_block(body) => body.result.joins_records(),
+    v_if(_, then_term, else_term) => then_term.result.joins_records() and else_term.result.joins_records(),
+    v_switch(_, arms) => arms.all(|arm| arm.body.result.joins_records()),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => false
+  }
+}
+
+fn read_in_branches(self: value, index: i64) -> maybe[value] {
+  match self.kind {
+    v_block(body) => match body.read_in_branches(index) {
+      found(read) => found(value: self with { kind: v_block(body: read) }),
+      missing() => missing()
+    },
+    v_if(cond, then_term, else_term) => match then_term.read_in_branches(index) {
+      found(then_read) => match else_term.read_in_branches(index) {
+        found(else_read) => found(value: self with { kind: v_if(cond: cond, then_term: then_read, else_term: else_read) }),
+        missing() => missing()
+      },
+      missing() => missing()
+    },
+    v_switch(scrutinee, arms) => match arms.read_in_branches(index, []) {
+      found(read) => found(value: self with { kind: v_switch(scrutinee: scrutinee, arms: read) }),
+      missing() => missing()
+    },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => missing()
+  }
+}
+
+fn read_in_branches(self: term, index: i64) -> maybe[term] {
+  match self.result.record_fields() {
+    found(fields) => match fields.at_slot(index) {
+      found(field) => found(value: term(steps: self.steps.kept_in_order(fields),
+        result: value(at: self.result.at, kind: v_atom(a: field)))),
+      missing() => missing()
+    },
+    missing() => match self.result.read_in_branches(index) {
+      found(read) => found(value: self with { result: read }),
+      missing() => missing()
+    }
+  }
+}
+
+fn kept_in_order(self: list[step], fields: list[placed_atom]) -> list[step] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      st_let(name, made, bound) =>
+        if made and fields.mentions(name) and not bound.is_quiet() { st_let(name: name, made: false, value: bound) }
+        else { head },
+      st_run(_) | st_fields(_, _) => head
+    }, tail: tail.kept_in_order(fields))
+  }
+}
+
+fn read_in_branches(self: list[ir_arm], index: i64, done: list[ir_arm]) -> maybe[list[ir_arm]] {
+  match self {
+    nil() => found(value: done.reversed()),
+    cons(head, tail) => match head.body.read_in_branches(index) {
+      found(read) => tail.read_in_branches(index, cons(head: head with { body: read }, tail: done)),
+      missing() => missing()
+    }
+  }
+}
 
 fn param_use_in(self, param: bytes, u: param_use) -> param_use derived {
   fold field in self from s = u { if type_holds[field.type, atom]() { field.value.param_use_in(param, s) } else { s } }
@@ -390,6 +484,42 @@ fn without_name(self: list[known], name: bytes) -> list[known] {
   }
 }
 
+fn mentioned_by_other(self: list[known], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.name != name and head.fields.mentions(name)) or tail.mentioned_by_other(name)
+  }
+}
+
+fn fields_renamed(self: list[placed_atom], renames: map[bytes, bytes]) -> list[placed_atom] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { value: head.value.renamed_atom(renames) }, tail: tail.fields_renamed(renames))
+  }
+}
+
+fn known_renamed(self: list[known], renames: map[bytes, bytes]) -> list[known] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { fields: head.fields.fields_renamed(renames) }, tail: tail.known_renamed(renames))
+  }
+}
+
+fn kept_through(self: list[known], name: bytes, at: pos@compiler/source) -> list[known] {
+  if not self.mentioned_by_other(name) { self } else {
+    let saved = name ++ saved_mark ++ fresh_unbox_id().to_text();
+    emit_unbox_step(st_let(name: saved, made: false, value: value(at: at, kind: v_atom(a: atom(at: at, kind: a_var(name: name))))));
+    self.known_renamed(empty_map().with_entry(name, saved))
+  }
+}
+
+fn all_kept_through(self: list[known], names: list[bytes], at: pos@compiler/source) -> list[known] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.kept_through(head, at).all_kept_through(tail, at)
+  }
+}
+
 fn without_names_known(self: list[known], names: list[bytes]) -> list[known] {
   match names {
     nil() => self,
@@ -551,8 +681,9 @@ fn rewritten_steps(self: rewriting, steps: list[step], env: list[known], result:
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
         let v = self.rewritten_value(bound, env);
+        let kept = env.kept_through(name, bound.at);
         emit_unbox_step(st_let(name: name, made: made, value: v));
-        self.rewritten_steps(tail, env.with_known(name, v), result)
+        self.rewritten_steps(tail, kept.with_known(name, v), result)
       },
       st_run(ran) => {
         let v = self.rewritten_value(ran, env);
@@ -561,8 +692,9 @@ fn rewritten_steps(self: rewriting, steps: list[step], env: list[known], result:
       },
       st_fields(names, bound) => {
         let v = self.rewritten_value(bound, env);
+        let kept = env.all_kept_through(names, bound.at);
         emit_unbox_step(st_fields(names: names, value: v));
-        self.rewritten_steps(tail, env.without_names_known(names), result)
+        self.rewritten_steps(tail, kept.without_names_known(names), result)
       }
     }
   }
@@ -596,7 +728,7 @@ fn has_record_block(self: step) -> bool {
   match self {
     st_let(_, _, bound) => match bound.block_body() {
       found(body) => body.makes_record() or body.has_record_block(),
-      missing() => bound.has_record_block()
+      missing() => bound.joins_records() or bound.has_record_block()
     },
     others => derived self.has_record_block()
   }
