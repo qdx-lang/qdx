@@ -36,98 +36,41 @@ fn uses_in_types(self: walk, at: pos@compiler/source, types: list[ty@compiler/so
   }
 }
 
-fn uses_in_expr(self: walk, bound: list[bytes], e: expr@compiler/source) -> walk {
-  match e.kind {
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) => self,
-    e_var(name) => if bound.contains(name) { self } else { self.with_use(name, e.at) },
-    e_fn_ref(name, type_args) =>
-      (if bound.contains(name) { self } else { self.with_use(name, e.at) }).uses_in_types(e.at, type_args),
-    e_binary(_, left, right) => self.uses_in_expr(bound, left).uses_in_expr(bound, right),
-    e_if(cond, then_block, else_block) => self.uses_in_expr(bound, cond)
-      .uses_in_block(bound, then_block)
-      .uses_in_block(bound, else_block),
-    e_call(name, type_args, args, dotted, lookup) =>
-      (if lookup.calls_local(dotted, name, bound) { self } else { self.with_use(name, e.at) })
-        .uses_in_types(e.at, type_args).uses_in_exprs(bound, args),
-    e_call_expr(callee, args) => self.uses_in_expr(bound, callee).uses_in_exprs(bound, args),
-    e_closure(params, body, _) => self.uses_in_expr(params ++ bound, body),
-    e_make(name, type_args, inits) =>
-      self.with_use(name, e.at).uses_in_types(e.at, type_args).uses_in_inits(bound, inits),
-    e_update(base, inits) => self.uses_in_expr(bound, base).uses_in_inits(bound, inits),
-    e_field(target, _) => self.uses_in_expr(bound, target),
-    e_match(scrutinee, arms) => self.uses_in_expr(bound, scrutinee).uses_in_arms(bound, arms),
-    e_block(body) | e_region(body) => self.uses_in_block(bound, body),
-    e_list(items, empty, item) => self.with_use(empty, e.at).with_use(item, e.at).uses_in_exprs(bound, items),
-    e_tuple(items) => self.uses_in_exprs(bound, items),
-    e_tuple_index(target, _) => self.uses_in_expr(bound, target),
-    e_fold(field, values, state, start, body, other) => self.uses_in_exprs(bound, values)
-      .uses_in_expr(bound, start)
-      .uses_in_block(cons(head: field, tail: cons(head: state, tail: bound)), body)
-      .uses_in_other(bound, other),
-    e_build(form, state, start, body, other) => self.uses_in_form(bound, form).uses_in_expr(bound, start)
-      .uses_in_block(cons(head: build_field@compiler/source, tail: cons(head: state, tail: bound)), body)
-      .uses_in_other(bound, other),
-    e_neg(operand) | e_complement(operand) | e_not(operand) | e_try(operand, _) =>
-      self.uses_in_expr(bound, operand),
-    e_with(bindings, body) => self.uses_in_ambient_binds(bound, bindings).uses_in_block(bound, body),
-    e_assign(name, value) =>
-      (if bound.contains(name) { self } else { self.with_use(name, e.at) }).uses_in_expr(bound, value),
-    e_measure(_, _, scale, body) => {
-      let s = match scale {
-        missing() => self,
-        found(sc) => self.uses_in_expr(bound, sc)
-      };
-      s.uses_in_block(bound, body)
-    }
+fn with_free_use(self: walk, bound: list[bytes], name: bytes, at: pos@compiler/source) -> walk {
+  if bound.contains(name) { self } else { self.with_use(name, at) }
+}
+
+fn uses_in(self, bound: list[bytes], w: walk) -> walk derived {
+  fold field in self from found = w {
+    if type_holds[field.type, expr@compiler/source]() { field.value.uses_in(bound, found) } else { found }
   }
 }
 
-fn uses_in_ambient_binds(self: walk, bound: list[bytes], bindings: list[ambient_bind@compiler/source]) -> walk {
-  match bindings {
-    nil() => self,
-    cons(head, tail) => self.with_use(head.name, head.at).uses_in_expr(bound, head.value).uses_in_ambient_binds(bound, tail)
+fn uses_in(self: expr@compiler/source, bound: list[bytes], w: walk) -> walk {
+  match self.kind {
+    e_var(name) => w.with_free_use(bound, name, self.at),
+    e_fn_ref(name, type_args) => w.with_free_use(bound, name, self.at).uses_in_types(self.at, type_args),
+    e_call(name, type_args, args, dotted, lookup) => args.uses_in(bound,
+      (if lookup.calls_local(dotted, name, bound) { w } else { w.with_use(name, self.at) }).uses_in_types(self.at, type_args)),
+    e_closure(params, body, _) => body.uses_in(params ++ bound, w),
+    e_make(name, type_args, inits) => inits.uses_in(bound, w.with_use(name, self.at).uses_in_types(self.at, type_args)),
+    e_list(items, empty, item) => items.uses_in(bound, w.with_use(empty, self.at).with_use(item, self.at)),
+    e_fold(field, values, state, start, body, other) => other.uses_in(bound,
+      body.uses_in(cons(head: field, tail: cons(head: state, tail: bound)), start.uses_in(bound, values.uses_in(bound, w)))),
+    e_build(form, state, start, body, other) => other.uses_in(bound,
+      body.uses_in(cons(head: build_field@compiler/source, tail: cons(head: state, tail: bound)),
+        start.uses_in(bound, form.uses_in(bound, w)))),
+    e_assign(name, value) => value.uses_in(bound, w.with_free_use(bound, name, self.at)),
+    others => derived self.uses_in(bound, w)
   }
 }
 
-fn uses_in_other(self: walk, bound: list[bytes], other: maybe[block@compiler/source]) -> walk {
-  match other {
-    missing() => self,
-    found(value) => self.uses_in_block(bound, value)
-  }
+fn uses_in(self: ambient_bind@compiler/source, bound: list[bytes], w: walk) -> walk {
+  self.value.uses_in(bound, w.with_use(self.name, self.at))
 }
 
-fn uses_in_form(self: walk, bound: list[bytes], form: build_form@compiler/source) -> walk {
-  match form {
-    b_record() => self,
-    b_case(index) => self.uses_in_expr(bound, index),
-    b_like(value) => self.uses_in_expr(bound, value)
-  }
-}
-
-fn uses_in_exprs(self: walk, bound: list[bytes], exprs: list[expr@compiler/source]) -> walk {
-  match exprs {
-    nil() => self,
-    cons(head, tail) => self.uses_in_expr(bound, head).uses_in_exprs(bound, tail)
-  }
-}
-
-fn uses_in_inits(self: walk, bound: list[bytes], inits: list[init@compiler/source]) -> walk {
-  match inits {
-    nil() => self,
-    cons(head, tail) => self.uses_in_expr(bound, head.value).uses_in_inits(bound, tail)
-  }
-}
-
-fn uses_in_arms(self: walk, bound: list[bytes], arms: list[arm@compiler/source]) -> walk {
-  match arms {
-    nil() => self,
-    cons(head, tail) =>
-      self.uses_in_expr(head.arm_binders() ++ bound, head.body).uses_in_arms(bound, tail)
-  }
-}
-
-fn uses_in_block(self: walk, bound: list[bytes], b: block@compiler/source) -> walk {
-  self.uses_in_stmts(bound, b.stmts, b.result)
+fn uses_in(self: arm@compiler/source, bound: list[bytes], w: walk) -> walk {
+  self.body.uses_in(self.arm_binders() ++ bound, w)
 }
 
 fn uses_in_annotation(self: walk, at: pos@compiler/source, annotation: maybe[ty@compiler/source])
@@ -138,18 +81,15 @@ fn uses_in_annotation(self: walk, at: pos@compiler/source, annotation: maybe[ty@
   }
 }
 
-fn uses_in_stmts(self: walk, bound: list[bytes], stmts: list[stmt@compiler/source],
-  result: expr@compiler/source) -> walk {
-  match stmts {
-    nil() => self.uses_in_expr(bound, result),
+fn uses_in(self: block@compiler/source, bound: list[bytes], w: walk) -> walk {
+  match self.stmts {
+    nil() => self.result.uses_in(bound, w),
     cons(head, tail) => match head {
-      s_let(at, name, annotation, value) | s_let_mut(at, name, annotation, value) => self.uses_in_annotation(at, annotation)
-        .uses_in_expr(bound, value)
-        .uses_in_stmts(cons(head: name, tail: bound), tail, result),
-      s_let_tuple(at, pat, annotation, value) => self.uses_in_annotation(at, annotation)
-        .uses_in_expr(bound, value)
-        .uses_in_stmts(pat.let_pattern_names() ++ bound, tail, result),
-      s_expr(value) | s_block(value) => self.uses_in_expr(bound, value).uses_in_stmts(bound, tail, result)
+      s_let(at, name, annotation, value) | s_let_mut(at, name, annotation, value) =>
+        (self with { stmts: tail }).uses_in(cons(head: name, tail: bound), value.uses_in(bound, w.uses_in_annotation(at, annotation))),
+      s_let_tuple(at, pat, annotation, value) =>
+        (self with { stmts: tail }).uses_in(pat.let_pattern_names() ++ bound, value.uses_in(bound, w.uses_in_annotation(at, annotation))),
+      s_expr(value) | s_block(value) => (self with { stmts: tail }).uses_in(bound, value.uses_in(bound, w))
     }
   }
 }
@@ -169,8 +109,7 @@ fn uses_in_funcs(self: walk, funcs: list[func@compiler/source]) -> walk {
         missing() => signature,
         found(trait) => signature.with_use(trait, head.at)
       };
-      implemented.uses_of_constraints(head.at, head.constraints)
-        .uses_in_block(head.params.param_names@compiler/source(), head.body)
+      head.body.uses_in(head.params.param_names@compiler/source(), implemented.uses_of_constraints(head.at, head.constraints))
         .uses_in_funcs(tail)
     }
   }
@@ -193,18 +132,20 @@ fn uses_in_traits(self: walk, traits: list[trait_decl@compiler/source]) -> walk 
 fn uses_in_trait_funcs(self: walk, funcs: list[trait_func@compiler/source]) -> walk {
   match funcs {
     nil() => self,
-    cons(head, tail) => self.uses_in_types(head.at, cons(head: head.ret, tail: head.params.param_types@compiler/source()))
-      .uses_of_constraints(head.at, head.constraints)
-      .uses_in_block(head.params.param_names@compiler/source(), head.derived_block())
-      .with_use(head.derived_part(), head.at)
-      .uses_in_trait_funcs(tail)
+    cons(head, tail) => {
+      let signed = self.uses_in_types(head.at, cons(head: head.ret, tail: head.params.param_types@compiler/source()))
+        .uses_of_constraints(head.at, head.constraints);
+      head.derived_block().uses_in(head.params.param_names@compiler/source(), signed)
+        .with_use(head.derived_part(), head.at)
+        .uses_in_trait_funcs(tail)
+    }
   }
 }
 
 fn uses_in_consts(self: walk, consts: list[const_decl@compiler/source]) -> walk {
   match consts {
     nil() => self,
-    cons(head, tail) => self.walk_from(head.at).uses_in_expr([], head.value).uses_in_consts(tail)
+    cons(head, tail) => head.value.uses_in([], self.walk_from(head.at)).uses_in_consts(tail)
   }
 }
 
@@ -212,7 +153,7 @@ fn uses_in_notes(self: walk, notes: list[note_decl@compiler/source]) -> walk {
   match notes {
     nil() => self,
     cons(head, tail) => match head.kind {
-      nk_expr(value) => self.uses_in_expr([], value).uses_in_notes(tail),
+      nk_expr(value) => value.uses_in([], self).uses_in_notes(tail),
       nk_flag() | nk_text(_) | nk_int(_) | nk_bool(_) => self.uses_in_notes(tail)
     }
   }
