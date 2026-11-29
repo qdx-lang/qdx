@@ -280,41 +280,39 @@ fn with_call(self: scan, label: bytes, args: list[atom], env: list[known]) -> sc
   }
 }
 
-fn arms_sites(self: list[ir_arm], env: list[known], s: scan) -> scan {
-  match self {
-    nil() => s,
-    cons(head, tail) => tail.arms_sites(env, head.body.term_sites(env.without_names_known(head.bound_names()), s))
+fn unbox_sites(self, env: list[known], s: scan) -> scan derived {
+  fold field in self from found = s {
+    if type_holds[field.type, value]() { field.value.unbox_sites(env, found) } else { found }
   }
 }
 
-fn value_sites(self: value, env: list[known], s: scan) -> scan {
+fn unbox_sites(self: ir_arm, env: list[known], s: scan) -> scan {
+  self.body.unbox_sites(env.without_names_known(self.bound_names()), s)
+}
+
+fn unbox_sites(self: value, env: list[known], s: scan) -> scan {
   match self.kind {
     v_call(name, type_args, args) => s.with_call(name.call_label(type_args), args, env),
     v_get(target, index, _, _) => match env.known_field(target, index) {
       found(_) => scan(sites: s.sites, forwards: true),
       missing() => s
     },
-    v_short(_, _, right) => right.term_sites(env, s),
-    v_if(_, then_term, else_term) => else_term.term_sites(env, then_term.term_sites(env, s)),
-    v_block(body) | v_region(body, _, _) => body.term_sites(env, s),
-    v_switch(_, arms) => arms.arms_sites(env, s),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => s
+    others => derived self.unbox_sites(env, s)
   }
 }
 
 fn steps_sites(self: list[step], env: list[known], s: scan, result: value) -> scan {
   match self {
-    nil() => result.value_sites(env, s),
+    nil() => result.unbox_sites(env, s),
     cons(head, tail) => match head {
-      st_let(name, _, bound) => tail.steps_sites(env.with_known(name, bound), bound.value_sites(env, s), result),
-      st_run(ran) => tail.steps_sites(env, ran.value_sites(env, s), result),
-      st_fields(names, bound) => tail.steps_sites(env.without_names_known(names), bound.value_sites(env, s), result)
+      st_let(name, _, bound) => tail.steps_sites(env.with_known(name, bound), bound.unbox_sites(env, s), result),
+      st_run(ran) => tail.steps_sites(env, ran.unbox_sites(env, s), result),
+      st_fields(names, bound) => tail.steps_sites(env.without_names_known(names), bound.unbox_sites(env, s), result)
     }
   }
 }
 
-fn term_sites(self: term, env: list[known], s: scan) -> scan { self.steps.steps_sites(env, s, self.result) }
+fn unbox_sites(self: term, env: list[known], s: scan) -> scan { self.steps.steps_sites(env, s, self.result) }
 
 record scanned { sites: map[bytes, list[bool]], forwarding: map[bytes, bool] }
 
@@ -322,7 +320,7 @@ fn funcs_sites(self: list[ir_func], done: scanned) -> scanned {
   match self {
     nil() => done,
     cons(head, tail) => {
-      let s = head.body.term_sites([], scan(sites: done.sites, forwards: false));
+      let s = head.body.unbox_sites([], scan(sites: done.sites, forwards: false));
       tail.funcs_sites(scanned(sites: s.sites,
         forwarding: if s.forwards { done.forwarding.with_entry(head.name, true) } else { done.forwarding }))
     }
@@ -628,79 +626,45 @@ fn has_record_block(self: step) -> bool {
 
 record pruning { used: map[bytes, bool], pinned: map[bytes, bool], removing: bool }
 
-fn pruned_arms(self: list[ir_arm], p: pruning) -> list[ir_arm] {
-  match self {
-    nil() => [],
-    cons(head, tail) => cons(head: ir_arm(cases: head.cases,
-      body: head.body.pruned_term(p)), tail: tail.pruned_arms(p))
-  }
+fn pruned(self, p: pruning) -> self derived {
+  let rebuilt = build like self from state = p {
+    part(value: if type_holds[field.type, step]() { field.value.pruned(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
 }
 
-fn pruned_value(self: value, p: pruning) -> value {
-  match self.kind {
-    v_short(op, left, right) => value(at: self.at, kind: v_short(op: op, left: left, right: right.pruned_term(p))),
-    v_if(cond, then_term, else_term) => value(at: self.at, kind: v_if(cond: cond,
-      then_term: then_term.pruned_term(p), else_term: else_term.pruned_term(p))),
-    v_block(body) => value(at: self.at, kind: v_block(body: body.pruned_term(p))),
-    v_region(body, kept, loose) => value(at: self.at, kind: v_region(body: body.pruned_term(p), kept: kept, loose: loose)),
-    v_switch(scrutinee, arms) => value(at: self.at, kind: v_switch(scrutinee: scrutinee, arms: arms.pruned_arms(p))),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => self
-  }
-}
-
-fn pruned_steps(self: list[step], p: pruning) -> list[step] {
+fn pruned(self: list[step], p: pruning) -> list[step] {
   match self {
     nil() => [],
     cons(head, tail) => match head {
       st_let(name, made, bound) =>
-        if p.removing and bound.is_pure() and not p.used.contains(name) { tail.pruned_steps(p) }
+        if p.removing and bound.is_pure() and not p.used.contains(name) { tail.pruned(p) }
         else {
           cons(head: st_let(name: name,
             made: made and not (p.pinned.contains(name) and (p.used.contains(name) or not bound.is_quiet())),
-            value: bound.pruned_value(p)),
-            tail: tail.pruned_steps(p))
+            value: bound.pruned(p)),
+            tail: tail.pruned(p))
         },
-      st_run(ran) => cons(head: st_run(value: ran.pruned_value(p)), tail: tail.pruned_steps(p)),
-      st_fields(names, bound) => cons(head: st_fields(names: names, value: bound.pruned_value(p)), tail: tail.pruned_steps(p))
+      st_run(ran) => cons(head: st_run(value: ran.pruned(p)), tail: tail.pruned(p)),
+      st_fields(names, bound) => cons(head: st_fields(names: names, value: bound.pruned(p)), tail: tail.pruned(p))
     }
   }
 }
 
-fn pruned_term(self: term, p: pruning) -> term {
-  term(steps: self.steps.pruned_steps(p), result: self.result.pruned_value(p))
-}
-
-fn dead_pins_in_arms(self: list[ir_arm], used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
-  match self {
-    nil() => pinned,
-    cons(head, tail) => tail.dead_pins_in_arms(used, head.body.dead_pins(used, pinned))
-  }
-}
-
-fn dead_pins_in_value(self: value, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
-  match self.kind {
-    v_short(_, _, right) => right.dead_pins(used, pinned),
-    v_if(_, then_term, else_term) => else_term.dead_pins(used, then_term.dead_pins(used, pinned)),
-    v_block(body) | v_region(body, _, _) => body.dead_pins(used, pinned),
-    v_switch(_, arms) => arms.dead_pins_in_arms(used, pinned),
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
-      | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => pinned
-  }
+fn dead_pins(self, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = pinned { if type_holds[field.type, term]() { field.value.dead_pins(used, s) } else { s } }
 }
 
 fn dead_pins_in_steps(self: list[step], used: map[bytes, bool], pinned: map[bytes, bool], result: value)
   -> map[bytes, bool] {
   match self {
-    nil() => result.dead_pins_in_value(used, pinned),
+    nil() => result.dead_pins(used, pinned),
     cons(head, tail) => match head {
       st_let(name, _, bound) =>
         if bound.is_pure() and not used.contains(name) { tail.dead_pins_in_steps(used, bound.names_read(pinned), result) }
-        else { tail.dead_pins_in_steps(used, bound.dead_pins_in_value(used, pinned), result) },
-      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins_in_value(used, pinned), result),
-      st_fields(_, bound) => tail.dead_pins_in_steps(used, bound.dead_pins_in_value(used, pinned), result)
+        else { tail.dead_pins_in_steps(used, bound.dead_pins(used, pinned), result) },
+      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins(used, pinned), result),
+      st_fields(_, bound) => tail.dead_pins_in_steps(used, bound.dead_pins(used, pinned), result)
     }
   }
 }
@@ -760,9 +724,9 @@ fn unboxed_func(self: ir_func, plans: map[bytes, list[param_plan]]) -> ir_func {
   };
   let used = body_term.names_read(empty_map());
   let pinned = body_term.dead_pins(used, raw_pinned.as_set(empty_map()));
-  let pruned = body_term.pruned_term(pruning(used: used, pinned: empty_map(), removing: true));
+  let pruned = body_term.pruned(pruning(used: used, pinned: empty_map(), removing: true));
   self with { params: params, param_ymm: param_ymm,
-    body: pruned.pruned_term(pruning(used: pruned.names_read(empty_map()), pinned: pinned, removing: false)) }
+    body: pruned.pruned(pruning(used: pruned.names_read(empty_map()), pinned: pinned, removing: false)) }
 }
 
 fn unboxed_funcs(self: list[ir_func], plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool])
