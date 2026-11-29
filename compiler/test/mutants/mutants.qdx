@@ -328,118 +328,78 @@ fn shadowed_nonzero(self: list[stmt@compiler/check/checked], nonzero: list[bytes
   }
 }
 
-record applied_expr { next_site: i64, value: expr@compiler/check/checked }
-
-record applied_exprs { next_site: i64, values: list[expr@compiler/check/checked] }
-
-record applied_placed { next_site: i64, values: list[placed@compiler/check/checked] }
-
-record applied_captures { next_site: i64, values: list[captured@compiler/check/checked] }
-
-record applied_arms { next_site: i64, values: list[arm@compiler/check/checked] }
-
-record applied_stmts { next_site: i64, values: list[stmt@compiler/check/checked] }
-
-record applied_block { next_site: i64, value: block@compiler/check/checked }
-
 fn has_site(at: pos@compiler/source, count: i64) -> bool { at.line != 0 and count > 0 }
 
-fn apply_in_expr(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i64) -> applied_expr {
+fn applied(self, cur: i64, target: i64, variant: i64) -> part[self, i64] derived {
+  build like self from state = cur {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.applied(state, target, variant) }
+    else { part(value: field.value, state: state) }
+  }
+}
+
+fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i64) -> part[expr@compiler/check/checked, i64] {
   match self.kind {
-    k_int(_) | k_bytes(_) | k_var(_) => applied_expr(next_site: cur, value: self),
+    k_int(_) | k_bytes(_) | k_var(_) => part(value: self, state: cur),
     k_bool(value) =>
-      if not has_site(self.at, 1) { applied_expr(next_site: cur, value: self) }
+      if not has_site(self.at, 1) { part(value: self, state: cur) }
       else if cur == target {
-        applied_expr(next_site: cur + 1, value: self with { kind: k_bool@compiler/check/checked(value: not value) })
-      } else { applied_expr(next_site: cur + 1, value: self) },
+        part(value: self with { kind: k_bool@compiler/check/checked(value: not value) }, state: cur + 1)
+      } else { part(value: self, state: cur + 1) },
     k_neg(kind, operand) => {
       let step = if has_site(self.at, 1) { cur + 1 } else { cur };
-      if has_site(self.at, 1) and cur == target {
-        applied_expr(next_site: step, value: operand)
-      } else {
-        let o = operand.apply_in_expr(step, target, variant);
-        applied_expr(next_site: o.next_site, value: self with { kind: k_neg@compiler/check/checked(kind: kind, operand: o.value) })
+      if has_site(self.at, 1) and cur == target { part(value: operand, state: step) }
+      else {
+        let o = operand.applied(step, target, variant);
+        part(value: self with { kind: k_neg@compiler/check/checked(kind: kind, operand: o.value) }, state: o.state)
       }
     },
     k_not(operand) => {
       let step = if has_site(self.at, 1) { cur + 1 } else { cur };
-      if has_site(self.at, 1) and cur == target {
-        applied_expr(next_site: step, value: operand)
-      } else {
-        let o = operand.apply_in_expr(step, target, variant);
-        applied_expr(next_site: o.next_site, value: self with { kind: k_not@compiler/check/checked(operand: o.value) })
+      if has_site(self.at, 1) and cur == target { part(value: operand, state: step) }
+      else {
+        let o = operand.applied(step, target, variant);
+        part(value: self with { kind: k_not@compiler/check/checked(operand: o.value) }, state: o.state)
       }
-    },
-    k_cast(from, to, operand) => {
-      let o = operand.apply_in_expr(cur, target, variant);
-      applied_expr(next_site: o.next_site, value: self with { kind: k_cast@compiler/check/checked(from: from, to: to, operand: o.value) })
-    },
-    k_get(target_e, index, of) => {
-      let o = target_e.apply_in_expr(cur, target, variant);
-      applied_expr(next_site: o.next_site, value: self with { kind: k_get@compiler/check/checked(target: o.value, index: index, of: of) })
-    },
-    k_try(operand, shape) => {
-      let o = operand.apply_in_expr(cur, target, variant);
-      applied_expr(next_site: o.next_site, value: self with { kind: k_try@compiler/check/checked(operand: o.value, shape: shape) })
     },
     k_binary(op, kind, shift_signed, left, right) => {
       let mutatable = match binary_mutant_desc(op) { missing() => false, found(_) => self.at.line != 0 };
       let step = if mutatable { cur + 1 } else { cur };
       let new_op = if mutatable and cur == target { mutated_binary_op(op) } else { op };
-      let l = left.apply_in_expr(step, target, variant);
-      let r = right.apply_in_expr(l.next_site, target, variant);
-      applied_expr(next_site: r.next_site, value: self with {
+      let l = left.applied(step, target, variant);
+      let r = right.applied(l.state, target, variant);
+      part(value: self with {
         kind: k_binary@compiler/check/checked(op: new_op, kind: kind, shift_signed: shift_signed, left: l.value, right: r.value)
-      })
+      }, state: r.state)
     },
     k_compare(op, compared, left, right) => {
       let mutatable = self.at.line != 0;
       let step = if mutatable { cur + 1 } else { cur };
       let new_op = if mutatable and cur == target { mutated_compare_op(op, variant) } else { op };
-      let l = left.apply_in_expr(step, target, variant);
-      let r = right.apply_in_expr(l.next_site, target, variant);
-      applied_expr(next_site: r.next_site, value: self with {
+      let l = left.applied(step, target, variant);
+      let r = right.applied(l.state, target, variant);
+      part(value: self with {
         kind: k_compare@compiler/check/checked(op: new_op, compared: compared, left: l.value, right: r.value)
-      })
+      }, state: r.state)
     },
     k_if(cond, then_block, else_block) => {
       let mutatable = self.at.line != 0;
       let step = if mutatable { cur + 1 } else { cur };
       if mutatable and cur == target {
         let forced = expr@compiler/check/checked(at: cond.at, kind: k_bool@compiler/check/checked(value: variant == 0));
-        applied_expr(next_site: step, value: self with {
+        part(value: self with {
           kind: k_if@compiler/check/checked(cond: forced, then_block: then_block, else_block: else_block)
-        })
+        }, state: step)
       } else {
-        let c = cond.apply_in_expr(step, target, variant);
-        let tb = then_block.apply_in_block(c.next_site, target, variant);
-        let eb = else_block.apply_in_block(tb.next_site, target, variant);
-        applied_expr(next_site: eb.next_site, value: self with {
+        let c = cond.applied(step, target, variant);
+        let tb = then_block.applied(c.state, target, variant);
+        let eb = else_block.applied(tb.state, target, variant);
+        part(value: self with {
           kind: k_if@compiler/check/checked(cond: c.value, then_block: tb.value, else_block: eb.value)
-        })
+        }, state: eb.state)
       }
     },
-    k_fn(name, type_args, fn_type, captures) => {
-      let cs = captures.apply_in_captures(cur, target, variant);
-      applied_expr(next_site: cs.next_site, value: self with {
-        kind: k_fn@compiler/check/checked(name: name, type_args: type_args, fn_type: fn_type, captures: cs.values)
-      })
-    },
-    k_call(name, type_args, args) => {
-      let as_ = args.apply_in_exprs(cur, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_call@compiler/check/checked(name: name, type_args: type_args, args: as_.values)
-      })
-    },
-    k_call_indirect(callee, args) => {
-      let c = callee.apply_in_expr(cur, target, variant);
-      let as_ = args.apply_in_exprs(c.next_site, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_call_indirect@compiler/check/checked(callee: c.value, args: as_.values)
-      })
-    },
     k_builtin(which, args) => match which {
-      m_vec_with_capacity(_) => applied_expr(next_site: cur, value: self),
+      m_vec_with_capacity(_) => part(value: self, state: cur),
       m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
         | m_raw_word() | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_bench_barrier()
         | m_byte() | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
@@ -455,124 +415,13 @@ fn apply_in_expr(self: expr@compiler/check/checked, cur: i64, target: i64, varia
         | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
         | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64() | m_simd_unpack_hi64()
         | m_simd_permute_lo128() | m_simd_permute_hi128() => {
-          let as_ = args.apply_in_exprs(cur, target, variant);
-          applied_expr(next_site: as_.next_site, value: self with {
-            kind: k_builtin@compiler/check/checked(which: which, args: as_.values)
-          })
+          let as_ = args.applied(cur, target, variant);
+          part(value: self with { kind: k_builtin@compiler/check/checked(which: which, args: as_.value) }, state: as_.state)
         }
     },
-    k_world(op, name, ci, layout, args) => {
-      let as_ = args.apply_in_exprs(cur, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_world@compiler/check/checked(op: op, name: name, component_index: ci, layout: layout, args: as_.values)
-      })
-    },
-    k_shape(name, types, args) => {
-      let as_ = args.apply_in_exprs(cur, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_shape@compiler/check/checked(name: name, types: types, args: as_.values)
-      })
-    },
-    k_make(tagged, ci, fields) => {
-      let fs = fields.apply_in_placed(cur, target, variant);
-      applied_expr(next_site: fs.next_site, value: self with {
-        kind: k_make@compiler/check/checked(tagged: tagged, case_index: ci, fields: fs.values)
-      })
-    },
-    k_block(body) => {
-      let b = body.apply_in_block(cur, target, variant);
-      applied_expr(next_site: b.next_site, value: self with { kind: k_block@compiler/check/checked(body: b.value) })
-    },
-    k_region(body, kept) => {
-      let b = body.apply_in_block(cur, target, variant);
-      applied_expr(next_site: b.next_site, value: self with { kind: k_region@compiler/check/checked(body: b.value, kept: kept) })
-    },
-    k_switch(scrutinee, arms, of) => {
-      let s = scrutinee.apply_in_expr(cur, target, variant);
-      let as_ = arms.apply_in_arms(s.next_site, target, variant);
-      applied_expr(next_site: as_.next_site, value: self with {
-        kind: k_switch@compiler/check/checked(scrutinee: s.value, arms: as_.values, of: of)
-      })
-    },
-    k_by_type(of, machine, other) => {
-      let m = machine.apply_in_expr(cur, target, variant);
-      let o = other.apply_in_expr(m.next_site, target, variant);
-      applied_expr(next_site: o.next_site, value: self with {
-        kind: k_by_type@compiler/check/checked(of: of, machine: m.value, other: o.value)
-      })
-    },
-    k_ambient(_) | k_with(_, _) | k_set(_, _, _) => applied_expr(next_site: cur, value: self)
+    k_ambient(_) | k_with(_, _) | k_set(_, _, _) => part(value: self, state: cur),
+    others => derived self.applied(cur, target, variant)
   }
-}
-
-fn apply_in_exprs(self: list[expr@compiler/check/checked], cur: i64, target: i64, variant: i64) -> applied_exprs {
-  match self {
-    nil() => applied_exprs(next_site: cur, values: []),
-    cons(head, tail) => {
-      let h = head.apply_in_expr(cur, target, variant);
-      let t = tail.apply_in_exprs(h.next_site, target, variant);
-      applied_exprs(next_site: t.next_site, values: cons(head: h.value, tail: t.values))
-    }
-  }
-}
-
-fn apply_in_placed(self: list[placed@compiler/check/checked], cur: i64, target: i64, variant: i64) -> applied_placed {
-  match self {
-    nil() => applied_placed(next_site: cur, values: []),
-    cons(head, tail) => {
-      let h = head.value.apply_in_expr(cur, target, variant);
-      let t = tail.apply_in_placed(h.next_site, target, variant);
-      applied_placed(next_site: t.next_site, values: cons(head: head with { value: h.value }, tail: t.values))
-    }
-  }
-}
-
-fn apply_in_captures(self: list[captured@compiler/check/checked], cur: i64, target: i64, variant: i64) -> applied_captures {
-  match self {
-    nil() => applied_captures(next_site: cur, values: []),
-    cons(head, tail) => {
-      let h = head.value.apply_in_expr(cur, target, variant);
-      let t = tail.apply_in_captures(h.next_site, target, variant);
-      applied_captures(next_site: t.next_site, values: cons(head: head with { value: h.value }, tail: t.values))
-    }
-  }
-}
-
-fn apply_in_arms(self: list[arm@compiler/check/checked], cur: i64, target: i64, variant: i64) -> applied_arms {
-  match self {
-    nil() => applied_arms(next_site: cur, values: []),
-    cons(head, tail) => {
-      let h = head.body.apply_in_expr(cur, target, variant);
-      let t = tail.apply_in_arms(h.next_site, target, variant);
-      applied_arms(next_site: t.next_site, values: cons(head: head with { body: h.value }, tail: t.values))
-    }
-  }
-}
-
-fn apply_in_stmts(self: list[stmt@compiler/check/checked], cur: i64, target: i64, variant: i64) -> applied_stmts {
-  match self {
-    nil() => applied_stmts(next_site: cur, values: []),
-    cons(head, tail) => match head {
-      s_bind(name, value) => {
-        let h = value.apply_in_expr(cur, target, variant);
-        let t = tail.apply_in_stmts(h.next_site, target, variant);
-        applied_stmts(next_site: t.next_site,
-          values: cons(head: s_bind@compiler/check/checked(name: name, value: h.value), tail: t.values))
-      },
-      s_run(value) => {
-        let h = value.apply_in_expr(cur, target, variant);
-        let t = tail.apply_in_stmts(h.next_site, target, variant);
-        applied_stmts(next_site: t.next_site,
-          values: cons(head: s_run@compiler/check/checked(value: h.value), tail: t.values))
-      }
-    }
-  }
-}
-
-fn apply_in_block(self: block@compiler/check/checked, cur: i64, target: i64, variant: i64) -> applied_block {
-  let ss = self.stmts.apply_in_stmts(cur, target, variant);
-  let r = self.result.apply_in_expr(ss.next_site, target, variant);
-  applied_block(next_site: r.next_site, value: block@compiler/check/checked(stmts: ss.values, result: r.value))
 }
 
 fn is_target_func(self: func@compiler/check/checked, target_name: bytes) -> bool {
@@ -590,7 +439,7 @@ fn apply_mutant_to_funcs(self: list[func@compiler/check/checked], target_name: b
     nil() => [],
     cons(head, tail) => {
       let updated = if head.is_target_func(target_name) {
-        head with { body: head.body.apply_in_block(0, spec.site, spec.variant).value }
+        head with { body: head.body.applied(0, spec.site, spec.variant).value }
       } else { head };
       cons(head: updated, tail: tail.apply_mutant_to_funcs(target_name, spec))
     }
