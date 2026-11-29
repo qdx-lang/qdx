@@ -748,54 +748,22 @@ fn types_now(self: swap, types: list[ty@compiler/source]) -> list[ty@compiler/so
   types.all_substituted@compiler/source(self.types)
 }
 
-fn expanded_block(self: swap, b: block@compiler/source) -> block@compiler/source {
-  block@compiler/source(stmts: self.expanded_stmts(b.stmts), result: self.expanded(b.result))
+fn expanded(self: swap, e: expr@compiler/source) -> expr@compiler/source { e.expanded_by(self) }
+
+fn expanded_block(self: swap, b: block@compiler/source) -> block@compiler/source { b.expanded_by(self) }
+
+fn expanded_all(self: swap, exprs: list[expr@compiler/source]) -> list[expr@compiler/source] { exprs.expanded_by(self) }
+
+fn expanded_by(self, sw: swap) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/source]() { field.value.expanded_by(sw) }
+      else if type_holds[field.type, ty@compiler/source]() { field.value.expanded_by(sw) }
+      else { field.value }, state: state)
+  };
+  rebuilt.value
 }
 
-fn expanded_stmts(self: swap, stmts: list[stmt@compiler/source]) -> list[stmt@compiler/source] {
-  match stmts {
-    nil() => [],
-    cons(head, tail) => cons(head: match head {
-      s_let(at, name, annotation, value) => s_let(at: at, name: name, annotation: match annotation {
-        missing() => missing(),
-        found(t) => found(value: self.type_now(t))
-      }, value: self.expanded(value)),
-      s_let_mut(at, name, annotation, value) => s_let_mut(at: at, name: name, annotation: match annotation {
-        missing() => missing(),
-        found(t) => found(value: self.type_now(t))
-      }, value: self.expanded(value)),
-      s_let_tuple(at, pat, annotation, value) => s_let_tuple(at: at, pat: pat, annotation: match annotation {
-        missing() => missing(),
-        found(t) => found(value: self.type_now(t))
-      }, value: self.expanded(value)),
-      s_expr(value) => s_expr(value: self.expanded(value)),
-      s_block(value) => s_block(value: self.expanded(value))
-    }, tail: self.expanded_stmts(tail))
-  }
-}
-
-fn expanded_all(self: swap, exprs: list[expr@compiler/source]) -> list[expr@compiler/source] {
-  match exprs {
-    nil() => [],
-    cons(head, tail) => cons(head: self.expanded(head), tail: self.expanded_all(tail))
-  }
-}
-
-fn expanded_inits(self: swap, inits: list[init@compiler/source]) -> list[init@compiler/source] {
-  match inits {
-    nil() => [],
-    cons(head, tail) => cons(head: init@compiler/source(name: head.name, value: self.expanded(head.value)),
-      tail: self.expanded_inits(tail))
-  }
-}
-
-fn expanded_arms(self: swap, arms: list[arm@compiler/source]) -> list[arm@compiler/source] {
-  match arms {
-    nil() => [],
-    cons(head, tail) => cons(head: arm@compiler/source(at: head.at, patterns: head.patterns,
-      body: self.expanded(head.body)), tail: self.expanded_arms(tail))
-  }
-}
+fn expanded_by(self: ty@compiler/source, sw: swap) -> ty@compiler/source { sw.type_now(self) }
 
 fn resolved_core_name(self: context, module: bytes, bare: bytes) -> bytes {
   let here = bare ++ address_mark@compiler/source ++ module;
@@ -855,64 +823,36 @@ fn field_member(self: swap, target: expr@compiler/source, member: bytes) -> mayb
   }
 }
 
-fn expanded(self: swap, e: expr@compiler/source) -> expr@compiler/source {
-  match e.kind {
-    e_neg(operand) => node_at(e.at, e_neg(operand: self.expanded(operand))),
-    e_complement(operand) => node_at(e.at, e_complement(operand: self.expanded(operand))),
-    e_not(operand) => node_at(e.at, e_not(operand: self.expanded(operand))),
-    e_binary(op, left, right) => node_at(e.at, e_binary(op: op, left: self.expanded(left), right: self.expanded(right))),
+fn expanded_by(self: expr@compiler/source, sw: swap) -> expr@compiler/source {
+  match self.kind {
     e_if(cond, then_block, else_block) => {
-      let decided = self.expanded(cond);
+      let decided = cond.expanded_by(sw);
       match decided.kind {
-        e_bool(truth) => node_at(e.at, e_block(body: self.expanded_block(if truth { then_block } else { else_block }))),
+        e_bool(truth) => node_at(self.at, e_block(body: (if truth { then_block } else { else_block }).expanded_by(sw))),
         e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
           | e_call_expr(_, _) | e_closure(_, _, _) | e_fn_ref(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _)
           | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
           | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _)
           | e_measure(_, _, _, _) | e_int(_, _, _) | e_bytes(_) | e_var(_) =>
-          node_at(e.at, e_if(cond: decided, then_block: self.expanded_block(then_block),
-            else_block: self.expanded_block(else_block)))
+          node_at(self.at, e_if(cond: decided, then_block: then_block.expanded_by(sw), else_block: else_block.expanded_by(sw)))
       }
     },
-    e_call(name, type_args, args, dotted, lookup) => match self.known_call(e.at, name, dotted, args) {
+    e_call(name, type_args, args, dotted, lookup) => match sw.known_call(self.at, name, dotted, args) {
       found(call) => call,
-      missing() => self.call_expanded(e.at, name, type_args, args, dotted, lookup)
+      missing() => sw.call_expanded(self.at, name, type_args, args, dotted, lookup)
     },
-    e_call_expr(callee, args) =>
-      node_at(e.at, e_call_expr(callee: self.expanded(callee), args: self.expanded_all(args))),
-    e_closure(params, body, captures) =>
-      node_at(e.at, e_closure(params: params, body: self.expanded(body), captures: captures)),
-    e_fn_ref(name, type_args) => node_at(e.at, e_fn_ref(name: name, type_args: self.types_now(type_args))),
-    e_make(name, type_args, inits) =>
-      node_at(e.at, e_make(name: name, type_args: self.types_now(type_args), inits: self.expanded_inits(inits))),
-    e_update(base, inits) => node_at(e.at, e_update(base: self.expanded(base), inits: self.expanded_inits(inits))),
-    e_field(target, name) => match self.field_member(target, name) {
+    e_field(target, name) => match sw.field_member(target, name) {
       found(value) => value,
-      missing() => node_at(e.at, e_field(target: self.expanded(target), name: name))
+      missing() => node_at(self.at, e_field(target: target.expanded_by(sw), name: name))
     },
-    e_match(scrutinee, arms) =>
-      self.others_filled(e.at, self.expanded(scrutinee), self.expanded_arms(arms)),
-    e_block(body) => node_at(e.at, e_block(body: self.expanded_block(body))),
-    e_region(body) => node_at(e.at, e_region(body: self.expanded_block(body))),
-    e_list(items, empty, item) => node_at(e.at, e_list(items: self.expanded_all(items), empty: empty, item: item)),
-    e_tuple(items) => node_at(e.at, e_tuple(items: self.expanded_all(items))),
-    e_tuple_index(target, index) => node_at(e.at, e_tuple_index(target: self.expanded(target), index: index)),
+    e_match(scrutinee, arms) => sw.others_filled(self.at, scrutinee.expanded_by(sw), arms.expanded_by(sw)),
     e_fold(field, values, state, start, body, other) =>
-      if not self.reflect { e }
-      else { self.fold_expanded(e.at, field, self.expanded_all(values), state, self.expanded(start), body, other) },
+      if not sw.reflect { self }
+      else { sw.fold_expanded(self.at, field, values.expanded_by(sw), state, start.expanded_by(sw), body, other) },
     e_build(form, state, start, body, other) =>
-      if not self.reflect { e } else { self.build_expanded(e.at, form, state, self.expanded(start), body, other) },
-    e_try(operand, names) => node_at(e.at, e_try(operand: self.expanded(operand), names: names)),
-    e_with(bindings, body) => node_at(e.at, e_with(bindings: self.expanded_ambient_binds(bindings),
-      body: self.expanded_block(body))),
-    e_assign(name, value) => node_at(e.at, e_assign(name: name, value: self.expanded(value))),
-    e_measure(label, unit, scale, body) => node_at(e.at, e_measure(label: label, unit: unit,
-      scale: match scale {
-        missing() => missing(),
-        found(sc) => found(value: self.expanded(sc))
-      },
-      body: self.expanded_block(body))),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => e
+      if not sw.reflect { self } else { sw.build_expanded(self.at, form, state, start.expanded_by(sw), body, other) },
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => self,
+    others => derived self.expanded_by(sw)
   }
 }
 
@@ -935,14 +875,6 @@ fn call_expanded(self: swap, written_at: pos@compiler/source, name: bytes, type_
     },
     nil() => node_at(at, e_call(name: name, type_args: types, args: self.expanded_all(args), dotted: dotted,
       lookup: lookup))
-  }
-}
-
-fn expanded_ambient_binds(self: swap, bindings: list[ambient_bind@compiler/source]) -> list[ambient_bind@compiler/source] {
-  match bindings {
-    nil() => [],
-    cons(head, tail) => cons(head: head with { value: self.expanded(head.value) },
-      tail: self.expanded_ambient_binds(tail))
   }
 }
 
@@ -1423,88 +1355,26 @@ fn fn_case_built(self: swap, at: pos@compiler/source, own: ty@compiler/source, s
     else_block: self.expanded_block(otherwise)))
 }
 
+fn builds_a_record(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, expr@compiler/source]() { field.value.builds_a_record() } else { seen }
+  }
+}
+
 fn builds_a_record(self: expr@compiler/source) -> bool {
   match self.kind {
     e_build(form, _, start, body, other) => match form {
       b_record() => true,
-      b_case(index) => index.builds_a_record() or start.builds_a_record() or body.block_builds_a_record() or other.other_builds_a_record(),
-      b_like(value) => value.builds_a_record() or start.builds_a_record() or body.block_builds_a_record() or other.other_builds_a_record()
+      b_case(_) | b_like(_) => form.builds_a_record() or start.builds_a_record() or body.builds_a_record() or other.builds_a_record()
     },
-    e_fold(_, values, _, start, body, other) =>
-      values.any_builds_a_record() or start.builds_a_record() or body.block_builds_a_record() or other.other_builds_a_record(),
-    e_neg(operand) | e_complement(operand) | e_not(operand) | e_try(operand, _) => operand.builds_a_record(),
-    e_binary(_, left, right) => left.builds_a_record() or right.builds_a_record(),
-    e_if(cond, then_block, else_block) =>
-      cond.builds_a_record() or then_block.block_builds_a_record() or else_block.block_builds_a_record(),
-    e_call(_, _, args, _, _) => args.any_builds_a_record(),
-    e_call_expr(callee, args) => callee.builds_a_record() or args.any_builds_a_record(),
-    e_closure(_, body, _) => body.builds_a_record(),
-    e_make(_, _, inits) => inits.inits_build_a_record(),
-    e_update(base, inits) => base.builds_a_record() or inits.inits_build_a_record(),
-    e_field(target, _) => target.builds_a_record(),
-    e_match(scrutinee, arms) => scrutinee.builds_a_record() or arms.arms_build_a_record(),
-    e_block(body) | e_region(body) => body.block_builds_a_record(),
-    e_list(items, _, _) | e_tuple(items) => items.any_builds_a_record(),
-    e_tuple_index(target, _) => target.builds_a_record(),
-    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) => false,
-    e_with(bindings, body) => bindings.ambient_binds_build_a_record() or body.block_builds_a_record(),
-    e_assign(_, value) => value.builds_a_record(),
-    e_measure(_, _, scale, body) => (match scale { missing() => false, found(sc) => sc.builds_a_record() }) or body.block_builds_a_record()
-  }
-}
-
-fn ambient_binds_build_a_record(self: list[ambient_bind@compiler/source]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.builds_a_record() or tail.ambient_binds_build_a_record()
-  }
-}
-
-fn any_builds_a_record(self: list[expr@compiler/source]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.builds_a_record() or tail.any_builds_a_record()
-  }
-}
-
-fn inits_build_a_record(self: list[init@compiler/source]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.value.builds_a_record() or tail.inits_build_a_record()
-  }
-}
-
-fn arms_build_a_record(self: list[arm@compiler/source]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.body.builds_a_record() or tail.arms_build_a_record()
-  }
-}
-
-fn other_builds_a_record(self: maybe[block@compiler/source]) -> bool {
-  match self {
-    missing() => false,
-    found(value) => value.block_builds_a_record()
-  }
-}
-
-fn block_builds_a_record(self: block@compiler/source) -> bool {
-  self.stmts.stmts_build_a_record() or self.result.builds_a_record()
-}
-
-fn stmts_build_a_record(self: list[stmt@compiler/source]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head {
-      s_let(_, _, _, value) | s_let_mut(_, _, _, value) | s_let_tuple(_, _, _, value) | s_expr(value) | s_block(value) => value.builds_a_record()
-    } or tail.stmts_build_a_record()
+    others => derived self.builds_a_record()
   }
 }
 
 fn trait_builds_a_record(self: list[trait_func@compiler/source]) -> bool {
   match self {
     nil() => false,
-    cons(head, tail) => head.derived_block().block_builds_a_record() or tail.trait_builds_a_record()
+    cons(head, tail) => head.derived_block().builds_a_record() or tail.trait_builds_a_record()
   }
 }
 
