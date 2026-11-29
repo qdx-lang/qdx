@@ -99,64 +99,23 @@ fn with_active_binds(self: map[bytes, bool], bindings: list[ambient_bind@compile
   }
 }
 
-fn expr_has_set(e: expr@compiler/check/checked) -> bool {
-  match e.kind {
+fn has_set(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, expr@compiler/check/checked]() { field.value.has_set() } else { seen }
+  }
+}
+
+fn has_set(self: expr@compiler/check/checked) -> bool {
+  match self.kind {
     k_set(_, _, _) => true,
-    k_with(bindings, body) => exprs_have_set(bindings.ambient_bind_values@compiler/check/checked()) or block_has_set(body),
-    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
-      expr_has_set(operand),
-    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) => expr_has_set(left) or expr_has_set(right),
-    k_if(cond, then_block, else_block) =>
-      expr_has_set(cond) or block_has_set(then_block) or block_has_set(else_block),
-    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) => exprs_have_set(args),
-    k_call_indirect(callee, args) => expr_has_set(callee) or exprs_have_set(args),
-    k_fn(_, _, _, captures) => exprs_have_set(captures.capture_values@compiler/check/checked()),
-    k_make(_, _, fields) => placed_have_set(fields),
-    k_block(body) | k_region(body, _) => block_has_set(body),
-    k_switch(scrutinee, arms, _) => expr_has_set(scrutinee) or arms_have_set(arms),
-    k_by_type(_, machine, other) => expr_has_set(machine) or expr_has_set(other),
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => false
+    others => derived self.has_set()
   }
-}
-
-fn exprs_have_set(es: list[expr@compiler/check/checked]) -> bool {
-  match es {
-    nil() => false,
-    cons(head, tail) => expr_has_set(head) or exprs_have_set(tail)
-  }
-}
-
-fn placed_have_set(fs: list[placed@compiler/check/checked]) -> bool {
-  match fs {
-    nil() => false,
-    cons(head, tail) => expr_has_set(head.value) or placed_have_set(tail)
-  }
-}
-
-fn arms_have_set(arms: list[arm@compiler/check/checked]) -> bool {
-  match arms {
-    nil() => false,
-    cons(head, tail) => expr_has_set(head.body) or arms_have_set(tail)
-  }
-}
-
-fn stmts_have_set(stmts: list[stmt@compiler/check/checked]) -> bool {
-  match stmts {
-    nil() => false,
-    cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => expr_has_set(value) or stmts_have_set(tail)
-    }
-  }
-}
-
-fn block_has_set(b: block@compiler/check/checked) -> bool {
-  stmts_have_set(b.stmts) or expr_has_set(b.result)
 }
 
 fn any_func_has_set(funcs: list[func@compiler/check/checked]) -> bool {
   match funcs {
     nil() => false,
-    cons(head, tail) => block_has_set(head.body) or any_func_has_set(tail)
+    cons(head, tail) => head.body.has_set() or any_func_has_set(tail)
   }
 }
 
@@ -197,24 +156,30 @@ fn runtime_ambs(ambs: list[bytes], types: map[bytes, ty@compiler/source]) -> lis
   }
 }
 
-fn scan_amb_expr(e: expr@compiler/check/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match e.kind {
+fn ambs_scanned(self, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets derived {
+  fold field in self from s = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.ambs_scanned(active, info, s) } else { s }
+  }
+}
+
+fn ambs_scanned(self: expr@compiler/check/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
+  match self.kind {
     k_ambient(name) =>
       if active.contains(name) { acc with { has_syntax: true } }
       else { acc with { reads: acc.reads.with_unique_ambient(name), has_syntax: true } },
     k_set(name, is_ambient, value) => {
-      let after = scan_amb_expr(value, active, info, acc);
+      let after = value.ambs_scanned(active, info, acc);
       if is_ambient and not active.contains(name) {
         amb_sets(reads: after.reads.with_unique_ambient(name),
           muts: after.muts.with_unique_ambient(name), has_syntax: true)
       } else { after with { has_syntax: true } }
     },
     k_with(bindings, body) => {
-      let after_vals = scan_amb_binds(bindings, active, info, acc with { has_syntax: true });
-      scan_amb_block(body, active.with_active_binds(bindings), info, after_vals)
+      let after_vals = bindings.ambs_scanned(active, info, acc with { has_syntax: true });
+      body.ambs_scanned(active.with_active_binds(bindings), info, after_vals)
     },
     k_call(name, type_args, args) => {
-      let after_args = scan_amb_exprs(args, active, info, acc);
+      let after_args = args.ambs_scanned(active, info, acc);
       let label = name.instance_label@compiler/source(type_args);
       let rs = info.reads.value_of(label).unwrap_or([]);
       let ms = info.muts.value_of(label).unwrap_or([]);
@@ -222,83 +187,18 @@ fn scan_amb_expr(e: expr@compiler/check/checked, active: map[bytes, bool], info:
         muts: after_args.muts.merge_ambients(ms, active) }
     },
     k_fn(name, type_args, _, captures) => {
-      let after_caps = scan_amb_captures(captures, active, info, acc);
+      let after_caps = captures.ambs_scanned(active, info, acc);
       let rs = info.reads.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]);
       after_caps with { reads: after_caps.reads.merge_ambients(rs, active) }
     },
-    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
-      scan_amb_expr(operand, active, info, acc),
-    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
-      scan_amb_expr(right, active, info, scan_amb_expr(left, active, info, acc)),
-    k_if(cond, then_block, else_block) =>
-      scan_amb_block(else_block, active, info,
-        scan_amb_block(then_block, active, info, scan_amb_expr(cond, active, info, acc))),
-    k_call_indirect(callee, args) =>
-      scan_amb_exprs(args, active, info, scan_amb_expr(callee, active, info, acc)),
     k_builtin(which, args) => {
-      let after_args = scan_amb_exprs(args, active, info, acc);
+      let after_args = args.ambs_scanned(active, info, acc);
       if which == m_raw_kernel_call@compiler/check/builtins() and info.io_id.len() > 0 and not active.contains(info.io_id) {
         after_args with { reads: after_args.reads.with_unique_ambient(info.io_id) }
       } else { after_args }
     },
-    k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      scan_amb_exprs(args, active, info, acc),
-    k_make(_, _, fields) => scan_amb_placed(fields, active, info, acc),
-    k_block(body) | k_region(body, _) => scan_amb_block(body, active, info, acc),
-    k_switch(scrutinee, arms, _) => scan_amb_arms(arms, active, info, scan_amb_expr(scrutinee, active, info, acc)),
-    k_by_type(_, machine, other) =>
-      scan_amb_expr(other, active, info, scan_amb_expr(machine, active, info, acc)),
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) => acc
+    others => derived self.ambs_scanned(active, info, acc)
   }
-}
-
-fn scan_amb_binds(bindings: list[ambient_bind@compiler/check/checked], active: map[bytes, bool],
-  info: amb_info, acc: amb_sets) -> amb_sets {
-  match bindings {
-    nil() => acc,
-    cons(head, tail) => scan_amb_binds(tail, active, info, scan_amb_expr(head.value, active, info, acc))
-  }
-}
-
-fn scan_amb_exprs(es: list[expr@compiler/check/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match es {
-    nil() => acc,
-    cons(head, tail) => scan_amb_exprs(tail, active, info, scan_amb_expr(head, active, info, acc))
-  }
-}
-
-fn scan_amb_placed(fields: list[placed@compiler/check/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match fields {
-    nil() => acc,
-    cons(head, tail) => scan_amb_placed(tail, active, info, scan_amb_expr(head.value, active, info, acc))
-  }
-}
-
-fn scan_amb_captures(caps: list[captured@compiler/check/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match caps {
-    nil() => acc,
-    cons(head, tail) => scan_amb_captures(tail, active, info, scan_amb_expr(head.value, active, info, acc))
-  }
-}
-
-fn scan_amb_arms(arms: list[arm@compiler/check/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match arms {
-    nil() => acc,
-    cons(head, tail) => scan_amb_arms(tail, active, info, scan_amb_expr(head.body, active, info, acc))
-  }
-}
-
-fn scan_amb_stmts(stmts: list[stmt@compiler/check/checked], active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  match stmts {
-    nil() => acc,
-    cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => scan_amb_stmts(tail, active, info, scan_amb_expr(value, active, info, acc))
-    }
-  }
-}
-
-fn scan_amb_block(b: block@compiler/check/checked, active: map[bytes, bool], info: amb_info, acc: amb_sets) -> amb_sets {
-  scan_amb_expr(b.result, active, info, scan_amb_stmts(b.stmts, active, info, acc))
 }
 
 record amb_step { info: amb_info, changed: bool }
@@ -309,8 +209,7 @@ fn infer_amb_round(funcs: list[func@compiler/check/checked], info: amb_info, cha
     cons(head, tail) => {
       let prev_r = info.reads.value_of(head.name).unwrap_or([]);
       let prev_m = info.muts.value_of(head.name).unwrap_or([]);
-      let now = scan_amb_block(head.body, empty_map(), info,
-        amb_sets(reads: prev_r, muts: prev_m, has_syntax: info.has_syntax));
+      let now = head.body.ambs_scanned(empty_map(), info, amb_sets(reads: prev_r, muts: prev_m, has_syntax: info.has_syntax));
       let grew = now.reads.len() != prev_r.len() or now.muts.len() != prev_m.len();
       let next_info = if grew {
         info with { reads: info.reads.with_entry(head.name, now.reads),
@@ -332,108 +231,33 @@ fn is_closure_func_name(name: bytes) -> bool {
   name.contains(closure_mark)
 }
 
-fn check_fn_refs_expr(e: expr@compiler/check/checked, info: amb_info) -> i64 {
-  match e.kind {
+fn fn_refs_checked(self, info: amb_info) -> i64 derived {
+  fold field in self from s = 0 {
+    if type_holds[field.type, expr@compiler/check/checked]() { s + field.value.fn_refs_checked(info) } else { s }
+  }
+}
+
+fn fn_refs_checked(self: expr@compiler/check/checked, info: amb_info) -> i64 {
+  match self.kind {
     k_fn(name, type_args, _, captures) => {
-      check_fn_refs_captures(captures, info);
+      captures.fn_refs_checked(info);
       let label = name.instance_label@compiler/source(type_args);
       if not is_closure_func_name(name) {
         match info.reads.value_of(label).unwrap_or([]) {
           nil() => 0,
-          cons(first, _) => fail@compiler/report(e.at, "function '" ++ name.bare_name@compiler/source()
+          cons(first, _) => fail@compiler/report(self.at, "function '" ++ name.bare_name@compiler/source()
             ++ "' uses ambient '" ++ first.bare_name@compiler/source() ++ "' and cannot be used as a function value")
         }
       } else {
         match info.muts.value_of(label).unwrap_or([]) {
           nil() => 0,
-          cons(first, _) => fail@compiler/report(e.at, "a closure cannot mutate ambient '"
+          cons(first, _) => fail@compiler/report(self.at, "a closure cannot mutate ambient '"
             ++ first.bare_name@compiler/source() ++ "'")
         }
       }
     },
-    k_with(bindings, body) => {
-      check_fn_refs_binds(bindings, info);
-      check_fn_refs_block(body, info)
-    },
-    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _)
-      | k_try(operand, _) | k_set(_, _, operand) =>
-      check_fn_refs_expr(operand, info),
-    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) => {
-      check_fn_refs_expr(left, info);
-      check_fn_refs_expr(right, info)
-    },
-    k_if(cond, then_block, else_block) => {
-      check_fn_refs_expr(cond, info);
-      check_fn_refs_block(then_block, info);
-      check_fn_refs_block(else_block, info)
-    },
-    k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      check_fn_refs_exprs(args, info),
-    k_call_indirect(callee, args) => {
-      check_fn_refs_expr(callee, info);
-      check_fn_refs_exprs(args, info)
-    },
-    k_make(_, _, fields) => check_fn_refs_placed(fields, info),
-    k_block(body) | k_region(body, _) => check_fn_refs_block(body, info),
-    k_switch(scrutinee, arms, _) => {
-      check_fn_refs_expr(scrutinee, info);
-      check_fn_refs_arms(arms, info)
-    },
-    k_by_type(_, machine, other) => {
-      check_fn_refs_expr(machine, info);
-      check_fn_refs_expr(other, info)
-    },
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => 0
+    others => derived self.fn_refs_checked(info)
   }
-}
-
-fn check_fn_refs_binds(bs: list[ambient_bind@compiler/check/checked], info: amb_info) -> i64 {
-  match bs {
-    nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_binds(tail, info) }
-  }
-}
-
-fn check_fn_refs_exprs(es: list[expr@compiler/check/checked], info: amb_info) -> i64 {
-  match es {
-    nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head, info); check_fn_refs_exprs(tail, info) }
-  }
-}
-
-fn check_fn_refs_placed(fs: list[placed@compiler/check/checked], info: amb_info) -> i64 {
-  match fs {
-    nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_placed(tail, info) }
-  }
-}
-
-fn check_fn_refs_captures(cs: list[captured@compiler/check/checked], info: amb_info) -> i64 {
-  match cs {
-    nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.value, info); check_fn_refs_captures(tail, info) }
-  }
-}
-
-fn check_fn_refs_arms(arms: list[arm@compiler/check/checked], info: amb_info) -> i64 {
-  match arms {
-    nil() => 0,
-    cons(head, tail) => { check_fn_refs_expr(head.body, info); check_fn_refs_arms(tail, info) }
-  }
-}
-
-fn check_fn_refs_stmts(stmts: list[stmt@compiler/check/checked], info: amb_info) -> i64 {
-  match stmts {
-    nil() => 0,
-    cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => { check_fn_refs_expr(value, info); check_fn_refs_stmts(tail, info) }
-    }
-  }
-}
-
-fn check_fn_refs_block(b: block@compiler/check/checked, info: amb_info) -> i64 {
-  check_fn_refs_stmts(b.stmts, info);
-  check_fn_refs_expr(b.result, info)
 }
 
 fn trait_func_ambients_map(traits: list[trait_decl@compiler/source], impls: list[impl_decl@compiler/source],
@@ -491,7 +315,7 @@ fn verify_checked_funcs(funcs: list[func@compiler/check/checked], prog: program@
   match funcs {
     nil() => 0,
     cons(head, tail) => {
-      check_fn_refs_block(head.body, info);
+      head.body.fn_refs_checked(info);
       let inferred = info.reads.value_of(head.name).unwrap_or([]);
       if head.name == root {
         match inferred.without_ambient(info.io_id) {
@@ -580,32 +404,19 @@ fn func_ret_table(funcs: list[func@compiler/check/checked], acc: map[bytes, ty@c
   }
 }
 
-fn scan_mut_keys_expr(e: expr@compiler/check/checked, info: amb_info, acc: list[bytes]) -> list[bytes] {
-  match e.kind {
-    k_set(name, is_ambient, value) =>
-      scan_mut_keys_expr(value, info, acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name })),
-    k_with(bindings, body) =>
-      scan_mut_keys_block(body, info,
-        amb_keys_of(bind_raw_names(bindings),
-          scan_mut_keys_exprs(bindings.ambient_bind_values@compiler/check/checked(), info, acc))),
-    k_neg(_, operand) | k_not(operand) | k_cast(_, _, operand) | k_get(operand, _, _) | k_try(operand, _) =>
-      scan_mut_keys_expr(operand, info, acc),
-    k_binary(_, _, _, left, right) | k_compare(_, _, left, right) =>
-      scan_mut_keys_expr(right, info, scan_mut_keys_expr(left, info, acc)),
-    k_if(cond, then_block, else_block) =>
-      scan_mut_keys_block(else_block, info, scan_mut_keys_block(then_block, info, scan_mut_keys_expr(cond, info, acc))),
+fn mut_keys(self, info: amb_info, acc: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.mut_keys(info, s) } else { s }
+  }
+}
+
+fn mut_keys(self: expr@compiler/check/checked, info: amb_info, acc: list[bytes]) -> list[bytes] {
+  match self.kind {
+    k_set(name, is_ambient, value) => value.mut_keys(info, acc.with_unique_ambient(if is_ambient { amb_key(name) } else { name })),
+    k_with(bindings, body) => body.mut_keys(info, amb_keys_of(bind_raw_names(bindings), bindings.mut_keys(info, acc))),
     k_call(name, type_args, args) =>
-      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]),
-        scan_mut_keys_exprs(args, info, acc)),
-    k_builtin(_, args) | k_world(_, _, _, _, args) | k_shape(_, _, args) =>
-      scan_mut_keys_exprs(args, info, acc),
-    k_call_indirect(callee, args) => scan_mut_keys_exprs(args, info, scan_mut_keys_expr(callee, info, acc)),
-    k_fn(_, _, _, captures) => scan_mut_keys_exprs(captures.capture_values@compiler/check/checked(), info, acc),
-    k_make(_, _, fields) => scan_mut_keys_placed(fields, info, acc),
-    k_block(body) | k_region(body, _) => scan_mut_keys_block(body, info, acc),
-    k_switch(scrutinee, arms, _) => scan_mut_keys_arms(arms, info, scan_mut_keys_expr(scrutinee, info, acc)),
-    k_by_type(_, machine, other) => scan_mut_keys_expr(other, info, scan_mut_keys_expr(machine, info, acc)),
-    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => acc
+      amb_keys_of(info.muts.value_of(name.instance_label@compiler/source(type_args)).unwrap_or([]), args.mut_keys(info, acc)),
+    others => derived self.mut_keys(info, acc)
   }
 }
 
@@ -614,40 +425,6 @@ fn bind_raw_names(bindings: list[ambient_bind@compiler/check/checked]) -> list[b
     nil() => [],
     cons(head, tail) => cons(head: head.name, tail: bind_raw_names(tail))
   }
-}
-
-fn scan_mut_keys_exprs(es: list[expr@compiler/check/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
-  match es {
-    nil() => acc,
-    cons(head, tail) => scan_mut_keys_exprs(tail, info, scan_mut_keys_expr(head, info, acc))
-  }
-}
-
-fn scan_mut_keys_placed(fs: list[placed@compiler/check/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
-  match fs {
-    nil() => acc,
-    cons(head, tail) => scan_mut_keys_placed(tail, info, scan_mut_keys_expr(head.value, info, acc))
-  }
-}
-
-fn scan_mut_keys_arms(arms: list[arm@compiler/check/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
-  match arms {
-    nil() => acc,
-    cons(head, tail) => scan_mut_keys_arms(tail, info, scan_mut_keys_expr(head.body, info, acc))
-  }
-}
-
-fn scan_mut_keys_stmts(stmts: list[stmt@compiler/check/checked], info: amb_info, acc: list[bytes]) -> list[bytes] {
-  match stmts {
-    nil() => acc,
-    cons(head, tail) => match head {
-      s_bind(_, value) | s_run(value) => scan_mut_keys_stmts(tail, info, scan_mut_keys_expr(value, info, acc))
-    }
-  }
-}
-
-fn scan_mut_keys_block(b: block@compiler/check/checked, info: amb_info, acc: list[bytes]) -> list[bytes] {
-  scan_mut_keys_expr(b.result, info, scan_mut_keys_stmts(b.stmts, info, acc))
 }
 
 fn amb_keys_of(ambs: list[bytes], acc: list[bytes]) -> list[bytes] {
@@ -891,7 +668,7 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
           | arith_bit_and() | arith_bit_or() | arith_bit_xor()
           | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => false
       };
-      if short_circuit and expr_has_set(right) {
+      if short_circuit and right.has_set() {
         let is_and = op == arith_and@compiler/check/checked();
         let then_b = if is_and { block@compiler/check/checked(stmts: [], result: right) }
           else { block@compiler/check/checked(stmts: [], result: expr@compiler/check/checked(at: e.at, kind: k_bool(value: true))) };
@@ -1199,7 +976,7 @@ fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/check/checked]
     cons(head, tail) => {
       let rs = runtime_ambs(self.info.reads.value_of(head.name).unwrap_or([]), self.types);
       let ms = runtime_ambs(self.info.muts.value_of(head.name).unwrap_or([]), self.types);
-      let tracked = amb_keys_of(ms, scan_mut_keys_block(head.body, self.info, []));
+      let tracked = amb_keys_of(ms, head.body.mut_keys(self.info, []));
       let fn_ctx = self with { tracked: tracked, local_muts: local_muts_set(tracked, empty_map()) };
       let env0 = initial_amb_bound(rs, empty_map());
       let rw = fn_ctx.lower_amb_block(head.body, env0, 0);
