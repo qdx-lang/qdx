@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **29 November 2026**
 
+- A call to a copy of a generic function, such as a derived function for `list[arm]`, now passes the ambients that function uses. It passed none, so a derived function on a list that read an ambient was refused with an internal error, and one that changed an ambient could crash the program.
+
 - Hashing frees what it makes for each group of functions that call each other, lowering frees what it makes for each function, and unboxing and inlining free what each of their passes makes. Building the compiler peaks at 368 MiB where it peaked at 405 MiB. Programs compile to the same code.
 
 - Generating code frees what it makes for each function once its code is made. Building the compiler peaks at 405 MiB where it peaked at 637 MiB. Programs compile to the same code.
