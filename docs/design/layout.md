@@ -106,7 +106,7 @@ These are the seams each large file already has. They are checked again after th
 ## Order of work
 
 1. Built: the tree of components, with the stages run where they live, `test/` cut into `cache`, `run`, `mutants` and `coverage`, and the compiler's system calls behind `std`, each move leaving `tasks` and the examples byte for byte the same. `elf/` sits in `codegen/` until step 3 makes `exec/` and puts it there. It came first so that every later step, the walkers included, is written in the place it ends up.
-2. The walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, with the compiler building `tasks` and every benchmark measured.
+2. Built: the walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, each step leaving `tasks` and the examples byte for byte the same and every benchmark measured. The walks still written by hand are those whose every case does its own work, such as typing, the closure flow analysis, constant evaluation and turning the pending tree into the checked one, and the functions for `term`, `list[step]` and blocks that pass a scope from one step to the next. Unboxing removes the `part` records a derived `build` makes, so a derived rewrite uses no more heap than the same rewrite written by hand.
 3. `codegen/`, with `x86` at its bottom, `exec` and its `linux` modules as step 3 of `targets.md`, and the rest of `emit.qdx` split from `places` up.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
