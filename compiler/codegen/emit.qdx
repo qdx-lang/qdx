@@ -151,20 +151,20 @@ fn direct_modrm(reg: i64, rm: i64) -> i64 {
   register_direct | ((reg & register_low_bits) << 3) | (rm & register_low_bits)
 }
 
-fn mov_registers(target: i64, source: i64) -> code {
+fn mov_registers(target: i64, source: i64) -> code[target] {
   if target == source { c_empty() }
   else { (u8(wide_rex(source, target)).byte() ++ mov_to_rm ++ u8(direct_modrm(source, target)).byte()).raw() }
 }
 
-fn xchg_registers(first: i64, second: i64) -> code {
+fn xchg_registers(first: i64, second: i64) -> code[target] {
   (u8(wide_rex(first, second)).byte() ++ xchg_rm ++ u8(direct_modrm(first, second)).byte()).raw()
 }
 
-fn mov_register_from_frame(target: i64, disp: i64) -> code {
+fn mov_register_from_frame(target: i64, disp: i64) -> code[target] {
   (u8(wide_rex(target, rm_frame_register)).byte() ++ mov_from_rm ++ frame_operand(target, disp)).raw()
 }
 
-fn mov_register_number(target: i64, value: i64) -> code {
+fn mov_register_number(target: i64, value: i64) -> code[target] {
   if value >= 0 and value <= imm32_unsigned_highest {
     let rex = if target.is_extended() { rex_extends_only_rm.byte() } else { "" };
     (rex ++ u8(mov_imm64_base + (target & register_low_bits)).byte() ++ value.imm32()).raw()
@@ -177,25 +177,25 @@ fn mov_register_number(target: i64, value: i64) -> code {
 
 const imm32_unsigned_highest = (1 << 32) - 1
 
-fn lea_reg_to(target: i64, to: target) -> code {
+fn lea_reg_to(target: i64, to: target) -> code[target] {
   let prefix = u8(wide_rex(target, 0)).byte() ++ lea_rm ++ u8(((target & register_low_bits) << 3) | rm_rip_relative).byte();
   c_rip(prefix: prefix, to: to)
 }
 
-fn text_into(self: bytes, target: i64) -> code {
+fn text_into(self: bytes, target: i64) -> code[target] {
   lea_reg_to(target, to_const(data: self.len().imm64() ++ self ++ "\x00"))
 }
 
-fn mov_register_from_rax(number: i64) -> code { mov_registers(number, register_rax) }
+fn mov_register_from_rax(number: i64) -> code[target] { mov_registers(number, register_rax) }
 
-fn mov_from_register(number: i64, target: i64) -> code { mov_registers(target, number) }
+fn mov_from_register(number: i64, target: i64) -> code[target] { mov_registers(target, number) }
 
-fn push_register(number: i64) -> code {
+fn push_register(number: i64) -> code[target] {
   let low = u8(push_base + (number & register_low_bits)).byte();
   (if number.is_extended() { rex_extends_only_rm.byte() ++ low } else { low }).raw()
 }
 
-fn pop_register(number: i64) -> code {
+fn pop_register(number: i64) -> code[target] {
   let low = u8(pop_base + (number & register_low_bits)).byte();
   (if number.is_extended() { rex_extends_only_rm.byte() ++ low } else { low }).raw()
 }
@@ -298,7 +298,7 @@ fn after_swap(self: list[reg_move], first: i64, second: i64) -> list[reg_move] {
   }
 }
 
-fn sequenced(self: list[reg_move]) -> code {
+fn sequenced(self: list[reg_move]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, _) => match self.free_move(self) {
@@ -309,11 +309,11 @@ fn sequenced(self: list[reg_move]) -> code {
   }
 }
 
-fn fn_into(self: bytes, target: i64) -> code {
+fn fn_into(self: bytes, target: i64) -> code[target] {
   lea_reg_to(target, to_fn_desc(name: self))
 }
 
-fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> code {
+fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> code[target] {
   match a.kind {
     a_int(value) => mov_register_number(target, value),
     a_bool(value) => mov_register_number(target, value.bool_value()),
@@ -328,7 +328,7 @@ fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> cod
   }
 }
 
-fn performed(self: map[bytes, place], loads: list[load_move]) -> code {
+fn performed(self: map[bytes, place], loads: list[load_move]) -> code[target] {
   match loads {
     nil() => c_empty(),
     cons(head, tail) => self.loaded_into(head.target, head.source).seq(self.performed(tail))
@@ -346,28 +346,28 @@ fn stack_args(self: list[atom@compiler/ir], index: i64) -> list[atom@compiler/ir
   self.stack_args_from(index, register_count())
 }
 
-fn args_in_registers(self: map[bytes, place], args: list[atom@compiler/ir]) -> code {
+fn args_in_registers(self: map[bytes, place], args: list[atom@compiler/ir]) -> code[target] {
   let placed = self.arranged_args_into(args, false, 0, arranged(moves: [], loads: []));
   placed.moves.sequenced().seq(self.performed(placed.loads))
 }
 
-fn indirect_args_in_registers(self: map[bytes, place], callee: atom@compiler/ir, args: list[atom@compiler/ir]) -> code {
+fn indirect_args_in_registers(self: map[bytes, place], callee: atom@compiler/ir, args: list[atom@compiler/ir]) -> code[target] {
   let placed = self.arranged_args_into(cons(head: callee, tail: args), true, 0, arranged(moves: [], loads: []));
   placed.moves.sequenced().seq(self.performed(placed.loads))
 }
 
-fn popped_into_slots(self: list[i64]) -> code {
+fn popped_into_slots(self: list[i64]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => pop_rax().seq3(mov_frame_from_rax(head), tail.popped_into_slots())
   }
 }
 
-fn popped_registers(count: i64) -> code {
+fn popped_registers(count: i64) -> code[target] {
   if count == 0 { c_empty() } else { pop_register(argument_registers().int_at(count - 1)).seq(popped_registers(count - 1)) }
 }
 
-fn ret_removing_words(count: i64) -> code {
+fn ret_removing_words(count: i64) -> code[target] {
   if count == 0 { ret() } else { (ret_removing ++ (word * count).imm16()).raw() }
 }
 
@@ -378,7 +378,7 @@ fn place_of(self: map[bytes, place], wanted: bytes) -> place {
   }
 }
 
-fn load_rax(self: map[bytes, place], a: atom@compiler/ir) -> code {
+fn load_rax(self: map[bytes, place], a: atom@compiler/ir) -> code[target] {
   match a.kind {
     a_int(value) => mov_register_number(register_rax,value),
     a_bool(value) => mov_register_number(register_rax,value.bool_value()),
@@ -417,7 +417,7 @@ fn is_text(self: atom@compiler/ir) -> bool {
   }
 }
 
-fn load_rcx(self: map[bytes, place], a: atom@compiler/ir) -> code {
+fn load_rcx(self: map[bytes, place], a: atom@compiler/ir) -> code[target] {
   match a.kind {
     a_int(value) => mov_rcx_imm64(value),
     a_bool(value) => mov_rcx_imm64(value.bool_value()),
@@ -432,7 +432,7 @@ fn load_rcx(self: map[bytes, place], a: atom@compiler/ir) -> code {
   }
 }
 
-fn loaded_operands(self: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+fn loaded_operands(self: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir) -> code[target] {
   if self.is_in_rax(left) {
     if right.is_text() { mov_rdx_rax().seq4(self.load_rax(right), mov_rcx_rax(), mov_rax_rdx()) }
     else { self.load_rcx(right) }
@@ -476,19 +476,19 @@ fn flipping() -> operation { operation(from_rm: "\x33", immediate: "\x81\xF0", c
 
 fn comparing() -> operation { operation(from_rm: "\x3B", immediate: "\x81\xF8", commutes: false, wide: true) }
 
-fn with_register(self: operation, number: i64) -> code {
+fn with_register(self: operation, number: i64) -> code[target] {
   (rex_bytes(self.wide, register_rax, number) ++ self.from_rm ++ u8(register_direct_rax | (number & register_low_bits)).byte()).raw()
 }
 
-fn with_frame(self: operation, disp: i64) -> code {
+fn with_frame(self: operation, disp: i64) -> code[target] {
   (rex_bytes(self.wide, register_rax, 0) ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
 }
 
-fn with_immediate(self: operation, value: i64) -> code { self.immediate_applied(register_rax, value) }
+fn with_immediate(self: operation, value: i64) -> code[target] { self.immediate_applied(register_rax, value) }
 
-fn with_rcx(self: operation) -> code { self.with_register(register_rcx) }
+fn with_rcx(self: operation) -> code[target] { self.with_register(register_rcx) }
 
-fn applied_from(self: map[bytes, place], op: operation, source: atom@compiler/ir) -> maybe[code] {
+fn applied_from(self: map[bytes, place], op: operation, source: atom@compiler/ir) -> maybe[code[target]] {
   match source.kind {
     a_int(value) => if op.fits_immediate(value) { found(value: op.with_immediate(value)) } else { missing() },
     a_bool(value) => found(value: op.with_immediate(value.bool_value())),
@@ -501,7 +501,7 @@ fn applied_from(self: map[bytes, place], op: operation, source: atom@compiler/ir
   }
 }
 
-fn combined(self: map[bytes, place], op: operation, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+fn combined(self: map[bytes, place], op: operation, left: atom@compiler/ir, right: atom@compiler/ir) -> code[target] {
   let fallback = self.loaded_operands(left, right).seq(op.with_rcx());
   if self.is_in_rax(right) {
     if op.commutes {
@@ -527,7 +527,7 @@ fn combined(self: map[bytes, place], op: operation, left: atom@compiler/ir, righ
   }
 }
 
-fn pushed_atom(self: map[bytes, place], a: atom@compiler/ir) -> code {
+fn pushed_atom(self: map[bytes, place], a: atom@compiler/ir) -> code[target] {
   match a.kind {
     a_var(name) => match self.place_of(name) {
       in_register(number) => push_register(number),
@@ -539,7 +539,7 @@ fn pushed_atom(self: map[bytes, place], a: atom@compiler/ir) -> code {
   }
 }
 
-fn pushed_atoms(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> code {
+fn pushed_atoms(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> code[target] {
   match atoms {
     nil() => c_empty(),
     cons(head, tail) => self.pushed_atom(head).seq(self.pushed_atoms(tail))
@@ -815,7 +815,7 @@ fn pieces_of(self: pending, a: atom@compiler/ir, later: list[atom@compiler/ir]) 
   }
 }
 
-fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> code {
+fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> code[target] {
   let count = pieces.len();
   self.pushed_atoms(pieces)
     .seq5(xor_eax_eax(), summed_lengths(0, count),
@@ -824,7 +824,7 @@ fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> co
 }
 
 fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/source, left: atom@compiler/ir,
-  right: atom@compiler/ir) -> code {
+  right: atom@compiler/ir) -> code[target] {
   if compared == t_bytes@compiler/source() {
     env.loaded_operands(left, right)
       .seq4(c_call(to: to_bytes_order()), mov_ecx_imm32(0), cmp_rax_rcx())
@@ -839,7 +839,7 @@ fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/sourc
         | t_union(_, _) | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => true
     };
     let op = comparing().sized(cmp_wide);
-    let in_place: maybe[code] = match env.source_of(left) {
+    let in_place: maybe[code[target]] = match env.source_of(left) {
       found(s) => match s {
         from_register(number) => env.operated_into(op, number, left, right),
         from_frame(_) | from_immediate(_) => missing()
@@ -854,12 +854,12 @@ fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/sourc
 }
 
 fn emitted_compare(self: fn_info, env: map[bytes, place], op: compare_op@compiler/check/checked, compared: ty@compiler/source,
-  left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+  left: atom@compiler/ir, right: atom@compiler/ir) -> code[target] {
   self.atom_flags(env, compared, left, right).seq(flag_value(op.condition_of(compared)))
 }
 
 fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/source, kind: int_kind@compiler/source,
-  left: atom@compiler/ir, right: atom@compiler/ir, wants_remainder: bool) -> code {
+  left: atom@compiler/ir, right: atom@compiler/ir, wants_remainder: bool) -> code[target] {
   let wide = kind.int_bits() == wide_width;
   if not kind.int_signed() {
     let divide = if wide {
@@ -911,14 +911,14 @@ fn shift_prefix_of(kind: bytes) -> i64 {
   if kind == shift_left_kind { shlx_prefix } else if kind == shift_right_kind { sarx_prefix } else { shrx_prefix }
 }
 
-fn shifted_by_rcx(self: rm_operand, wide: bool, kind: bytes) -> code {
+fn shifted_by_rcx(self: rm_operand, wide: bool, kind: bytes) -> code[target] {
   (vex_three_bytes ++ u8(self.vex_rm_bits(register_rax) | vex_map_0f38).byte()
     ++ u8((if wide { vex_wide } else { 0 }) | ((~register_rcx & vex_register_bits) << vex_register_shift)
       | shift_prefix_of(kind)).byte()
     ++ shift_by_register_opcode ++ u8(self.modrm_low).byte() ++ self.disp).raw()
 }
 
-fn shift_by_rcx(self: map[bytes, place], left: atom@compiler/ir, wide: bool, kind: bytes) -> code {
+fn shift_by_rcx(self: map[bytes, place], left: atom@compiler/ir, wide: bool, kind: bytes) -> code[target] {
   match self.rm_of(left) {
     found(operand) => operand.shifted_by_rcx(wide, kind),
     missing() => self.load_rax(left).seq(rm_operand(modrm_low: register_direct_rax, extended: false, disp: "")
@@ -927,7 +927,7 @@ fn shift_by_rcx(self: map[bytes, place], left: atom@compiler/ir, wide: bool, kin
 }
 
 fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/source, op: arith_op@compiler/check/checked,
-  kind: int_kind@compiler/source, shift_signed: bool, left: atom@compiler/ir, right: atom@compiler/ir) -> code {
+  kind: int_kind@compiler/source, shift_signed: bool, left: atom@compiler/ir, right: atom@compiler/ir) -> code[target] {
   let bits = kind.int_bits();
   let max_shift = bits - 1;
   let signed_value = kind.int_signed();
@@ -982,7 +982,7 @@ const low_half_mask = (1 << 32) - 1
 
 const mov_32_from_rm = "\x8B"
 
-fn low_half_into_eax(self: map[bytes, place], p: pending, a: atom@compiler/ir) -> code {
+fn low_half_into_eax(self: map[bytes, place], p: pending, a: atom@compiler/ir) -> code[target] {
   match p.sum_of(a) {
     found(sum) => self.narrow_sum_into_rax(p.narrowed_now(true), sum),
     missing() => if p.is_narrow_atom(a) { self.load_rax(a) } else { self.masked_low_half_into_eax(a) }
@@ -1002,7 +1002,7 @@ fn operation_of(self: arith_op@compiler/check/checked) -> maybe[operation] {
   }
 }
 
-fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/ir) -> code {
+fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/ir) -> code[target] {
   match sum.kind {
     v_binary(op, kind, _, left, right) => match op.operation_of() {
       found(o) => self.combined(o.sized(false), left, right),
@@ -1016,7 +1016,7 @@ fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/
   }
 }
 
-fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code {
+fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code[target] {
   match a.kind {
     a_var(name) => match self.place_of(name) {
       in_register(number) => ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ mov_32_from_rm
@@ -1034,7 +1034,7 @@ fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> cod
 
 const all_ones = -1
 
-fn andn_into_rax(first: i64, second: rm_operand, wide: bool) -> code {
+fn andn_into_rax(first: i64, second: rm_operand, wide: bool) -> code[target] {
   (vex_three_bytes ++ u8(second.vex_rm_bits(register_rax) | vex_map_0f38).byte()
     ++ u8((if wide { vex_wide } else { 0 }) | ((~first & vex_register_bits) << vex_register_shift) | vex_no_prefix).byte()
     ++ andn_opcode ++ u8(second.modrm_low).byte() ++ second.disp).raw()
@@ -1048,7 +1048,7 @@ fn rcx_operand() -> rm_operand {
   rm_operand(modrm_low: register_direct | register_rcx, extended: false, disp: "")
 }
 
-fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool) -> code {
+fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool) -> code[target] {
   let general = self.load_rcx(kept).seq3(self.load_rax(inverted), andn_into_rax(register_rax, rcx_operand(), wide));
   match inverted.atom_name() {
     missing() => general,
@@ -1063,7 +1063,7 @@ fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compi
 }
 
 fn masked(self: map[bytes, place], p: pending, kind: int_kind@compiler/source, left: atom@compiler/ir,
-  right: atom@compiler/ir) -> code {
+  right: atom@compiler/ir) -> code[target] {
   let wide = bit_is_wide(kind, p);
   match p.complemented(left) {
     found(inverted) => self.not_and(inverted, right, wide),
@@ -1081,7 +1081,7 @@ fn masked(self: map[bytes, place], p: pending, kind: int_kind@compiler/source, l
 
 fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@compiler/source,
   op: arith_op@compiler/check/checked, kind: int_kind@compiler/source, shift_signed: bool, left: atom@compiler/ir,
-  right: atom@compiler/ir) -> code {
+  right: atom@compiler/ir) -> code[target] {
   match op {
     arith_add() => match env.add_into(p, register_rax, kind, left, right) {
       found(c) => c.seq(canonicalize_32_into(register_rax, kind)),
@@ -1160,7 +1160,7 @@ fn vex_rm_bits(self: rm_operand, reg: i64) -> i64 {
     | (if self.extended { 0 } else { vex_rm_not_extended })
 }
 
-fn rorx_into_rax(self: rm_operand, wide: bool, count: i64) -> code {
+fn rorx_into_rax(self: rm_operand, wide: bool, count: i64) -> code[target] {
   (vex_three_bytes ++ u8(self.vex_rm_bits(register_rax) | vex_map_0f3a).byte()
     ++ u8((if wide { vex_wide } else { 0 }) | vex_no_second_source | vex_prefix_f2).byte()
     ++ rorx_opcode ++ u8(self.modrm_low).byte() ++ self.disp ++ count.imm8()).raw()
@@ -1174,7 +1174,7 @@ fn right_count(r: rotation, count: i64) -> i64 {
 
 fn within_width(r: rotation, count: i64) -> i64 { count & (r.width.int_bits() - 1) }
 
-fn emitted_rotation(self: map[bytes, place], r: rotation, args: list[atom@compiler/ir]) -> code {
+fn emitted_rotation(self: map[bytes, place], r: rotation, args: list[atom@compiler/ir]) -> code[target] {
   match args.atom_at(1).written_int() {
     found(count) => match self.rm_of(args.atom_at(0)) {
       found(source) => if r.has_rorx() {
@@ -1192,7 +1192,7 @@ fn emitted_rotation(self: map[bytes, place], r: rotation, args: list[atom@compil
 }
 
 fn emitted_builtin(self: map[bytes, place], at: pos@compiler/source, which: machine_op@compiler/check/builtins,
-  args: list[atom@compiler/ir]) -> code {
+  args: list[atom@compiler/ir]) -> code[target] {
   match which.rotation_of() {
     found(r) => self.emitted_rotation(r, args),
     missing() => match which {
@@ -1286,11 +1286,11 @@ fn emitted_builtin(self: map[bytes, place], at: pos@compiler/source, which: mach
   }
 }
 
-fn captures_stored(index: i64) -> code {
+fn captures_stored(index: i64) -> code[target] {
   if index == 0 { c_empty() } else { pop_rcx().seq3(mov_rax_plus_from_rcx(closure_capture_offset@compiler/check/checked(index - 1)), captures_stored(index - 1)) }
 }
 
-fn emitted_closure(self: map[bytes, place], label: bytes, captures: list[atom@compiler/ir]) -> code {
+fn emitted_closure(self: map[bytes, place], label: bytes, captures: list[atom@compiler/ir]) -> code[target] {
   self.pushed_atoms(captures)
     .seq7(mov_eax_imm32(closure_block_size@compiler/check/checked(captures.len())), c_call(to: to_alloc()),
       captures_stored(captures.len()), lea_rcx_to(to_fn_desc(name: label)), minus(register_rcx, register_rax),
@@ -1304,7 +1304,7 @@ fn placed_atoms(self: list[placed_atom@compiler/ir]) -> list[atom@compiler/ir] {
   }
 }
 
-fn stored_placed(tagged: bool, last_first: list[placed_atom@compiler/ir]) -> code {
+fn stored_placed(tagged: bool, last_first: list[placed_atom@compiler/ir]) -> code[target] {
   match last_first {
     nil() => c_empty(),
     cons(head, tail) => pop_rcx()
@@ -1343,7 +1343,7 @@ fn const_make_bytes(tagged: bool, case_index: i64, fields: list[placed_atom@comp
 }
 
 fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir],
-  allow_const: bool) -> code {
+  allow_const: bool) -> code[target] {
   if not tagged and fields.len() == 0 { mov_eax_imm32(0) }
   else if allow_const {
     match const_make_bytes(tagged, case_index, fields) {
@@ -1353,7 +1353,7 @@ fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: 
   } else { self.emitted_heap_make(tagged, case_index, fields) }
 }
 
-fn emitted_heap_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code {
+fn emitted_heap_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code[target] {
   if fields.any_ymm_placed(self) { self.emitted_mixed_make(tagged, case_index, fields) }
   else {
     self.pushed_atoms(fields.placed_atoms())
@@ -1403,7 +1403,7 @@ fn frame_operand(reg: i64, disp: i64) -> bytes {
   u8(frame_modrm_low(disp) | ((reg & register_low_bits) << 3)).byte() ++ frame_disp(disp)
 }
 
-fn mov_frame_from_register(disp: i64, number: i64) -> code {
+fn mov_frame_from_register(disp: i64, number: i64) -> code[target] {
   (u8(wide_rex(number, rm_frame_register)).byte() ++ mov_to_rm ++ frame_operand(number, disp)).raw()
 }
 
@@ -1411,11 +1411,11 @@ const push_digit = 6
 
 const pop_digit = 0
 
-fn push_frame(disp: i64) -> code { (push_rm ++ frame_operand(push_digit, disp)).raw() }
+fn push_frame(disp: i64) -> code[target] { (push_rm ++ frame_operand(push_digit, disp)).raw() }
 
-fn pop_frame(disp: i64) -> code { (pop_rm ++ frame_operand(pop_digit, disp)).raw() }
+fn pop_frame(disp: i64) -> code[target] { (pop_rm ++ frame_operand(pop_digit, disp)).raw() }
 
-fn mov_frame_imm32(disp: i64, value: i64) -> code {
+fn mov_frame_imm32(disp: i64, value: i64) -> code[target] {
   (rex_wide.byte() ++ mov_imm32_to_rm ++ frame_operand(register_rax, disp) ++ value.imm32()).raw()
 }
 
@@ -1461,7 +1461,7 @@ fn planned_tail(self: map[bytes, place], disps: list[i64], args: list[atom@compi
   }
 }
 
-fn spot_moved(target: spot, source: spot) -> code {
+fn spot_moved(target: spot, source: spot) -> code[target] {
   match target {
     at_register(t) => match source {
       at_register(s) => mov_registers(t, s),
@@ -1474,11 +1474,11 @@ fn spot_moved(target: spot, source: spot) -> code {
   }
 }
 
-fn slot_stored(depth: i64, number: i64) -> code {
+fn slot_stored(depth: i64, number: i64) -> code[target] {
   mov_frame_from_register(local_disp(depth), number).seq(c_frame_slot(index: depth))
 }
 
-fn spot_stored(self: spot, depth: i64) -> code {
+fn spot_stored(self: spot, depth: i64) -> code[target] {
   match self {
     at_register(number) => slot_stored(depth, number),
     at_slot(disp) => push_frame(disp).seq3(pop_frame(local_disp(depth)), c_frame_slot(index: depth))
@@ -1582,7 +1582,7 @@ fn free_fixed_targets(self: list[fixed_move], moves: list[spot_move]) -> list[i6
   }
 }
 
-fn spot_moves_in_order(self: list[spot_move]) -> code {
+fn spot_moves_in_order(self: list[spot_move]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => spot_moved(head.target, head.source).seq(tail.spot_moves_in_order())
@@ -1629,7 +1629,7 @@ fn unread_slot_copy(self: list[spot_move], all: list[spot_move]) -> maybe[slot_c
   }
 }
 
-fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) -> code {
+fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) -> code[target] {
   match self.unread_slot_copy(self) {
     found(copy) => {
       let rest = self.without_spot_move(copy.move);
@@ -1650,7 +1650,7 @@ fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) -> cod
   }
 }
 
-fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64]) -> code {
+fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
@@ -1670,13 +1670,13 @@ fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64]) -> 
   }
 }
 
-fn tail_moves_done(self: tail_moves, depth: i64) -> code {
+fn tail_moves_done(self: tail_moves, depth: i64) -> code[target] {
   let split = self.moves.split_waiting(self.moves);
   let scratch = split.later.targets_of() ++ self.fixed.free_fixed_targets(split.now);
   split.now.spot_moves_done(depth, scratch).seq(split.later.spot_moves_in_order())
 }
 
-fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code {
+fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => match head.target {
@@ -1693,7 +1693,7 @@ fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code {
 }
 
 fn emitted_call(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, label: bytes, args: list[atom@compiler/ir])
-  -> code {
+  -> code[target] {
   match self.sigs.param_ymm.value_of(label) {
     found(callee_ymm) => self.emitted_mixed_call(env, tail, label, args, callee_ymm),
     missing() => {
@@ -1726,12 +1726,12 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, l
   }
 }
 
-fn indirect_entry_into_rcx() -> code {
+fn indirect_entry_into_rcx() -> code[target] {
   mov_rcx_from_rax().seq4(add_rcx_rax(), add_rcx_from_rcx_plus8(descriptor_entry), add_rcx_imm8(descriptor_entry))
 }
 
 fn emitted_indirect_call(self: fn_info, env: map[bytes, place], tail: bool, callee: atom@compiler/ir,
-  args: list[atom@compiler/ir]) -> code {
+  args: list[atom@compiler/ir]) -> code[target] {
   let pushed = env.pushed_atoms(args.stack_args_from(0, indirect_register_count()));
   let placed = env.indirect_args_in_registers(callee, args);
   if tail {
@@ -1743,7 +1743,7 @@ fn emitted_indirect_call(self: fn_info, env: map[bytes, place], tail: bool, call
   }
 }
 
-fn frame_handed_over(own: i64, passed: i64) -> code {
+fn frame_handed_over(own: i64, passed: i64) -> code[target] {
   if own == 0 and passed == 0 { mov_rsp_rbp().seq(pop_rbp()) } else {
     let return_offset = word * (1 + own - passed);
     let adjusted_top = if return_offset == 0 { c_empty() } else { add_top_imm32(return_offset) };
@@ -1752,7 +1752,7 @@ fn frame_handed_over(own: i64, passed: i64) -> code {
   }
 }
 
-fn stack_args_moved(own: i64, passed: i64, index: i64) -> code {
+fn stack_args_moved(own: i64, passed: i64, index: i64) -> code[target] {
   if index < 0 { c_empty() } else {
     push_from_rsp(word * (saved_words_above_frame_base + index))
       .seq3(pop_to_rbp(word * (saved_words_above_frame_base + own - passed + index)), stack_args_moved(own, passed, index - 1))
@@ -1760,13 +1760,13 @@ fn stack_args_moved(own: i64, passed: i64, index: i64) -> code {
 }
 
 fn emitted_if(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, cond: atom@compiler/ir,
-  then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[i64]) -> code {
+  then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[i64]) -> code[target] {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
   let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(self.past(tail, else_code.size()));
   self.branch(env, depth, p, cond, false, then_code.size()).seq3(then_code, else_code)
 }
 
-fn past(self: fn_info, tail: bool, distance: i64) -> code {
+fn past(self: fn_info, tail: bool, distance: i64) -> code[target] {
   if tail { self.leaving } else { jmp_over(distance) }
 }
 
@@ -1785,12 +1785,12 @@ fn is_deferred_condition(self: pending, cond: atom@compiler/ir) -> bool {
   }
 }
 
-fn tested_jump(self: map[bytes, place], cond: atom@compiler/ir, when: bool, distance: i64) -> code {
+fn tested_jump(self: map[bytes, place], cond: atom@compiler/ir, when: bool, distance: i64) -> code[target] {
   self.load_rax(cond).seq3(test_rax_rax(), jump_over(if when { if_not_zero } else { if_zero }, distance))
 }
 
 fn branch(self: fn_info, env: map[bytes, place], depth: i64, p: pending, cond: atom@compiler/ir, when: bool, distance: i64)
-  -> code {
+  -> code[target] {
   let named: maybe[value@compiler/ir] = match cond.atom_name() {
     missing() => missing(),
     found(name) => match p.compares.value_of(name) {
@@ -1816,7 +1816,7 @@ fn branch(self: fn_info, env: map[bytes, place], depth: i64, p: pending, cond: a
   }
 }
 
-fn term_branch(self: fn_info, env: map[bytes, place], depth: i64, t: term@compiler/ir, when: bool, distance: i64) -> code {
+fn term_branch(self: fn_info, env: map[bytes, place], depth: i64, t: term@compiler/ir, when: bool, distance: i64) -> code[target] {
   match t.branch_chain() {
     found(chained) => self.branch(env, depth, chained.p, chained.cond, when, distance),
     missing() => self.with_fields_tail(false).emitted_term(env, depth, false, t).seq3(test_rax_rax(),
@@ -1872,7 +1872,7 @@ fn same_layout(self: list[ir_case@compiler/ir]) -> bool {
   }
 }
 
-fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: i64) -> code {
+fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: i64) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => match tail {
@@ -1919,7 +1919,7 @@ fn binder_offset_of(binders: list[bytes], offsets: list[i64], wanted: bytes) -> 
 }
 
 fn fields_into_targets_pass(self: fn_info, canonical: list[bytes], c: ir_case@compiler/ir, from: subject,
-  slots: map[bytes, i64], overwriting: bool) -> code {
+  slots: map[bytes, i64], overwriting: bool) -> code[target] {
   match canonical {
     nil() => c_empty(),
     cons(head, tail) => {
@@ -1955,12 +1955,12 @@ fn fields_into_targets_pass(self: fn_info, canonical: list[bytes], c: ir_case@co
 }
 
 fn fields_into_targets(self: fn_info, canonical: list[bytes], c: ir_case@compiler/ir, from: subject,
-  slots: map[bytes, i64]) -> code {
+  slots: map[bytes, i64]) -> code[target] {
   self.fields_into_targets_pass(canonical, c, from, slots, false)
     .seq(self.fields_into_targets_pass(canonical, c, from, slots, true))
 }
 
-record stub_chain { code: code, before_body: i64 }
+record stub_chain { code: code[target], before_body: i64 }
 
 fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: list[bytes], from: subject,
   slots: map[bytes, i64], shared_body_size: i64, is_last: bool) -> stub_chain {
@@ -1988,7 +1988,7 @@ fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: lis
 }
 
 fn emitted_arms(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, from: subject,
-  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code {
+  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code[target] {
   match arms {
     nil() => c_empty(),
     cons(head, later) => if head.cases.same_layout() {
@@ -2024,9 +2024,9 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, f
   }
 }
 
-record bound_fields { code: code, env: map[bytes, place], pushed: i64 }
+record bound_fields { code: code[target], env: map[bytes, place], pushed: i64 }
 
-record taken_fields { code: code, env: map[bytes, place], pushed: i64, moves: list[reg_move] }
+record taken_fields { code: code[target], env: map[bytes, place], pushed: i64, moves: list[reg_move] }
 
 fn return_registers() -> list[i64] {
   [register_rax, register_rdx, register_rcx, register_rsi, register_rdi, register_r8, register_r9, register_r10, register_r11,
@@ -2098,7 +2098,7 @@ fn in_slot_order(self: list[placed_atom@compiler/ir], slot: i64) -> list[atom@co
   if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
 }
 
-fn fields_returned(self: map[bytes, place], fields: list[placed_atom@compiler/ir]) -> code {
+fn fields_returned(self: map[bytes, place], fields: list[placed_atom@compiler/ir]) -> code[target] {
   let placed = self.arranged_into(fields.in_slot_order(0), return_registers(), arranged(moves: [], loads: []));
   placed.moves.sequenced().seq(self.performed(placed.loads))
 }
@@ -2116,14 +2116,14 @@ fn subject_of(self: map[bytes, place], scrutinee: atom@compiler/ir) -> maybe[sub
   }
 }
 
-fn word_into(self: subject, target: i64, disp: i64) -> code {
+fn word_into(self: subject, target: i64, disp: i64) -> code[target] {
   match self {
     in_subject_frame(slot) => mov_rax_from_frame(slot).seq(field_into(target, register_rax, disp)),
     in_subject_register(number) => field_into(target, number, disp)
   }
 }
 
-fn ymm_into(self: subject, target: i64, disp: i64) -> code {
+fn ymm_into(self: subject, target: i64, disp: i64) -> code[target] {
   match self {
     in_subject_frame(slot) => mov_rax_from_frame(slot).seq(vmovdqu_load_mem(target, register_rax, disp)),
     in_subject_register(number) => vmovdqu_load_mem(target, number, disp)
@@ -2194,14 +2194,14 @@ fn fields_bound(self: fn_info, binders: list[bytes], offsets: list[i64], ymms: l
 }
 
 fn emitted_common_arm(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, from: subject,
-  binders: list[bytes], offsets: list[i64], ymms: list[bool], body: term@compiler/ir, into: maybe[i64]) -> code {
+  binders: list[bytes], offsets: list[i64], ymms: list[bool], body: term@compiler/ir, into: maybe[i64]) -> code[target] {
   let kept = self.fields_bound(binders, offsets, ymms, from, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
   let bound = self.fields_bound(binders, offsets, ymms, from, depth, kept, true);
   bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, body, into))
 }
 
 fn switched(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, scrutinee: atom@compiler/ir,
-  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code {
+  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code[target] {
   match env.subject_of(scrutinee) {
     found(from) => self.emitted_arms(env, depth, tail, from, arms, into),
     missing() => env.load_rax(scrutinee).seq(slot_stored(depth, register_rax))
@@ -2214,7 +2214,7 @@ fn smaller(self: i64, other: i64) -> i64 { if self < other { self } else { other
 fn with_fields_tail(self: fn_info, value: bool) -> fn_info { if self.fields_tail == value { self } else { self with { fields_tail: value } } }
 
 fn emitted_region(self: fn_info, env: map[bytes, place], depth: i64, at: pos@compiler/source, body: term@compiler/ir,
-  kept: ty@compiler/source, loose: i64) -> code {
+  kept: ty@compiler/source, loose: i64) -> code[target] {
   let site = position_text@compiler/report(at);
   let mark = match self.looping.mark {
     found(disp) => if self.looping.now { mov_register_from_frame(register_rax, disp) } else { mov_rax_r15() },
@@ -2223,9 +2223,9 @@ fn emitted_region(self: fn_info, env: map[bytes, place], depth: i64, at: pos@com
   if loose > 0 {
     let inner = self.with_loop_now(false).with_fields_tail(true).emitted_term(env, depth + 1, false, body);
     let restore = mov_register_from_frame(register_r15, local_disp(depth));
-    let saved: code = push_rcx().seq3(push_rsi(), push_rdx());
-    let marked: code = saved.seq3(mov_register_from_frame(register_rdx, local_disp(depth)), site.region_profile_entry());
-    let profiled: code = marked.seq4(pop_rdx(), pop_rsi(), pop_rcx());
+    let saved: code[target] = push_rcx().seq3(push_rsi(), push_rdx());
+    let marked: code[target] = saved.seq3(mov_register_from_frame(register_rdx, local_disp(depth)), site.region_profile_entry());
+    let profiled: code[target] = marked.seq4(pop_rdx(), pop_rsi(), pop_rcx());
     let leave = if self.profile { profiled.seq(restore) } else { restore };
     mark.seq4(slot_stored(depth, register_rax), inner, leave)
   } else {
@@ -2239,7 +2239,7 @@ fn emitted_region(self: fn_info, env: map[bytes, place], depth: i64, at: pos@com
 }
 
 fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, v: value@compiler/ir)
-  -> code {
+  -> code[target] {
   match v.kind {
     v_atom(a) => if env.is_ymm_atom(a) { env.load_ymm(ymm_acc, a) } else { env.load_rax(a) },
     v_neg(kind, operand) => {
@@ -2331,7 +2331,7 @@ fn read_next(self: shapes@compiler/check/checked, p: pending, name: bytes, later
   }
 }
 
-fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code {
+fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code[target] {
   match env.emitted_into(p, v, target) {
     found(direct) => direct,
     missing() => match v.kind {
@@ -2347,7 +2347,7 @@ fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: va
 }
 
 fn result_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, v: value@compiler/ir,
-  into: maybe[i64]) -> code {
+  into: maybe[i64]) -> code[target] {
   match into {
     found(target) => self.value_to(env, depth, p, v, target),
     missing() => self.emitted_value(env, depth, tail, p, v)
@@ -2355,7 +2355,7 @@ fn result_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: p
 }
 
 fn emitted_steps(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending,
-  steps: list[step@compiler/ir], result: value@compiler/ir, into: maybe[i64]) -> code {
+  steps: list[step@compiler/ir], result: value@compiler/ir, into: maybe[i64]) -> code[target] {
   match steps {
     nil() => self.result_to(env, depth, tail, p, result, into),
     cons(head, later) => match head {
@@ -2432,11 +2432,11 @@ fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[i64] {
 }
 
 fn emitted_term_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, t: term@compiler/ir, into: maybe[i64])
-  -> code {
+  -> code[target] {
   self.emitted_steps(env, depth, tail, t.noted_term(), t.steps, t.result, into)
 }
 
-fn emitted_term(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, t: term@compiler/ir) -> code {
+fn emitted_term(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, t: term@compiler/ir) -> code[target] {
   self.emitted_term_to(env, depth, tail, t, missing())
 }
 
@@ -2622,7 +2622,7 @@ fn blocks_const_make(self: value@compiler/ir) -> bool {
 }
 
 fn emitted_func(self: shapes@compiler/check/checked, profile: bool, returns_fields: bool, sigs: simd_sigs,
-  named: ir_func@compiler/ir) -> code {
+  named: ir_func@compiler/ir) -> code[target] {
   let f = named;
   let blocks_const_make = f.body.blocks_const_make();
   let ymm_vars = ymm_vars_of(f, sigs);
@@ -2718,7 +2718,7 @@ fn is_loop_region(self: fn_info, name: bytes, bound: value@compiler/ir, later: l
   }
 }
 
-fn frame_words(self: code) -> i64 {
+fn frame_words(self: code[target]) -> i64 {
   match self {
     c_seq(_, first, second) => first.frame_words().larger(second.frame_words()),
     c_frame_slot(index) => index + 1,
@@ -2729,7 +2729,7 @@ fn frame_words(self: code) -> i64 {
 
 fn larger(self: i64, other: i64) -> i64 { if self > other { self } else { other } }
 
-fn body_entry(self: code) -> i64 {
+fn body_entry(self: code[target]) -> i64 {
   match self {
     c_seq(_, first, _) => first.size(),
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _)
@@ -2738,17 +2738,17 @@ fn body_entry(self: code) -> i64 {
   }
 }
 
-fn sub_rsp_imm32(value: i64) -> code { ("\x48\x81\xEC" ++ value.imm32()).raw() }
+fn sub_rsp_imm32(value: i64) -> code[target] { ("\x48\x81\xEC" ++ value.imm32()).raw() }
 
-fn probe_rsp() -> code { "\x48\xC7\x04\x24\x00\x00\x00\x00".raw() }
+fn probe_rsp() -> code[target] { "\x48\xC7\x04\x24\x00\x00\x00\x00".raw() }
 
-fn frame_reserved(bytes_needed: i64) -> code {
+fn frame_reserved(bytes_needed: i64) -> code[target] {
   if bytes_needed == 0 { c_empty() }
   else if bytes_needed < page_size@core/sys { sub_rsp_imm32(bytes_needed) }
   else { sub_rsp_imm32(page_size@core/sys).seq3(probe_rsp(), frame_reserved(bytes_needed - page_size@core/sys)) }
 }
 
-record entry { code: code, env: map[bytes, place], pushed: i64, moves: list[reg_move] }
+record entry { code: code[target], env: map[bytes, place], pushed: i64, moves: list[reg_move] }
 
 fn entered(self: list[bytes], registers: map[bytes, i64], disps: list[i64], index: i64, e: entry) -> entry {
   match self {
@@ -3368,49 +3368,49 @@ const descriptor_hash = 6 * word
 
 const push_rm_reg_bits = 0x30
 
-fn fn_hash_from_rax() -> code { add_rax_from_rax().seq(add_rax_imm8(descriptor_hash)) }
+fn fn_hash_from_rax() -> code[target] { add_rax_from_rax().seq(add_rax_imm8(descriptor_hash)) }
 
-fn fn_case_index_from_rax() -> code { add_rax_from_rax().seq(mov_rax_from_rax_plus(descriptor_case_index)) }
+fn fn_case_index_from_rax() -> code[target] { add_rax_from_rax().seq(mov_rax_from_rax_plus(descriptor_case_index)) }
 
-fn descriptor_at_from_rax(at: pos@compiler/source, shape: bytes, table: bytes, entries: list[bytes]) -> code {
+fn descriptor_at_from_rax(at: pos@compiler/source, shape: bytes, table: bytes, entries: list[bytes]) -> code[target] {
   cmp_rax_number(entries.len())
     .seq6(stop_unless(if_below, at, shape ++ ": index is outside the functions of " ++ table),
       lea_rcx_to(to_fn_table(name: table, entries: entries)), lea_rcx_rcx_plus_rax_words(), mov_rax_from_rcx(),
       add_rax_rcx())
 }
 
-fn function_at_from_rax(at: pos@compiler/source, table: bytes, entries: list[bytes]) -> code {
+fn function_at_from_rax(at: pos@compiler/source, table: bytes, entries: list[bytes]) -> code[target] {
   descriptor_at_from_rax(at, "function_at", table, entries)
     .seq4(loaded(register_rcx, register_rax, descriptor_block_size), compared_with_number(register_rcx, 0),
       stop_unless(if_zero, at, "function_at: the function at this index of " ++ table
         ++ " is a closure, which is made from its captures"))
 }
 
-fn function_hash_at_from_rax(at: pos@compiler/source, table: bytes, entries: list[bytes]) -> code {
+fn function_hash_at_from_rax(at: pos@compiler/source, table: bytes, entries: list[bytes]) -> code[target] {
   descriptor_at_from_rax(at, "function_hash_at", table, entries).seq(add_rax_imm8(descriptor_hash))
 }
 
-fn table_body(self: list[bytes]) -> code {
+fn table_body(self: list[bytes]) -> code[target] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => c_rel64(to: to_fn_desc(name: head)).seq(tail.table_body())
   }
 }
 
-fn descriptor_body(entry: target, case_index: i64, block: code, hash: bytes) -> code {
+fn descriptor_body(entry: target, case_index: i64, block: code[target], hash: bytes) -> code[target] {
   let own_distance = 0.imm64();
   own_distance.inline_data().seq5(c_rel64(to: entry), case_index.imm64().inline_data(), block,
     (hash.len().imm64() ++ hash ++ "\x00").inline_data())
 }
 
-fn plain_block() -> code { (0.imm64() ++ 0.imm64() ++ 0.imm64()).inline_data() }
+fn plain_block() -> code[target] { (0.imm64() ++ 0.imm64() ++ 0.imm64()).inline_data() }
 
-fn closure_block(name: bytes, captures: i64) -> code {
+fn closure_block(name: bytes, captures: i64) -> code[target] {
   closure_block_size@compiler/check/checked(captures).imm64().inline_data()
     .seq3(c_rel64(to: to_closure_scan(name: name)), 0.imm64().inline_data())
 }
 
-fn fn_desc_part(name: bytes, entry: target, block: code, hashes: function_hashes@compiler/check/hash) -> code_part {
+fn fn_desc_part(name: bytes, entry: target, block: code[target], hashes: function_hashes@compiler/check/hash) -> code_part {
   match hashes.by_func.value_of(name) {
     found(info) => code_part(to: to_fn_desc(name: name),
       body: descriptor_body(entry, info.case_index, block, info.hash)),
@@ -3418,7 +3418,7 @@ fn fn_desc_part(name: bytes, entry: target, block: code, hashes: function_hashes
   }
 }
 
-fn pushed_from(base: i64, disp: i64) -> code {
+fn pushed_from(base: i64, disp: i64) -> code[target] {
   let rex = if base.is_extended() { rex_extends_only_rm.byte() } else { "" };
   let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
   (rex ++ push_rm ++ u8(rm_frame_base | push_rm_reg_bits | (base & register_low_bits)).byte() ++ sib ++ disp.imm32()).raw()
@@ -3447,7 +3447,7 @@ fn register_at(self: list[i64], position: i64) -> i64 {
   }
 }
 
-fn captures_into_low(self: closure_shape, position: i64) -> code {
+fn captures_into_low(self: closure_shape, position: i64) -> code[target] {
   if position >= self.total or position >= shared_register_count() { c_empty() }
   else if position < self.explicit { self.captures_into_low(position + 1) }
   else {
@@ -3456,21 +3456,21 @@ fn captures_into_low(self: closure_shape, position: i64) -> code {
   }
 }
 
-fn pushed_source(self: closure_shape, position: i64) -> code {
+fn pushed_source(self: closure_shape, position: i64) -> code[target] {
   if position >= self.explicit { pushed_from(register_rax, self.capture_disp(position)) }
   else if position < indirect_register_count() { push_register(indirect_argument_registers().register_at(position)) }
   else { push_from_rbp(word * (saved_words_above_frame_base + self.explicit - 1 - position)) }
 }
 
-fn sources_pushed(self: closure_shape, from: i64, to: i64) -> code {
+fn sources_pushed(self: closure_shape, from: i64, to: i64) -> code[target] {
   if from >= to { c_empty() } else { self.pushed_source(from).seq(self.sources_pushed(from + 1, to)) }
 }
 
-fn registers_popped(from: i64, to: i64) -> code {
+fn registers_popped(from: i64, to: i64) -> code[target] {
   if to <= from { c_empty() } else { pop_register(argument_registers().register_at(to - 1)).seq(registers_popped(from, to - 1)) }
 }
 
-fn closure_entry_code(name: bytes, shape: closure_shape) -> code {
+fn closure_entry_code(name: bytes, shape: closure_shape) -> code[target] {
   let in_registers = shape.total.smaller(register_count());
   let moved_high = shape.sources_pushed(shared_register_count(), in_registers)
     .seq(registers_popped(shared_register_count(), in_registers));
@@ -3483,13 +3483,13 @@ fn closure_entry_code(name: bytes, shape: closure_shape) -> code {
   }
 }
 
-fn shifted_bridge_slots(k: i64, shift: i64) -> code {
+fn shifted_bridge_slots(k: i64, shift: i64) -> code[target] {
   if k < 0 { c_empty() } else {
     push_from_rbp(word * k).seq3(pop_to_rbp(word * (k + shift)), shifted_bridge_slots(k - 1, shift))
   }
 }
 
-fn indirect_bridge_code(name: bytes, count: i64) -> code {
+fn indirect_bridge_code(name: bytes, count: i64) -> code[target] {
   let jump = c_branch(condition: jump_opcode, to: to_function(name: name));
   if count == 7 { mov_registers(register_rax, register_r11).seq(jump) }
   else if count == 8 { mov_registers(register_rax, register_r11).seq3(mov_registers(register_rcx, register_rbx), jump) }

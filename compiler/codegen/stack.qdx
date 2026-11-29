@@ -76,76 +76,76 @@ const jump_opcode = "\xE9"
 
 const store_to_rm = "\x89"
 
-fn loaded(target: i64, base: i64, disp: i64) -> code { field_into(target, base, disp) }
+fn loaded(target: i64, base: i64, disp: i64) -> code[target] { field_into(target, base, disp) }
 
-fn stored(base: i64, disp: i64, source: i64) -> code {
+fn stored(base: i64, disp: i64, source: i64) -> code[target] {
   let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
   (u8(rex_for(true, source, base)).byte() ++ store_to_rm ++ u8(rm_frame_base | reg_bits(source) | (base & register_low_bits)).byte()
     ++ sib ++ disp.imm32()).raw()
 }
 
-fn moved(target: i64, source: i64) -> code { mov_registers(target, source) }
+fn moved(target: i64, source: i64) -> code[target] { mov_registers(target, source) }
 
-fn plus(target: i64, source: i64) -> code { adding().applied_into(target, from_register(number: source)) }
+fn plus(target: i64, source: i64) -> code[target] { adding().applied_into(target, from_register(number: source)) }
 
-fn minus(target: i64, source: i64) -> code { subtracting().applied_into(target, from_register(number: source)) }
+fn minus(target: i64, source: i64) -> code[target] { subtracting().applied_into(target, from_register(number: source)) }
 
-fn compared_with(target: i64, source: i64) -> code { comparing().applied_into(target, from_register(number: source)) }
+fn compared_with(target: i64, source: i64) -> code[target] { comparing().applied_into(target, from_register(number: source)) }
 
-fn plus_number(target: i64, value: i64) -> code { adding().immediate_applied(target, value) }
+fn plus_number(target: i64, value: i64) -> code[target] { adding().immediate_applied(target, value) }
 
-fn compared_with_number(target: i64, value: i64) -> code { comparing().immediate_applied(target, value) }
+fn compared_with_number(target: i64, value: i64) -> code[target] { comparing().immediate_applied(target, value) }
 
-fn pushed(number: i64) -> code {
+fn pushed(number: i64) -> code[target] {
   ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ u8(push_base + (number & register_low_bits)).byte()).raw()
 }
 
-fn kernel_call_numbered(call: i64) -> code { mov_register_number(register_rax, call).seq(syscall()) }
+fn kernel_call_numbered(call: i64) -> code[target] { mov_register_number(register_rax, call).seq(syscall()) }
 
-fn jump_back(self: code, condition: bytes) -> code {
+fn jump_back(self: code[target], condition: bytes) -> code[target] {
   self.seq(c_relative(prefix: condition, distance: -(self.size() + condition.len() + imm32_size)))
 }
 
-fn mapped(at: i64, length: i64, flags: i64) -> code {
+fn mapped(at: i64, length: i64, flags: i64) -> code[target] {
   moved(register_rdi, at).seq7(moved(register_rsi, length), mov_register_number(register_rdx, protect_read_write),
     mov_register_number(register_r10, flags), mov_register_number(register_r8, no_file),
     mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys))
 }
 
-fn protected(at: i64, protection: i64) -> code {
+fn protected(at: i64, protection: i64) -> code[target] {
   moved(register_rdi, at).seq3(mov_register_number(register_rsi, page_size@core/sys),
     mov_register_number(register_rdx, protection)).seq(kernel_call_numbered(sys_mprotect))
 }
 
-fn unmapped(at: i64, length: i64) -> code {
+fn unmapped(at: i64, length: i64) -> code[target] {
   moved(register_rdi, at).seq3(moved(register_rsi, length), kernel_call_numbered(sys_munmap@core/sys))
 }
 
-fn is_kernel_error(number: i64) -> code { compared_with_number(number, kernel_error_lowest) }
+fn is_kernel_error(number: i64) -> code[target] { compared_with_number(number, kernel_error_lowest) }
 
-fn inside_old(address: i64, scratch: i64) -> code {
+fn inside_old(address: i64, scratch: i64) -> code[target] {
   moved(scratch, address).seq3(minus(scratch, register_r14), compared_with(scratch, register_rbp))
 }
 
-fn stack_recorded() -> code {
+fn stack_recorded() -> code[target] {
   stored(register_r15, stack_bottom_slot, register_r13).seq4(plus(register_rbp, register_rbp),
     stored(register_r15, stack_size_slot, register_rbp), ret())
 }
 
-fn default_restored() -> code {
+fn default_restored() -> code[target] {
   push_zero().seq4(push_zero(), push_zero(), push_zero())
     .seq4(mov_register_number(register_rdi, signal_segmentation_fault), moved(register_rsi, register_rsp), xor_edx_edx())
     .seq4(mov_register_number(register_r10, kernel_signal_set_size), kernel_call_numbered(sys_rt_sigaction),
     pop_words(sigaction_words)).seq(ret())
 }
 
-fn frames_moved() -> code {
+fn frames_moved() -> code[target] {
   let moved_one = plus(register_rdx, register_r12).seq3(stored(register_rax, 0, register_rdx), moved(register_rax, register_rdx));
   let step = loaded(register_rdx, register_rax, 0).seq(inside_old(register_rdx, register_rcx));
   step.seq3(jump_over(if_above_or_equal, moved_one.size() + jmp_over(0).size()), moved_one).jump_back(jump_opcode)
 }
 
-fn copied_stack() -> code {
+fn copied_stack() -> code[target] {
   let fresh = mov_register_number(register_rdi, 0).seq(moved(register_rsi, register_rbp)).seq(plus(register_rsi, register_rbp))
     .seq7(mov_register_number(register_rdx, protect_read_write), mov_register_number(register_r10, map_anonymous_private),
     mov_register_number(register_r8, no_file), mov_register_number(register_r9, 0), kernel_call_numbered(sys_mmap@core/sys),
@@ -170,7 +170,7 @@ fn copied_stack() -> code {
     .seq7(delta, copy, rsp_moved, rbp_check, rbp_moved, unmapped(register_r14, register_rbp)).seq(stack_recorded())
 }
 
-fn growth_handler() -> code {
+fn growth_handler() -> code[target] {
   let not_ours = default_restored();
   let in_place = protected(register_r13, protect_none).seq3(protected(register_r14, protect_read_write), stack_recorded());
   let stray_unmapped = unmapped(register_rax, register_rbp);
@@ -191,7 +191,7 @@ fn growth_handler() -> code {
     .seq4(in_guard, attempt, not_ours)
 }
 
-fn signal_stack_set() -> code {
+fn signal_stack_set() -> code[target] {
   let at_environment = loaded(register_rax, register_r13, 0)
     .seq4(shifted_into(register_rax, shift_left_kind, word_shift), plus(register_rax, register_r13),
     plus_number(register_rax, word * argument_words_after_count));
@@ -216,7 +216,7 @@ fn signal_stack_set() -> code {
   at_environment.seq4(past_environment, search, reserved)
 }
 
-fn main_stack_made() -> code {
+fn main_stack_made() -> code[target] {
   let smallest = page_size@core/sys * stack_start_pages;
   let limit_asked = push_zero().seq(push_zero())
     .seq6(mov_register_number(register_rdi, resource_stack), moved(register_rsi, register_rsp), kernel_call_numbered(sys_getrlimit),
