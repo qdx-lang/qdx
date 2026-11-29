@@ -1,0 +1,111 @@
+pub fn extended_into[T](target: i64, src: i64, width: width, signed: bool) -> code[T] {
+  let operands = u8(direct_modrm(target, src)).byte();
+  let sign_extended = u8(rex_for(true, target, src)).byte();
+  match width {
+    w8() =>
+      if signed { (sign_extended ++ "\x0F\xBE" ++ operands).raw() }
+      else {
+        let rex = rex_for(false, target, src);
+        let prefix = if rex != rex_base or src >= 4 { u8(rex).byte() } else { "" };
+        (prefix ++ "\x0F\xB6" ++ operands).raw()
+      },
+    w16() =>
+      if signed { (sign_extended ++ "\x0F\xBF" ++ operands).raw() }
+      else { (narrow_rex(target, src) ++ "\x0F\xB7" ++ operands).raw() },
+    w32() =>
+      if signed { (sign_extended ++ "\x63" ++ operands).raw() }
+      else { (narrow_rex(target, src) ++ load_opcode ++ operands).raw() },
+    w64() => mov_registers(target, src)
+  }
+}
+
+pub fn field_into[T](target: i64, base: i64, disp: i64) -> code[T] {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  (u8(rex_for(true, target, base)).byte() ++ load_opcode ++ u8(rm_frame_base | reg_bits(target) | (base & register_low_bits)).byte()
+    ++ sib ++ disp.imm32()).raw()
+}
+
+pub fn mov_registers[T](target: i64, source: i64) -> code[T] {
+  if target == source { c_empty() }
+  else { (u8(wide_rex(source, target)).byte() ++ mov_to_rm ++ u8(direct_modrm(source, target)).byte()).raw() }
+}
+
+pub fn xchg_registers[T](first: i64, second: i64) -> code[T] {
+  (u8(wide_rex(first, second)).byte() ++ xchg_rm ++ u8(direct_modrm(first, second)).byte()).raw()
+}
+
+pub fn mov_register_from_frame[T](target: i64, disp: i64) -> code[T] {
+  (u8(wide_rex(target, rm_frame_register)).byte() ++ mov_from_rm ++ frame_operand(target, disp)).raw()
+}
+
+pub fn mov_register_number[T](target: i64, value: i64) -> code[T] {
+  if value >= 0 and value <= imm32_unsigned_highest {
+    let rex = if target.is_extended() { rex_extends_only_rm.byte() } else { "" };
+    (rex ++ u8(mov_imm64_base + (target & register_low_bits)).byte() ++ value.imm32()).raw()
+  } else if value >= imm32_lowest and value < 0 {
+    (u8(wide_rex(0, target)).byte() ++ mov_imm32_to_rm ++ u8(direct_modrm(0, target)).byte() ++ value.imm32()).raw()
+  } else {
+    (u8(wide_rex(0, target)).byte() ++ u8(mov_imm64_base + (target & register_low_bits)).byte() ++ value.imm64()).raw()
+  }
+}
+
+pub fn lea_reg_to[T](target: i64, to: T) -> code[T] {
+  let prefix = u8(wide_rex(target, 0)).byte() ++ lea_rm ++ u8(((target & register_low_bits) << 3) | rm_rip_relative).byte();
+  c_rip(prefix: prefix, to: to)
+}
+
+pub fn mov_register_from_rax[T](number: i64) -> code[T] { mov_registers(number, register_rax) }
+
+pub fn mov_from_register[T](number: i64, target: i64) -> code[T] { mov_registers(target, number) }
+
+pub fn push_register[T](number: i64) -> code[T] {
+  let low = u8(push_base + (number & register_low_bits)).byte();
+  (if number.is_extended() { rex_extends_only_rm.byte() ++ low } else { low }).raw()
+}
+
+pub fn pop_register[T](number: i64) -> code[T] {
+  let low = u8(pop_base + (number & register_low_bits)).byte();
+  (if number.is_extended() { rex_extends_only_rm.byte() ++ low } else { low }).raw()
+}
+
+pub fn mov_frame_from_register[T](disp: i64, number: i64) -> code[T] {
+  (u8(wide_rex(number, rm_frame_register)).byte() ++ mov_to_rm ++ frame_operand(number, disp)).raw()
+}
+
+const push_digit = 6
+
+const pop_digit = 0
+
+pub fn push_frame[T](disp: i64) -> code[T] { (push_rm ++ frame_operand(push_digit, disp)).raw() }
+
+pub fn pop_frame[T](disp: i64) -> code[T] { (pop_rm ++ frame_operand(pop_digit, disp)).raw() }
+
+pub fn mov_frame_imm32[T](disp: i64, value: i64) -> code[T] {
+  (rex_wide.byte() ++ mov_imm32_to_rm ++ frame_operand(register_rax, disp) ++ value.imm32()).raw()
+}
+
+pub fn sub_rsp_imm32[T](value: i64) -> code[T] { ("\x48\x81\xEC" ++ value.imm32()).raw() }
+
+pub fn probe_rsp[T]() -> code[T] { "\x48\xC7\x04\x24\x00\x00\x00\x00".raw() }
+
+pub fn loaded[T](target: i64, base: i64, disp: i64) -> code[T] { field_into(target, base, disp) }
+
+pub fn stored[T](base: i64, disp: i64, source: i64) -> code[T] {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  (u8(rex_for(true, source, base)).byte() ++ store_to_rm ++ u8(rm_frame_base | reg_bits(source) | (base & register_low_bits)).byte()
+    ++ sib ++ disp.imm32()).raw()
+}
+
+pub fn moved[T](target: i64, source: i64) -> code[T] { mov_registers(target, source) }
+
+pub fn pushed[T](number: i64) -> code[T] {
+  ((if number.is_extended() { rex_extends_only_rm.byte() } else { "" }) ++ u8(push_base + (number & register_low_bits)).byte()).raw()
+}
+
+pub fn lea_rax_rip[T](distance: i64) -> code[T] { c_relative(prefix: "\x48\x8D\x05", distance: distance) }
+
+pub fn push_imm32[T](value: i64) -> code[T] { ("\x68" ++ value.imm32()).raw() }
+
+pub fn mov_rsi_rsp[T]() -> code[T] { "\x48\x89\xE6".raw() }
+
+pub fn mov_edi_signal[T](value: i64) -> code[T] { ("\xBF" ++ value.imm32()).raw() }

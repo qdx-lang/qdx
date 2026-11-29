@@ -1,0 +1,128 @@
+pub union source { from_register(number: i64), from_frame(disp: i64), from_immediate(value: i64) }
+
+const imul_immediate = "\x69"
+
+const imul_small_immediate = "\x6B"
+
+const test_opcode = "\x85"
+
+const group_immediate = "\x81"
+
+const shift_by_immediate = "\xC1"
+
+const negate_group = "\xF7"
+
+const negate_digit = 0xD8
+
+pub const small_immediate_group = "\x83"
+
+pub const xor_digit = 0xF0
+
+pub fn summed_into[T](target: i64, base: i64, s: source, wide: bool) -> maybe[code[T]] {
+  match s {
+    from_register(index) => found(value: (lea_rex(wide, target, index, base) ++ lea_rm
+      ++ u8(modrm_with_sib | reg_bits(target)).byte()
+      ++ u8(((index & register_low_bits) << sib_index_shift) | (base & register_low_bits)).byte()).raw()),
+    from_immediate(value) => found(value: (lea_rex(wide, target, 0, base) ++ lea_rm
+      ++ u8(modrm_with_sib_disp32 | reg_bits(target)).byte() ++ u8(sib_no_index | (base & register_low_bits)).byte()
+      ++ value.imm32()).raw()),
+    from_frame(_) => missing()
+  }
+}
+
+pub fn summed_three_into[T](target: i64, base: i64, index: i64, disp: i64, wide: bool) -> maybe[code[T]] {
+  let b = if index == 4 or index == 12 { index } else { base };
+  let x = if index == 4 or index == 12 { base } else { index };
+  if x == 4 or x == 12 { missing() }
+  else {
+    found(value: (lea_rex(wide, target, x, b) ++ lea_rm
+      ++ u8(modrm_with_sib_disp32 | reg_bits(target)).byte()
+      ++ u8(((x & register_low_bits) << sib_index_shift) | (b & register_low_bits)).byte()
+      ++ disp.imm32()).raw())
+  }
+}
+
+pub fn is_adding(self: operation) -> bool { self.from_rm == adding().from_rm }
+
+pub fn applied_into[T](self: operation, target: i64, s: source) -> code[T] {
+  match s {
+    from_register(number) => (rex_bytes(self.wide, target, number) ++ self.from_rm
+      ++ u8(register_direct | reg_bits(target) | (number & register_low_bits)).byte()).raw(),
+    from_frame(disp) => (rex_bytes(self.wide, target, 0) ++ self.from_rm ++ frame_operand(target, disp)).raw(),
+    from_immediate(value) => self.immediate_applied(target, value)
+  }
+}
+
+pub fn immediate_applied[T](self: operation, target: i64, value: i64) -> code[T] {
+  let small = value >= imm8_lowest and value <= imm8_highest;
+  let number = if small { value.imm8() } else { value.imm32() };
+  let both = u8(register_direct | reg_bits(target) | (target & register_low_bits)).byte();
+  if self.from_rm == comparing().from_rm and value == 0 {
+    (rex_bytes(self.wide, target, target) ++ test_opcode ++ both).raw()
+  } else if self.from_rm == multiplying().from_rm {
+    (rex_bytes(self.wide, target, target) ++ (if small { imul_small_immediate } else { imul_immediate }) ++ both ++ number).raw()
+  } else {
+    (rex_bytes(self.wide, 0, target) ++ (if small { small_immediate_group } else { group_immediate })
+      ++ u8(register_direct | (i64(self.immediate.byte_at(1)) & modrm_digit_bits) | (target & register_low_bits)).byte()
+      ++ number).raw()
+  }
+}
+
+pub fn sized_shifted_into[T](target: i64, kind: bytes, count: i64, wide: bool) -> code[T] {
+  (rex_bytes(wide, 0, target) ++ shift_by_immediate
+    ++ u8((i64(kind.byte_at(0)) & modrm_without_rm) | (target & register_low_bits)).byte() ++ count.imm8()).raw()
+}
+
+pub fn shifted_into[T](target: i64, kind: bytes, count: i64) -> code[T] {
+  sized_shifted_into(target, kind, count, true)
+}
+
+pub fn negated_into[T](target: i64, wide: bool) -> code[T] {
+  (rex_bytes(wide, 0, target) ++ negate_group ++ u8(negate_digit | (target & register_low_bits)).byte()).raw()
+}
+
+pub record operation { from_rm: bytes, immediate: bytes, commutes: bool, wide: bool }
+
+pub fn sized(self: operation, wide: bool) -> operation {
+  if wide == self.wide { self } else { self with { wide: wide } }
+}
+
+pub fn fits_immediate(self: operation, value: i64) -> bool {
+  not self.wide or (value >= imm32_lowest and value <= imm32_highest)
+}
+
+pub fn adding() -> operation { operation(from_rm: "\x03", immediate: "\x81\xC0", commutes: true, wide: true) }
+
+pub fn subtracting() -> operation { operation(from_rm: "\x2B", immediate: "\x81\xE8", commutes: false, wide: true) }
+
+pub fn multiplying() -> operation { operation(from_rm: "\x0F\xAF", immediate: "\x69\xC0", commutes: true, wide: true) }
+
+pub fn masking() -> operation { operation(from_rm: "\x23", immediate: "\x81\xE0", commutes: true, wide: true) }
+
+pub fn merging() -> operation { operation(from_rm: "\x0B", immediate: "\x81\xC8", commutes: true, wide: true) }
+
+pub fn flipping() -> operation { operation(from_rm: "\x33", immediate: "\x81\xF0", commutes: true, wide: true) }
+
+pub fn comparing() -> operation { operation(from_rm: "\x3B", immediate: "\x81\xF8", commutes: false, wide: true) }
+
+pub fn with_register[T](self: operation, number: i64) -> code[T] {
+  (rex_bytes(self.wide, register_rax, number) ++ self.from_rm ++ u8(register_direct_rax | (number & register_low_bits)).byte()).raw()
+}
+
+pub fn with_frame[T](self: operation, disp: i64) -> code[T] {
+  (rex_bytes(self.wide, register_rax, 0) ++ self.from_rm ++ frame_operand(register_rax, disp)).raw()
+}
+
+pub fn with_immediate[T](self: operation, value: i64) -> code[T] { self.immediate_applied(register_rax, value) }
+
+pub fn with_rcx[T](self: operation) -> code[T] { self.with_register(register_rcx) }
+
+pub fn plus[T](target: i64, source: i64) -> code[T] { adding().applied_into(target, from_register(number: source)) }
+
+pub fn minus[T](target: i64, source: i64) -> code[T] { subtracting().applied_into(target, from_register(number: source)) }
+
+pub fn compared_with[T](target: i64, source: i64) -> code[T] { comparing().applied_into(target, from_register(number: source)) }
+
+pub fn plus_number[T](target: i64, value: i64) -> code[T] { adding().immediate_applied(target, value) }
+
+pub fn compared_with_number[T](target: i64, value: i64) -> code[T] { comparing().immediate_applied(target, value) }
