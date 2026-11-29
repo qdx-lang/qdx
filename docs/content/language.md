@@ -1181,7 +1181,7 @@ fn main() -> i64 {
 
 **Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[i64, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
-**The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library. It runs on an x1 machine, an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on an x1 machine pays nothing for the message.
+**The executable.** The compiler writes one static, position-independent executable for Linux on x86-64. It uses no shared library and no C library. It runs on an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on a new enough machine pays nothing for the message.
 
 ## Grammar
 

@@ -1,6 +1,6 @@
 # Targets
 
-Status: decided 27 November 2026, not yet built. qdx will run on Windows as well as Linux. Today Linux is assumed at every level, from the compiler's output format to `print`, and nothing marks where. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
+Status: decided 27 November 2026, step 1 built. qdx will run on Windows as well as Linux. Today Linux is assumed at every level, from the compiler's output format to `print`, and nothing marks where. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
 
 ## What is wrong today
 
@@ -10,7 +10,7 @@ The only way to reach the OS is `raw_kernel_call`, which runs a Linux system cal
 
 `print` in `core`, and all of `std/io` and `std/process`, call Linux system calls by number, so there is no portable function with a Linux implementation behind it. Source has no way to say that a declaration is for one OS.
 
-The compiler writes ELF only, and Linux is spread through its code generator. `halt` and `raw_stop` emit `exit` and `write`, the heap grows with `brk`, the stack grows from a `SIGSEGV` handler in `compiler/codegen/stack.qdx`, the check for an older machine catches `SIGILL` in `compiler/codegen/x1.qdx`, the region profile writes with `write`, and the start routine reads the arguments from the stack the way Linux lays them out.
+The compiler writes ELF only, and Linux is spread through its code generator. `halt` and `raw_stop` emit `exit` and `write`, the heap grows with `brk`, the stack grows from a `SIGSEGV` handler in `compiler/codegen/stack.qdx`, the check for an older machine catches `SIGILL` in `compiler/codegen/machine.qdx`, the region profile writes with `write`, and the start routine reads the arguments from the stack the way Linux lays them out.
 
 The `io` capability gates `raw_kernel_call` itself, a Linux mechanism, instead of the portable functions a program calls. On Windows the gate would have to be built again.
 
@@ -107,7 +107,7 @@ The compiler has no `target os` block, since it reaches its host only through `s
 
 ## Order of work
 
-1. The target in the compiler, with `--target`, the recorded minimums, the new message for an older machine, and `x1` replaced in the docs and messages.
+1. Built: the target in the compiler, in `compiler/codegen/target`, with `--target` on `qdx build` and `qdx run`, the minimums in `core/sys` that the new message for an older machine is made from, and `x1` replaced in the docs and messages. `qdx test` and `qdx bench` build for the machine they run on and take `--target` when a second target can run there, as under WSL. The check that compares the minimums the docs state with `core/sys` is still to come.
 2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
 3. The jobs in `codegen/exec`, `start`, `memory`, `machine`, `profile` and `elf`, each with its `linux` module where it has one, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 3 of `layout.md`.
 4. The root of `std` as the prelude, `print` moved there, `core/machine` for the portable part of `core/sys`, `std/sys` grouped by job with its `linux` branches, `std/os/linux` for what only Linux has, and `std/io` and `std/process` written once on `std/sys`.

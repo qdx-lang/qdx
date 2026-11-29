@@ -2336,13 +2336,22 @@ error: out of memory
 
 Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Keep less: wrap work in a [region]({{< relref "language#regions" >}}) so its memory is given back.
 
-### this program needs an x1 machine
+### this program needs an x86-64-v3 processor and Linux 5.14 or later
 
 ```text
-error: this program needs an x1 machine, an x86-64-v3 processor with Linux 5.14 or later
+error: this program needs an x86-64-v3 processor and Linux 5.14 or later
 ```
 
-Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@core/sys`).
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@core/sys`). The text is `older_machine@core/sys`.
+
+### unknown target
+
+```text
+error: unknown target 'x86_64-windows'
+qdx builds for x86_64-linux
+```
+
+Raised by `qdx build` and `qdx run` when `--target` names a target the compiler cannot build for, with exit status 2. The second line lists the ones it can.
 
 ### Messages from the library
 

@@ -8,10 +8,10 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 ## Compile
 
 ```sh
-bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <N>]
+bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <N>] [--target <target>]
 ```
 
-Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The one target today is `x86_64-linux`, so the option only spells out the default, and `qdx test` and `qdx bench` build for the machine they run on. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ## Help
 
@@ -26,10 +26,10 @@ Running `qdx` with no arguments or `--help` writes usage and option descriptions
 ## Compile and run
 
 ```sh
-bootstrap/qdx run [<program>] [--layout-seed <N>] [-- <argument>...]
+bootstrap/qdx run [<program>] [--layout-seed <N>] [--target <target>] [-- <argument>...]
 ```
 
-Compiles the program (default `.`) and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
+Compiles the program (default `.`), for the target `--target` names as `qdx build` does, and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
 
 ## Profile regions
 
@@ -187,4 +187,4 @@ The compiler adds `core/` to every program, reading it from beside the directory
 
 ## What it writes
 
-One static, position-independent 64-bit executable for an x1 machine, an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach, so functions nothing calls and every [test]({{< relref "language#tests" >}}) are checked but left out.
+One static, position-independent 64-bit executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach, so functions nothing calls and every [test]({{< relref "language#tests" >}}) are checked but left out.
