@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **30 November 2026**
 
+- An `others => derived self.f(...)` arm now passes the arguments it is written with. When the derived body was unrolled for the cases, it was given the function's own parameters, so `derived self.total(base + 100)` ran as `derived self.total(base)`.
+
 - `write_file@std/io` writes into a device or a pipe in place, so `qdx build -o /dev/null` works. It failed with an internal `unwrap` message, and run as root it would have deleted `/dev/null` first. A directory at the path gives `is_a_directory` where it gave `already_exists`. `qdx build` and `qdx bench` now stop with `error: cannot write '<path>'` when they cannot write their output.
 
 - `qdx bench --time` needs `--pin-cpu`, since no one core is right on every machine, and `--layout-seeds` below 1 is refused. Both stop with status 2. `--layout-seeds` shows its default of 1 in the help, `--save` and `--compare` show `<name>`, and `--help` is listed after the commands in `qdx --help`, where it read as an option of `qdx clean`. An unknown `--target` now ends its message with the usage line, as every command-line error does. `std/cli` takes `#[value = "name"]` to name an option's value, and gives `usage_line` and `refused_command_line` for a mistake found after parsing. **Breaking:** `qdx bench --time` without `--pin-cpu` is refused.
