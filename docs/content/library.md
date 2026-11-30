@@ -534,7 +534,7 @@ pub union io_error {
 | `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
 | `read_stdin@std/io()` | `result[bytes, io_error@std/io]` | All bytes from standard input until end of input. |
 | `read_stdin_line@std/io()` | `result[maybe[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `missing()` at end of input. |
-| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. |
+| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `is_a_directory`. |
 | `make_directory@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
 | `make_directories@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
 | `remove_tree@std/io(path: bytes)` | `result[(), io_error@std/io]` | Removes a file, or a directory with everything inside it. A path that does not exist is already removed, so it succeeds. |
@@ -708,9 +708,9 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
-- **File metadata from `stat`:** `stat_size`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`.
+- **File metadata from `stat`:** `stat_size`, `stat_mode_offset`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`, and `file_type_mask`, `file_type_regular` and `file_type_directory`, which tell a regular file and a directory apart from a device in the mode.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
-- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_directory`, `open_close_on_exec`, `open_path`, `at_empty_path`.
+- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_truncate`, `open_directory`, `open_close_on_exec`, `open_path`, `at_empty_path`.
 - **Sandboxing (Landlock):** `pr_set_no_new_privs`, `landlock_rule_path_beneath`, `landlock_fs_v1`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.

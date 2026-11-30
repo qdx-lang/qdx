@@ -136,9 +136,39 @@ test fd_or_error_maps_negative_fd_to_error {
     and fd_or_error("a", -error_access@core/sys) == err(error: permission_denied(path: "a"))
 }
 
+const write_in_place_flags = open_write_only@core/sys | open_truncate@core/sys
+
+union existing { nothing(), regular_file(), directory(), special_file() }
+
+fn existing_of(file_type: i64) -> existing {
+  if file_type == file_type_regular@core/sys { regular_file() }
+  else if file_type == file_type_directory@core/sys { directory() }
+  else { special_file() }
+}
+test existing_of_tells_files_directories_and_devices_apart {
+  let character_device = 0x2000;
+  existing_of(file_type_regular@core/sys) == regular_file()
+    and existing_of(file_type_directory@core/sys) == directory()
+    and existing_of(character_device) == special_file()
+}
+
+fn existing_at(path: bytes) -> existing {
+  region {
+    let buf = raw_alloc(stat_size@core/sys);
+    if kernel_call@core/sys(sys_stat@core/sys, raw_addr(path), raw_addr(buf), 0) < 0 { nothing() }
+    else { existing_of(i64(buf.u32_le_at(stat_mode_offset@core/sys)) & file_type_mask@core/sys) }
+  }
+}
+
 fn create_file(path: bytes, mode: i64) -> result[i64, io_error] {
-  kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
-  fd_or_error(path, kernel_call@core/sys(sys_open@core/sys, raw_addr(path), create_file_flags, mode))
+  match existing_at(path) {
+    directory() => err(error: is_a_directory(path: path)),
+    special_file() => fd_or_error(path, kernel_call@core/sys(sys_open@core/sys, raw_addr(path), write_in_place_flags, 0)),
+    nothing() | regular_file() => {
+      kernel_call@core/sys(sys_unlink@core/sys, raw_addr(path), 0, 0);
+      fd_or_error(path, kernel_call@core/sys(sys_open@core/sys, raw_addr(path), create_file_flags, mode))
+    }
+  }
 }
 
 fn write_all(path: bytes, fd: i64, from: i64, remaining: i64) -> result[(), io_error] {
