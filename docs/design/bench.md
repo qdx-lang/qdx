@@ -119,7 +119,7 @@ Semantics:
    - **Automatic optimisation barrier (no `black_box` needed):**
      - `unroll.qdx` and `copies.qdx` treat free variables entering `v_measure` as opaque inputs (never constant-folded from `setup` into `measure`).
      - `unbox.qdx` / dead-code pruning never eliminate `v_measure` or its result.
-     - Inside `body`, **all** optimisations (`inline`, `unroll`, `unbox`, `P7`/`P7b`, `unique`, AVX2 SIMD) run at full strength — identical to production code!
+     - Inside `body`, **all** optimisations (`inline`, `unroll`, `unbox`, `P7`/`P7b`, `unique`, AVX2 SIMD) run at full strength, exactly as in production code.
 3. **Codegen (`compiler/codegen/`):**
    - **Exact counter gating:** In `qdx bench` instruction-counting mode, `count.qdx` emits a counter-enable flag (`qdx_count_active`) initialized to `0`. At `v_measure` entry it resets all counters (`instructions`, `push_pop`, `mem`, `branch`, `call`, `div`, `rep`) and sets `qdx_count_active = 1`; at `v_measure` exit it sets `qdx_count_active = 0` and records the exact counts + `heap_size()` delta + `region` peak.
    - **Result:** Setup and verification code contribute **literally 0 instructions and 0 bytes**, with no dual-binary subtraction hack.
@@ -163,16 +163,16 @@ Deterministic, human-readable, and easy to parse in pure qdx with zero external 
 
 ## Phased Implementation Plan
 
-1. **Phase 1 — Core syntax & deterministic instruction/heap gate:**
+1. **Phase 1 (core syntax & deterministic instruction/heap gate):**
    - Underscore digit separators (`1_000_000`) in `compiler/lex/lexer.qdx`.
    - Constant integer-list note values (`sizes = [64, 1024, ...]`) in `compiler/parse/items.qdx`.
    - `measure ["label"] [(unit: expr)] { ... }` AST, typecheck, IR `v_measure` barrier, and exact counter gating in `compiler/codegen/count.qdx`.
    - `#[bench(...)] fn main([n: i64]) -> bool` validation and harness generation.
    - `qdx bench <path> [filter]` CLI subcommand (`compiler/bench/bench.qdx`) + `std/bench/bench.qdx` generators (`pattern_bytes`, `random_i64_vec`, `random_i64_list`).
    - Output table: `name`, `size`, `instructions`, `inst/unit`, `P1a` classes, `heap`.
-2. **Phase 2 — Baselines & regression gate:**
+2. **Phase 2 (baselines & regression gate):**
    - `--save <name>`, `--compare <name>`, `--fail-on-regression`, and `--size <n>`.
    - Migrate `tasks/benchmarks/*` + `blake3` + `vec` onto `qdx bench` files so all permanent benchmarks run through one unified deterministic tool.
-3. **Phase 3 — Honest `--time` & layout-seed A/B comparison:**
+3. **Phase 3 (honest `--time` & layout-seed A/B comparison):**
    - Native (uninstrumented) `--time` build with automatic sub-millisecond iteration scaling, CPU pinning, median + IQR, and frequency-drift warning.
    - `--compare <old-compiler-or-baseline> --time --layout-seeds <k>` with 30 interleaved A/B pairs and 95% binomial confidence intervals.

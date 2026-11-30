@@ -4,14 +4,14 @@ Status: proposed 30 November 2026.
 
 ## Motivation
 
-qdx enforces one form for each construct (`docs/content/internals.md`), has no comments, and forbids trailing commas. That makes canonical formatting unusually clean: there is no comment-attachment trivia and no trailing-comma ambiguity to preserve.
+qdx enforces one form for each construct (`docs/content/internals.md`), has no comments, and forbids trailing commas except in a one-element tuple such as `(i64,)`, where the comma is required. That makes canonical formatting unusually clean, since there is no comment-attachment trivia to preserve and no optional comma to decide on.
 
-At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself should hold only a tiny, rock-solid bridge, while all formatting rules live in `std/fmt` — just as `qdx test` delegates test execution and reporting to `std/testing`.
+At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself should hold only a tiny, rock-solid bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/testing`.
 
 ## Requirements
 
 1. **Zero configuration, one canonical form.** No config file and no style flags. Every valid qdx file has one canonical formatting, so human and agent edits produce minimal, consistent diffs.
-2. **Rock-solid compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source` — never on `resolve`, `check`, `ir` or `codegen` — and exposes only the flat token stream from `compiler/lex` (whose 7 token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
+2. **Rock-solid compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose 7 token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
 3. **Live-editable `std/fmt` with fast cached runs.** Editing `std/fmt` takes effect on the next `qdx fmt` run without rebuilding `bootstrap/qdx`, while steady-state runs execute in milliseconds with zero compilation.
 4. **Safety and idempotence.**
    - Syntactically invalid files are refused before any file is modified.
@@ -27,7 +27,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
 1. **Discovery & validation:** Resolves the target `.qdx` files (or reads `--stdin`), lexes each file with `compiler/lex` and validates syntax with `compiler/parse`.
 2. **Cached `std/fmt` executable (`build/fmt/`):**
    - Computes a content-addressed BLAKE3 key from the compiler binary hash and the reachable source files of `std/fmt` (reusing the same caching pattern as `compiler/test/cache/`).
-   - On a cache hit, runs the cached executable in `build/fmt/` directly (~1 ms, no compilation).
+   - On a cache hit, runs the cached executable in `build/fmt/` directly, with no compilation.
    - On a cache miss (first run or after editing `std/fmt`), compiles `std/fmt` once, writes the executable to `build/fmt/`, and runs it. `qdx clean` removes `build/fmt/` along with the rest of `build/`.
 3. **Stable token handoff:** Passes the flat token list (`kind`, `written`, `line`, `col`) to the `std/fmt` process (encoded via `core`'s `encoded`/`decoded` format) and receives the formatted bytes back.
 
@@ -57,6 +57,6 @@ Exit status follows `docs/content/commands.md`: `0` on success, `1` on syntax er
 
 ## Phased Implementation Plan
 
-1. **Phase 1 — `std/fmt` core:** Implement the Wadler-Lindig `doc` renderer and token-stream formatter in `std/fmt`, with unit tests covering every construct, idempotence (`fmt(fmt(x)) == fmt(x)`), and round-trip literal preservation.
-2. **Phase 2 — `compiler/fmt/` bridge & BLAKE3 cache:** Add the `qdx fmt` subcommand, `build/fmt/` executable cache, token handoff, `--check`, and `--stdin`.
-3. **Phase 3 — Workspace check:** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `core/`, `std/` and `examples/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.
+1. **Phase 1 (`std/fmt` core).** Implement the Wadler-Lindig `doc` renderer and token-stream formatter in `std/fmt`, with unit tests covering every construct, idempotence (`fmt(fmt(x)) == fmt(x)`), and round-trip literal preservation.
+2. **Phase 2 (`compiler/fmt/` bridge & BLAKE3 cache).** Add the `qdx fmt` subcommand, `build/fmt/` executable cache, token handoff, `--check`, and `--stdin`.
+3. **Phase 3 (workspace check).** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `core/`, `std/` and `examples/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.
