@@ -23,6 +23,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 | `P10` | Active | Stage 1 general-purpose optimisations (`P10a`–`P10d` built; `P10e`–`P10i` next, ahead of Stage 2 `P12`–`P14`) | `performance.md` | none | Exhausts general-purpose headroom against `gcc -O2` before qdx-specific superpowers |
 | `U3` | Deferred | Nested union patterns (`found(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |
+| `P15` | Deferred | Automatic `region` insertion for discarded expressions, flat-returning functions and non-escaping tail-loop iterations | `performance.md` | none | Reclaims temporary bump-heap allocations automatically without GC or manual `region` placement |
 
 ## Suggested order
 
@@ -34,7 +35,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 6. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
 7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
 8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
-9. **Proposals & deferred (`A1`, `U3`, `R2`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+9. **Proposals & deferred (`A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
