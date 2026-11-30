@@ -61,34 +61,30 @@ union qdx_command {
     filter: maybe[bytes],
     #[help = "Run only this size, in place of the sizes the benchmark lists."]
     size: maybe[i64],
-    #[help = "Save results as a named baseline in build/bench/<name>.bench."]
+    #[value = "name", help = "Save results as a named baseline in build/bench/<name>.bench."]
     save: maybe[bytes],
-    #[help = "Compare results against a saved baseline."]
+    #[value = "name", help = "Compare results against a saved baseline."]
     compare: maybe[bytes],
     #[help = "Exit non-zero if any benchmark regresses vs --compare."]
     fail_on_regression: bool,
     #[help = "Measure wall-clock time (pinned CPU, median + IQR) instead of instructions."]
     time: bool,
-    #[help = "Number of layout seeds for --compare --time (default: 1)."]
-    layout_seeds: maybe[i64],
-    #[help = "Pin timed runs to this CPU core (default: 0)."]
+    #[default = 1, help = "Number of layout seeds for --compare --time."]
+    layout_seeds: i64,
+    #[value = "core", help = "Pin timed runs to this CPU core. Needed with --time."]
     pin_cpu: maybe[i64]
   ),
   #[about = "Remove everything in build/ except build/libs/."]
   clean()
 }
 
-fn chosen_target(name: maybe[bytes]) -> target@compiler/codegen/target {
+fn chosen_target(name: maybe[bytes], command: bytes) -> target@compiler/codegen/target {
   match name {
     missing() => host_target@compiler/codegen/target(),
     found(wanted) => match target_named@compiler/codegen/target(wanted) {
       found(target) => target,
-      missing() => {
-        let message = "error: unknown target '" ++ wanted ++ "'\nqdx builds for " ++ target_names@compiler/codegen/target()
-          ++ "\n";
-        write_fully(fd_stderr@core/sys, raw_addr(message), message.len());
-        halt(status_bad_command_line@std/cli)
-      }
+      missing() => refused_command_line@std/cli[qdx_command]("qdx", command, "unknown target '" ++ wanted ++ "'",
+        "qdx builds for " ++ target_names@compiler/codegen/target())
     }
   }
 }
@@ -98,7 +94,7 @@ fn run_command(program: maybe[bytes], measure: maybe[run_measure], layout_seed: 
   let program_name = program.unwrap_or(".").trimmed_program@compiler/workspace();
   let profile = measure == found(value: run_profile_regions());
   let counting = measure == found(value: run_count_instructions());
-  let image = compiled@compiler/codegen(program_name, chosen_target(target), profile, counting, false, layout_seed,
+  let image = compiled@compiler/codegen(program_name, chosen_target(target, "run"), profile, counting, false, layout_seed,
     "main");
   match image_of@std/process(image) {
     err(_) => panic("cannot hold the compiled program in memory"),
@@ -121,7 +117,7 @@ fn build_command(program: maybe[bytes], output: bytes, measure: maybe[build_meas
   let counting = measure == found(value: count_instructions());
   let symbols = measure == found(value: symbols());
   let image = compiled@compiler/codegen(program.unwrap_or(".").trimmed_program@compiler/workspace(),
-    chosen_target(target), profile, counting, symbols, layout_seed, "main");
+    chosen_target(target, "build"), profile, counting, symbols, layout_seed, "main");
   ensure_parent_dir(output);
   write_file@std/io(output, image, mode_executable@std/io).unwrap();
   0
@@ -151,8 +147,17 @@ fn main() -> i64 {
     build(program, output, measure, layout_seed, target) => build_command(program, output, measure, layout_seed, target),
     run(program, measure, layout_seed, target, arguments) => run_command(program, measure, layout_seed, target, arguments),
     test(program, filter, no_cache, mutants, coverage) => test_command@compiler/test(program, filter, no_cache, mutants, coverage),
-    bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu) =>
-      bench_command@compiler/bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu),
+    bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu) => {
+      if time and pin_cpu == missing() {
+        refused_command_line@std/cli[qdx_command]("qdx", "bench", "--time needs --pin-cpu",
+          "name the core to time on, as in --pin-cpu 2, so the result does not depend on where the system puts it")
+      };
+      if layout_seeds < 1 {
+        refused_command_line@std/cli[qdx_command]("qdx", "bench", "--layout-seeds must be at least 1",
+          "use --layout-seeds 1 to time the one layout the compiler makes")
+      };
+      bench_command@compiler/bench(file_or_dir, filter, size, save, compare, fail_on_regression, time, layout_seeds, pin_cpu)
+    },
     clean() => clean_command()
   }
 }

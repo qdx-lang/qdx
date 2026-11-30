@@ -113,6 +113,10 @@ Newest first. A change that can break an existing program is marked.
 
 **30 November 2026**
 
+- `qdx bench --time` needs `--pin-cpu`, since no one core is right on every machine, and `--layout-seeds` below 1 is refused. Both stop with status 2. `--layout-seeds` shows its default of 1 in the help, `--save` and `--compare` show `<name>`, and `--help` is listed after the commands in `qdx --help`, where it read as an option of `qdx clean`. An unknown `--target` now ends its message with the usage line, as every command-line error does. `std/cli` takes `#[value = "name"]` to name an option's value, and gives `usage_line` and `refused_command_line` for a mistake found after parsing. **Breaking:** `qdx bench --time` without `--pin-cpu` is refused.
+
+- A vector reader such as `u8x32_le_at` that reads outside its bytes now stops with `u8x32_le_at: offset is outside the bytes`, naming itself. It said `simd_le_at`.
+
 - Added the built-in `opaque[T](value)`, which returns `value` while the compiler assumes nothing about it, so the work that made it cannot be worked out while compiling or removed. **Breaking:** a program with its own function named `opaque` must rename it.
 
 - A benchmark is now an ordinary program. `#[bench]` and the `measure { ... }` block are gone. A benchmark's `main` takes its size from `chosen_size@std/bench(sizes)`, measures with `measure@std/bench(label, unit, scale, f)`, a library function that passes `f` and its result through `opaque`, and checks its result with `verified@std/bench(right)`. `qdx bench` asks the program for its sizes, and the program can also be built and run on its own. Counts move by a fixed amount for each benchmark, between 40 fewer and 5 more instructions at every size, since the body is now a closure call. A `measure` inside another is no longer refused. **Breaking:** a benchmark written with `#[bench]` must be rewritten this way.
