@@ -27,7 +27,7 @@ User code sees only deterministic fork-join, never raw threads or channels:
 
 ### Purity / side-effect boundary
 
-- `join` branches must not perform conflicting external I/O or depend on evaluation order. Initially enforced by convention (and Landlock / pure library functions); later an effect or purity check can refuse `raw_kernel_call` inside `join` if needed.
+- `join` branches must not perform conflicting external I/O or depend on evaluation order. Initially enforced by convention (and pure library functions); later an effect or purity check can refuse `raw_kernel_call` inside `join` if needed.
 
 ## Memory model: shared atomic heap chunks
 

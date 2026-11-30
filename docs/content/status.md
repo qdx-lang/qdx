@@ -113,6 +113,8 @@ Newest first. A change that can break an existing program is marked.
 
 **30 November 2026**
 
+- A test no longer runs under Linux Landlock. The compiler already refuses a test that reaches an OS call, directly, through a function value or a closure, and a function that uses `io` cannot be a value at all, so Landlock guarded only against a test that breaks memory safety to attack its own runner. Each test now starts without the seven system calls it cost, and `qdx test` works on a kernel without Landlock, where it stopped as on an older machine. `run_image_confined` and `run_image_confined_timeout` in `std/process` are gone, the second as `run_image_timeout`, and so are `sys_prctl`, the three Landlock calls, `pr_set_no_new_privs`, `landlock_rule_path_beneath`, `landlock_fs_v1` and `open_path` in `core/sys`. **Breaking:** a program that names any of them must drop or rename it.
+
 - An `others => derived self.f(...)` arm now passes the arguments it is written with. When the derived body was unrolled for the cases, it was given the function's own parameters, so `derived self.total(base + 100)` ran as `derived self.total(base)`.
 
 - `write_file@std/io` writes into a device or a pipe in place, so `qdx build -o /dev/null` works. It failed with an internal `unwrap` message, and run as root it would have deleted `/dev/null` first. A directory at the path gives `is_a_directory` where it gave `already_exists`. `qdx build` and `qdx bench` now stop with `error: cannot write '<path>'` when they cannot write their output.
