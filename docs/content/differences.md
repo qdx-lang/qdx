@@ -295,7 +295,7 @@ Write `point(x: 3, y: 4)`.
 
 ## A comma after the last item
 
-A trailing comma is not accepted anywhere, whether in parameters, arguments, fields, cases or arms.
+A trailing comma is not accepted in parameters, arguments, fields, cases, arms or tuples. The only exception is a tuple of one element, as in `(i64,)`, where it tells the tuple apart from a value in parentheses.
 
 ```qdx
 fn add(a: i64, b: i64,) -> i64 { a + b }
