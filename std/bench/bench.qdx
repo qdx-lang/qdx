@@ -2,6 +2,11 @@ const timespec_size = 16
 const min_timed_ns = 10000000
 const default_warmup_runs = 3
 const default_timed_samples = 15
+const count_argument = "--count"
+const time_argument = "--time"
+const sizes_argument = "--sizes"
+const size_argument = "--size"
+const sizes_prefix = "__QDX_BENCH_SIZES__\t"
 
 pub record bench_snap {
   insns: i64,
@@ -52,22 +57,21 @@ test snap_delta_subtracts_each_counter {
   snap_delta(a, b) == bench_snap(insns: 40, push_pop: 3, mem: 6, branch: 3, call: 1, div: 1, rep: 2, heap: 64)
 }
 
-pub fn bench_begin_counted() -> bench_snap {
-  read_counted_snap()
-}
+record counted[T] { cost: bench_snap, result: T }
 
-fn empty_end_snap(before: bench_snap, label: bytes, unit: bytes, scale: i64) -> bench_snap {
+fn counted_delta[T](f: fn() -> T) -> counted[T] {
+  let body = opaque(f);
+  let before = read_counted_snap();
+  let result = opaque(body());
   let after = read_counted_snap();
-  let ignore_l = label.len() + unit.len() + scale;
-  if ignore_l < -1 { before } else { snap_delta(before, after) }
+  counted(cost: snap_delta(before, after), result: result)
 }
 
-fn calibrate_overhead() -> bench_snap {
-  let b1 = bench_begin_counted();
-  let c1 = empty_end_snap(b1, "", "", 0);
-  let b2 = bench_begin_counted();
-  let c2 = empty_end_snap(b2, "", "", 0);
-  if c1.insns < c2.insns { c1 } else { c2 }
+fn empty_call_cost() -> bench_snap {
+  let empty: fn() -> i64 = || 0;
+  let measured = counted_delta(empty);
+  if measured.result != 0 { panic("an empty closure returned a value it was not given") };
+  measured.cost
 }
 
 fn format_counted_line(label: bytes, unit: bytes, scale: i64, d: bench_snap) -> bytes {
@@ -99,12 +103,18 @@ fn write_stdout_loop(addr: i64, off: i64, total: i64) -> i64 using (io@core/sys)
   }
 }
 
-pub fn bench_end_counted(before: bench_snap, label: bytes, unit: bytes, scale: i64) -> i64 using (io@core/sys) {
-  let after = read_counted_snap();
-  let raw = snap_delta(before, after);
-  let cal = calibrate_overhead();
-  let net = snap_delta(cal, raw);
-  write_all_stdout(format_counted_line(label, unit, scale, net))
+fn counted_run[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T using (io@core/sys) {
+  let measured = counted_delta(f);
+  let net = snap_delta(empty_call_cost(), measured.cost);
+  write_all_stdout(format_counted_line(label, unit, scale, net));
+  measured.result
+}
+
+pub fn measure[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T using (io@core/sys) {
+  let args = cli_args();
+  if has_flag_in(args, count_argument) { counted_run(label, unit, scale, f) }
+  else if has_flag_in(args, time_argument) { timed_run(label, unit, scale, opaque(f)) }
+  else { f() }
 }
 
 fn parse_pos_int(text: bytes, idx: i64, acc: i64) -> maybe[i64] {
@@ -158,15 +168,25 @@ fn cli_args() -> list[bytes] {
   collect_cli_args(1, arg_count())
 }
 
-pub fn bench_selected_size(default_size: i64) -> i64 {
-  flag_int_from(cli_args(), "--size", default_size)
+fn sizes_line(sizes: list[i64]) -> bytes {
+  sizes_prefix ++ join_ints(sizes) ++ "\n"
+}
+test sizes_line_lists_the_sizes_after_its_prefix {
+  sizes_line([64, 1024]) == "__QDX_BENCH_SIZES__\t64,1024\n"
 }
 
-pub fn bench_verify(ok: bool) -> i64 {
-  if ok { 0 } else { panic("benchmark main returned false") }
+pub fn verified(right: bool) -> i64 {
+  if right { 0 } else { panic("the benchmark's result is wrong") }
 }
-test bench_verify_returns_zero_on_true {
-  bench_verify(true) == 0
+
+pub fn chosen_size(sizes: list[i64]) -> i64 using (io@core/sys) {
+  let args = cli_args();
+  match sizes {
+    nil() => panic("a benchmark needs at least one size"),
+    cons(first, _) =>
+      if has_flag_in(args, sizes_argument) { write_all_stdout(sizes_line(sizes)); halt(0) }
+      else { flag_int_from(args, size_argument, first) }
+  }
 }
 
 fn monotonic_ns() -> i64 using (io@core/sys) {
@@ -259,7 +279,7 @@ test format_timed_line_builds_tab_separated_record {
     == "__QDX_BENCH_TIME__\tsha\tbytes\t64\t100\t1000,1050\n"
 }
 
-pub fn bench_time[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T using (io@core/sys) {
+fn timed_run[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T using (io@core/sys) {
   let args = cli_args();
   let cpu = flag_int_from(args, "--pin-cpu", -1);
   pin_to_cpu(cpu);

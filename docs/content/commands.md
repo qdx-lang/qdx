@@ -159,9 +159,23 @@ With no program, it runs the tests of every directory in the workspace that decl
 bootstrap/qdx bench <file-or-dir> [<filter>] [--size <N>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <K>] [--pin-cpu <C>]
 ```
 
-Runs standalone benchmark `.qdx` files (marked with `#[bench]` or `#[bench(sizes = [...])]` on `fn main() -> bool` or `fn main(n: i64) -> bool`) containing one or more `measure ["label"] [(bytes: expr | ops: expr)] { ... }` blocks.
+Runs benchmark `.qdx` files. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
 
-- **Default (counted mode):** compiles with exact instruction and `P1a` class counting, inserts an automatic compiler optimisation barrier around `measure` inputs and outputs (so dead-code elimination and constant folding cannot distort results), subtracts calibrated empty-measure overhead, and prints exact `measure`-only instruction counts, `insns/B` or `insns/op`, memory/branch/call counts, and heap bytes. Setup and result verification outside `measure` contribute zero instructions and zero heap bytes.
+```qdx
+fn sum_to(n: i64, total: i64) -> i64 {
+  if n == 0 { total } else { sum_to(n - 1, total + n) }
+}
+
+fn main() -> i64 {
+  let n = chosen_size@std/bench([1_000, 10_000]);
+  let total = measure@std/bench("sum", "ops", n, || sum_to(n, 0));
+  verified@std/bench(total == n * (n + 1) / 2)
+}
+```
+
+`qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
+
+- **Default (counted mode):** compiles with exact instruction and `P1a` class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither work the body out while compiling nor remove it, subtracts what calling an empty closure costs, and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
 - **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench`, reports percentage deltas against a saved baseline, and exits with 1 if any benchmark regresses in instructions or heap bytes.
 - **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to a CPU core (`--pin-cpu`, default 0), auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
 

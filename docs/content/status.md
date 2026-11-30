@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 29 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 30 November 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -39,7 +39,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Compile-and-run from memory, with arguments.
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
-- Deterministic benchmarking (`qdx bench`) with `#[bench]`, `measure`, exact instruction/`P1a`/heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
+- Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/bench` and `chosen_size@std/bench`, exact instruction/`P1a`/heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -110,6 +110,16 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**30 November 2026**
+
+- Added the built-in `opaque[T](value)`, which returns `value` while the compiler assumes nothing about it, so the work that made it cannot be worked out while compiling or removed. **Breaking:** a program with its own function named `opaque` must rename it.
+
+- A benchmark is now an ordinary program. `#[bench]` and the `measure { ... }` block are gone. A benchmark's `main` takes its size from `chosen_size@std/bench(sizes)`, measures with `measure@std/bench(label, unit, scale, f)`, a library function that passes `f` and its result through `opaque`, and checks its result with `verified@std/bench(right)`. `qdx bench` asks the program for its sizes, and the program can also be built and run on its own. Counts move by a fixed amount for each benchmark, between 40 fewer and 5 more instructions at every size, since the body is now a closure call. A `measure` inside another is no longer refused. **Breaking:** a benchmark written with `#[bench]` must be rewritten this way.
+
+- A tuple no longer accepts a comma after its last item, as in `(1, 2,)`, except a tuple of one item, as in `(1,)`. **Breaking:** such a comma must be removed.
+
+- A file that cannot be read, as in `qdx run missing.qdx`, and a compiler with no `core` directory beside it, now stop with an `error:` line. Both stopped with an internal `unwrap` message.
 
 **29 November 2026**
 

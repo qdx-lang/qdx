@@ -1,34 +1,12 @@
 # Back to primitives
 
-Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, the counter slots defined once in `core/sys`, and statements that end at their block without `;` are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
+Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, the counter slots defined once in `core/sys`, statements that end at their block without `;`, and benchmarks as library code over the `opaque` primitive are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
 ## Capabilities
 
 The compiler finds the `io` capability by looking for an ambient called `io` in `core/sys` (`find_io_ambient` in `compiler/check/ambient.qdx`) and gates `raw_kernel_call` on it. Builtins declared in `core` with a `using` contract were the first answer, but they needed a rule that only `core` may declare one, and the gate would still sit on a Linux mechanism. `targets.md` settles it instead. The entry binds every `()` ambient, tests get none, the portable functions declare what they need, and the compiler gates nothing, so this design no longer has a step for it.
-
-## Benchmarks as library code
-
-`measure` is a keyword, `#[bench]` is parsed by the compiler, and `compiler/check/bench.qdx` (400 lines) types both, calls `bench_begin_counted` and `bench_end_counted` from `std/bench` by name, and loads `std/bench` into every bench program from `compiler/workspace/workspace.qdx`. Of all that, only the barriers need the compiler. A barrier on each value the body reads stops the optimizer computing the result at compile time, and a barrier on the result stops it deleting the body.
-
-Those barriers become one primitive, `opaque[T](x: T) -> T`, declared in `core` like any builtin. It returns its value unchanged, and the optimizer may assume nothing about what comes out, which is what `m_bench_barrier` already does. `measure` becomes a function in `std/bench` that takes the body as a closure.
-
-```qdx
-pub fn measure[T](label: bytes, f: fn() -> T) -> T using (io@core/sys) {
-  let body = opaque(f);
-  let before = bench_begin_counted();
-  let result = opaque(body());
-  bench_end_counted(before, label, "", 0);
-  result
-}
-```
-
-Passing the closure through `opaque` hides which closure it is, so its captured values, which are exactly the values the body reads, cannot be folded as constants. The body itself is still compiled and optimized normally inside the closure. A bench file becomes an ordinary program whose `main` hands its cases and sizes to a runner in `std/bench`, and `qdx bench` builds and runs it with counting, as it does now.
-
-The call through `opaque(f)` costs the same few instructions on every `measure`. `std/bench` already measures an empty start and stop and subtracts it, and it will measure an empty closure call the same way. Before the old form is deleted, every benchmark's counts must match its saved baseline once that fixed cost is subtracted. A larger difference means the barriers do a different job, and the cause has to be found first.
-
-This deletes `e_measure` and its cases across the compiler, the `#[bench]` parsing, `compiler/check/bench.qdx` and the extra module in the loader. `opaque` is also usable by any program or test, where `measure` was usable only in bench programs.
 
 ## Numbers picked by feel
 
@@ -56,14 +34,13 @@ Tests were confined to their directory with Landlock on 24 November, and on 26 N
 - A block statement whose value is `()` can still be written with `;` after its brace, so `if a { b(); };` and `if a { b(); }` are two forms of one thing. Refusing the `;` would follow the one-form rule, and the tree has about 700 lines ending in `};`, many of them `let` statements that keep theirs. The owner decides before anything is refused.
 
 - `qdx test`, `--coverage` and `--mutants` build their programs from `run_tests@std/testing` and exclude `@std/testing` from mutation (`compiler/test/run/run.qdx`, `compiler/test/coverage/coverage.qdx`, `compiler/test/mutants/mutants.qdx`). That is the command layer naming its runner, as `qdx bench` will name its own, rather than the language naming a library. It may be acceptable there, and reflection over declarations (`R2`) could remove it later.
-- The statistics in `compiler/bench/bench.qdx` (886 lines) compare runs from separate processes, so they belong to the tool and not to `std/bench`. Whether they stay in the compiler binary or move to `tasks/` is open.
+- The statistics in `compiler/bench/bench.qdx` compare runs from separate processes, so they belong to the tool and not to `std/bench`. Whether they stay in the compiler binary or move to `tasks/` is open.
 
 ## Order of work
 
-1. `opaque` and benchmarks as library code, then deleting `bench.md`, whose content that step changes.
-2. The numbers picked by feel, and the messages and help text.
-3. Measuring Landlock against the static check, and removing it if it guards nothing.
-4. The tests that pin no rule.
+1. The numbers picked by feel, and the messages and help text.
+2. Measuring Landlock against the static check, and removing it if it guards nothing.
+3. The tests that pin no rule.
 
 ## Checked and found sound
 
