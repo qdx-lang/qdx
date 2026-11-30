@@ -7,7 +7,7 @@ pub union item_kind {
   ik_positional(required: bool, variadic: bool, at_least_one: bool, value_kind: bytes),
   ik_after_dash(),
   ik_flag(),
-  ik_option(short: bytes, default_text: maybe[bytes], value_kind: bytes),
+  ik_option(short: bytes, default_text: maybe[bytes], value_kind: bytes, placeholder: bytes),
   ik_group(flags: list[group_flag])
 }
 
@@ -91,8 +91,21 @@ fn option_label(field_name: bytes, short: bytes) -> bytes {
   if short.len() > 0 { "-" ++ short } else { "--" ++ field_name.cli_spelling() }
 }
 
+fn option_placeholder(name: bytes, notes: list[note], value_kind: bytes) -> bytes {
+  let shown = match notes.note_text_of("value") {
+    found(text) => text,
+    missing() => if value_kind == "int" { "int" } else { name.cli_spelling() }
+  };
+  "<" ++ shown ++ ">"
+}
+test option_placeholder_prefers_the_value_note {
+  option_placeholder("save", [note(name: "value", value: note_text(value: "name"))], "text") == "<name>"
+    and option_placeholder("save", [], "text") == "<save>"
+    and option_placeholder("size", [], "int") == "<int>"
+}
+
 fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_int: bool) -> field_spec_result {
-  match check_allowed_notes(notes, ["help", "positional", "short", "default", "after_dash"], "field '" ++ name ++ "'") {
+  match check_allowed_notes(notes, ["help", "positional", "short", "default", "after_dash", "value"], "field '" ++ name ++ "'") {
     found(e) => field_spec_result(items: [], error: found(value: e)),
     missing() => {
       let help = notes.note_text_of("help").unwrap_or("");
@@ -131,7 +144,8 @@ fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_int:
                     } else {
                       field_spec_result(
                         items: [item_spec(field_name: name, spelling: label, help: help,
-                          kind: ik_option(short: short, default_text: found(value: t), value_kind: value_kind))],
+                          kind: ik_option(short: short, default_text: found(value: t), value_kind: value_kind,
+                            placeholder: option_placeholder(name, notes, value_kind)))],
                         error: missing())
                     },
                   note_int(n) =>
@@ -140,7 +154,8 @@ fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_int:
                     } else {
                       field_spec_result(
                         items: [item_spec(field_name: name, spelling: label, help: help,
-                          kind: ik_option(short: short, default_text: found(value: n.to_text()), value_kind: value_kind))],
+                          kind: ik_option(short: short, default_text: found(value: n.to_text()), value_kind: value_kind,
+                            placeholder: option_placeholder(name, notes, value_kind)))],
                         error: missing())
                     },
                   note_flag() | note_bool(_) =>
@@ -161,7 +176,7 @@ fn positional_index_of(items: list[item_spec], target: bytes, index: i64) -> i64
     cons(head, tail) => match head.kind {
       ik_positional(_, _, _, _) =>
         if head.field_name == target { index } else { positional_index_of(tail, target, index + 1) },
-      ik_after_dash() | ik_flag() | ik_option(_, _, _) | ik_group(_) => positional_index_of(tail, target, index)
+      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => positional_index_of(tail, target, index)
     }
   }
 }
@@ -411,7 +426,8 @@ impl[T: cli_option_value] cli_field for maybe[T] {
                 } else {
                   field_spec_result(
                     items: [item_spec(field_name: name, spelling: label, help: help,
-                      kind: ik_option(short: short, default_text: missing(), value_kind: opt.value_kind))],
+                      kind: ik_option(short: short, default_text: missing(), value_kind: opt.value_kind,
+                        placeholder: option_placeholder(name, notes, opt.value_kind)))],
                     error: missing())
                 }
             }
@@ -517,7 +533,7 @@ fn acc_with_item(acc: check_acc, item: item_spec) -> add_result {
       } else {
         add_result(acc: acc with { items: acc.items ++ [item], has_after_dash: true }, error: missing())
       },
-    ik_flag() | ik_option(_, _, _) =>
+    ik_flag() | ik_option(_, _, _, _) =>
       if acc.spellings.contains(item.spelling) {
         add_result(acc: acc, error: found(value: "duplicate option spelling '" ++ item.spelling ++ "'"))
       } else {
@@ -652,10 +668,7 @@ fn item_usage(self: item_spec) -> bytes {
     ik_positional(required, _, _, _) => if required { self.spelling } else { "[" ++ self.spelling ++ "]" },
     ik_after_dash() => "[-- " ++ self.spelling ++ "]",
     ik_flag() => "[" ++ self.spelling ++ "]",
-    ik_option(_, _, vk) => {
-      let val = if vk == "int" { "<int>" } else { "<" ++ self.field_name.cli_spelling() ++ ">" };
-      "[" ++ self.spelling ++ " " ++ val ++ "]"
-    },
+    ik_option(_, _, _, placeholder) => "[" ++ self.spelling ++ " " ++ placeholder ++ "]",
     ik_group(flags) => "[" ++ group_usage(flags) ++ "]"
   }
 }
@@ -677,10 +690,9 @@ fn item_help_rows(self: item_spec) -> list[help_row] {
   match self.kind {
     ik_positional(_, _, _, _) | ik_flag() => [help_row(label: self.spelling, desc: self.help)],
     ik_after_dash() => [help_row(label: "-- " ++ self.spelling, desc: self.help)],
-    ik_option(_, default_text, vk) => {
-      let val = if vk == "int" { "<int>" } else { "<" ++ self.field_name.cli_spelling() ++ ">" };
+    ik_option(_, default_text, _, placeholder) => {
       let def = default_text.mapped(|d| " [default: " ++ d ++ "]").unwrap_or("");
-      [help_row(label: self.spelling ++ " " ++ val, desc: self.help ++ def)]
+      [help_row(label: self.spelling ++ " " ++ placeholder, desc: self.help ++ def)]
     },
     ik_group(flags) => flags.mapped(|f| help_row(label: f.spelling, desc: f.help))
   }
@@ -720,7 +732,11 @@ fn format_command_help(prefix: bytes, cmd: command_spec, show_help_flag: bool) -
 fn format_top_help(program_name: bytes, about: bytes, cmds: list[command_spec]) -> bytes {
   let header = if about == "" { program_name ++ "\n\n" } else { about ++ "\n\n" };
   header ++ cmds.mapped(|c| format_command_help(program_name, c, false)).joined("\n")
-    ++ "\n  --help  Print help.\n"
+    ++ "\n" ++ program_name ++ " --help\n  Print help.\n"
+}
+test format_top_help_lists_help_after_the_last_command {
+  format_top_help("qdx", "Tools.", [command_spec(name: "clean", about: "Remove outputs.", items: [])])
+    == "Tools.\n\nqdx clean\n  Remove outputs.\n\nqdx --help\n  Print help.\n"
 }
 
 fn min3(a: i64, b: i64, c: i64) -> i64 {
@@ -777,7 +793,7 @@ fn all_option_spellings(items: list[item_spec]) -> list[bytes] {
   match items {
     nil() => [],
     cons(head, tail) => match head.kind {
-      ik_flag() | ik_option(_, _, _) => cons(head: head.spelling, tail: all_option_spellings(tail)),
+      ik_flag() | ik_option(_, _, _, _) => cons(head: head.spelling, tail: all_option_spellings(tail)),
       ik_group(flags) => group_spellings(flags) ++ all_option_spellings(tail),
       ik_positional(_, _, _, _) | ik_after_dash() => all_option_spellings(tail)
     }
@@ -796,7 +812,7 @@ fn lookup_option(items: list[item_spec], word: bytes) -> opt_lookup {
     nil() => ol_none(),
     cons(head, tail) => match head.kind {
       ik_flag() => if head.spelling == word { ol_flag(spelling: head.spelling) } else { lookup_option(tail, word) },
-      ik_option(_, _, vk) =>
+      ik_option(_, _, vk, _) =>
         if head.spelling == word { ol_option(spelling: head.spelling, value_kind: vk) }
         else { lookup_option(tail, word) },
       ik_group(flags) =>
@@ -818,7 +834,7 @@ fn cli_err_3(line1: bytes, line2: bytes, usage: bytes) -> cli_outcome {
 fn has_after_dash_item(items: list[item_spec]) -> bool {
   items.any(|it| match it.kind {
     ik_after_dash() => true,
-    ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _) | ik_group(_) => false
+    ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => false
   })
 }
 
@@ -853,7 +869,7 @@ fn check_positionals(title: bytes, usage: bytes, items: list[item_spec], pos_val
               } else { check_positionals(title, usage, tail, pos_vals, pos_idx + 1) }
           }
         },
-      ik_after_dash() | ik_flag() | ik_option(_, _, _) | ik_group(_) => check_positionals(title, usage, tail, pos_vals, pos_idx)
+      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => check_positionals(title, usage, tail, pos_vals, pos_idx)
     }
   }
 }
@@ -1118,6 +1134,31 @@ fn program_arguments_from(index: i64) -> list[bytes] {
 }
 
 pub const status_bad_command_line = 2
+
+pub fn usage_line[T: command_line](program_name: bytes, command: bytes) -> bytes {
+  if is_single_command[T]() {
+    command_usage_line(program_name, command_spec(name: "", about: "", items: cli_case_items[T](0)))
+  } else {
+    match collect_commands[T](0, case_count[T]()).first_where(|c| c.name == command) {
+      found(cmd) => command_usage_line(program_name, cmd),
+      missing() => panic("usage_line: no command named '" ++ command ++ "'")
+    }
+  }
+}
+test usage_line_gives_the_named_command_usage {
+  usage_line[test_multi_cli]("tool", "sum") == "usage: tool sum [<nums>...]"
+}
+
+pub fn refused_command_line[T: command_line](program_name: bytes, command: bytes, problem: bytes, fix: bytes)
+  -> never using (io@core/sys) {
+  match cli_err_3(problem, fix, usage_line[T](program_name, command)) {
+    cli_error(text) => {
+      write_fully(fd_stderr@core/sys, raw_addr(text), text.len());
+      halt(status_bad_command_line)
+    },
+    cli_help(_) => panic("a refused command line became help")
+  }
+}
 
 pub fn parsed_command[T: command_line](program_name: bytes) -> T using (io@core/sys) {
   match command_parsed[T](program_name, program_arguments_from(1)) {

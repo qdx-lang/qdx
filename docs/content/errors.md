@@ -2323,6 +2323,7 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | --- | --- |
 | `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
 | `u16_le_at: index is outside the bytes`, and the same for `u32_le_at` and `u64_le_at` | the readers, when the index is negative or the bytes it reads run past the length |
+| `u8x32_le_at: offset is outside the bytes`, and the same for each vector type's reader | the vector readers, when the offset is negative or the 32 bytes they read run past the length |
 | `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
 

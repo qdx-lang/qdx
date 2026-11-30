@@ -34,7 +34,7 @@ Benchmarks live as standalone `.qdx` files in `benches/` (`allocation.qdx`, `bla
 bootstrap/qdx bench benches/
 ```
 
-Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exact instruction/heap gates, or `--time --layout-seeds <k>` for 30-pair interleaved A/B timing with 95% confidence intervals) to compare compiler or library changes before reseeding.
+Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exact instruction/heap gates, or `--time --pin-cpu <core> --layout-seeds <k>` for 30-pair interleaved A/B timing with 95% confidence intervals) to compare compiler or library changes before reseeding.
 
 | File | Holds |
 | --- | --- |

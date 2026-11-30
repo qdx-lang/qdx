@@ -619,7 +619,7 @@ fn main() -> i64 {
 
 ## Command lines
 
-In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]` and `#[default = ...]`.
+In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]`, which names an option's value in the usage line and the help, as in `--save <name>`, where the field's own name is shown otherwise.
 
 ```text
 pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
@@ -631,6 +631,8 @@ pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
 | `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools; returns the parsed command or `cli_help` / `cli_error`. |
 | `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
 | `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
+| `usage_line@std/cli[T](program_name: bytes, command: bytes)` | `bytes` | The `usage:` line of the command named `command`, or of the one command a record declares. |
+| `refused_command_line@std/cli[T](program_name: bytes, command: bytes, problem: bytes, fix: bytes)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |
 
 `status_bad_command_line@std/cli` is 2, the status `parsed_command` exits with on a bad command line, for a program that finds a mistake in a value after parsing.
 

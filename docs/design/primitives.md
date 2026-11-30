@@ -1,6 +1,6 @@
 # Back to primitives
 
-Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, the counter slots defined once in `core/sys`, statements that end at their block without `;`, and benchmarks as library code over the `opaque` primitive are built and documented in `docs/content/internals.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
+Status: decided 27 November 2026, partly built. The docs fixes, the closures that escaped the flow analysis through a `vec`, an ambient or a `let mut` name, the removal of the `heap_size()` guard in union unboxing, the counter slots defined once in `core/sys`, statements that end at their block without `;`, and benchmarks as library code over the `opaque` primitive are built and documented in `docs/content/internals.md`, and the messages and help text the review found are fixed and documented in `docs/content/commands.md` and `docs/content/errors.md`. What remains is below. A review of the work added between 24 and 27 November found places where the compiler learned about one library, where a number was picked by feel, and where docs and tests drifted from the project's rules. Every feature involved works and the suite passes, so this design moves code to where it belongs without changing what programs can do. It comes before `P10e` in `roadmap.md`, because the benchmark changes below decide how later optimizations are measured.
 
 The test for each item is the one in Reasons for the rules in `docs/content/internals.md`. When a feature needs the compiler, find the smallest thing only the compiler can do, make it a general primitive, and write the rest in `core` or `std`. If that smallest thing still names a library, it is not small enough yet.
 
@@ -18,13 +18,6 @@ The compiler finds the `io` capability by looking for an ambient called `io` in 
 
 The commits that brought pure coverage to 100% added tests such as `ast_helpers_build_and_query_declarations` and `lowered_and_ir_passes_optimize_program`. They run code so that it counts as covered, but their names state no rule and many cannot name the mutation that would make them fail. Each test added on 24 to 26 November is either renamed to the rule it pins or deleted. `--mutants` shows which ones guard something, since a test that kills no mutant pins nothing. Coverage then stops being a target and becomes a way to find code no rule explains, which is either missing a test or should be deleted.
 
-## Messages and help text
-
-- **`qdx bench` options hide their defaults.** `--layout-seeds` and `--pin-cpu` are `maybe[i64]` with the default written by hand in the help text ("(default: 1)"), so `std/cli` cannot show it as `[default: ...]` the way it does for `-o`, and the text can drift from the code. They become fields with real defaults. `--pin-cpu` defaulting to CPU 0 is also a number picked by feel, since on a machine with P-cores and E-cores the first CPU says nothing about which kind it is, so it becomes required with `--time`.
-- **`<save>` and `<compare>`** are the field names shown as placeholders, where `<name>` says what to type.
-- **`--help` appears under `qdx clean`** in `qdx --help`, as if it were an option of that command only. It belongs on its own line after the commands.
-- **A short SIMD load stops with "simd_le_at: offset is outside the bytes"** (`compiler/codegen/simd.qdx`), naming an internal operation the program never wrote. The message names the function that was called, as in `u8x32_le_at`.
-
 ## Landlock and the static check
 
 Tests were confined to their directory with Landlock on 24 November, and on 26 November the compiler began refusing any test that reaches an OS call. Since then a test body cannot touch the filesystem at all, so Landlock only confines the runner in `std/testing`, which is trusted library code. Each test process still pays for `prctl`, the ruleset, an `open` and three Landlock calls. That cost is measured per test, and unless Landlock is shown to guard something the static check misses, it goes, which also removes the Landlock constants from `core/sys`. After the capabilities step the static check is the ordinary "not bound" error, so the argument is the same.
@@ -38,7 +31,7 @@ Tests were confined to their directory with Landlock on 24 November, and on 26 N
 
 ## Order of work
 
-1. The numbers picked by feel, and the messages and help text.
+1. The numbers picked by feel.
 2. Measuring Landlock against the static check, and removing it if it guards nothing.
 3. The tests that pin no rule.
 

@@ -156,7 +156,7 @@ With no program, it runs the tests of every directory in the workspace that decl
 ## Run benchmarks
 
 ```sh
-bootstrap/qdx bench <file-or-dir> [<filter>] [--size <N>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <K>] [--pin-cpu <C>]
+bootstrap/qdx bench <file-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>]
 ```
 
 Runs benchmark `.qdx` files. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
@@ -177,7 +177,7 @@ fn main() -> i64 {
 
 - **Default (counted mode):** compiles with exact instruction and `P1a` class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither work the body out while compiling nor remove it, subtracts what calling an empty closure costs, and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
 - **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench`, reports percentage deltas against a saved baseline, and exits with 1 if any benchmark regresses in instructions or heap bytes.
-- **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to a CPU core (`--pin-cpu`, default 0), auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
+- **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to the CPU core `--pin-cpu` names, which `--time` requires because on a machine with performance and efficiency cores no one core is right for every machine, auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
 
 ## Clean
 
