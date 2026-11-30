@@ -59,6 +59,8 @@ Start only after Stage 1 general-purpose opportunities are exhausted:
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15–20 Gops/s, 3–4× faster than scalar C).
 9. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
     - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10–15 GB/s` (multi-core RAM ceiling).
+10. **`P15`, automatic region insertion for non-escaping allocations (deferred).** Because qdx is pure with no global mutable state, temporary heap allocations inside discarded expressions (`f();`), functions whose return type carries no heap pointers (flat scalars/records), and tail-loop iterations whose temporary allocations do not escape into the accumulator cannot survive past the boundary. Inserting a `region` automatically at those boundaries — only when the body can allocate — removes the manual-`region` footgun without adding a garbage collector, leaving explicit `region` as an optional fine-grained control.
+    - *Target:* Zero leaked scratch pages in pure loops and discarded calls without requiring manual `region` wrappers.
 
 ## Rejected
 
