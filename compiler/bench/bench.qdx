@@ -1,6 +1,11 @@
 const bench_dir = "build/bench"
 const bench_prefix = "__QDX_BENCH__\t"
 const bench_time_prefix = "__QDX_BENCH_TIME__\t"
+const bench_sizes_prefix = "__QDX_BENCH_SIZES__\t"
+const count_argument = "--count"
+const time_argument = "--time"
+const sizes_argument = "--sizes"
+const size_argument = "--size"
 const bench_compare_rounds = 30
 const bench_outside_share = 40
 const bench_ratio_scale = 1000000
@@ -74,15 +79,13 @@ test file_stem_strips_dir_and_extension {
     and file_stem("bar") == "bar"
 }
 
-fn bench_row_name(stem: bytes, label: bytes, size: i64, has_size: bool) -> bytes {
+fn bench_row_name(stem: bytes, label: bytes, size: i64) -> bytes {
   let with_label = if label.len() > 0 { stem ++ "/" ++ label } else { stem };
-  if has_size { with_label ++ "/" ++ size.to_text() } else { with_label }
+  with_label ++ "/" ++ size.to_text()
 }
 test bench_row_name_combines_stem_label_and_size {
-  bench_row_name("sha", "", 64, true) == "sha/64"
-    and bench_row_name("sha", "hash", 64, true) == "sha/hash/64"
-    and bench_row_name("alloc", "", 0, false) == "alloc"
-    and bench_row_name("alloc", "hot", 0, false) == "alloc/hot"
+  bench_row_name("sha", "", 64) == "sha/64"
+    and bench_row_name("sha", "hash", 64) == "sha/hash/64"
 }
 
 fn text_contains(haystack: bytes, needle: bytes, pos: i64) -> bool {
@@ -109,19 +112,19 @@ test matches_bench_filter_checks_optional_substring {
     and not matches_bench_filter("sha/64", found(value: "vec"))
 }
 
-fn parse_counted_lines(lines: list[bytes], stem: bytes, size: i64, has_size: bool,
+fn parse_counted_lines(lines: list[bytes], stem: bytes, size: i64,
   acc: list[bench_row]) -> list[bench_row] {
   match lines {
     nil() => acc.reversed(),
     cons(head, tail) =>
       if not head.starts_at(bench_prefix, 0) {
-        parse_counted_lines(tail, stem, size, has_size, acc)
+        parse_counted_lines(tail, stem, size, acc)
       } else {
         let rest = head.slice(bench_prefix.len(), head.len());
         let parts = split_byte(rest, '\t', 0, []);
         let label = list_at_text(parts, 0);
         let row = bench_row(
-          name: bench_row_name(stem, label, size, has_size),
+          name: bench_row_name(stem, label, size),
           unit: list_at_text(parts, 1),
           scale: parse_i64_or(list_at_text(parts, 2), 0),
           insns: parse_i64_or(list_at_text(parts, 3), 0),
@@ -132,13 +135,13 @@ fn parse_counted_lines(lines: list[bytes], stem: bytes, size: i64, has_size: boo
           div: parse_i64_or(list_at_text(parts, 8), 0),
           rep: parse_i64_or(list_at_text(parts, 9), 0),
           heap: parse_i64_or(list_at_text(parts, 10), 0));
-        parse_counted_lines(tail, stem, size, has_size, cons(head: row, tail: acc))
+        parse_counted_lines(tail, stem, size, cons(head: row, tail: acc))
       }
   }
 }
 test parse_counted_lines_decodes_bench_output {
   let out = "noise\n__QDX_BENCH__\thash\tbytes\t64\t1000\t10\t200\t50\t5\t0\t1\t128\n";
-  let rows = parse_counted_lines(split_byte(out, '\n', 0, []), "sha", 64, true, []);
+  let rows = parse_counted_lines(split_byte(out, '\n', 0, []), "sha", 64, []);
   rows == [bench_row(name: "sha/hash/64", unit: "bytes", scale: 64, insns: 1000,
     push_pop: 10, mem: 200, branch: 50, call: 5, div: 0, rep: 1, heap: 128)]
 }
@@ -152,30 +155,30 @@ fn parse_int_csv(parts: list[bytes], acc: list[i64]) -> list[i64] {
   }
 }
 
-fn parse_timed_lines(lines: list[bytes], stem: bytes, size: i64, has_size: bool,
+fn parse_timed_lines(lines: list[bytes], stem: bytes, size: i64,
   acc: list[bench_timed_row]) -> list[bench_timed_row] {
   match lines {
     nil() => acc.reversed(),
     cons(head, tail) =>
       if not head.starts_at(bench_time_prefix, 0) {
-        parse_timed_lines(tail, stem, size, has_size, acc)
+        parse_timed_lines(tail, stem, size, acc)
       } else {
         let rest = head.slice(bench_time_prefix.len(), head.len());
         let parts = split_byte(rest, '\t', 0, []);
         let label = list_at_text(parts, 0);
         let row = bench_timed_row(
-          name: bench_row_name(stem, label, size, has_size),
+          name: bench_row_name(stem, label, size),
           unit: list_at_text(parts, 1),
           scale: parse_i64_or(list_at_text(parts, 2), 0),
           iters: parse_i64_or(list_at_text(parts, 3), 1),
           samples_ns: parse_int_csv(split_byte(list_at_text(parts, 4), ',', 0, []), []));
-        parse_timed_lines(tail, stem, size, has_size, cons(head: row, tail: acc))
+        parse_timed_lines(tail, stem, size, cons(head: row, tail: acc))
       }
   }
 }
 test parse_timed_lines_decodes_timed_output {
   let out = "__QDX_BENCH_TIME__\t\tbytes\t64\t100\t5000,5100,4900\n";
-  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "sha", 64, true, []);
+  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "sha", 64, []);
   rows == [bench_timed_row(name: "sha/64", unit: "bytes", scale: 64, iters: 100, samples_ns: [5000, 5100, 4900])]
 }
 
@@ -591,26 +594,8 @@ fn discover_bench_files(target: bytes) -> list[bytes] using (io@core/sys) {
   }
 }
 
-record compiled_bench {
-  image: bytes,
-  spec: bench_spec@compiler/check
-}
-
-fn compile_bench_file(file_path: bytes, mode: bench_mode@compiler/check,
-  counting: bool, layout_seed: maybe[i64]) -> compiled_bench using (io@core/sys) {
-  let source = loaded_bench_program_at@compiler/workspace(file_path);
-  let parsed = source.files.parse_program@compiler/parse(source.module);
-  let spec = match parsed.program_bench_spec@compiler/check() {
-    missing() => fail_program@compiler/report("'" ++ file_path ++ "' is not a benchmark (expected #[bench] on 'fn main')"),
-    found(s) => s
-  };
-  let named = parsed.with_names_resolved@compiler/resolve(source.module);
-  let checked = named.program.check_program_for_bench@compiler/check(
-    named.program.program_suggestions@compiler/resolve(), source.module, named.layers, mode);
-  let hashes = checked.hash_functions@compiler/check/hash();
-  let image = emitted_from_checked@compiler/codegen(checked, hashes, host_target@compiler/codegen/target(), false,
-    counting, false, layout_seed);
-  compiled_bench(image: image, spec: spec)
+fn compile_bench_file(file_path: bytes, counting: bool, layout_seed: maybe[i64]) -> bytes using (io@core/sys) {
+  compiled@compiler/codegen(file_path, host_target@compiler/codegen/target(), false, counting, false, layout_seed, "main")
 }
 
 fn memfd_for_image(image: bytes) -> i64 using (io@core/sys) {
@@ -620,18 +605,35 @@ fn memfd_for_image(image: bytes) -> i64 using (io@core/sys) {
   }
 }
 
-fn bench_sizes_to_run(spec: bench_spec@compiler/check, size_flag: maybe[i64]) -> list[i64] {
+fn sizes_in(lines: list[bytes]) -> list[i64] {
+  match lines {
+    nil() => [],
+    cons(head, tail) =>
+      if head.starts_at(bench_sizes_prefix, 0) {
+        parse_int_csv(split_byte(head.slice(bench_sizes_prefix.len(), head.len()), ',', 0, []), [])
+      } else { sizes_in(tail) }
+  }
+}
+test sizes_in_reads_the_sizes_line {
+  sizes_in(["noise", "__QDX_BENCH_SIZES__\t64,1024"]) == [64, 1024] and sizes_in(["noise"]) == []
+}
+
+fn program_sizes(fd: i64, stem: bytes) -> list[i64] using (io@core/sys) {
+  let sizes = sizes_in(split_byte(ran_output(fd, stem, [sizes_argument]), '\n', 0, []));
+  if sizes == [] {
+    fail_program@compiler/report("'" ++ stem ++ "' is not a benchmark, since its main does not call chosen_size@std/bench")
+  } else { sizes }
+}
+
+fn bench_sizes_to_run(sizes: list[i64], size_flag: maybe[i64]) -> list[i64] {
   match size_flag {
     found(n) => [n],
-    missing() => if spec.sizes != [] { spec.sizes } else { [0] }
+    missing() => sizes
   }
 }
 test bench_sizes_to_run_respects_override_and_default {
-  let s1 = bench_spec@compiler/check(sizes: [64, 1024], has_size_param: true, unit: "");
-  let s2 = bench_spec@compiler/check(sizes: [], has_size_param: false, unit: "");
-  bench_sizes_to_run(s1, missing()) == [64, 1024]
-    and bench_sizes_to_run(s1, found(value: 256)) == [256]
-    and bench_sizes_to_run(s2, missing()) == [0]
+  bench_sizes_to_run([64, 1024], missing()) == [64, 1024]
+    and bench_sizes_to_run([64, 1024], found(value: 256)) == [256]
 }
 
 fn outcome_status(o: run_outcome@std/process) -> i64 {
@@ -646,22 +648,27 @@ test outcome_status_extracts_exit_code {
     and outcome_status(interrupted@std/process()) == 130
 }
 
-fn run_counted_sizes(fd: i64, stem: bytes, sizes: list[i64], has_size: bool,
+fn ran_output(fd: i64, stem: bytes, args: list[bytes]) -> bytes using (io@core/sys) {
+  let out_path = bench_dir ++ "/.run.out";
+  let err_path = bench_dir ++ "/.run.err";
+  let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
+  if status != 0 {
+    let err_text = read_file@std/io(err_path).unwrap_or("");
+    let message = if err_text.ends_with("\n") { err_text.slice(0, err_text.len() - 1) } else { err_text };
+    let detail = if message.len() == 0 { "" } else { ": " ++ message };
+    panic("benchmark '" ++ stem ++ "' failed with exit status " ++ status.to_text() ++ detail)
+  };
+  read_file@std/io(out_path).unwrap_or("")
+}
+
+fn run_counted_sizes(fd: i64, stem: bytes, sizes: list[i64],
   acc: list[bench_row]) -> list[bench_row] using (io@core/sys) {
   match sizes {
     nil() => acc,
     cons(sz, tail) => {
-      let out_path = bench_dir ++ "/.run.out";
-      let err_path = bench_dir ++ "/.run.err";
-      let args: list[bytes] = if has_size { ["--size", sz.to_text()] } else { [] };
-      let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
-      if status != 0 {
-        let err_text = read_file@std/io(err_path).unwrap_or("");
-        panic("benchmark '" ++ stem ++ "' failed (exit " ++ status.to_text() ++ "): " ++ err_text)
-      };
-      let out_text = read_file@std/io(out_path).unwrap_or("");
-      let rows = parse_counted_lines(split_byte(out_text, '\n', 0, []), stem, sz, has_size, []);
-      run_counted_sizes(fd, stem, tail, has_size, acc ++ rows)
+      let out_text = ran_output(fd, stem, [count_argument, size_argument, sz.to_text()]);
+      let rows = parse_counted_lines(split_byte(out_text, '\n', 0, []), stem, sz, []);
+      run_counted_sizes(fd, stem, tail, acc ++ rows)
     }
   }
 }
@@ -671,33 +678,23 @@ fn run_counted_files(files: list[bytes], size_flag: maybe[i64], acc: list[bench_
     nil() => acc,
     cons(file, tail) => {
       let stem = file_stem(file);
-      let compiled = compile_bench_file(file, bench_counted@compiler/check(), true, missing());
-      let fd = memfd_for_image(compiled.image);
-      let sizes = bench_sizes_to_run(compiled.spec, size_flag);
-      let rows = run_counted_sizes(fd, stem, sizes, compiled.spec.has_size_param, []);
+      let fd = memfd_for_image(compile_bench_file(file, true, missing()));
+      let sizes = bench_sizes_to_run(program_sizes(fd, stem), size_flag);
+      let rows = run_counted_sizes(fd, stem, sizes, []);
       close_image@std/process(fd);
       run_counted_files(tail, size_flag, acc ++ rows)
     }
   }
 }
 
-fn run_timed_sizes(fd: i64, stem: bytes, sizes: list[i64], has_size: bool,
+fn run_timed_sizes(fd: i64, stem: bytes, sizes: list[i64],
   pin_cpu: i64, acc: list[bench_timed_row]) -> list[bench_timed_row] using (io@core/sys) {
   match sizes {
     nil() => acc,
     cons(sz, tail) => {
-      let out_path = bench_dir ++ "/.run.out";
-      let err_path = bench_dir ++ "/.run.err";
-      let base_args: list[bytes] = ["--pin-cpu", pin_cpu.to_text()];
-      let args = if has_size { base_args ++ ["--size", sz.to_text()] } else { base_args };
-      let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
-      if status != 0 {
-        let err_text = read_file@std/io(err_path).unwrap_or("");
-        panic("benchmark '" ++ stem ++ "' failed (exit " ++ status.to_text() ++ "): " ++ err_text)
-      };
-      let out_text = read_file@std/io(out_path).unwrap_or("");
-      let rows = parse_timed_lines(split_byte(out_text, '\n', 0, []), stem, sz, has_size, []);
-      run_timed_sizes(fd, stem, tail, has_size, pin_cpu, acc ++ rows)
+      let out_text = ran_output(fd, stem, [time_argument, "--pin-cpu", pin_cpu.to_text(), size_argument, sz.to_text()]);
+      let rows = parse_timed_lines(split_byte(out_text, '\n', 0, []), stem, sz, []);
+      run_timed_sizes(fd, stem, tail, pin_cpu, acc ++ rows)
     }
   }
 }
@@ -708,18 +705,18 @@ fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64,
     nil() => acc,
     cons(file, tail) => {
       let stem = file_stem(file);
-      let compiled = compile_bench_file(file, bench_timed@compiler/check(), false, missing());
+      let image = compile_bench_file(file, false, missing());
       match save_bins_dir {
         found(dir) => {
           let bin_path = dir ++ "/" ++ stem ++ ".bin";
-          write_file@std/io(bin_path, compiled.image, mode_executable@std/io).unwrap();
+          write_file@std/io(bin_path, image, mode_executable@std/io).unwrap();
           0
         },
         missing() => 0
       };
-      let fd = memfd_for_image(compiled.image);
-      let sizes = bench_sizes_to_run(compiled.spec, size_flag);
-      let rows = run_timed_sizes(fd, stem, sizes, compiled.spec.has_size_param, pin_cpu, []);
+      let fd = memfd_for_image(image);
+      let sizes = bench_sizes_to_run(program_sizes(fd, stem), size_flag);
+      let rows = run_timed_sizes(fd, stem, sizes, pin_cpu, []);
       close_image@std/process(fd);
       run_timed_files(tail, size_flag, pin_cpu, save_bins_dir, acc ++ rows)
     }
@@ -735,7 +732,7 @@ fn single_timed_ns(exe: bytes, fd: maybe[i64], args: list[bytes]) -> i64 using (
   };
   if status != 0 { panic("timed compare binary failed with status " ++ status.to_text()) };
   let out = read_file@std/io(out_path).unwrap_or("");
-  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, false, []);
+  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, []);
   match rows {
     nil() => 0,
     cons(r, _) => match r.samples_ns {
@@ -761,8 +758,7 @@ fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes,
   args: list[bytes], acc: list[i64]) -> list[i64] using (io@core/sys) {
   if seed >= total_seeds { acc } else {
     let seed_opt: maybe[i64] = if total_seeds > 1 { found(value: seed + 1) } else { missing() };
-    let compiled = compile_bench_file(file, bench_timed@compiler/check(), false, seed_opt);
-    let fd = memfd_for_image(compiled.image);
+    let fd = memfd_for_image(compile_bench_file(file, false, seed_opt));
     let per_seed = bench_compare_rounds / total_seeds;
     let rounds = if per_seed < 6 { 6 } else { per_seed };
     let ratios = compare_timed_rounds(rounds, 0, old_bin, fd, args, acc);
@@ -786,9 +782,10 @@ fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: maybe[i64]
       let stem = file_stem(file);
       let old_bin = bins_dir ++ "/" ++ stem ++ ".bin";
       if is_file@std/io(old_bin) {
-        let probe = compile_bench_file(file, bench_timed@compiler/check(), false, missing());
-        let sizes = bench_sizes_to_run(probe.spec, size_flag);
-        compare_timed_sizes(file, stem, old_bin, sizes, probe.spec.has_size_param, pin_cpu, seeds);
+        let probe = memfd_for_image(compile_bench_file(file, false, missing()));
+        let sizes = bench_sizes_to_run(program_sizes(probe, stem), size_flag);
+        close_image@std/process(probe);
+        compare_timed_sizes(file, stem, old_bin, sizes, pin_cpu, seeds);
         0
       } else {
         print(pad_right(stem, 24) ++ "  (no saved timed binary in " ++ bins_dir ++ "; run --time --save " ++ bins_dir ++ ")\n");
@@ -800,14 +797,13 @@ fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: maybe[i64]
 }
 
 fn compare_timed_sizes(file: bytes, stem: bytes, old_bin: bytes, sizes: list[i64],
-  has_size: bool, pin_cpu: i64, seeds: i64) -> i64 using (io@core/sys) {
+  pin_cpu: i64, seeds: i64) -> i64 using (io@core/sys) {
   match sizes {
     nil() => 0,
     cons(sz, tail) => {
-      let base_args: list[bytes] = ["--pin-cpu", pin_cpu.to_text(), "--single-sample"];
-      let args = if has_size { base_args ++ ["--size", sz.to_text()] } else { base_args };
+      let args = [time_argument, "--pin-cpu", pin_cpu.to_text(), "--single-sample", size_argument, sz.to_text()];
       let ratios = compare_timed_seeds(0, seeds, file, old_bin, args, []);
-      let row_name = bench_row_name(stem, "", sz, has_size);
+      let row_name = bench_row_name(stem, "", sz);
       match compute_ratio_ci(ratios) {
         found(ci) => {
           let ci_text = "[" ++ format_ratio_3(ci.lo_ppm) ++ ", " ++ format_ratio_3(ci.hi_ppm) ++ "]";
@@ -820,7 +816,7 @@ fn compare_timed_sizes(file: bytes, stem: bytes, old_bin: bytes, sizes: list[i64
           0
         }
       };
-      compare_timed_sizes(file, stem, old_bin, tail, has_size, pin_cpu, seeds)
+      compare_timed_sizes(file, stem, old_bin, tail, pin_cpu, seeds)
     }
   }
 }

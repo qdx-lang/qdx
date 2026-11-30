@@ -29,6 +29,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `v.vec_pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
 | `v.vec_truncated(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
+| `opaque[T](value: T)` | `T` | `value` unchanged. The compiler assumes nothing about what comes out, so it cannot work the result out while compiling, call a function value it hides directly, or remove the work that made `value`. `std/bench` uses it to keep a measured body from being optimized away. | A push and a pop, or one vector move. |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
 | `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
