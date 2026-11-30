@@ -186,8 +186,20 @@ fn pin_to_cpu(cpu: i64) -> i64 using (io@core/sys) {
   }
 }
 
+fn run_discard_iters[T](remaining: i64, f: fn() -> T) -> i64 {
+  if remaining <= 0 { 0 }
+  else {
+    region { f(); 0 };
+    run_discard_iters(remaining - 1, f)
+  }
+}
+
 fn run_n_iters[T](remaining: i64, f: fn() -> T, last: T) -> T {
-  if remaining <= 0 { last } else { run_n_iters(remaining - 1, f, f()) }
+  if remaining <= 0 { last }
+  else {
+    run_discard_iters(remaining - 1, f);
+    f()
+  }
 }
 test run_n_iters_runs_closure_specified_times {
   run_n_iters(3, || 42, 0) == 42 and run_n_iters(0, || 42, 7) == 7
@@ -195,15 +207,18 @@ test run_n_iters_runs_closure_specified_times {
 
 fn auto_scale_iters[T](iters: i64, f: fn() -> T) -> i64 using (io@core/sys) {
   let t0 = monotonic_ns();
-  run_n_iters(iters, f, f());
+  run_discard_iters(iters, f);
   let elapsed = monotonic_ns() - t0;
   if elapsed >= min_timed_ns or iters >= 100000000 { iters }
   else { auto_scale_iters(iters * 2, f) }
 }
 
-fn run_warmup[T](remaining: i64, iters: i64, f: fn() -> T, last: T) -> T {
-  if remaining <= 0 { last }
-  else { run_warmup(remaining - 1, iters, f, run_n_iters(iters - 1, f, f())) }
+fn run_warmup[T](remaining: i64, iters: i64, f: fn() -> T) -> i64 {
+  if remaining <= 0 { 0 }
+  else {
+    run_discard_iters(iters, f);
+    run_warmup(remaining - 1, iters, f)
+  }
 }
 
 record timed_batch[T] {
@@ -216,7 +231,7 @@ fn collect_timed_samples[T](remaining: i64, iters: i64, f: fn() -> T,
   if remaining <= 0 { timed_batch(samples: acc.reversed(), last: last) }
   else {
     let t0 = monotonic_ns();
-    let v = run_n_iters(iters - 1, f, f());
+    let v = if remaining == 1 { run_n_iters(iters, f, last) } else { run_discard_iters(iters, f); last };
     let elapsed = monotonic_ns() - t0;
     collect_timed_samples(remaining - 1, iters, f, cons(head: elapsed, tail: acc), v)
   }
@@ -253,7 +268,8 @@ pub fn bench_time[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T) -> T u
   let single = has_flag_in(args, "--single-sample");
   let warmup = if single { 1 } else { flag_int_from(args, "--warmup", default_warmup_runs) };
   let n_samples = if single { 1 } else { flag_int_from(args, "--samples", default_timed_samples) };
-  let first = run_warmup(warmup, iters, f, f());
+  run_warmup(warmup, iters, f);
+  let first = f();
   let batch = collect_timed_samples(n_samples, iters, f, [], first);
   write_all_stdout(format_timed_line(label, unit, scale, iters, batch.samples));
   batch.last

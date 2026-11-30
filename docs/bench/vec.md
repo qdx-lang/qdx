@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`185052d`).
+Updated in place on every change (`a1fb9f8`).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -20,22 +20,18 @@ Updated in place on every change (`185052d`).
 
 | Commit | Change | Metric | Heap |
 | --- | --- | ---: | ---: |
-| `5f8546d` | Safe-copy baseline ($O(N^2)$ `push`) | 16,088/op (`N = 4,000`) | 82.4 MB |
-| `26d0f3a` | Static uniqueness in-place updates (`V1`, `unique.qdx`) | 34.9/op (`push`, `N = 1,000`) | 16.2 KB |
-| `fd55ff1` | `qdx bench` (`B1`, `measure`-only) | 24.0/op (`sum`) | 0 B |
-| `1d8f300` | `P10a`: register `vec_at` + bounds-check elim + `len` LICM + SIB | 7.0/op (`sum`, `-70.8%`) | 0 B |
-| `2fb7ec2` | `P10c`: intra-function ephemeral union unboxing (`unions.qdx`) | 36.0/op (`pop`, `-40.0%`) | 0 B/pop |
+| `a1fb9f8` | Baseline (region-isolated `--time` harness) | 39.2/op (`push`), 7.0/op (`sum`), 36.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
 
 ## Wall-clock (`--time`, per machine)
 
 | Machine | Commit | Benchmark | Median | IQR | Throughput |
 | --- | --- | --- | ---: | ---: | ---: |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/push/1000` | 6.8 us | 184 ns | 146.8 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/sum/1000` | 192 ns | 4 ns | 5,208.3 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/pop/1000` | 3.8 us | 74 ns | 263.6 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/push/10000` | 54.8 us | 913 ns | 182.6 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/sum/10000` | 1.9 us | 39 ns | 5,387.9 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `vec/pop/10000` | 37.7 us | 1.2 us | 265.6 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/push/1000` | 1.2 us | 11 ns | 828.5 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/sum/1000` | 211 ns | 2 ns | 4,739.3 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/pop/1000` | 919 ns | 6 ns | 1,088.1 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/push/10000` | 16.6 us | 110 ns | 603.2 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/sum/10000` | 2.0 us | 25 ns | 4,950.5 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `vec/pop/10000` | 10.1 us | 382 ns | 990.1 Mops/s |
 
 ## Notes
 

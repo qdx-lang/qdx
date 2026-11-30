@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`185052d`).
+Updated in place on every change (`a1fb9f8`).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -18,20 +18,16 @@ Updated in place on every change (`185052d`).
 
 | Commit | Change | Metric | Heap |
 | --- | --- | ---: | ---: |
-| `6264cc3` | Initial scalar `std/crypto/blake3` (`H2`) | 30.3/B (`64 KiB`) | linear |
-| `26d0f3a` | Zero-alloc scalar (`compress_words` + register `cv4`) | 25.3/B (`64 KiB`) | 48 B |
-| `26d0f3a` | 8-way AVX2 chunk compression (`S2`, `u32x8`) | 6.3/B (`64 KiB`) | 48 B |
-| `fd55ff1` | `qdx bench` (`B1`, `measure`-only) | 6.3/B (`64 KiB`) | 48 B |
-| `1163792` | `P10d`: static `.rodata` constants (`to_const` + 32B-aligned `vmovdqu`) | 6.1/B (`64 KiB`) | 48 B |
+| `a1fb9f8` | Baseline (region-isolated `--time` harness) | 6.1/B (`64 KiB`) | 48 B |
 
 ## Wall-clock (`--time`, per machine)
 
 | Machine | Commit | Benchmark | Median | IQR | Throughput |
 | --- | --- | --- | ---: | ---: | ---: |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/64` | 1.1 us | 5 ns | 56.0 MB/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/1024` | 2.0 us | 39 ns | 519.0 MB/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/16384` | 7.5 us | 130 ns | 2,177.6 MB/s |
-| Intel Core i7-14650HX (WSL2) | `1163792` | `blake3/65536` | 33.2 us | 1.2 us | 1,973.4 MB/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `blake3/64` | 1.3 us | 31 ns | 50.3 MB/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `blake3/1024` | 2.2 us | 22 ns | 471.7 MB/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `blake3/16384` | 10.3 us | 208 ns | 1,598.1 MB/s |
+| Intel Core i7-14650HX (WSL2) | `a1fb9f8` | `blake3/65536` | 36.3 us | 674 ns | 1,803.0 MB/s |
 
 ## Notes
 
