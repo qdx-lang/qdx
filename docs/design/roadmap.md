@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `K1` | Partial | Fix the numbers, messages and tests from the 24 to 27 November review, and measure Landlock against the static test check (`opaque` and benchmarks as library code in `std/bench` built) | `primitives.md` | none | Tools whose limits are stated, and tests that each pin a rule |
+| `K1` | Partial | Fix the numbers and tests from the 24 to 27 November review (`opaque` and benchmarks as library code in `std/bench`, the messages and help text, and the removal of Landlock built) | `primitives.md` | none | Tools whose limits are stated, and tests that each pin a rule |
 | `K2` | Partial | Compiler layout (the tree of components, the derived walks and `codegen/x86` built): the tree of components first, then walks derived from each tree's types, `check/` split by returning wants instead of calling back, the backend split into `x86`, `codegen`, `os/*` and formats, tool commands in their own directories, large files split by concern | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target` and `codegen/exec` built), `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |

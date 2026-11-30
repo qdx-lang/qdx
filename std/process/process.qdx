@@ -284,17 +284,12 @@ test run_outcome_of_maps_timed_outcomes {
 
 pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] using (io@core/sys) {
-  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, false, wait_forever)?))
+  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, wait_forever)?))
 }
 
-pub fn run_image_confined(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
-  error_path: bytes) -> result[run_outcome, io_error@std/io] using (io@core/sys) {
-  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, true, wait_forever)?))
-}
-
-pub fn run_image_confined_timeout(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
+pub fn run_image_timeout(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] using (io@core/sys) {
-  run_image_mode(image, arguments, directory, output_path, error_path, true, timeout_ms)
+  run_image_mode(image, arguments, directory, output_path, error_path, timeout_ms)
 }
 
 const own_executable = "/proc/self/exe"
@@ -337,7 +332,7 @@ pub fn exec_image(image: i64, arguments: list[bytes]) -> io_error@std/io using (
 }
 
 fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
-  error_path: bytes, confined: bool, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] {
+  error_path: bytes, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] {
   region {
     let mask = watched_signals();
     signal_mask_changed(signal_block@core/sys, mask);
@@ -365,7 +360,7 @@ fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_p
             close_fd(p.read_fd);
             close_fd(signals);
             signal_mask_changed(signal_unblock@core/sys, mask);
-            image_as_child(p.write_fd, image, argv, directory, output_path, error_path, confined)
+            image_as_child(p.write_fd, image, argv, directory, output_path, error_path)
           } else {
             close_fd(p.write_fd);
             match read_child_error(p.read_fd) {
@@ -388,40 +383,14 @@ fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_p
   }
 }
 
-fn confine_to_current_directory(write_fd: i64) -> i64 {
-  let no_privs = raw_kernel_call(sys_prctl@core/sys, pr_set_no_new_privs@core/sys, 1, 0, 0, 0, 0);
-  if no_privs < 0 { report_child_error(write_fd, child_target_directory, no_privs) };
-  let attr = landlock_fs_v1@core/sys.to_le_bytes();
-  let ruleset = kernel_call@core/sys(sys_landlock_create_ruleset@core/sys, raw_addr(attr), attr.len(), 0);
-  if ruleset < 0 { report_child_error(write_fd, child_target_directory, ruleset) };
-  let dir_fd = kernel_call@core/sys(sys_open@core/sys, raw_addr("."),
-    open_path@core/sys | open_close_on_exec@core/sys, 0);
-  if dir_fd < 0 {
-    close_fd(ruleset);
-    report_child_error(write_fd, child_target_directory, dir_fd)
-  };
-  let rule = landlock_fs_v1@core/sys.to_le_bytes() ++ u32(dir_fd).to_le_bytes();
-  let added = raw_kernel_call(sys_landlock_add_rule@core/sys, ruleset,
-    landlock_rule_path_beneath@core/sys, raw_addr(rule), 0, 0, 0);
-  close_fd(dir_fd);
-  if added < 0 {
-    close_fd(ruleset);
-    report_child_error(write_fd, child_target_directory, added)
-  };
-  let restricted = kernel_call@core/sys(sys_landlock_restrict_self@core/sys, ruleset, 0, 0);
-  close_fd(ruleset);
-  if restricted < 0 { report_child_error(write_fd, child_target_directory, restricted) } else { 0 }
-}
-
 fn image_as_child(write_fd: i64, image: i64, argv: bytes, directory: bytes, output_path: bytes,
-  error_path: bytes, confined: bool) -> never {
+  error_path: bytes) -> never {
   redirect(write_fd, fd_stdout@core/sys, output_path, child_target_stdout);
   redirect(write_fd, fd_stderr@core/sys, error_path, child_target_stderr);
   let changed = kernel_call@core/sys(sys_chdir@core/sys, raw_addr(directory), 0, 0);
   if changed < 0 {
     report_child_error(write_fd, child_target_directory, changed)
   } else {
-    if confined { confine_to_current_directory(write_fd); };
     let no_environment = [].pointer_array();
     let r = raw_kernel_call(sys_execveat@core/sys, image, raw_addr(""), raw_addr(argv),
       raw_addr(no_environment), at_empty_path@core/sys, 0);

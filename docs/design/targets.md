@@ -94,7 +94,7 @@ The libraries are layered as Rust's are. Its `core` knows no OS, `std` holds eve
 - **The root of `std` is the prelude.** A bare name is looked up in its own directory, then in `core`, then in the files directly in `std/`, but not in its subdirectories. `print` moves there from `core`, so it stays bare. Unlike Rust's prelude, nothing is put in scope blindly, since the root of `std` is loaded only when a bare name is found neither in its directory nor in `core`, and a program that never names `print` never loads it. A name in the root of `std` may not repeat one in `core`, so a bare name has one meaning. The prelude needs no special status for the OS, because `print` says `using (io)`, so a pure function that calls it is refused by the capability check with the reason named.
 - **`std/sys` is the only place in the libraries that knows the OS.** It is grouped by job, as `std/sys/fs`, `std/sys/process` and `std/sys/output`, and each holds one `target os` block with every OS's version side by side. Rust's own `std::sys` is moving from a module per platform to a module per job in the same way.
 - **`std/io`, `std/process` and the root of `std`** are written once on `std/sys`.
-- **`std/os/linux` and `std/os/windows`** are public, as Rust's `std::os` is, and give features only one OS has, such as Landlock and `pidfd` on Linux, used only from a branch for that OS.
+- **`std/os/linux` and `std/os/windows`** are public, as Rust's `std::os` is, and give features only one OS has, such as `pidfd` on Linux, used only from a branch for that OS.
 
 The compiler has no `target os` block, since it reaches its host only through `std`. What it writes into every executable for its target is grouped by job too in `codegen/exec`, with every OS's version beside the others in each job, as `layout.md` lays out.
 
@@ -103,7 +103,7 @@ The compiler has no `target os` block, since it reaches its host only through `s
 - **Text.** Windows passes paths and arguments as UTF-16, and qdx has only bytes. The Windows branch of `std` converts bytes it treats as UTF-8 to UTF-16 at each call and back, which works on every Windows 10. The alternative, a manifest that switches the process to UTF-8, needs Windows 10 version 1903 and a resource in the executable, so it would raise the minimum for no gain.
 - **The stack.** `stack.md` already settles how the stack grows on Windows, with a vectored exception handler that keeps the bounds in the thread's TEB.
 - **Running tests.** The owner works in WSL, where a Windows executable runs directly from Linux, so `qdx test --target x86_64-windows` can run its tests on the same machine.
-- **Isolation of tests.** Landlock is Linux's. `primitives.md` first measures whether it guards anything the static check does not, and only if it stays does Windows need an equivalent, such as a job object.
+- **Isolation of tests.** The compiler refuses a test that reaches any OS call, so tests need no OS confinement on either system. Linux's Landlock confinement was removed on 30 November 2026 once nothing was found that it guarded and the static check did not.
 
 ## Order of work
 
