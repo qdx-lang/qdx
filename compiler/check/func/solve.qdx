@@ -1,0 +1,164 @@
+fn item_trigger(self: deferred_item@compiler/check/context) -> itype@compiler/check/context {
+  match self {
+    df_dot_call(_, _, _, _, _, head_typed, _, _, _, _, _, _) => head_typed.type,
+    df_field(_, _, _, _, target_typed, _, _) => target_typed.type,
+    df_update(_, _, _, _, _, _, base_typed, _, _) => base_typed.type,
+    df_match(_, _, _, _, _, _, scrutinee_typed, _, _) => scrutinee_typed.type,
+    df_append(_, _, _, _, _, _, _, left_typed, _, _, _) => left_typed.type,
+    df_try(_, _, _, op_typed, _, _) => op_typed.type,
+    df_call_indirect(_, _, _, _, _, callee_typed, _, _) => callee_typed.type,
+    df_tuple_index(_, _, _, target_typed, _, _) => target_typed.type
+  }
+}
+
+pub record pass_res { state: solver@compiler/check/context, stuck: list[deferred_item@compiler/check/context], progress: bool }
+
+fn run_deferred_pass(self: list[deferred_item@compiler/check/context], state: solver@compiler/check/context, stuck: list[deferred_item@compiler/check/context],
+  progress: bool) -> pass_res {
+  match self {
+    nil() => pass_res(state: state, stuck: stuck.reversed(), progress: progress),
+    cons(head, tail) =>
+      if state.is_unresolved_var@compiler/check/func/infer(head.item_trigger()) {
+        tail.run_deferred_pass(state, cons(head: head, tail: stuck), progress)
+      } else {
+        let next = state.run_deferred_item@compiler/check/func/infer(head);
+        tail.run_deferred_pass(next, stuck, true)
+      }
+  }
+}
+
+fn resolve_deferred_loop(self: solver@compiler/check/context) -> solver@compiler/check/context {
+  match self.deferred {
+    nil() => self,
+    cons(_, _) => {
+      let todo = self.deferred.reversed();
+      let clean = self with { deferred: [] };
+      let pass = todo.run_deferred_pass(clean, [], false);
+      let combined = pass.stuck.reversed() ++ pass.state.deferred;
+      let after = pass.state with { deferred: combined };
+      if pass.progress { after.resolve_deferred_loop() } else { after }
+    }
+  }
+}
+
+fn int_kinds_with(self: context@compiler/check/context, kinds: list[int_kind@compiler/source], name: bytes) -> list[int_kind@compiler/source] {
+  match kinds {
+    nil() => [],
+    cons(head, tail) => match self.first_visible(self.dot_candidates(t_int@compiler/source(kind: head), name)) {
+      found(_) => cons(head: head, tail: self.int_kinds_with(tail, name)),
+      missing() => self.int_kinds_with(tail, name)
+    }
+  }
+}
+
+fn int_receivers_settled(self: solver@compiler/check/context, items: list[deferred_item@compiler/check/context]) -> defaulted_got {
+  match items {
+    nil() => defaulted_got(changed: false, state: self),
+    cons(head, tail) => match head {
+      df_dot_call(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) =>
+        if not is_int_var@compiler/check/func/infer(self, self.resolve(head_typed.type)) { self.int_receivers_settled(tail) }
+        else {
+          match ctx.int_kinds_with(all_int_kinds@compiler/check/builtins(), name) {
+            cons(only, others) => if others.len() == 0 {
+              let next = self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type, iv_fixed(t: t_int@compiler/source(kind: only)));
+              defaulted_got(changed: true, state: next.int_receivers_settled(tail).state)
+            } else { self.int_receivers_settled(tail) },
+            nil() => self.int_receivers_settled(tail)
+          }
+        },
+      df_field(_, _, _, _, _, _, _) | df_update(_, _, _, _, _, _, _, _, _) | df_match(_, _, _, _, _, _, _, _, _)
+        | df_append(_, _, _, _, _, _, _, _, _, _, _) | df_try(_, _, _, _, _, _)
+        | df_call_indirect(_, _, _, _, _, _, _, _) | df_tuple_index(_, _, _, _, _, _) => self.int_receivers_settled(tail)
+    }
+  }
+}
+
+pub fn solve_all(self: solver@compiler/check/context) -> solver@compiler/check/context {
+  let after_pass = self.resolve_deferred_loop();
+  let settled = after_pass.int_receivers_settled(after_pass.deferred);
+  if settled.changed { settled.state.solve_all() } else { after_pass.solved_with_defaults() }
+}
+
+fn solved_with_defaults(self: solver@compiler/check/context) -> solver@compiler/check/context {
+  let after_pass = self;
+  let defaulted = after_pass.default_int_vars();
+  let next_state = match defaulted.state.deferred {
+    nil() => defaulted.state,
+    cons(_, _) =>
+      if defaulted.changed { defaulted.state.solve_all() } else { defaulted.state }
+  };
+  next_state.check_all_resolved()
+}
+
+pub record defaulted_got { changed: bool, state: solver@compiler/check/context }
+
+fn default_int_vars_from(self: solver@compiler/check/context, id: i64, changed: bool) -> defaulted_got {
+  if id == self.next { defaulted_got(changed: changed, state: self) }
+  else {
+    let info = self.var_of(id);
+    match info.bound {
+      found(_) => self.default_int_vars_from(id + 1, changed),
+      missing() => match info.kind {
+        vk_general() => self.default_int_vars_from(id + 1, changed),
+        vk_int() => {
+          let updated = info with { bound: found(value: iv_fixed(t: t_i64@compiler/source())) };
+          let next_state = self with { vars: self.vars.with_entry(id, updated) };
+          next_state.default_int_vars_from(id + 1, true)
+        }
+      }
+    }
+  }
+}
+
+fn default_int_vars(self: solver@compiler/check/context) -> defaulted_got {
+  self.default_int_vars_from(0, false)
+}
+test unify_resolves_chained_vars_and_defaults_int {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let r1 = empty_solver@compiler/check/context().fresh_var@compiler/check/func/unify(vk_general(), o_empty_list(at: at));
+  let r2 = r1.state.fresh_var@compiler/check/func/unify(vk_int(), o_int(at: at));
+  let merged = r2.state.unify_assign@compiler/check/func/unify(at, "test", iv_var(id: r1.id), iv_var(id: r2.id));
+  let solved = merged.default_int_vars();
+  let unchanged = empty_solver@compiler/check/context().default_int_vars();
+  unchanged.changed == false
+    and solved.changed == true and solved.state.concrete_ty(iv_var(id: r1.id)) == t_i64@compiler/source()
+    and solved.state.concrete_ty(iv_var(id: r2.id)) == t_i64@compiler/source()
+}
+
+fn with_unresolved(self: solver@compiler/check/context, origin: var_origin@compiler/check/context) -> solver@compiler/check/context {
+  match origin {
+    o_empty_list(at) => self.with_error@compiler/check/func/unify(at,
+      "the type of [] is not known here; give the let a type, as in let items: list[i64] = []"),
+    o_type_param(at, param, owner) => self.with_error@compiler/check/func/unify(at,
+      "type parameter '" ++ param ++ "' of '" ++ owner ++ "' is not known here; write it in brackets after '"
+        ++ owner ++ "'"),
+    o_result(at) => self.with_error@compiler/check/func/unify(at, "the type of this expression is not known here"),
+    o_int(_) => panic("an integer literal variable was left unresolved")
+  }
+}
+
+fn check_resolved_from(self: solver@compiler/check/context, id: i64) -> solver@compiler/check/context {
+  if id == self.next { self }
+  else {
+    let info = self.var_of(id);
+    match info.bound {
+      found(_) => self.check_resolved_from(id + 1),
+      missing() => self.with_unresolved(info.origin).check_resolved_from(id + 1)
+    }
+  }
+}
+
+fn check_all_resolved(self: solver@compiler/check/context) -> solver@compiler/check/context {
+  if self.errors != [] { self } else { self.check_resolved_from(0) }
+}
+test solver_collects_multiple_errors {
+  let at1 = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let at2 = pos@compiler/source(file: "a.qdx", line: 2, col: 1);
+  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
+  let bool_t = iv_fixed@compiler/check/context(t: t_bool());
+  let s1 = empty_solver@compiler/check/context().unify_assign@compiler/check/func/unify(at1, "first", i64_t, bool_t).require_int@compiler/check/func/infer(at2, "second", bool_t);
+  let r1 = empty_solver@compiler/check/context().fresh_var@compiler/check/func/unify(vk_general(), o_empty_list(at: at1));
+  let r2 = r1.state.fresh_var@compiler/check/func/unify(vk_general(), o_result(at: at2));
+  let s2 = r2.state.check_all_resolved();
+  s1.errors.len() == 2 and s2.errors.len() == 2
+}

@@ -1,1055 +1,116 @@
-record typed { type: itype, value: p_expr, state: solver }
-
-record typed_block { type: itype, value: p_block, state: solver }
-
-record typed_stmt { env: map[bytes, itype], mut_locals: map[bytes, bool], value: p_stmt, state: solver }
-
-record typed_stmts { env: map[bytes, itype], mut_locals: map[bytes, bool], value: list[p_stmt], state: solver }
-
-record typed_arm { type: itype, seen: list[bytes], value: p_arm, state: solver }
-
-record typed_arms {
-  seen: list[bytes], result: itype, value: list[p_arm], state: solver
-}
-
-fn check_expr(self: context, env: map[bytes, ty@compiler/source], e: expr@compiler/source)
-  -> ty@compiler/source {
-  let res = self.typed_expr(empty_map(), e, missing(), empty_solver());
-  let solved = res.state.solve_all();
-  if solved.errors != [] { fail_all@compiler/report(solved.errors.reversed()) }
-  else { solved.concrete_ty(res.type) }
-}
-
-fn p_rebuilt(self: expr@compiler/source, kind: p_expr_kind) -> p_expr {
-  p_expr(at: self.at, kind: kind)
-}
-
-fn i_expecting(self: itype) -> maybe[itype] { found(value: self) }
-
-fn expected_fixed_int(st: solver, expected: maybe[itype]) -> maybe[int_kind@compiler/source] {
-  match expected {
-    missing() => missing(),
-    found(exp) => st.resolve(exp).fixed_int_kind()
-  }
-}
-
-fn typed_literal(self: context, at: pos@compiler/source, value: exact_int@compiler/source,
-  hex: bool, text: bytes, expected: maybe[itype], st: solver) -> typed {
-  match expected_fixed_int(st, expected) {
-    found(kind) => {
-      let t = iv_fixed(t: t_int(kind: kind));
-      typed(type: t, value: p_expr(at: at, kind: pe_int(value: value, hex: hex, text: text, of: t)), state: st)
-    },
-    missing() => {
-      let fv = st.fresh_var(vk_int(), o_int(at: at));
-      let t = iv_var(id: fv.id);
-      typed(type: t, value: p_expr(at: at, kind: pe_int(value: value, hex: hex, text: text, of: t)), state: fv.state)
-    }
-  }
-}
-
-fn trait_method_candidates(self: context, candidates: list[bytes], t: ty@compiler/source) -> list[bytes] {
-  match candidates {
+fn check_resolved_program(self: program@compiler/source, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve,
+  embeds: list[bytes], wanted_test: bytes) -> program@compiler/check/checked {
+  let prog = self.with_closed_impls@compiler/check/declare/closed();
+  prog.worlds.check_worlds@compiler/check/declare(prog.components);
+  let unions = prog.unions ++ prog.worlds.world_union_decls@compiler/check/declare([]);
+  let with_worlds = builtin_symbols@compiler/check/declare().declare_worlds@compiler/check/declare(prog.worlds);
+  let with_types = with_worlds.declare_records@compiler/check/declare(prog.records)
+    .declare_unions@compiler/check/declare(prog.unions, missing());
+  region { prog.impls.check_impls_distinct@compiler/check/declare(empty_map()) };
+  let symbols = with_types.declare_traits@compiler/check/declare(prog.traits).declare_consts@compiler/check/declare(prog.consts)
+    .declare_ambients@compiler/check/ambient(prog.ambients).declare_funcs@compiler/check/declare(prog.funcs);
+  let declared = context@compiler/check/context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
+    suggestions: suggestions, module: "", derived: missing(), layers: layers, returning: missing(),
+    closed: prog.traits.closed_members_table@compiler/check/declare/closed(empty_map()), owner: no_owner@compiler/check/declare/consts(), mut_locals: empty_map(),
+    instance_impls: prog.impls.any(|i| i.for_type.has_concrete_args()));
+  let type_errors = region {
+    symbols.check_record_params@compiler/check/declare(prog.records);
+    symbols.check_union_params@compiler/check/declare(prog.unions);
+    symbols.check_func_params@compiler/check/declare(prog.funcs);
+    prog.records.check_components@compiler/check/declare(prog.components);
+    let e1 = declared.check_record_types@compiler/check/declare(prog.records, []);
+    let e2 = declared.check_union_types@compiler/check/declare(unions, e1);
+    let e3 = declared.check_trait_types@compiler/check/declare(prog.traits, e2);
+    let e4 = declared.check_ambient_types@compiler/check/ambient(prog.ambients, e3);
+    declared.check_func_types@compiler/check/declare(prog.funcs, e4)
+  };
+  if type_errors != [] { fail_all@compiler/report(type_errors.reversed()) };
+  declared.check_funcs_using@compiler/check/ambient(prog.funcs);
+  declared.check_traits_using@compiler/check/ambient(prog.traits);
+  let written = declared.with_impls@compiler/check/declare(declared.impl_table@compiler/check/declare(prog.impls, prog.traits.member_impls@compiler/check/declare/closed(empty_map())));
+  let others = written.with_others@compiler/check/derive(prog.funcs, prog.impls, others_done@compiler/check/derive(funcs: [], extra: [], seen: []));
+  let ctx = written.with_symbols@compiler/check/declare(symbols.declare_funcs@compiler/check/declare(others.extra));
+  let views = ctx.union_views@compiler/check/declare(unions, ctx.record_views@compiler/check/declare(prog.records, empty_map()));
+  let shapes = prog.records.shapes_of@compiler/check/checked(unions, views, prog.worlds);
+  let entry = ctx.check_root@compiler/check/declare(prog.funcs, requested_root, program_module);
+  let fn_impls = ctx.fn_impl_map@compiler/check/declare/closed(prog.impls, empty_map());
+  let part = core_module@compiler/source.identity_in@compiler/source(program_module, part_name@compiler/source);
+  let base_written = ctx.funcs_unfolded@compiler/check/derive(ctx.with_fn_impls@compiler/check/declare/closed(others.funcs ++ others.extra, fn_impls), prog.impls, part,
+    program_module);
+  let all_written = match entry {
+    missing() => base_written,
+    found(f) => cons(head: f, tail: base_written)
+  };
+  let root_name = match entry {
+    missing() => requested_root,
+    found(_) => main_entry_root@compiler/check/declare
+  };
+  let d = demand@compiler/check/rounds(funcs: all_written.func_table@compiler/check/rounds(empty_map()), impls_of: ctx.impl_names_by_trait_func@compiler/check/rounds(prog.impls, empty_map()),
+    by_func: prog.traits.traits_by_func@compiler/check/derive(empty_map()), shapes: shapes);
+  let reached = ctx.checked_reached@compiler/check/rounds(d, all_written, program_module, prog.traits, prog.records.view_names@compiler/check/declare(unions), root_name);
+  region { reached.checked.check_tests_arguments@compiler/check/tests(prog.funcs) };
+  let expanded = ctx.expand_program_tests@compiler/check/tests(d, prog.funcs, program_module, reached, wanted_test);
+  let fn_type_name = ctx.function_type_identity().unwrap_or(function_record_name@compiler/check/context);
+  let calls = call_rules@compiler/check/mono(traits: prog.traits.trait_func_set@compiler/check/declare(empty_map()),
+    closed: all_written.closed_flags_table@compiler/check/declare/closed(ctx.closed, empty_map()), fn_type_name: fn_type_name,
+    instances: prog.impls.instance_funcs@compiler/check/mono(), instance_owners: prog.impls.instance_funcs@compiler/check/mono().instance_owners@compiler/check/mono(),
+    has_instances: prog.impls.any(|i| i.for_type.has_concrete_args()));
+  let templates = (others.funcs ++ others.extra).written_templates@compiler/check/mono(fn_impls, prog.impls,
+    prog.traits.derived_templates@compiler/check/mono(t_record(name: fn_type_name, args: []), empty_map()));
+  let last = last_round@compiler/check/mono(ctx: ctx, d: d, state: expanded, calls: calls, templates: templates, part: part,
+    known: empty_map(), known_reaches: empty_map());
+  let used_embeds = match expanded.tests {
     nil() => [],
-    cons(head, tail) => self.for_receiver(head, t).maybe_items() ++ self.trait_method_candidates(tail, t)
-  }
-}
-
-fn operator_candidates(self: context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
-  let constrained = match t {
-    t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => []
+    cons(_, _) => embeds
   };
-  constrained
-    ++ self.home_candidates(t, op_name)
-    ++ self.found_in(self.module, op_name, t).maybe_items()
-    ++ self.found_in(core_module@compiler/source, op_name, t).maybe_items()
+  program(shapes: shapes,
+    funcs: ctx.with_ambients_lowered@compiler/check/ambient(prog, last.funcs_with_instances(expanded.checked).check_refusals@compiler/check/refuse(), root_name),
+    root: root_name, tests: expanded.tests, embeds: used_embeds)
 }
 
-fn operator_homes(self: context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
-  match t {
-    t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => self.home_candidates(t, op_name)
-  }
+test check_resolved_program_keeps_every_function_main_reaches {
+  let src = "record pair { a: i64 }\n"
+    ++ "trait tag { fn tagged(self) -> i64 }\n"
+    ++ "impl tag for pair { fn tagged(self: pair) -> i64 { self.a } }\n"
+    ++ "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }\n"
+    ++ "fn main() -> i64 { apply(pair(a: 3).tagged(), |x| x + 1) }\n";
+  let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".");
+  let named = parsed.with_names_resolved@compiler/resolve(".");
+  let checked = named.program.check_resolved_program(
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "");
+  let names = checked.funcs.mapped(|f| f.name);
+  names.contains("main") and names.contains("apply") and names.contains("tagged[pair]")
 }
 
-fn typed_unary_op(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  operand: expr@compiler/source, method_name: bytes, sym: bytes, is_complement: bool,
-  expected: maybe[itype], st: solver) -> typed {
-  let o = self.typed_expr(env, operand, expected, st);
-  let rt = o.state.resolve(o.type);
-  let param_t: maybe[ty@compiler/source] = match rt {
-    iv_fixed(t) => if t.is_type_param() { found(value: t) } else { missing() },
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => missing()
-  };
-  match param_t {
-    found(t) => match self.first_visible(self.operator_candidates(t, method_name)) {
-      found(chosen) => {
-        self.check_operator_layers(e.at, chosen, self.operator_homes(t, method_name));
-        self.typed_call(env, e, chosen, [], [operand], true, expected, found(value: o), o.state)
-      },
-      missing() => fail@compiler/report(operand.at,
-        "values of type '" ++ t.type_name() ++ "' cannot use '" ++ sym ++ "': nothing named '" ++ method_name ++ "' takes it")
-    },
-    missing() =>
-      if is_complement and rt == iv_fixed(t: t_bool()) {
-        fail@compiler/report(operand.at, "'~' works on i64, not bool: for truth values write 'not'")
-      } else if is_complement and match rt {
-        iv_fixed(t) => t.is_simd_type(),
-        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => false
-      } {
-        typed(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
-      } else {
-        let next = o.state.require_int(operand.at, "operand of '" ++ sym ++ "'", rt);
-        let final_t = if next.errors.len() != o.state.errors.len() { iv_fixed(t: t_never()) } else { next.resolve(rt) };
-        let kind = if is_complement { pe_complement(operand: o.value, of: final_t) }
-          else { pe_neg(operand: o.value, of: final_t) };
-        typed(type: final_t, value: e.p_rebuilt(kind), state: next)
-      }
-  }
+pub fn check_program(self: program@compiler/source, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve)
+  -> program@compiler/check/checked using (io@core/sys) {
+  self.check_program_for_test(suggestions, requested_root, program_module, layers, "")
 }
 
-fn typed_expr(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  expected: maybe[itype], st: solver) -> typed {
-  match e.kind {
-    e_int(value, hex, text) => self.typed_literal(e.at, value, hex, text, expected, st),
-    e_bool(value) => typed(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_bool(value: value)), state: st),
-    e_bytes(text) => typed(type: iv_fixed(t: t_bytes()), value: e.p_rebuilt(pe_bytes(text: text)), state: st),
-    e_var(name) => match env.value_of(name) {
-      found(value) => typed(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: name)), state: st),
-      missing() => match self.ambient_named(name) {
-        found(decl) => typed(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
-        missing() => self.typed_fn_value(e, name, [], expected, st)
-      }
-    },
-    e_fn_ref(name, type_args) => match env.value_of(name) {
-      found(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
-        ++ "' is a local value and takes no type arguments"),
-      missing() => self.typed_fn_value(e, name, type_args, expected, st)
-    },
-    e_neg(operand) => match operand.kind {
-      e_int(value, hex, text) =>
-        if not hex and not value.neg {
-          let neg_val = value.exact_neg();
-          let neg_text = if text.len() > 0 { "-" ++ text } else { neg_val.exact_to_text() };
-          self.typed_literal(e.at, neg_val, false, neg_text, expected, st)
-        } else {
-          self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
-        },
-      e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
-        | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
-        | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
-        | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
-        | e_try(_, _) | e_with(_, _) | e_assign(_, _) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
-    },
-    e_complement(operand) => self.typed_unary_op(env, e, operand, "bit_not", "~", true, expected, st),
-    e_not(operand) => {
-      let bool_t = iv_fixed(t: t_bool());
-      let o = self.typed_expr(env, operand, bool_t.i_expecting(), st);
-      let next = o.state.unify_assign(operand.at, "operand of 'not'", bool_t, o.type);
-      typed(type: bool_t, value: e.p_rebuilt(pe_not(operand: o.value)), state: next)
-    },
-    e_binary(op, left, right) => match op {
-      op_append(appended) => self.typed_append(env, e, appended, left, right, expected, st),
-      op_compare(kind, by) => self.typed_compare(env, e, kind, by, left, right, st),
-      op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_and() | op_or()
-        | op_bit_and() | op_bit_or() | op_bit_xor() | op_shift_left()
-        | op_shift_right() | op_shift_right_zero() => self.typed_binary(env, e, op, left, right, expected, st)
-    },
-    e_if(cond, then_block, else_block) => self.typed_if(env, e, cond, then_block, else_block, expected, st),
-    e_call(name, type_args, args, dotted, lookup) => match lookup {
-      by_name() =>
-        if not dotted {
-          match env.value_of(name) {
-            found(local_ty) =>
-              if type_args.len() != 0 {
-                fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
-                  ++ "' is a local value and takes no type arguments")
-              } else {
-                self.finish_indirect_call(env, e,
-                  typed(type: st.resolve(local_ty), value: e.p_rebuilt(pe_var(name: name)), state: st),
-                  args, st)
-              },
-            missing() => match self.ambient_named(name) {
-              found(decl) =>
-                if type_args.len() != 0 {
-                  fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
-                    ++ "' is an ambient value and takes no type arguments")
-                } else {
-                  self.finish_indirect_call(env, e,
-                    typed(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
-                    args, st)
-                },
-              missing() =>
-                if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st) }
-                else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
-            }
-          }
-        } else if self.is_shape_call(name) {
-          self.typed_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st)
-        } else {
-          self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st)
-        },
-      by_type() => self.typed_call_by_type(env, e, name, type_args, args, expected, st),
-      by_address() =>
-        if dotted { self.typed_addressed_dot_call(env, e, name, type_args, args, expected, st) }
-        else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, missing(), st) }
-    },
-    e_call_expr(callee, args) => {
-      let c = self.typed_expr(env, callee, missing(), st);
-      self.finish_indirect_call(env, e, c, args, c.state)
-    },
-    e_closure(params, body, captures) => self.typed_closure(env, e, params, body, captures, expected, st),
-    e_make(name, type_args, inits) =>
-      self.typed_make(env, e, self.named_as_expected(name, expected, st), type_args, inits, expected, st),
-    e_update(base, inits) => self.typed_update(env, e, base, inits, expected, st),
-    e_field(target, name) => match env.field_marker(target) {
-      found(mark) => {
-        let ft = self.field_member_type(e.at, target.field_var_name(), mark, name).to_itype();
-        let dummy_t = iv_fixed(t: t_i64@compiler/source());
-        typed(type: ft, value: e.p_rebuilt(pe_int(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: dummy_t)), state: st)
-      },
-      missing() => {
-        let t = self.typed_expr(env, target, missing(), st);
-        self.finish_field(e.at, target, t, name)
-      }
-    },
-    e_fold(field, values, state, start, body, other) =>
-      self.typed_fold(env, e, field, values, state, start, body, other, st),
-    e_build(form, state, start, body, other) =>
-      self.typed_build(env, e, form, state, start, body, other, st),
-    e_match(scrutinee, arms) => self.typed_match(env, e, scrutinee, arms, expected, st),
-    e_block(body) => {
-      let b = self.typed_block_of(env, body, expected, st);
-      typed(type: b.type, value: e.p_rebuilt(pe_block(body: b.value)), state: b.state)
-    },
-    e_region(body) => {
-      let b = self.typed_block_of(env, body, expected, st);
-      typed(type: b.type, value: e.p_rebuilt(pe_region(body: b.value, kept: b.type)), state: b.state)
-    },
-    e_list(items, empty, item) => self.typed_list(env, e, items, empty, item, expected, st),
-    e_tuple(items) => self.typed_tuple(env, e, items, expected, st),
-    e_tuple_index(target, index) => {
-      let t = self.typed_expr(env, target, missing(), st);
-      self.finish_tuple_index(e.at, t, index, t.state)
-    },
-    e_try(operand, names) => self.typed_try(env, e, operand, names, expected, st),
-    e_with(bindings, body) => self.typed_with(env, e, bindings, body, expected, st),
-    e_assign(name, value) => self.typed_assign(env, e, name, value, st)
-  }
+pub fn check_program_for_test(self: program@compiler/source, suggestions: map[bytes, bytes],
+  requested_root: bytes, program_module: bytes, layers: layers@compiler/resolve, wanted_test: bytes)
+  -> program@compiler/check/checked using (io@core/sys) {
+  let resolved = self.with_constants_resolved@compiler/check/declare/consts(|at, path| embedded_file@compiler/check/declare/consts(at, path));
+  resolved.check_resolved_program(suggestions, requested_root, program_module, layers,
+    self.consts.collect_embed_paths@compiler/check/declare/consts(|at, path| embedded_file@compiler/check/declare/consts(at, path), |path| path.source_directory@compiler/check/declare/consts()), wanted_test)
 }
 
-fn typed_assign(self: context, env: map[bytes, itype], e: expr@compiler/source, name: bytes,
-  value: expr@compiler/source, st: solver) -> typed {
-  match env.value_of(name) {
-    found(local_ty) =>
-      if self.mut_locals.value_of(name) == found(value: true) {
-        let target_ty = st.resolve(local_ty);
-        let v = self.typed_expr(env, value, found(value: target_ty), st);
-        let next = v.state.unify_assign(value.at, "assigned value for '" ++ name ++ "'", target_ty, v.type);
-        typed(type: iv_tuple(items: []),
-          value: e.p_rebuilt(pe_set(name: name, is_ambient: false, value: v.value)), state: next)
-      } else {
-        st.error_typed(e.at, "cannot assign to immutable binding '" ++ name.bare_name@compiler/source()
-          ++ "'; declare it with 'let mut'")
-      },
-    missing() => match self.ambient_named(name) {
-      found(decl) =>
-        if decl.is_mut {
-          let target_ty = decl.type.to_itype();
-          let v = self.typed_expr(env, value, found(value: target_ty), st);
-          let next = v.state.unify_assign(value.at,
-            "assigned value for ambient '" ++ decl.name.bare_name@compiler/source() ++ "'", target_ty, v.type);
-          typed(type: iv_tuple(items: []),
-            value: e.p_rebuilt(pe_set(name: decl.name, is_ambient: true, value: v.value)), state: next)
-        } else {
-          st.error_typed(e.at, "cannot assign to read-only ambient '" ++ decl.name.bare_name@compiler/source()
-            ++ "'; declare it with 'ambient mut'")
-        },
-      missing() =>
-        st.error_typed(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'")
-    }
-  }
+pub fn check_and_hash(program_path: bytes, root: bytes) -> checked_stage@compiler/check/context using (io@core/sys) {
+  check_and_hash_for_test(program_path, root, "")
 }
 
-record with_binds_typed { binds: list[p_ambient_bind], state: solver }
-
-fn ambient_named(self: context, name: bytes) -> maybe[ambient_decl@compiler/source] {
-  match self.declared_named(name) {
-    missing() => missing(),
-    found(value) => match value {
-      d_ambient(decl) => found(value: decl),
-      d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
-        | d_union(_) | d_case(_, _, _) | d_constant() | d_function(_) | d_test()
-        | d_trait(_) | d_family(_, _) => missing()
-    }
-  }
-}
-
-fn typed_ambient_binds(self: context, env: map[bytes, itype], bindings: list[ambient_bind@compiler/source], st: solver)
-  -> with_binds_typed {
-  match bindings {
-    nil() => with_binds_typed(binds: [], state: st),
-    cons(head, tail) => match self.ambient_named(head.name) {
-      missing() => {
-        let next_st = st.with_error(head.at, "'" ++ head.name.bare_name@compiler/source() ++ "' is not an ambient");
-        self.typed_ambient_binds(env, tail, next_st)
-      },
-      found(decl) => {
-        let st_mut = if decl.is_mut and not head.is_mut {
-          st.with_error(head.at, "mutable ambient '" ++ decl.name.bare_name@compiler/source() ++ "' must be bound with 'with mut'")
-        } else if not decl.is_mut and head.is_mut {
-          st.with_error(head.at, "read-only ambient '" ++ decl.name.bare_name@compiler/source() ++ "' takes 'with', not 'with mut'")
-        } else { st };
-        let exp_t = decl.type.to_itype();
-        let val = self.typed_expr(env, head.value, found(value: exp_t), st_mut);
-        let unified = val.state.unify_assign(head.value.at,
-          "value for ambient '" ++ decl.name.bare_name@compiler/source() ++ "'", exp_t, val.type);
-        let rest = self.typed_ambient_binds(env, tail, unified);
-        with_binds_typed(binds: cons(head: p_ambient_bind(name: decl.name, value: val.value), tail: rest.binds),
-          state: rest.state)
-      }
-    }
-  }
-}
-
-fn typed_with(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  bindings: list[ambient_bind@compiler/source], body: block@compiler/source,
-  expected: maybe[itype], st: solver) -> typed {
-  let bound = self.typed_ambient_binds(env, bindings, st);
-  let b = self.typed_block_of(env, body, expected, bound.state);
-  typed(type: b.type, value: e.p_rebuilt(pe_with(bindings: bound.binds, body: b.value)), state: b.state)
-}
-
-record tuple_typed { types: list[itype], fields: list[p_placed], state: solver }
-
-fn itype_at(self: list[itype], index: i64) -> itype {
-  match self {
-    nil() => iv_fixed(t: t_never()),
-    cons(head, tail) => if index == 0 { head } else { tail.itype_at(index - 1) }
-  }
-}
-
-fn typed_tuple_items(self: context, env: map[bytes, itype], items: list[expr@compiler/source],
-  expected_items: list[itype], slot: i64, st: solver) -> tuple_typed {
-  match items {
-    nil() => tuple_typed(types: [], fields: [], state: st),
-    cons(head, tail) => {
-      let exp: maybe[itype] = match expected_items {
-        nil() => missing(),
-        cons(et, _) => found(value: et)
-      };
-      let rest_exp: list[itype] = match expected_items {
-        nil() => [],
-        cons(_, et) => et
-      };
-      let one = self.typed_expr(env, head, exp, st);
-      let rest = self.typed_tuple_items(env, tail, rest_exp, slot + 1, one.state);
-      tuple_typed(
-        types: cons(head: one.type, tail: rest.types),
-        fields: cons(head: p_placed(slot: slot, value: one.value), tail: rest.fields),
-        state: rest.state)
-    }
-  }
-}
-
-fn typed_tuple(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  items: list[expr@compiler/source], expected: maybe[itype], st: solver) -> typed {
-  match items {
-    nil() => typed(
-      type: iv_tuple(items: []),
-      value: e.p_rebuilt(pe_int(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: iv_fixed(t: t_i64@compiler/source()))),
-      state: st),
-    cons(_, _) => {
-      let exp_items: list[itype] = match expected {
-        missing() => [],
-        found(raw) => match st.resolve(raw) {
-          iv_tuple(es) => if es.len() == items.len() { es } else { [] },
-          iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => []
-        }
-      };
-      let got = self.typed_tuple_items(env, items, exp_items, 0, st);
-      typed(
-        type: iv_tuple(items: got.types),
-        value: e.p_rebuilt(pe_make(tagged: false, case_index: 0, fields: got.fields)),
-        state: got.state)
-    }
-  }
-}
-
-fn finish_tuple_index(self: context, at: pos@compiler/source, target: typed, index: i64, st: solver) -> typed {
-  let rt = st.resolve(target.type);
-  match rt {
-    iv_var(_) => {
-      let hole_got = st.reserve_hole();
-      let fv = hole_got.state.fresh_var(vk_general(), o_result(at: at));
-      let res_ty = iv_var(id: fv.id);
-      let item = df_tuple_index(at: at, ctx: self, hole: hole_got.hole, target_typed: target, index: index, res_ty: res_ty);
-      typed(type: res_ty, value: p_expr(at: at, kind: pe_hole(hole: hole_got.hole)), state: fv.state.queue_deferred(item))
-    },
-    iv_tuple(items) =>
-      if index >= 0 and index < items.len() {
-        typed(type: st.resolve(items.itype_at(index)),
-          value: p_expr(at: at, kind: pe_get(target: target.value, index: index, of: rt)), state: st)
-      } else {
-        st.error_typed(at, "tuple '" ++ st.itype_name(rt) ++ "' has " ++ items.len().to_text()
-          ++ " element(s), so it has no element ." ++ index.to_text())
-      },
-    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) =>
-      if rt.is_never_itype() {
-        typed(type: iv_fixed(t: t_never()), value: target.value, state: st)
-      } else {
-        st.error_typed(at, "cannot index element ." ++ index.to_text() ++ " on non-tuple type '" ++ st.itype_name(rt) ++ "'")
-      }
-  }
-}
-
-fn named_as_expected(self: context, name: bytes, expected: maybe[itype], st: solver) -> bytes {
-  match self.declared_named(name) {
-    found(_) => name,
-    missing() => match expected {
-      missing() => name,
-      found(raw) => match st.resolve(raw) {
-        iv_record(record_name, _) =>
-          if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
-        iv_union(union_name, _) =>
-          self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
-        iv_fixed(t) => match t {
-          t_record(record_name, _) =>
-            if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
-          t_union(union_name, _) =>
-            self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
-          t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
-            | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => name
-        },
-        iv_var(_) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => name
-      }
-    }
-  }
-}
-
-fn case_identity(self: list[case_decl@compiler/source], bare: bytes, otherwise: bytes) -> bytes {
-  match self {
-    nil() => otherwise,
-    cons(head, tail) =>
-      if head.name.bare_name@compiler/source() == bare { head.name } else { tail.case_identity(bare, otherwise) }
-  }
-}
-
-record list_names { empty: made, item: made, head: ty@compiler/source }
-
-fn expected_item(self: list_names, expected: maybe[itype], st: solver) -> maybe[itype] {
-  match expected {
-    missing() => missing(),
-    found(raw) => {
-      let value = st.resolve(raw);
-      if value.itype_base_name() == self.item.type.base_name() {
-        self.head.substituted_itype(self.item.params.bindings_of_itype(value.itype_args_of())).i_expecting()
-      } else { missing() }
-    }
-  }
-}
-
-fn list_of(self: list_names, item: itype) -> itype {
-  self.item.type.substituted_itype(empty_map[bytes, itype]().with_entry(self.head_param_name(), item))
-}
-
-fn head_param_name(self: list_names) -> bytes {
-  match self.head {
-    t_param(name) => name,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
-      | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => ""
-  }
-}
-
-fn typed_list(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  items: list[expr@compiler/source], empty: bytes, item_case: bytes,
-  expected: maybe[itype], st: solver) -> typed {
-  let item_made = self.make_target(e.at, item_case);
-  let names = list_names(empty: self.make_target(e.at, empty), item: item_made,
-    head: item_made.list_field(e.at, "head").type);
-  let wanted = names.expected_item(expected, st);
-  match items {
-    nil() => match wanted {
-      missing() => {
-        let fv = st.fresh_var(vk_general(), o_empty_list(at: e.at));
-        let item = iv_var(id: fv.id);
-        typed(type: names.list_of(item), value: names.listed(e, []), state: fv.state)
-      },
-      found(item) => typed(type: names.list_of(item), value: names.listed(e, []), state: st)
-    },
-    cons(head, tail) => {
-      let first = self.typed_expr(env, head, wanted, st);
-      match wanted {
-        found(item) => {
-          let next1 = first.state.unify_assign(head.at, "item 1 of the list", item, first.type);
-          let rest = self.typed_items(env, tail, item, 2, next1);
-          typed(type: names.list_of(item), value: names.listed(e, cons(head: first.value, tail: rest.value)), state: rest.state)
-        },
-        missing() =>
-          if first.state.resolve(first.type).is_never_itype() {
-            match tail {
-              nil() => typed(type: names.list_of(first.type), value: names.listed(e, [first.value]), state: first.state),
-              cons(_, _) => {
-                let fv = first.state.fresh_var(vk_general(), o_empty_list(at: e.at));
-                let item = iv_var(id: fv.id);
-                let rest = self.typed_items(env, tail, item, 2, fv.state);
-                typed(type: names.list_of(item), value: names.listed(e, cons(head: first.value, tail: rest.value)), state: rest.state)
-              }
-            }
-          } else {
-            let item = first.type;
-            let rest = self.typed_items(env, tail, item, 2, first.state);
-            typed(type: names.list_of(item), value: names.listed(e, cons(head: first.value, tail: rest.value)), state: rest.state)
-          }
-      }
-    }
-  }
-}
-
-record checked_exprs { value: list[p_expr], state: solver }
-
-fn typed_items(self: context, env: map[bytes, itype], items: list[expr@compiler/source],
-  item: itype, number: i64, st: solver) -> checked_exprs {
-  match items {
-    nil() => checked_exprs(value: [], state: st),
-    cons(head, tail) => {
-      let checked = self.typed_expr(env, head, st.resolve(item).i_expecting(), st);
-      let next1 = checked.state.unify_assign(head.at, "item " ++ number.to_text() ++ " of the list", item, checked.type);
-      let rest = self.typed_items(env, tail, item, number + 1, next1);
-      checked_exprs(value: cons(head: checked.value, tail: rest.value), state: rest.state)
-    }
-  }
-}
-
-fn listed(self: list_names, e: expr@compiler/source, items: list[p_expr]) -> p_expr {
-  match items {
-    nil() => e.p_rebuilt(pe_make(tagged: self.empty.tagged, case_index: self.empty.case_index, fields: [])),
-    cons(head, tail) => e.p_rebuilt(pe_make(tagged: self.item.tagged, case_index: self.item.case_index, fields: [
-      p_placed(slot: self.item.list_field(e.at, "head").index, value: head),
-      p_placed(slot: self.item.list_field(e.at, "tail").index, value: self.listed(e, tail))
-    ]))
-  }
-}
-
-fn list_field(self: made, at: pos@compiler/source, name: bytes) -> found_field {
-  match self.fields.field_position(name, 0) {
-    missing() => fail@compiler/report(at, "a list is made with a case that has the field '" ++ name
-      ++ "', but '" ++ self.type.type_name() ++ "' has none"),
-    found(found) => found
-  }
-}
-
-fn typed_if(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  cond: expr@compiler/source, then_block: block@compiler/source, else_block: block@compiler/source,
-  expected: maybe[itype], st: solver) -> typed {
-  let bool_t = iv_fixed(t: t_bool());
-  let c = self.typed_expr(env, cond, bool_t.i_expecting(), st);
-  let next1 = c.state.unify_assign(cond.at, "condition of 'if'", bool_t, c.type);
-  let then_typed = self.typed_block_of(env, then_block, expected, next1);
-  let else_expected: maybe[itype] = match expected {
-    found(_) => expected,
-    missing() =>
-      if then_typed.state.resolve(then_typed.type).is_never_itype() { missing() }
-      else { found(value: then_typed.state.resolve(then_typed.type)) }
-  };
-  let else_typed = self.typed_block_of(env, else_block, else_expected, then_typed.state);
-  let value = e.p_rebuilt(pe_if(cond: c.value, then_block: then_typed.value, else_block: else_typed.value));
-  if else_typed.state.resolve(then_typed.type).is_never_itype() {
-    typed(type: else_typed.type, value: value, state: else_typed.state)
-  } else {
-    let next2 = else_typed.state.unify_assign(else_block.result.at, "'else' branch", then_typed.type, else_typed.type);
-    typed(type: next2.resolve(then_typed.type), value: value, state: next2)
-  }
-}
-
-fn is_shift(self: binop@compiler/source) -> bool {
-  match self {
-    op_shift_left() | op_shift_right() | op_shift_right_zero() => true,
-    op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_append(_) | op_compare(_, _)
-      | op_and() | op_or() | op_bit_and() | op_bit_or() | op_bit_xor() => false
-  }
-}
-
-fn is_bit_bool_hint(self: binop@compiler/source) -> maybe[bytes] {
-  match self {
-    op_bit_and() => found(value: "and"),
-    op_bit_or() => found(value: "or"),
-    op_bit_xor() => found(value: "!="),
-    op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_append(_) | op_compare(_, _)
-      | op_and() | op_or() | op_shift_left() | op_shift_right() | op_shift_right_zero() => missing()
-  }
-}
-
-fn op_method_name(self: binop@compiler/source) -> bytes {
-  match self {
-    op_add() => "add",
-    op_sub() => "sub",
-    op_mul() => "mul",
-    op_div() => "div",
-    op_mod() => "rem",
-    op_bit_and() => "bit_and",
-    op_bit_or() => "bit_or",
-    op_bit_xor() => "bit_xor",
-    op_shift_left() => "shift_left",
-    op_shift_right() => "shift_right",
-    op_shift_right_zero() => "shift_right_zero",
-    op_append(_) | op_compare(_, _) | op_and() | op_or() => ""
-  }
-}
-
-fn typed_binary(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  op: binop@compiler/source, left: expr@compiler/source, right: expr@compiler/source,
-  expected: maybe[itype], st: solver) -> typed {
-  match op {
-    op_and() | op_or() => {
-      let bool_t = iv_fixed(t: t_bool());
-      let i64_t = iv_fixed(t: t_i64@compiler/source());
-      let l = self.typed_expr(env, left, bool_t.i_expecting(), st);
-      let next1 = l.state.unify_assign(left.at, "left operand", bool_t, l.type);
-      let r = self.typed_expr(env, right, bool_t.i_expecting(), next1);
-      let next2 = r.state.unify_assign(right.at, "right operand", bool_t, r.type);
-      typed(type: bool_t, value: e.p_rebuilt(pe_binary(op: op.arith_op(), of: i64_t, right_of: i64_t,
-        left: l.value, right: r.value)), state: next2)
-    },
-    op_append(_) | op_compare(_, _) => panic("non-arithmetic op reached typed_binary"),
-    op_add() | op_sub() | op_mul() | op_div() | op_mod()
-      | op_bit_and() | op_bit_or() | op_bit_xor()
-      | op_shift_left() | op_shift_right() | op_shift_right_zero() => {
-      let shift = op.is_shift();
-      let l = self.typed_expr(env, left, expected, st);
-      let lr = l.state.resolve(l.type);
-      let param_t: maybe[ty@compiler/source] = match lr {
-        iv_fixed(t) => if t.is_type_param() { found(value: t) } else { missing() },
-        iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => missing()
-      };
-      match param_t {
-        found(t) => {
-          let method_name = op.op_method_name();
-          match self.first_visible(self.operator_candidates(t, method_name)) {
-            found(chosen) => {
-              self.check_operator_layers(e.at, chosen, self.operator_homes(t, method_name));
-              self.typed_call(env, e, chosen, [], [left, right], true, expected, found(value: l), l.state)
-            },
-            missing() => fail@compiler/report(left.at,
-              "values of type '" ++ t.type_name() ++ "' cannot use '" ++ op.op_symbol() ++ "': nothing named '"
-                ++ method_name ++ "' takes it")
-          }
-        },
-        missing() => {
-          let bit_hint = op.is_bit_bool_hint();
-          let bool_handled = match bit_hint {
-            found(truth_word) => if lr == iv_fixed(t: t_bool()) {
-              let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
-              if r.state.resolve(r.type) == iv_fixed(t: t_bool()) {
-                fail@compiler/report(left.at, "'" ++ op.op_symbol()
-                  ++ "' works on i64, not bool: for truth values write '" ++ truth_word ++ "'")
-              } else {
-                let i64_t = iv_fixed(t: t_i64@compiler/source());
-                let next1 = r.state.require_int(left.at, "left operand", lr);
-                found(value: typed(type: i64_t, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
-                  of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: next1))
-              }
-            } else { missing() },
-            missing() => missing()
-          };
-          match bool_handled {
-            found(res) => res,
-            missing() => {
-              let simd_elem: maybe[int_kind@compiler/source] = match lr {
-                iv_fixed(t) => t.simd_elem_of(),
-                iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => missing()
-              };
-              match simd_elem {
-                found(elem) => {
-                  let allowed = match op {
-                    op_add() | op_sub() | op_bit_and() | op_bit_or() | op_bit_xor() => true,
-                    op_mul() => elem.int_bits() == 16 or elem.int_bits() == 32,
-                    op_shift_left() | op_shift_right() | op_shift_right_zero() => elem.int_bits() >= 16,
-                    op_div() | op_mod() | op_append(_) | op_compare(_, _) | op_and() | op_or() => false
-                  };
-                  if not allowed {
-                    fail@compiler/report(left.at, "values of type '" ++ elem.simd_kind_name()
-                      ++ "' do not support '" ++ op.op_symbol() ++ "'")
-                  } else if shift {
-                    let i64_t = iv_fixed(t: t_i64@compiler/source());
-                    let r = self.typed_expr(env, right, i64_t.i_expecting(), l.state);
-                    let next = r.state.unify_assign(right.at, "right operand", i64_t, r.type);
-                    typed(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
-                      of: lr, right_of: i64_t, left: l.value, right: r.value)), state: next)
-                  } else {
-                    let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
-                    let next = r.state.unify_assign(right.at, "right operand", lr, r.type);
-                    typed(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
-                      of: lr, right_of: lr, left: l.value, right: r.value)), state: next)
-                  }
-                },
-                missing() => {
-                  let next1 = l.state.require_int(left.at, "left operand", lr);
-                  let left_bad = next1.errors.len() != l.state.errors.len();
-                  let right_exp: maybe[itype] = if shift or left_bad or next1.resolve(l.type).is_never_itype() { missing() }
-                    else { next1.resolve(l.type).i_expecting() };
-                  let r = self.typed_expr(env, right, right_exp, next1);
-                  let next2 = r.state.require_int(right.at, "right operand", r.type);
-                  let right_bad = next2.errors.len() != r.state.errors.len();
-                  let next3 = if shift or left_bad or right_bad or next2.resolve(l.type).is_never_itype() { next2 }
-                    else { next2.unify_assign(right.at, "right operand", l.type, r.type) };
-                  let left_res = next3.resolve(l.type);
-                  let right_res = next3.resolve(r.type);
-                  let res_ty = if left_bad or right_bad { iv_fixed(t: t_never()) }
-                    else if left_res.is_never_itype() {
-                      if shift { iv_fixed(t: t_never()) } else { right_res }
-                    } else { left_res };
-                  typed(type: res_ty, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
-                    of: res_ty, right_of: right_res, left: l.value, right: r.value)), state: next3)
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-fn arith_op(self: binop@compiler/source) -> arith_op@compiler/check/checked {
-  match self {
-    op_add() => arith_add@compiler/check/checked(),
-    op_sub() => arith_sub@compiler/check/checked(),
-    op_mul() => arith_mul@compiler/check/checked(),
-    op_div() => arith_div@compiler/check/checked(),
-    op_mod() => arith_mod@compiler/check/checked(),
-    op_append(_) => arith_append@compiler/check/checked(),
-    op_and() => arith_and@compiler/check/checked(),
-    op_or() => arith_or@compiler/check/checked(),
-    op_bit_and() => arith_bit_and@compiler/check/checked(),
-    op_bit_or() => arith_bit_or@compiler/check/checked(),
-    op_bit_xor() => arith_bit_xor@compiler/check/checked(),
-    op_shift_left() => arith_shift_left@compiler/check/checked(),
-    op_shift_right() => arith_shift_right@compiler/check/checked(),
-    op_shift_right_zero() => arith_shift_right_zero@compiler/check/checked(),
-    op_compare(_, _) => panic("a comparison reached arith_op")
-  }
-}
-
-fn compare_op(self: comparison@compiler/source) -> compare_op@compiler/check/checked {
-  match self {
-    c_eq() => cmp_eq(),
-    c_ne() => cmp_ne(),
-    c_lt() => cmp_lt(),
-    c_le() => cmp_le(),
-    c_gt() => cmp_gt(),
-    c_ge() => cmp_ge()
-  }
-}
-
-fn compared_by_machine(self: ty@compiler/source) -> bool {
-  match self {
-    t_record(_, _) | t_union(_, _) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) => false,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_simd(_) => true
-  }
-}
-
-fn ordered_by_machine(self: ty@compiler/source) -> bool {
-  self.is_int_type() or self == t_bytes() or self.is_never()
-}
-
-fn comparison_words(self: comparison@compiler/source) -> bytes {
-  if self.is_equality() { "compared with '==' or '!='" } else { "ordered with '<', '<=', '>' or '>='" }
-}
-
-fn typed_compare(self: context, env: map[bytes, itype], e: expr@compiler/source,
-  kind: comparison@compiler/source, by: compared_by@compiler/source, left: expr@compiler/source,
-  right: expr@compiler/source, st: solver) -> typed {
-  let l = self.typed_expr(env, left, missing(), st);
-  let lt = l.state.resolve(l.type);
-  let right_exp: maybe[itype] = if lt.is_never_itype() { missing() } else { lt.i_expecting() };
-  let r = self.typed_expr(env, right, right_exp, l.state);
-  let lt_now = r.state.resolve(l.type);
-  let rt_now = r.state.resolve(r.type);
-  let early_base = if lt_now.is_never_itype() { rt_now } else { lt_now };
-  match early_base {
-    iv_fixed(t) =>
-      if t.compared_by_machine() and not kind.is_equality() and not t.ordered_by_machine() {
-        fail@compiler/report(left.at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words())
-      } else { 0 },
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => 0
-  };
-  let next = if lt_now.is_never_itype() { r.state }
-    else { r.state.unify_assign(right.at, "right operand", l.type, r.type) };
-  let compared = if next.resolve(l.type).is_never_itype() { r.type } else { next.resolve(l.type) };
-  typed(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_compare(ctx: self, kind: kind, by: by,
-    left_at: left.at, right_at: right.at, compared: compared, left: l.value, right: r.value)), state: next)
-}
-
-record comparing { chosen: bytes, reason: bytes }
-
-fn comparing_with(self: context, t: ty@compiler/source, name: bytes) -> comparing {
-  match self.first_visible(self.dot_candidates(t, name)) {
-    missing() => comparing(chosen: "", reason: ": nothing named '" ++ name.bare_name@compiler/source() ++ "' takes it"),
-    found(chosen) => match self.find_signature(chosen) {
-      missing() => comparing(chosen: chosen, reason: ""),
-      found(sig) => match sig.constraints.trait_on_self() {
-        missing() => comparing(chosen: chosen, reason: ""),
-        found(trait) => match self.trait_missing(trait, t) {
-          missing() => comparing(chosen: chosen, reason: ""),
-          found(reason) => comparing(chosen: chosen, reason: reason)
-        }
-      }
-    }
-  }
-}
-
-fn trait_on_self(self: list[type_constraint@compiler/source]) -> maybe[bytes] {
-  match self {
-    nil() => missing(),
-    cons(head, tail) => if head.param == self_param@compiler/source { found(value: head.trait) } else { tail.trait_on_self() }
-  }
-}
-
-fn is_int_var(st: solver, t: itype) -> bool {
-  match t {
-    iv_var(id) => match st.var_of(id).kind {
-      vk_int() => true,
-      vk_general() => false
-    },
-    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
-  }
-}
-
-fn finish_append(self: context, env: map[bytes, itype], e: expr@compiler/source, appended: bytes,
-  left_ast: expr@compiler/source, l: typed, right_ast: expr@compiler/source, r: typed, st: solver) -> typed {
-  let lt = st.resolve(l.type);
-  let bytes_t = iv_fixed(t: t_bytes());
-  let i64_t = iv_fixed(t: t_i64@compiler/source());
-  if lt == bytes_t or lt.is_never_itype() {
-    let next = st.unify_assign(right_ast.at, "right operand", bytes_t, r.type);
-    typed(type: bytes_t, value: e.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
-      of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: next)
-  } else if is_int_var(st, lt) {
-    fail@compiler/report(left_ast.at, "left operand of '++' must be bytes or a type with '"
-      ++ appended.bare_name@compiler/source() ++ "', but is i64")
-  } else {
-    match lt.head_ast_ty() {
-      missing() => {
-        let hole_got = st.reserve_hole();
-        let fv = hole_got.state.fresh_var(vk_general(), o_result(at: e.at));
-        let res_ty = iv_var(id: fv.id);
-        let item = df_append(at: e.at, ctx: self, env: env, hole: hole_got.hole, e: e,
-          appended: appended, left_ast: left_ast, left_typed: l, right_ast: right_ast, right_typed: r, res_ty: res_ty);
-        typed(type: res_ty, value: e.p_rebuilt(pe_hole(hole: hole_got.hole)), state: fv.state.queue_deferred(item))
-      },
-      found(head_ty) => match self.first_visible(self.dot_candidates(head_ty, appended)) {
-        found(chosen) => {
-          self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
-          self.typed_binary_method_call(e, chosen, [left_ast, right_ast], l, r, st)
-        },
-        missing() => fail@compiler/report(left_ast.at, "left operand of '++' must be bytes or a type with '"
-          ++ appended.bare_name@compiler/source() ++ "', but is " ++ st.itype_name(lt))
-      }
-    }
-  }
-}
-
-fn typed_append(self: context, env: map[bytes, itype], e: expr@compiler/source, appended: bytes,
-  left: expr@compiler/source, right: expr@compiler/source, expected: maybe[itype], st: solver) -> typed {
-  let l = self.typed_expr(env, left, expected, st);
-  let lt = l.state.resolve(l.type);
-  let bytes_t = iv_fixed(t: t_bytes());
-  let i64_t = iv_fixed(t: t_i64@compiler/source());
-  if lt == bytes_t or lt.is_never_itype() {
-    let r = self.typed_expr(env, right, bytes_t.i_expecting(), l.state);
-    let next = r.state.unify_assign(right.at, "right operand", bytes_t, r.type);
-    typed(type: bytes_t, value: e.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
-      of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: next)
-  } else if is_int_var(l.state, lt) {
-    fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
-      ++ appended.bare_name@compiler/source() ++ "', but is i64")
-  } else {
-    match lt.head_ast_ty() {
-      found(head_ty) => match self.first_visible(self.dot_candidates(head_ty, appended)) {
-        found(chosen) => {
-          self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
-          self.typed_call(env, e, chosen, [], [left, right], true, expected, found(value: l), l.state)
-        },
-        missing() => fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
-          ++ appended.bare_name@compiler/source() ++ "', but is " ++ l.state.itype_name(lt))
-      },
-      missing() => {
-        let r = self.typed_expr(env, right, expected, l.state);
-        let rt = r.state.resolve(r.type);
-        let next = if rt.is_never_itype() { r.state }
-          else { r.state.unify_assign(right.at, "right operand", l.type, r.type) };
-        self.finish_append(env, e, appended, left, l, right, r, next)
-      }
-    }
-  }
-}
-
-fn typed_block_of(self: context, env: map[bytes, itype], b: block@compiler/source,
-  expected: maybe[itype], st: solver) -> typed_block {
-  let stmts = self.typed_stmts_of(env, b.stmts, st);
-  let result = (self with { mut_locals: stmts.mut_locals }).typed_expr(stmts.env, b.result, expected, stmts.state);
-  typed_block(type: result.type, value: p_block(stmts: stmts.value, result: result.value), state: result.state)
-}
-
-record pat_type_got { type: itype, state: solver }
-
-record pat_types_got { types: list[itype], state: solver }
-
-fn let_pat_types(self: list[let_pattern@compiler/source], at: pos@compiler/source, st: solver) -> pat_types_got {
-  match self {
-    nil() => pat_types_got(types: [], state: st),
-    cons(head, tail) => {
-      let one = head.let_pat_type(at, st);
-      let rest = tail.let_pat_types(at, one.state);
-      pat_types_got(types: cons(head: one.type, tail: rest.types), state: rest.state)
-    }
-  }
-}
-
-fn let_pat_type(self: let_pattern@compiler/source, at: pos@compiler/source, st: solver) -> pat_type_got {
-  match self {
-    lp_name(_) => {
-      let fv = st.fresh_var(vk_general(), o_result(at: at));
-      pat_type_got(type: iv_var(id: fv.id), state: fv.state)
-    },
-    lp_tuple(items) => {
-      let got = items.let_pat_types(at, st);
-      pat_type_got(type: iv_tuple(items: got.types), state: got.state)
-    }
-  }
-}
-
-fn bind_tuple_items(self: context, at: pos@compiler/source, items: list[let_pattern@compiler/source],
-  elem_types: list[itype], temp: bytes, tup_ty: itype, index: i64, env: map[bytes, itype], st: solver) -> typed_stmts {
-  match items {
-    nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
-    cons(head, tail) => {
-      let et = elem_types.itype_at(index);
-      let get_expr = p_expr(at: at, kind: pe_get(target: p_expr(at: at, kind: pe_var(name: temp)), index: index, of: tup_ty));
-      let first = self.bind_let_pattern(at, head, et, get_expr, env, st);
-      let rest = (self with { mut_locals: first.mut_locals }).bind_tuple_items(at, tail, elem_types, temp, tup_ty, index + 1, first.env, first.state);
-      typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: first.value ++ rest.value, state: rest.state)
-    }
-  }
-}
-
-fn bind_let_pattern(self: context, at: pos@compiler/source, pat: let_pattern@compiler/source,
-  pat_ty: itype, value: p_expr, env: map[bytes, itype], st: solver) -> typed_stmts {
-  match pat {
-    lp_name(name) =>
-      if name == ignored_field@compiler/source {
-        typed_stmts(env: env, mut_locals: self.mut_locals, value: [ps_run(value: value)], state: st)
-      } else {
-        typed_stmts(env: env.with_entry(name, st.resolve(pat_ty)),
-          mut_locals: self.mut_locals.with_entry(name, false),
-          value: [ps_bind(name: name, value: value)], state: st)
-      },
-    lp_tuple(items) => match items {
-      nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [ps_run(value: value)], state: st),
-      cons(_, _) => {
-        let hole_got = st.reserve_hole();
-        let temp = "%tup" ++ hole_got.hole.to_text();
-        let resolved = hole_got.state.resolve(pat_ty);
-        let elem_types: list[itype] = match resolved {
-          iv_tuple(ts) => ts,
-          iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => []
-        };
-        let inner = self.bind_tuple_items(at, items, elem_types, temp, resolved, 0, env, hole_got.state);
-        typed_stmts(env: inner.env, mut_locals: inner.mut_locals,
-          value: cons(head: ps_bind(name: temp, value: value), tail: inner.value), state: inner.state)
-      }
-    }
-  }
-}
-
-fn typed_stmts_of(self: context, env: map[bytes, itype], stmts: list[stmt@compiler/source], st: solver)
-  -> typed_stmts {
-  match stmts {
-    nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
-    cons(head, tail) => match head {
-      s_let_tuple(at, pat, annotation, value) => {
-        let st_ann = self.check_annotation_written(at, annotation, st);
-        let ann = annotation.maybe_to_itype();
-        let shape = pat.let_pat_type(at, st_ann);
-        let exp: maybe[itype] = match ann {
-          found(_) => ann,
-          missing() => found(value: shape.type)
-        };
-        let v = self.typed_expr(env, value, exp, shape.state);
-        let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
-        let st2 = st1.unify_assign(value.at, "tuple binding", shape.type, v.type);
-        let bound = self.bind_let_pattern(at, pat, shape.type, v.value, env, st2);
-        let rest = (self with { mut_locals: bound.mut_locals }).typed_stmts_of(bound.env, tail, bound.state);
-        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: bound.value ++ rest.value, state: rest.state)
-      },
-      s_let(_, _, _, _) | s_let_mut(_, _, _, _) | s_expr(_) | s_block(_) => {
-        let first = self.typed_stmt_of(env, head, st);
-        let rest = (self with { mut_locals: first.mut_locals }).typed_stmts_of(first.env, tail, first.state);
-        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: cons(head: first.value, tail: rest.value), state: rest.state)
-      }
-    }
-  }
-}
-
-fn typed_stmt_of(self: context, env: map[bytes, itype], s: stmt@compiler/source, st: solver)
-  -> typed_stmt {
-  match s {
-    s_let(at, name, annotation, value) => {
-      not_ignored_name(at, name);
-      let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = annotation.maybe_to_itype();
-      let v = self.typed_expr(env, value, ann, st_ann);
-      let next = v.state.check_annotation(value.at, name, ann, v.type);
-      let bound = match ann {
-        found(t) => t,
-        missing() => next.resolve(v.type)
-      };
-      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, false),
-        value: ps_bind(name: name, value: v.value), state: next)
-    },
-    s_let_mut(at, name, annotation, value) => {
-      not_ignored_name(at, name);
-      let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = annotation.maybe_to_itype();
-      let v = self.typed_expr(env, value, ann, st_ann);
-      let next = v.state.check_annotation(value.at, name, ann, v.type);
-      let bound = match ann {
-        found(t) => t,
-        missing() => next.resolve(v.type)
-      };
-      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, true),
-        value: ps_bind(name: name, value: v.value), state: next)
-    },
-    s_let_tuple(_, _, _, _) => panic("s_let_tuple reached typed_stmt_of"),
-    s_expr(value) => {
-      let v = self.typed_expr(env, value, missing(), st);
-      typed_stmt(env: env, mut_locals: self.mut_locals, value: ps_run(value: v.value), state: v.state)
-    },
-    s_block(value) => {
-      let nothing = iv_tuple(items: []);
-      let v = self.typed_expr(env, value, found(value: nothing), st);
-      let next = v.state.unify_assign(value.at, "a statement ending in a block with no ';'", nothing, v.type);
-      typed_stmt(env: env, mut_locals: self.mut_locals, value: ps_run(value: v.value), state: next)
-    }
-  }
-}
-
-fn check_annotation(self: solver, at: pos@compiler/source, name: bytes, annotation: maybe[itype],
-  t: itype) -> solver {
-  match annotation {
-    missing() => self,
-    found(value) => self.unify_assign(at, "value of '" ++ name ++ "'", value, t)
-  }
-}
-
-fn check_annotation_written(self: context, at: pos@compiler/source,
-  annotation: maybe[ty@compiler/source], st: solver) -> solver {
-  match annotation {
-    missing() => st,
-    found(value) => st with { errors: self.check_type_written(at, value, st.errors) }
-  }
+pub fn check_and_hash_for_test(program_path: bytes, root: bytes, wanted_test: bytes) -> checked_stage@compiler/check/context
+  using (io@core/sys) {
+  let source = loaded_program_at@compiler/workspace(program_path, root);
+  let parsed = region { source.files.parse_program@compiler/parse(source.module) };
+  let named = region { parsed.with_names_resolved@compiler/resolve(source.module) };
+  let root_name = if root.has_address@compiler/source() {
+    root.address_part@compiler/source().identity_in@compiler/source(source.module, root.bare_name@compiler/source())
+  } else { root };
+  let checked = region { named.program.check_program_for_test(named.program.program_suggestions@compiler/resolve(),
+    root_name, source.module, named.layers, wanted_test) };
+  let hashes = region { checked.hash_functions@compiler/check/hash() };
+  checked_stage@compiler/check/context(source: source, checked: checked, hashes: hashes)
 }

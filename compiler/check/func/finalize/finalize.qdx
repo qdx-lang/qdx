@@ -1,0 +1,283 @@
+fn finalize_compare(self: solver@compiler/check/context, at: pos@compiler/source, ctx: context@compiler/check/context, kind: comparison@compiler/source,
+  by: compared_by@compiler/source, left_at: pos@compiler/source, right_at: pos@compiler/source,
+  compared: itype@compiler/check/context, left: p_expr@compiler/check/context, right: p_expr@compiler/check/context) -> expr@compiler/check/checked {
+  let t = self.concrete_ty(compared);
+  let l = self.finalize_expr(left);
+  let r = self.finalize_expr(right);
+  if t.is_simd_type() and kind.is_equality() {
+    expr@compiler/check/checked(at: at, kind: k_builtin(
+      which: if kind == c_eq@compiler/source() { m_simd_eq@compiler/check/builtins() } else { m_simd_ne@compiler/check/builtins() },
+      args: [l, r]))
+  } else if t.is_never@compiler/check/context() or (if kind.is_equality() { t.compared_by_machine@compiler/check/context() } else { t.ordered_by_machine@compiler/check/context() }) {
+    expr@compiler/check/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r))
+  } else if t.compared_by_machine@compiler/check/context() and not kind.is_equality() {
+    fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be " ++ kind.comparison_words@compiler/check/context())
+  } else {
+    let first = if kind.is_equality() { by.equals } else { by.order };
+    let preferred = ctx.comparing_with@compiler/check/derive(t, first);
+    let usable = if preferred.reason.len() == 0 or not kind.is_equality() { preferred }
+      else {
+        let ordered = ctx.comparing_with@compiler/check/derive(t, by.order);
+        if ordered.reason.len() == 0 { ordered } else { preferred }
+      };
+    if usable.reason.len() != 0 {
+      fail@compiler/report(left_at, "values of type '" ++ t.type_name() ++ "' cannot be "
+        ++ kind.comparison_words@compiler/check/context() ++ usable.reason)
+    };
+    ctx.check_operator_layers(at, usable.chosen, ctx.home_candidates(t, usable.chosen.bare_name@compiler/source()));
+    let shown = usable.chosen.unlabelled@compiler/source();
+    let type_args: list[ty@compiler/source] = match ctx.find_signature(usable.chosen) {
+      missing() => panic("comparison choice lost its signature"),
+      found(sig) => {
+        let bindings: map[bytes, ty@compiler/source] = match sig.params {
+          nil() => empty_map(),
+          cons(p0, later) => {
+            let b0 = p0.unified@compiler/check/context(t, empty_map[bytes, ty@compiler/source]());
+            let b1 = match later {
+              nil() => b0,
+              cons(p1, _) => p1.unified@compiler/check/context(t, b0)
+            };
+            b1
+          }
+        };
+        let args = bound_args(at, shown, sig.type_params, bindings);
+        ctx.check_constrained_args(at, shown, sig, sig.type_params, args);
+        args
+      }
+    };
+    let call = expr@compiler/check/checked(at: at, kind: k_call(name: usable.chosen, type_args: type_args, args: [l, r]));
+    let by_equals = usable.chosen.bare_name@compiler/source() == by.equals.bare_name@compiler/source();
+    let zero = expr@compiler/check/checked(at: at, kind: k_int(value: 0));
+    let by_call = expr@compiler/check/checked(at: at, kind:
+      if by_equals {
+        if kind == c_eq@compiler/source() { call.kind } else { k_not(operand: call) }
+      } else { k_compare(op: kind.compare_op(), compared: t_i64@compiler/source(), left: call, right: zero) });
+    expr@compiler/check/checked(at: at, kind: k_by_type(of: t,
+      machine: expr@compiler/check/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r)),
+      other: by_call))
+  }
+}
+
+fn finalize_try(self: solver@compiler/check/context, at: pos@compiler/source, ctx: context@compiler/check/context, operand: p_expr@compiler/check/context,
+  is_result: bool, ok_index: i64, err_index: i64, ret_union: bytes, ok_in: itype@compiler/check/context, err_in: itype@compiler/check/context,
+  err_out: ty@compiler/source) -> expr@compiler/check/checked {
+  let op_val = self.finalize_expr(operand);
+  let ok_ty = self.concrete_ty(ok_in);
+  if is_result {
+    let concrete_in = self.concrete_ty(err_in);
+    let wrap = ctx.wrapped_error_case(at, concrete_in, err_out);
+    expr@compiler/check/checked(at: at, kind: k_try(operand: op_val,
+      shape: try_shape@compiler/check/checked(ok_index: ok_index, err_index: err_index,
+        has_error: true, wrap_case: wrap, ret_union: ret_union, ok_type: ok_ty, error_type: err_out)))
+  } else {
+    expr@compiler/check/checked(at: at, kind: k_try(operand: op_val,
+      shape: try_shape@compiler/check/checked(ok_index: ok_index, err_index: err_index,
+        has_error: false, wrap_case: missing(), ret_union: ret_union, ok_type: ok_ty, error_type: t_never())))
+  }
+}
+
+fn concrete_int_kind(self: solver@compiler/check/context, t: itype@compiler/check/context) -> int_kind@compiler/source {
+  match self.concrete_ty(t) {
+    t_int(kind) => kind,
+    t_never() => ik_i64@compiler/source(),
+    t_bool() | t_bytes() | t_entity() | t_record(_, _) | t_union(_, _)
+      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => panic("expected an integer type in finalize")
+  }
+}
+
+fn finalized_literal(self: solver@compiler/check/context, at: pos@compiler/source, value: exact_int@compiler/source,
+  hex: bool, text: bytes, of: itype@compiler/check/context) -> expr_kind@compiler/check/checked {
+  let kind = self.concrete_int_kind(of);
+  match value.exact_to_canonical(kind, hex) {
+    found(word) => k_int(value: word),
+    missing() => {
+      let shown = if text.len() > 0 { text } else { value.exact_to_text() };
+      if hex {
+        fail@compiler/report(at, "number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
+          ++ " (" ++ kind.int_bits().to_text() ++ " bits)")
+      } else {
+        fail@compiler/report(at, "number " ++ shown ++ " does not fit in " ++ kind.int_kind_name()
+          ++ " (" ++ kind.int_range_text() ++ ")")
+      }
+    }
+  }
+}
+
+fn is_shift_arith(self: arith_op@compiler/check/checked) -> bool {
+  self == arith_shift_left@compiler/check/checked()
+    or self == arith_shift_right@compiler/check/checked()
+    or self == arith_shift_right_zero@compiler/check/checked()
+}
+
+fn is_bool_or_append_arith(self: arith_op@compiler/check/checked) -> bool {
+  self == arith_append@compiler/check/checked()
+    or self == arith_and@compiler/check/checked()
+    or self == arith_or@compiler/check/checked()
+}
+
+fn finalized_captures(self: solver@compiler/check/context, captures: list[p_capture@compiler/check/context]) -> list[captured@compiler/check/checked] {
+  match captures {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: captured@compiler/check/checked(name: head.name, type: self.concrete_ty(head.type), value: self.finalize_expr(head.value)),
+      tail: self.finalized_captures(tail))
+  }
+}
+
+pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/check/context) -> expr@compiler/check/checked {
+  expr@compiler/check/checked(at: e.at, kind: match e.kind {
+    pe_int(value, hex, text, of) => self.finalized_literal(e.at, value, hex, text, of),
+    pe_bool(value) => k_bool(value: value),
+    pe_bytes(text) => k_bytes(text: text),
+    pe_var(name) => k_var(name: name),
+    pe_fn(ctx, name, shown, sig, type_args, fn_type) => {
+      let concrete = self.all_concrete_ty(type_args);
+      ctx.check_constrained_args(e.at, shown, sig, sig.type_params, concrete);
+      k_fn(name: name, type_args: concrete, fn_type: self.concrete_ty(fn_type), captures: [])
+    },
+    pe_closure(name, type_args, fn_type, captures) => k_fn(name: name, type_args: type_args,
+      fn_type: self.concrete_ty(fn_type), captures: self.finalized_captures(captures)),
+    pe_neg(operand, of) => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand)),
+    pe_complement(operand, of) => match self.concrete_ty(of) {
+      t_simd(_) => k_builtin(which: m_simd_not@compiler/check/builtins(), args: [self.finalize_expr(operand)]),
+      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) => {
+        let kind = self.concrete_int_kind(of);
+        k_binary(op: arith_bit_xor@compiler/check/checked(), kind: kind, shift_signed: false,
+          left: self.finalize_expr(operand),
+          right: expr@compiler/check/checked(at: e.at, kind: k_int(value: kind.complement_mask())))
+      }
+    },
+    pe_not(operand) => k_not(operand: self.finalize_expr(operand)),
+    pe_binary(op, of, right_of, left, right) => match self.concrete_ty(of) {
+      t_simd(elem) => k_builtin(which: match op {
+        arith_add() => m_simd_add@compiler/check/builtins(elem: elem),
+        arith_sub() => m_simd_sub@compiler/check/builtins(elem: elem),
+        arith_mul() => m_simd_mul@compiler/check/builtins(elem: elem),
+        arith_bit_and() => m_simd_and@compiler/check/builtins(),
+        arith_bit_or() => m_simd_or@compiler/check/builtins(),
+        arith_bit_xor() => m_simd_xor@compiler/check/builtins(),
+        arith_shift_left() => m_simd_shl@compiler/check/builtins(elem: elem),
+        arith_shift_right() => m_simd_shr@compiler/check/builtins(elem: elem),
+        arith_shift_right_zero() => m_simd_shr_zero@compiler/check/builtins(elem: elem),
+        arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() =>
+          panic("unsupported simd binary operator in finalize")
+      }, args: [self.finalize_expr(left), self.finalize_expr(right)]),
+      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+        | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) =>
+        if op.is_bool_or_append_arith() {
+          k_binary(op: op, kind: ik_i64@compiler/source(), shift_signed: false,
+            left: self.finalize_expr(left), right: self.finalize_expr(right))
+        } else {
+          k_binary(op: op, kind: self.concrete_int_kind(of),
+            shift_signed: if op.is_shift_arith() { self.concrete_int_kind(right_of).int_signed() } else { false },
+            left: self.finalize_expr(left), right: self.finalize_expr(right))
+        }
+    },
+    pe_cast(from, to, operand) =>
+      k_cast(from: self.concrete_int_kind(from), to: to, operand: self.finalize_expr(operand)),
+    pe_compare(ctx, kind, by, left_at, right_at, compared, left, right) =>
+      self.finalize_compare(e.at, ctx, kind, by, left_at, right_at, compared, left, right).kind,
+    pe_if(cond, then_block, else_block) => k_if(cond: self.finalize_expr(cond),
+      then_block: self.finalize_block(then_block), else_block: self.finalize_block(else_block)),
+    pe_call(ctx, name, shown, sig, type_args, args) => {
+      let concrete = self.all_concrete_ty(type_args);
+      ctx.check_constrained_args(e.at, shown, sig, sig.type_params, concrete);
+      ctx.call_kind(e.at, name, sig, concrete, self.finalize_exprs(args))
+    },
+    pe_call_indirect(callee, args) =>
+      k_call_indirect(callee: self.finalize_expr(callee), args: self.finalize_exprs(args)),
+    pe_make(tagged, case_index, fields) =>
+      k_make(tagged: tagged, case_index: case_index, fields: self.finalize_fields(fields)),
+    pe_block(body) => k_block(body: self.finalize_block(body)),
+    pe_get(target, index, of) => k_get(target: self.finalize_expr(target), index: index, of: self.concrete_ty(of)),
+    pe_region(body, kept) => k_region(body: self.finalize_block(body), kept: self.concrete_ty(kept)),
+    pe_switch(scrutinee, arms, of) =>
+      k_switch(scrutinee: self.finalize_expr(scrutinee), arms: self.finalize_arms(arms), of: self.concrete_ty(of)),
+    pe_shape(name, types, args) =>
+      k_shape(name: name, types: types.mapped(|t| self.concrete_ty(t)), args: self.finalize_exprs(args)),
+    pe_try(ctx, operand, is_result, ok_index, err_index, ret_union, ok_in, err_in, err_out) =>
+      self.finalize_try(e.at, ctx, operand, is_result, ok_index, err_index, ret_union, ok_in, err_in, err_out).kind,
+    pe_keep(blocks, exprs, value) => {
+      self.finalize_blocks(blocks);
+      self.finalize_exprs(exprs);
+      self.finalize_expr(value).kind
+    },
+    pe_ambient(name) => k_ambient(name: name),
+    pe_with(bindings, body) => k_with(bindings: self.finalize_ambient_binds(bindings), body: self.finalize_block(body)),
+    pe_set(name, is_ambient, value) => k_set(name: name, is_ambient: is_ambient, value: self.finalize_expr(value)),
+    pe_hole(hole) => match self.holes.value_of(hole) {
+      found(inner) => self.finalize_expr(inner).kind,
+      missing() => panic("missing deferred expression hole")
+    }
+  })
+}
+
+fn finalize_ambient_binds(self: solver@compiler/check/context, bindings: list[p_ambient_bind@compiler/check/context]) -> list[ambient_bind@compiler/check/checked] {
+  match bindings {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: ambient_bind@compiler/check/checked(name: head.name, value: self.finalize_expr(head.value)),
+      tail: self.finalize_ambient_binds(tail))
+  }
+}
+
+fn finalize_blocks(self: solver@compiler/check/context, blocks: list[p_block@compiler/check/context]) -> i64 {
+  match blocks {
+    nil() => 0,
+    cons(head, tail) => {
+      self.finalize_block(head);
+      self.finalize_blocks(tail)
+    }
+  }
+}
+
+fn finalize_exprs(self: solver@compiler/check/context, exprs: list[p_expr@compiler/check/context]) -> list[expr@compiler/check/checked] {
+  match exprs {
+    nil() => [],
+    cons(head, tail) => cons(head: self.finalize_expr(head), tail: self.finalize_exprs(tail))
+  }
+}
+
+fn finalize_fields(self: solver@compiler/check/context, fields: list[p_placed@compiler/check/context]) -> list[placed@compiler/check/checked] {
+  match fields {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: placed@compiler/check/checked(slot: head.slot, value: self.finalize_expr(head.value)),
+      tail: self.finalize_fields(tail))
+  }
+}
+
+fn finalize_arms(self: solver@compiler/check/context, arms: list[p_arm@compiler/check/context]) -> list[arm@compiler/check/checked] {
+  match arms {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: arm@compiler/check/checked(cases: head.cases, body: self.finalize_expr(head.body)),
+      tail: self.finalize_arms(tail))
+  }
+}
+
+fn finalize_stmts(self: solver@compiler/check/context, stmts: list[p_stmt@compiler/check/context]) -> list[stmt@compiler/check/checked] {
+  match stmts {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      ps_bind(name, value) => s_bind@compiler/check/checked(name: name, value: self.finalize_expr(value)),
+      ps_run(value) => s_run@compiler/check/checked(value: self.finalize_expr(value))
+    }, tail: self.finalize_stmts(tail))
+  }
+}
+
+pub fn finalize_block(self: solver@compiler/check/context, b: p_block@compiler/check/context) -> block@compiler/check/checked {
+  block@compiler/check/checked(stmts: self.finalize_stmts(b.stmts), result: self.finalize_expr(b.result))
+}
+
+fn compare_op(self: comparison@compiler/source) -> compare_op@compiler/check/checked {
+  match self {
+    c_eq() => cmp_eq(),
+    c_ne() => cmp_ne(),
+    c_lt() => cmp_lt(),
+    c_le() => cmp_le(),
+    c_gt() => cmp_gt(),
+    c_ge() => cmp_ge()
+  }
+}

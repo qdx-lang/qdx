@@ -1,0 +1,326 @@
+pub record fresh_var_got { id: i64, state: solver@compiler/check/context }
+
+pub fn with_error(self: solver@compiler/check/context, at: pos@compiler/source, message: bytes) -> solver@compiler/check/context {
+  self with { errors: cons(head: format_error@compiler/report(at, message), tail: self.errors) }
+}
+
+pub fn fresh_var(self: solver@compiler/check/context, kind: var_kind@compiler/check/context, origin: var_origin@compiler/check/context) -> fresh_var_got {
+  let id = self.next;
+  let info = var_info@compiler/check/context(kind: kind, origin: origin, bound: missing(), bound_at: missing());
+  fresh_var_got(id: id, state: self with { next: id + 1, vars: self.vars.with_entry(id, info) })
+}
+
+pub fn is_never_itype(self: itype@compiler/check/context) -> bool {
+  match self {
+    iv_fixed(t) => t.is_never@compiler/check/context(),
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => false
+  }
+}
+
+pub fn is_fixed_int(self: itype@compiler/check/context) -> bool {
+  match self {
+    iv_fixed(t) => t.is_int_type(),
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => false
+  }
+}
+
+fn itype_list_text(self: solver@compiler/check/context, args: list[itype@compiler/check/context], acc: list[bytes]) -> bytes {
+  match args {
+    nil() => acc.reversed().joined(", "),
+    cons(head, tail) => self.itype_list_text(tail, cons(head: self.itype_name(head), tail: acc))
+  }
+}
+
+fn itype_args_text(self: solver@compiler/check/context, args: list[itype@compiler/check/context], acc: list[bytes]) -> bytes {
+  match args {
+    nil() => "[" ++ acc.reversed().joined(", ") ++ "]",
+    cons(head, tail) => self.itype_args_text(tail, cons(head: self.itype_name(head), tail: acc))
+  }
+}
+
+pub fn itype_name(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> bytes {
+  let t = self.resolve(raw);
+  match t {
+    iv_var(id) => match self.var_of(id).kind {
+      vk_int() => "i64",
+      vk_general() => "_"
+    },
+    iv_record(name, args) | iv_union(name, args) => match args {
+      nil() => name,
+      cons(_, _) => name ++ self.itype_args_text(args, [])
+    },
+    iv_fn(params, ret) => "fn(" ++ self.itype_list_text(params, []) ++ ") -> " ++ self.itype_name(ret),
+    iv_vec(elem) => "vec[" ++ self.itype_name(elem) ++ "]",
+    iv_tuple(items) => match items {
+      nil() => "()",
+      cons(only, rest) => match rest {
+        nil() => "(" ++ self.itype_name(only) ++ ",)",
+        cons(_, _) => "(" ++ self.itype_list_text(items, []) ++ ")"
+      }
+    },
+    iv_fixed(fixed) => fixed.type_name()
+  }
+}
+
+fn contains_var(self: solver@compiler/check/context, target: i64, raw: itype@compiler/check/context) -> bool {
+  match self.resolve(raw) {
+    iv_var(id) => id == target,
+    iv_record(_, args) | iv_union(_, args) | iv_tuple(args) => self.any_contains_var(target, args),
+    iv_fn(params, ret) => self.any_contains_var(target, params) or self.contains_var(target, ret),
+    iv_vec(elem) => self.contains_var(target, elem),
+    iv_fixed(_) => false
+  }
+}
+
+fn any_contains_var(self: solver@compiler/check/context, target: i64, items: list[itype@compiler/check/context]) -> bool {
+  match items {
+    nil() => false,
+    cons(head, tail) => self.contains_var(target, head) or self.any_contains_var(target, tail)
+  }
+}
+
+fn origin_priority(self: var_origin@compiler/check/context) -> i64 {
+  match self {
+    o_empty_list(_) => 4,
+    o_type_param(_, _, _) => 3,
+    o_int(_) => 2,
+    o_result(_) => 1
+  }
+}
+
+fn merge_kind(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> var_kind@compiler/check/context {
+  match a {
+    vk_int() => vk_int(),
+    vk_general() => b
+  }
+}
+
+fn merged_bound_at(target: var_info@compiler/check/context, other: var_info@compiler/check/context, at: pos@compiler/source) -> maybe[pos@compiler/source] {
+  match target.bound_at {
+    found(_) => target.bound_at,
+    missing() => match other.bound_at {
+      found(_) => other.bound_at,
+      missing() => match target.kind {
+        vk_general() => match other.kind {
+          vk_int() => found(value: at),
+          vk_general() => missing()
+        },
+        vk_int() => missing()
+      }
+    }
+  }
+}
+
+fn bind_var_to_concrete(self: solver@compiler/check/context, id: i64, t: itype@compiler/check/context, at: pos@compiler/source) -> unify_res@compiler/check/context {
+  let info = self.var_of(id);
+  match info.kind {
+    vk_int() =>
+      if t.is_fixed_int() {
+        let updated = info with { bound: found(value: t), bound_at: found(value: at) };
+        u_ok(state: self with { vars: self.vars.with_entry(id, updated) })
+      } else { u_mismatch(decided_at: info.bound_at) },
+    vk_general() =>
+      if self.contains_var(id, t) { u_occurs() }
+      else {
+        let updated = info with { bound: found(value: t), bound_at: found(value: at) };
+        u_ok(state: self with { vars: self.vars.with_entry(id, updated) })
+      }
+  }
+}
+
+fn bind_two_vars(self: solver@compiler/check/context, a: i64, b: i64, at: pos@compiler/source) -> unify_res@compiler/check/context {
+  if a == b { u_ok(state: self) }
+  else {
+    let ia = self.var_of(a);
+    let ib = self.var_of(b);
+    let keep_a = ia.origin.origin_priority() >= ib.origin.origin_priority();
+    let keep_id = if keep_a { a } else { b };
+    let drop_id = if keep_a { b } else { a };
+    let keep_info = if keep_a { ia } else { ib };
+    let drop_info = if keep_a { ib } else { ia };
+    let next_keep = var_info@compiler/check/context(
+      kind: merge_kind(keep_info.kind, drop_info.kind),
+      origin: keep_info.origin,
+      bound: missing(),
+      bound_at: merged_bound_at(keep_info, drop_info, at));
+    let next_drop = drop_info with { bound: found(value: iv_var(id: keep_id)) };
+    u_ok(state: self with {
+      vars: self.vars.with_entry(keep_id, next_keep).with_entry(drop_id, next_drop)
+    })
+  }
+}
+
+fn unify_lists(self: solver@compiler/check/context, xs: list[itype@compiler/check/context], ys: list[itype@compiler/check/context], at: pos@compiler/source) -> unify_res@compiler/check/context {
+  match xs {
+    nil() => match ys {
+      nil() => u_ok(state: self),
+      cons(_, _) => u_mismatch(decided_at: missing())
+    },
+    cons(hx, tx) => match ys {
+      nil() => u_mismatch(decided_at: missing()),
+      cons(hy, ty) => match self.unify_types(hx, hy, at) {
+        u_ok(next) => next.unify_lists(tx, ty, at),
+        u_occurs() => u_occurs(),
+        u_mismatch(d) => u_mismatch(decided_at: d)
+      }
+    }
+  }
+}
+
+pub record resolved_origin { value: itype@compiler/check/context, decided_at: maybe[pos@compiler/source] }
+
+pub fn resolve_origin(self: solver@compiler/check/context, t: itype@compiler/check/context, decided: maybe[pos@compiler/source]) -> resolved_origin {
+  match t {
+    iv_var(id) => {
+      let info = self.var_of(id);
+      let next_decided = match decided {
+        found(_) => decided,
+        missing() => info.bound_at
+      };
+      match info.bound {
+        missing() => resolved_origin(value: t, decided_at: next_decided),
+        found(inner) => self.resolve_origin(inner, next_decided)
+      }
+    },
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => resolved_origin(value: t, decided_at: decided)
+  }
+}
+
+fn first_decided(a: maybe[pos@compiler/source], b: maybe[pos@compiler/source]) -> maybe[pos@compiler/source] {
+  match a {
+    found(_) => a,
+    missing() => b
+  }
+}
+
+pub fn unify_types(self: solver@compiler/check/context, a_raw: itype@compiler/check/context, b_raw: itype@compiler/check/context, at: pos@compiler/source) -> unify_res@compiler/check/context {
+  let ra = self.resolve_origin(a_raw, missing());
+  let rb = self.resolve_origin(b_raw, missing());
+  let a = ra.value;
+  let b = rb.value;
+  let err_decided = first_decided(ra.decided_at, rb.decided_at);
+  if a == b { u_ok(state: self) }
+  else {
+    match a {
+      iv_var(id_a) => match b {
+        iv_var(id_b) => self.bind_two_vars(id_a, id_b, at),
+        iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => self.bind_var_to_concrete(id_a, b, at)
+      },
+      iv_record(na, args_a) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_record(nb, args_b) =>
+          if na != nb { u_mismatch(decided_at: err_decided) }
+          else { self.unify_lists(args_a, args_b, at) },
+        iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_union(na, args_a) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_union(nb, args_b) =>
+          if na != nb { u_mismatch(decided_at: err_decided) }
+          else { self.unify_lists(args_a, args_b, at) },
+        iv_record(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_fn(params_a, ret_a) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_fn(params_b, ret_b) =>
+          if params_a.len() != params_b.len() { u_mismatch(decided_at: err_decided) }
+          else {
+            match self.unify_lists(params_a, params_b, at) {
+              u_ok(next) => next.unify_types(ret_a, ret_b, at),
+              u_occurs() => u_occurs(),
+              u_mismatch(d) => u_mismatch(decided_at: first_decided(d, err_decided))
+            }
+          },
+        iv_record(_, _) | iv_union(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_vec(ea) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_vec(eb) => self.unify_types(ea, eb, at),
+        iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_tuple(xs) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_tuple(ys) =>
+          if xs.len() != ys.len() { u_mismatch(decided_at: err_decided) }
+          else { self.unify_lists(xs, ys, at) },
+        iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
+      },
+      iv_fixed(_) => match b {
+        iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
+        iv_fixed(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) =>
+          u_mismatch(decided_at: err_decided)
+      }
+    }
+  }
+}
+test unify_rejects_occurs_check {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let r1 = empty_solver@compiler/check/context().fresh_var(vk_general(), o_empty_list(at: at));
+  let nested = iv_union@compiler/check/context(name: "list", args: [iv_var(id: r1.id)]);
+  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
+  let rec_a = iv_record@compiler/check/context(name: "a", args: [i64_t]);
+  let rec_b = iv_record@compiler/check/context(name: "b", args: [i64_t]);
+  let uni_a = iv_union@compiler/check/context(name: "u1", args: [i64_t]);
+  let uni_b = iv_union@compiler/check/context(name: "u2", args: [i64_t]);
+  let fn1 = iv_fn@compiler/check/context(params: [i64_t], ret: i64_t);
+  let fn2 = iv_fn@compiler/check/context(params: [i64_t, i64_t], ret: i64_t);
+  r1.state.unify_types(iv_var(id: r1.id), nested, at).is_occurs()
+    and not r1.state.unify_types(rec_a, iv_record(name: "a", args: [iv_var(id: r1.id)]), at).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(rec_a, rec_b, at).is_mismatch()
+    and not r1.state.unify_types(uni_a, iv_union(name: "u1", args: [iv_var(id: r1.id)]), at).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(uni_a, uni_b, at).is_mismatch()
+    and not r1.state.unify_types(fn1, iv_fn(params: [iv_var(id: r1.id)], ret: i64_t), at).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(fn1, fn2, at).is_mismatch()
+    and r1.state.unify_types(iv_fn(params: [iv_var(id: r1.id)], ret: i64_t),
+      iv_fn(params: [nested, i64_t], ret: i64_t), at).is_mismatch()
+}
+test unify_tracks_decided_position_across_uses {
+  let at1 = pos@compiler/source(file: "a.qdx", line: 2, col: 5);
+  let at2 = pos@compiler/source(file: "a.qdx", line: 3, col: 5);
+  let r1 = empty_solver@compiler/check/context().fresh_var(vk_general(), o_empty_list(at: at1));
+  let after1 = r1.state.unify_assign(at1, "first", iv_var(id: r1.id), iv_fixed(t: t_bytes()));
+  after1.unify_types(iv_var(id: r1.id), iv_fixed(t: t_bool()), at2).mismatch_decided() == found(value: at1)
+}
+
+pub fn mismatch_suffix(at: pos@compiler/source, decided: maybe[pos@compiler/source]) -> bytes {
+  match decided {
+    missing() => "",
+    found(earlier) =>
+      if earlier.file == at.file and earlier.line == at.line { "" }
+      else { "; type was fixed at " ++ position_text@compiler/report(earlier) }
+  }
+}
+
+pub fn unify_assign(self: solver@compiler/check/context, at: pos@compiler/source, what: bytes, want: itype@compiler/check/context, got: itype@compiler/check/context) -> solver@compiler/check/context {
+  if self.resolve(got).is_never_itype() { self }
+  else {
+    match self.unify_types(want, got, at) {
+      u_ok(next) => next,
+      u_occurs() => self.with_error(at, what ++ " has an infinite type"),
+      u_mismatch(decided) => self.with_error(at,
+        what ++ " must be " ++ self.itype_name(want) ++ " but is " ++ self.itype_name(got)
+          ++ mismatch_suffix(at, decided))
+    }
+  }
+}
+
+fn is_occurs(self: unify_res@compiler/check/context) -> bool {
+  match self {
+    u_occurs() => true,
+    u_ok(_) | u_mismatch(_) => false
+  }
+}
+
+fn is_mismatch(self: unify_res@compiler/check/context) -> bool {
+  match self {
+    u_mismatch(_) => true,
+    u_ok(_) | u_occurs() => false
+  }
+}
+
+fn mismatch_decided(self: unify_res@compiler/check/context) -> maybe[pos@compiler/source] {
+  match self {
+    u_mismatch(at) => at,
+    u_ok(_) | u_occurs() => missing()
+  }
+}

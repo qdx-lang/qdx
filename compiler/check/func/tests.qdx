@@ -1,0 +1,163 @@
+pub record scan {
+  calls_subject: bool, names: list[bytes], callees: list[bytes], expect_at: maybe[pos@compiler/source],
+  argument: maybe[bytes]
+}
+
+pub fn no_scan() -> scan {
+  scan(calls_subject: false, names: [], callees: [], expect_at: missing(), argument: missing())
+}
+
+fn with_call(self: scan, subject: bytes, name: bytes) -> scan {
+  self with {
+    calls_subject: self.calls_subject or name == subject,
+    callees: if self.callees.contains(name) { self.callees } else { cons(head: name, tail: self.callees) }
+  }
+}
+
+fn with_name(self: scan, name: bytes) -> scan {
+  self with { names: cons(head: name, tail: self.names) }
+}
+
+fn argument_builtin(self: machine_op@compiler/check/builtins) -> maybe[bytes] {
+  match self {
+    m_arg() => found(value: "arg"),
+    m_arg_count() => found(value: "arg_count"),
+    m_raw_args() => found(value: "raw_args"),
+    m_opaque(_) => missing(),
+    m_raw_kernel_call() => found(value: "raw_kernel_call"),
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke()
+      | m_raw_word() | m_raw_store() | m_raw_copy()
+      | m_heap_size() | m_byte() | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_no_entity()
+      | m_expect() | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_)
+      | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+      | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => missing()
+  }
+}
+
+fn with_builtin(self: scan, at: pos@compiler/source, which: machine_op@compiler/check/builtins) -> scan {
+  let expect_at = if which == m_expect() and self.expect_at == missing() { found(value: at) }
+    else { self.expect_at };
+  let argument = match self.argument {
+    found(name) => self.argument,
+    missing() => which.argument_builtin()
+  };
+  self with { expect_at: expect_at, argument: argument }
+}
+
+pub fn scanned(self, subject: bytes, s: scan) -> scan derived {
+  fold field in self from found = s {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.scanned(subject, found) } else { found }
+  }
+}
+
+pub fn scanned(self: expr@compiler/check/checked, subject: bytes, s: scan) -> scan {
+  match self.kind {
+    k_var(name) => s.with_name(name),
+    k_call(name, type_args, args) => args.scanned(subject, s.with_call(subject, name)),
+    k_fn(name, _, _, captures) => captures.scanned(subject, s.with_name(name).with_call(subject, name)),
+    k_builtin(which, args) => args.scanned(subject, s.with_builtin(self.at, which)),
+    others => derived self.scanned(subject, s)
+  }
+}
+
+fn shares_a_name(self: list[bytes], wanted: list[bytes]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => wanted.contains(head) or tail.shares_a_name(wanted)
+  }
+}
+
+fn depends_on_subject(self: expr@compiler/check/checked, subject: bytes, carriers: list[bytes]) -> bool {
+  let s = self.scanned(subject, no_scan());
+  s.calls_subject or s.names.shares_a_name(carriers)
+}
+
+fn subject_carriers(self: list[stmt@compiler/check/checked], subject: bytes, carriers: list[bytes])
+  -> list[bytes] {
+  match self {
+    nil() => carriers,
+    cons(head, tail) => tail.subject_carriers(subject, match head {
+      s_bind(name, value) =>
+        if value.depends_on_subject(subject, carriers) { cons(head: name, tail: carriers) }
+        else { carriers },
+      s_run(value) => carriers
+    })
+  }
+}
+
+fn not_a_claim(at: pos@compiler/source) -> never {
+  fail@compiler/report(at,
+    "a claim is comparisons and calls joined with 'and'; move anything else into a let or a function")
+}
+
+fn claim_shape(self: expr@compiler/source, parts: i64) -> i64 {
+  match self.kind {
+    e_binary(op, left, right) => match op {
+      op_and() =>
+        if parts == 1 {
+          fail@compiler/report(self.at, "a claim's parts are joined by 'and' without parentheses; remove the parentheses")
+        } else { left.claim_shape(parts - 1); right.claim_shape(1) },
+      op_or() => fail@compiler/report(self.at,
+        "'or' cannot join the parts of a claim; write one test for each case"),
+      op_compare(_, _) => 0,
+      op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_append(_)
+        | op_bit_and() | op_bit_or() | op_bit_xor() | op_shift_left()
+        | op_shift_right() | op_shift_right_zero() => not_a_claim(self.at)
+    },
+    e_not(operand) => match operand.kind {
+      e_call(name, type_args, args, dotted, lookup) => 0,
+      e_call_expr(_, _) => 0,
+      e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_closure(_, _, _) | e_neg(_)
+        | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_make(_, _, _)
+        | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_)
+        | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
+        | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+        not_a_claim(self.at)
+    },
+    e_call(name, type_args, args, dotted, lookup) => 0,
+    e_call_expr(_, _) => 0,
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_closure(_, _, _) | e_neg(_)
+      | e_complement(_) | e_if(_, _, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _)
+      | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+      | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) => not_a_claim(self.at)
+  }
+}
+
+fn check_test_body(self: func@compiler/source, t: test_of@compiler/source, body: block@compiler/check/checked,
+  body_type: ty@compiler/source) -> i64 {
+  let test_name = self.name.bare_name@compiler/source();
+  let subject_name = t.subject.bare_name@compiler/source();
+  match t.stops {
+    missing() => {
+      if body_type != t_bool() and not body_type.is_never@compiler/check/context() {
+        fail@compiler/report(self.body.result.at, "test '" ++ test_name
+          ++ "' must produce bool, or be declared with stops \"message\"")
+      };
+      self.body.result.claim_shape(t.parts.len())
+    },
+    found(message) => 0
+  };
+  let all = body.scanned(t.subject, no_scan());
+  match all.expect_at {
+    found(at) => fail@compiler/report(at,
+      "a test's claim is its value; write the condition as the claim, not inside 'expect'"),
+    missing() => 0
+  };
+  if not all.calls_subject {
+    fail@compiler/report(self.at, "test '" ++ test_name ++ "' does not call '" ++ subject_name
+      ++ "', the function it belongs to")
+  } else if not body.result.depends_on_subject(t.subject,
+    body.stmts.subject_carriers(t.subject, [])) {
+    fail@compiler/report(self.body.result.at, "the claim of test '" ++ test_name
+      ++ "' does not use the result of '" ++ subject_name ++ "'")
+  } else { 0 }
+}

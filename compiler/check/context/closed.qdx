@@ -1,0 +1,129 @@
+pub record closing {
+  types: map[bytes, ty@compiler/source], names: map[bytes, bytes], params: list[bytes], module: bytes,
+  records: map[bytes, ty@compiler/source]
+}
+
+pub fn closing_of(params: list[bytes], members: list[ty@compiler/source], at: pos@compiler/source) -> closing {
+  closing(types: params.bindings_of@compiler/source(members), names: params.member_names(members), params: params,
+    module: at.file.module_of@compiler/source(), records: empty_map())
+}
+
+fn records_replaced(self: ty@compiler/source, records: map[bytes, ty@compiler/source]) -> ty@compiler/source {
+  match self {
+    t_record(name, args) => match records.value_of(name) {
+      found(replacement) => if args.len() == 0 { replacement } else { t_record(name: name, args: args.all_records_replaced(records)) },
+      missing() => t_record(name: name, args: args.all_records_replaced(records))
+    },
+    t_union(name, args) => t_union(name: name, args: args.all_records_replaced(records)),
+    t_fn(params, ret) => t_fn(params: params.all_records_replaced(records), ret: ret.records_replaced(records)),
+    t_vec(elem) => t_vec(elem: elem.records_replaced(records)),
+    t_tuple(items) => t_tuple(items: items.all_records_replaced(records)),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) | t_simd(_) => self
+  }
+}
+
+fn all_records_replaced(self: list[ty@compiler/source], records: map[bytes, ty@compiler/source]) -> list[ty@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.records_replaced(records), tail: tail.all_records_replaced(records))
+  }
+}
+
+fn member_names(self: list[bytes], members: list[ty@compiler/source]) -> map[bytes, bytes] {
+  match self {
+    nil() => empty_map(),
+    cons(head, tail) => match members {
+      nil() => empty_map(),
+      cons(member, later) => tail.member_names(later).with_entry(head, member.type_name())
+    }
+  }
+}
+
+fn call_name(self: closing, name: bytes) -> bytes {
+  let own = not name.has_address@compiler/source() or name.address_part@compiler/source() == self.module;
+  match self.names.value_of(name.bare_name@compiler/source()) {
+    found(member) => if own { member } else { name },
+    missing() => name
+  }
+}
+
+fn closed(self, c: closing) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/source]() { field.value.closed(c) }
+      else if type_holds[field.type, ty@compiler/source]() { field.value.closed(c) }
+      else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn closed(self: ty@compiler/source, c: closing) -> ty@compiler/source { self.records_replaced(c.records).substituted(c.types) }
+
+fn closed(self: expr@compiler/source, c: closing) -> expr@compiler/source {
+  match self.kind {
+    e_call(name, type_args, args, dotted, lookup) => self with { kind: e_call(name: if dotted { name } else { c.call_name(name) },
+      type_args: type_args.closed(c), args: args.closed(c), dotted: dotted, lookup: lookup) },
+    e_int(_, _, _) | e_bool(_) | e_bytes(_) | e_var(_) => self,
+    others => derived self.closed(c)
+  }
+}
+
+fn params_closed(self: list[param@compiler/source], c: closing) -> list[param@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { type: head.type.closed(c) }, tail: tail.params_closed(c))
+  }
+}
+
+pub fn without_params(self: list[bytes], gone: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if gone.contains(head) { tail.without_params(gone) }
+      else { cons(head: head, tail: tail.without_params(gone)) }
+  }
+}
+
+pub fn constraints_without(self: list[type_constraint@compiler/source], gone: list[bytes]) -> list[type_constraint@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if gone.contains(head.param) { tail.constraints_without(gone) }
+      else { cons(head: head, tail: tail.constraints_without(gone)) }
+  }
+}
+
+pub fn func_closed(self: func@compiler/source, c: closing, name: bytes) -> func@compiler/source {
+  self with {
+    name: name,
+    type_params: self.type_params.without_params(c.params),
+    constraints: self.constraints.constraints_without(c.params),
+    params: self.params.params_closed(c),
+    ret: self.ret.closed(c),
+    body: self.body.closed(c)
+  }
+}
+
+fn members_kept(self: list[ty@compiler/source], allowed: list[ty@compiler/source]) -> list[ty@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if allowed.contains(head) { cons(head: head, tail: tail.members_kept(allowed)) }
+      else { tail.members_kept(allowed) }
+  }
+}
+
+pub fn members_for(self: list[type_constraint@compiler/source], param: bytes, table: map[bytes, list[ty@compiler/source]],
+  so_far: maybe[list[ty@compiler/source]]) -> maybe[list[ty@compiler/source]] {
+  match self {
+    nil() => so_far,
+    cons(head, tail) => tail.members_for(param, table,
+      if head.param != param { so_far } else {
+        match table.value_of(head.trait) {
+          missing() => so_far,
+          found(members) => match so_far {
+            missing() => found(value: members),
+            found(earlier) => found(value: earlier.members_kept(members))
+          }
+        }
+      })
+  }
+}
+
+pub record closed_param { param: bytes, members: list[ty@compiler/source] }

@@ -20,11 +20,22 @@ compiler/
     checked/     the checked tree, which ir/ reads
     builtins/    the built-in functions and their machine operations
     hash/        each function's identity by the BLAKE3 hash of its code
-    declare/     the symbol table and the checks on declarations
-    infer/       typing one function body
-    derive/      derived functions, fold, build, reflection and refusals for one type
-    mono/        copies of generic functions, function-type variants, the closure flow analysis
+    context/     the symbol table, declarations, the solver's types, the pending tree and generic templates every stage reads
+    declare/     the checks on declarations
+      consts/      evaluating constants and embeds
+      closed/      expanding closed traits
+    func/        checking one function
+      infer/       typing its body
+      unify/       solving its types
+      finalize/    the pending tree to the checked tree
+    rounds/      checking functions until none is newly wanted
+    derive/      derived functions, fold, build and reflection for one type
+    traits/      the checks on impls
+    mono/        copies of generic functions and function-type variants
+      flow/        the closure flow analysis
     ambient/     inferring and lowering ambients
+    refuse/      the refusals a program asks for
+    tests/       expanding and checking a program's tests
   ir/          the checked program to optimised IR, with the IR and one file per pass
   codegen/     the IR to an executable, and a checked program or a program's directory to one
     x86/         encoding instructions and the code tree, knowing nothing of qdx
@@ -88,11 +99,15 @@ This is the change with the largest effect on size, and it comes before the file
 
 ## `check/`
 
-`check/` does three jobs that call each other. It types a function body, decides what more the program needs, such as a derived `show` for a record or a variant of `==` for a function type, and generates that code, which it then types. Typing a call asks derivation for a body, derivation hands it back to typing, every round runs through `checked_rounds`, and the function-type variants enter it again from `variants.qdx`. One `context` record with 17 fields carries everything through every file.
+`check/` was thought to do three jobs that call each other, typing a body, deciding what more the program needs and generating that code. Measured function by function on 1 December 2026, they do not. Typing never calls derivation: it leaves what it needs in its pending tree, and the rounds ask derivation for it. The only real cycles are walks over one tree each, the 48 functions that type an expression, the 31 that derive, and smaller ones that finalize, lower ambients, follow closures and evaluate refusals. The files only looked tangled because helpers sat beside the walks that used them.
 
-The fix is the rule on requests. Typing a function returns its checked tree and a list of wants. Derivation takes one want and returns the code for it. A driver in `check/` itself loops until no want is new, and is the only code that sees both sides. `context` splits into the declarations, which are fixed once declared, and the state of one function being typed, its solver, locals, `mut` names and expected result, which can travel as ambients.
+So `check/` is built as stages, each placed at the lowest common ancestor of the stages that use it, with the door in `check.qdx` running them in order: declare, the rounds, the monomorphic copies, ambients, refusals and tests.
 
-The order of the parts inside `check/`, from the bottom, is `checked`, `builtins` and `hash`, then `declare`, then `infer` and `derive`, then `mono` and `ambient`, with the driver on top. The cut is measured, not assumed. After `declare` is split out, the dependency graph of the rest is computed again, and each later cut is made only where it leaves no cycle.
+- `context` is the vocabulary every stage speaks: the symbol table and declarations, the solver's types, the pending tree, generic templates and the shapes of reflection.
+- `declare` checks declarations, with `consts` and `closed` inside it. `consts` types its constant expressions through `func/infer`, the one place a stage reaches into another's child, since evaluating a constant is typing an expression.
+- `func` checks one function: `infer` types it, `unify` solves its types, `finalize` turns the pending tree into the checked tree.
+- `rounds` loops until no function is newly wanted, through `func` and `derive`.
+- `derive` writes derived functions, `traits` checks impls, `mono` makes the monomorphic copies and variants with the closure flow analysis in `mono/flow`, and `ambient`, `refuse` and `tests` are later passes the door runs once each.
 
 `declare` is also where families of functions that take `self` get a sturdier form. Labels such as `total[list[step]]` key the symbol table by text today, and a pass after parsing gives full-type labels only where two functions collide. `declare` will keep one family per name with the `self` type of each member, and a dot call will pick the member whose `self` type matches the value before the dot, so neither the labels nor the pass are needed.
 
@@ -119,5 +134,5 @@ These are the seams each large file already has. They are checked again after th
 1. Built: the tree of components, with the stages run where they live, `test/` cut into `cache`, `run`, `mutants` and `coverage`, and the compiler's system calls behind `std`, each move leaving `tasks` and the examples byte for byte the same. `elf/` sits in `codegen/` until step 3 makes `exec/` and puts it there. It came first so that every later step, the walkers included, is written in the place it ends up.
 2. Built: the walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, each step leaving `tasks` and the examples byte for byte the same and every benchmark measured. The walks still written by hand are those whose every case does its own work, such as typing, the closure flow analysis, constant evaluation and turning the pending tree into the checked one, and the functions for `term`, `list[step]` and blocks that pass a scope from one step to the next. Unboxing removes the `part` records a derived `build` makes, so a derived rewrite uses no more heap than the same rewrite written by hand.
 3. Built: `codegen/`, with `x86` at its bottom, `destination` and `target` above it, `exec` and its `linux` modules as step 3 of `targets.md`, and `emit.qdx` split into the two stages of the tree above, each move leaving `tasks` and the examples byte for byte the same. The stages follow the program: `codegen.qdx` runs the IR passes and asks `program` for the image, `program.qdx` emits each function through `function`, adds the parts a program carries once, and lays them out, and `function.qdx` enters a function and emits its body. Each part sits at the lowest common ancestor of the stages that use it, found by listing which function uses which. Only 14 functions call each other back and forth, the values, terms, `if` and `match` of `function/body`, since a value can hold a `match` whose arms hold values. Every other function sat beside them only by chance, and moved below them. The modules that held two jobs were split by what each stage reaches: the builtin code emitted inside a function went to `function/body/inline` and the routines a program carries once to `program/runtime`, and reading a function value went to `inline` while descriptors, entries and tables went to `program/values`. The layout of bytes, vectors and descriptors, which both sides read, went to `places`. What both stages share is the vocabulary they speak, `x86`, `destination`, `target`, `places` and `exec`, as every component shares `report` and `source`. Most functions here take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call between modules carries the module's address, which also makes each use of a module easy to find.
-4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
+4. Built: `check/` as the stages under `## check/`, each move leaving `tasks` and the examples byte for byte the same, also when built by a compiler built from the new source. Derivation returning code for wants needed no change, since typing already does not call it. Still open is one family per name in `declare`, as described there.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.

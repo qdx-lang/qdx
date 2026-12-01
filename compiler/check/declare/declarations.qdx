@@ -1,0 +1,273 @@
+fn with_family(self: map[bytes, symbol@compiler/check/context], at: maybe[pos@compiler/source], label: bytes, language: bool)
+  -> map[bytes, symbol@compiler/check/context] {
+  if not label.is_labelled@compiler/source() { self }
+  else {
+    let family = label.unlabelled@compiler/source();
+    let bare = family.bare_name@compiler/source();
+    match self.value_of(bare) {
+      found(other) =>
+        if not language and other.is_language() and not other.is_family() { self.family_taken(at, family, other) }
+        else { 0 },
+      missing() => 0
+    };
+    match self.value_of(family) {
+      missing() => self.with_entry(family, d_family@compiler/check/context(variants: [label], language: language).plain()),
+      found(earlier) => match earlier.declared {
+        d_family(variants, was_language) => self.with_entry(family,
+          d_family@compiler/check/context(variants: cons(head: label, tail: variants), language: was_language or language).plain()),
+        d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
+          | d_union(_) | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test()
+          | d_trait(_) => self.family_taken(at, family, earlier)
+      }
+    }
+  }
+}
+
+fn family_name(self: func@compiler/source) -> bytes {
+  match self.impl_of {
+    missing() => self.name,
+    found(_) => self.name.unlabelled@compiler/source()
+  }
+}
+
+fn family_taken(self: map[bytes, symbol@compiler/check/context], at: maybe[pos@compiler/source], family: bytes, earlier: symbol@compiler/check/context)
+  -> never {
+  match at {
+    missing() => panic("two built-ins share the name " ++ family),
+    found(value) => fail@compiler/report(value, "'" ++ family.bare_name@compiler/source() ++ "' is already "
+      ++ earlier.symbol_text())
+  }
+}
+
+fn with_builtin_functions(self: map[bytes, symbol@compiler/check/context], signatures: list[signature@compiler/check/builtins])
+  -> map[bytes, symbol@compiler/check/context] {
+  match signatures {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.name, d_builtin_function@compiler/check/context(sig: head).plain())
+      .with_family(missing(), head.name, true)
+      .with_builtin_functions(tail)
+  }
+}
+
+fn with_builtin_types(self: map[bytes, symbol@compiler/check/context], names: list[bytes]) -> map[bytes, symbol@compiler/check/context] {
+  match names {
+    nil() => self,
+    cons(head, tail) =>
+      self.with_entry(head, d_builtin_type@compiler/check/context().plain()).with_builtin_types(tail)
+  }
+}
+
+pub fn builtin_symbols() -> map[bytes, symbol@compiler/check/context] {
+  empty_map()
+    .with_builtin_functions(builtin_signatures@compiler/check/builtins([]))
+    .with_builtin_types(["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "bool", "bytes", "never", "entity"])
+}
+
+fn check_fields(at: pos@compiler/source, owner: bytes, fields: list[param@compiler/source], seen: list[bytes]) -> i64 {
+  match fields {
+    nil() => 0,
+    cons(head, tail) =>
+      if seen.contains(head.name) {
+        fail@compiler/report(at, "field '" ++ head.name ++ "' of '" ++ owner ++ "' is declared more than once")
+      } else {
+        check_fields(at, owner, tail, cons(head: head.name, tail: seen))
+      }
+  }
+}
+
+pub fn declare_records(self: map[bytes, symbol@compiler/check/context], records: list[record_decl@compiler/source])
+  -> map[bytes, symbol@compiler/check/context] {
+  match records {
+    nil() => self,
+    cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, []);
+      self.declared_once@compiler/check/context(head.at, head.name, d_record@compiler/check/context(decl: head).plain())
+        .declare_records(tail)
+    }
+  }
+}
+
+fn declare_cases(self: map[bytes, symbol@compiler/check/context], owner: union_decl@compiler/source, cases: list[case_decl@compiler/source],
+  index: i64, from_world: maybe[bytes]) -> map[bytes, symbol@compiler/check/context] {
+  match cases {
+    nil() => self,
+    cons(head, tail) => {
+      check_fields(head.at, head.name, head.fields, []);
+      let s = symbol@compiler/check/context(declared: d_case(owner: owner, index: index, fields: head.fields), at: missing(),
+        from_world: from_world);
+      self.declared_once@compiler/check/context(head.at, head.name, s)
+        .declare_cases(owner, tail, index + 1,
+        from_world)
+    }
+  }
+}
+
+pub fn declare_unions(self: map[bytes, symbol@compiler/check/context], unions: list[union_decl@compiler/source],
+  from_world: maybe[bytes]) -> map[bytes, symbol@compiler/check/context] {
+  match unions {
+    nil() => self,
+    cons(head, tail) => {
+      let s = symbol@compiler/check/context(declared: d_union(decl: head), from_world: from_world, at: missing());
+      let with_union = self.declared_once@compiler/check/context(head.at, head.name, s);
+      with_union.declare_cases(head, head.cases, 0, from_world)
+        .declare_unions(tail,
+        from_world)
+    }
+  }
+}
+
+pub fn declare_funcs(self: map[bytes, symbol@compiler/check/context], funcs: list[func@compiler/source]) -> map[bytes, symbol@compiler/check/context] {
+  match funcs {
+    nil() => self,
+    cons(head, tail) => self.declared_once@compiler/check/context(head.at, head.name, match head.test {
+        missing() => d_function@compiler/check/context(sig: head.signature_of()).plain(),
+        found(_) => d_test@compiler/check/context().plain()
+      })
+      .with_family(found(value: head.at), head.family_name(), false)
+      .declare_funcs(tail)
+  }
+}
+
+fn signature_of(self: func@compiler/source) -> signature@compiler/check/builtins {
+  signature(name: self.name, type_params: self.type_params, constraints: self.constraints,
+    params: self.params.param_types@compiler/source(), ret: self.ret,
+    builtin: missing(), takes_self: self.params.takes_self@compiler/source())
+}
+
+fn trait_signature(self: trait_func@compiler/source, trait: bytes) -> signature@compiler/check/builtins {
+  signature(name: self.name, type_params: cons(head: self_param@compiler/source, tail: self.type_params),
+    constraints: cons(head: type_constraint@compiler/source(param: self_param@compiler/source, trait: trait), tail: self.constraints),
+    params: self.params.param_types@compiler/source(), ret: self.ret,
+    builtin: missing(), takes_self: self.params.takes_self@compiler/source())
+}
+
+fn scoped_name(owner: bytes, name: bytes) -> bytes {
+  let mark = address_mark@compiler/source;
+  if owner.has_address@compiler/source() { name ++ mark ++ owner.address_part@compiler/source() }
+  else { name }
+}
+
+pub fn check_type_params(self: map[bytes, symbol@compiler/check/context], at: pos@compiler/source, owner: bytes, params: list[bytes],
+  seen: list[bytes]) -> i64 {
+  match params {
+    nil() => 0,
+    cons(head, tail) =>
+      if seen.contains(head) {
+        fail@compiler/report(at, "type parameter '" ++ head ++ "' is declared more than once")
+      } else {
+        match self.value_of(scoped_name(owner, head)) {
+          found(earlier) => fail@compiler/report(at, "'" ++ head ++ "' is already " ++ earlier.symbol_text()),
+          missing() => match self.value_of(head) {
+            found(language) =>
+              if language.is_language() {
+                fail@compiler/report(at, "'" ++ head ++ "' is already " ++ language.symbol_text())
+              } else { self.check_type_params(at, owner, tail, cons(head: head, tail: seen)) },
+            missing() => self.check_type_params(at, owner, tail, cons(head: head, tail: seen))
+          }
+        }
+      }
+  }
+}
+
+pub fn check_func_params(self: map[bytes, symbol@compiler/check/context], funcs: list[func@compiler/source]) -> i64 {
+  match funcs {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_type_params(head.at, head.name, head.type_params, []);
+      self.check_func_params(tail)
+    }
+  }
+}
+
+fn check_field_types(self: context@compiler/check/context, at: pos@compiler/source, fields: list[param@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match fields {
+    nil() => errors,
+    cons(head, tail) => self.check_field_types(at, tail, self.check_type_written(at, head.type, errors))
+  }
+}
+
+pub fn check_record_types(self: context@compiler/check/context, records: list[record_decl@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match records {
+    nil() => errors,
+    cons(head, tail) => self.check_record_types(tail, self.check_field_types(head.at, head.fields, errors))
+  }
+}
+
+fn check_case_types(self: context@compiler/check/context, cases: list[case_decl@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match cases {
+    nil() => errors,
+    cons(head, tail) => self.check_case_types(tail, self.check_field_types(head.at, head.fields, errors))
+  }
+}
+
+pub fn check_union_types(self: context@compiler/check/context, unions: list[union_decl@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match unions {
+    nil() => errors,
+    cons(head, tail) => self.check_union_types(tail, self.check_case_types(head.cases, errors))
+  }
+}
+
+pub fn check_func_types(self: context@compiler/check/context, funcs: list[func@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match funcs {
+    nil() => errors,
+    cons(head, tail) => {
+      let e1 = self.check_field_types(head.at, head.params, errors);
+      let e2 = self.check_type_written(head.at, head.ret, e1);
+      let e3 = self.check_self_is_no_field(head, e2);
+      self.check_func_types(tail, e3)
+    }
+  }
+}
+
+fn check_self_is_no_field(self: context@compiler/check/context, f: func@compiler/source, errors: list[bytes]) -> list[bytes] {
+  match f.params {
+    nil() => errors,
+    cons(first, _) =>
+      if first.name != self_param@compiler/source { errors }
+      else {
+        match first.type {
+          t_record(name, _) => match self.record_fields(name) {
+            missing() => errors,
+            found(fields) => {
+              let bare = f.name.bare_name@compiler/source();
+              if fields.param_names@compiler/source().contains(bare) {
+                cons(head: format_error@compiler/report(f.at, "'" ++ bare ++ "' takes self of type '" ++ name
+                  ++ "', which has a field named '" ++ bare ++ "'; rename one, so that value." ++ bare
+                  ++ " and value." ++ bare ++ "() are not both written"), tail: errors)
+              } else { errors }
+            }
+          },
+          t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_union(_, _)
+            | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => errors
+        }
+      }
+  }
+}
+
+pub fn declare_consts(self: map[bytes, symbol@compiler/check/context], consts: list[const_decl@compiler/source]) -> map[bytes, symbol@compiler/check/context] {
+  match consts {
+    nil() => self,
+    cons(head, tail) =>
+      self.declared_once@compiler/check/context(head.at, head.name, d_constant@compiler/check/context().plain()).declare_consts(tail)
+  }
+}
+
+pub fn check_record_params(self: map[bytes, symbol@compiler/check/context], records: list[record_decl@compiler/source]) -> i64 {
+  match records {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_type_params(head.at, head.name, head.params, []);
+      self.check_record_params(tail)
+    }
+  }
+}
+
+pub fn check_union_params(self: map[bytes, symbol@compiler/check/context], unions: list[union_decl@compiler/source]) -> i64 {
+  match unions {
+    nil() => 0,
+    cons(head, tail) => {
+      self.check_type_params(head.at, head.name, head.params, []);
+      self.check_union_params(tail)
+    }
+  }
+}

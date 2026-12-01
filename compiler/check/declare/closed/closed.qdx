@@ -1,0 +1,186 @@
+pub fn closed_members_table(self: list[trait_decl@compiler/source], table: map[bytes, list[ty@compiler/source]])
+  -> map[bytes, list[ty@compiler/source]] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.closed_members_table(
+      if head.is_closed() { table.with_entry(head.name, head.members) } else { table })
+  }
+}
+
+fn closed_flags(self: list[bytes], constraints: list[type_constraint@compiler/source],
+  table: map[bytes, list[ty@compiler/source]]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: constraints.members_for@compiler/check/context(head, table, missing()) != missing(),
+      tail: tail.closed_flags(constraints, table))
+  }
+}
+
+fn any_closed(self: list[bool]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head or tail.any_closed()
+  }
+}
+
+pub fn closed_flags_table(self: list[func@compiler/source], members: map[bytes, list[ty@compiler/source]],
+  table: map[bytes, list[bool]]) -> map[bytes, list[bool]] {
+  match self {
+    nil() => table,
+    cons(head, tail) => {
+      let flags = head.type_params.closed_flags(head.constraints, members);
+      tail.closed_flags_table(members, if flags.any_closed() { table.with_entry(head.name, flags) } else { table })
+    }
+  }
+}
+
+fn closed_part_names(self: list[impl_decl@compiler/source], table: map[bytes, list[ty@compiler/source]],
+  names: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => names,
+    cons(head, tail) => tail.closed_part_names(table, match head.param_of_closed_impl(table) {
+      found(_) => head.funcs.part_names_into(names),
+      missing() => names
+    })
+  }
+}
+
+fn part_names_into(self: list[impl_func@compiler/source], names: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => names,
+    cons(head, tail) => tail.part_names_into(names.with_entry(head.name, true))
+  }
+}
+
+pub record split_funcs { kept: list[func@compiler/source], picked: map[bytes, func@compiler/source] }
+
+fn split_by_names(self: list[func@compiler/source], names: map[bytes, bool]) -> split_funcs {
+  match self {
+    nil() => split_funcs(kept: [], picked: empty_map()),
+    cons(head, tail) => {
+      let rest = tail.split_by_names(names);
+      let picked = match head.impl_of {
+        missing() => false,
+        found(_) => names.contains(head.name)
+      };
+      if picked { rest with { picked: rest.picked.with_entry(head.name, head) } }
+      else { rest with { kept: cons(head: head, tail: rest.kept) } }
+    }
+  }
+}
+
+pub fn with_closed_impls(self: program@compiler/source) -> program@compiler/source {
+  let table = self.traits.closed_members_table(empty_map());
+  let names = self.impls.closed_part_names(table, empty_map());
+  if names.map_height() == 0 { self } else {
+    let split = self.funcs.split_by_names(names);
+    let e = self.impls.impls_expanded(split.picked, table, closed_expansion(impls: [], made: []));
+    self with { impls: e.impls.reversed(), funcs: split.kept ++ e.made }
+  }
+}
+
+pub fn fn_impl_map(self: context@compiler/check/context, impls: list[impl_decl@compiler/source], names: map[bytes, bool]) -> map[bytes, bool] {
+  match impls {
+    nil() => names,
+    cons(head, tail) => self.fn_impl_map(tail,
+      if self.is_function_sentinel(head.for_type) { head.funcs.part_names_into(names) } else { names })
+  }
+}
+
+pub fn with_fn_impls(self: context@compiler/check/context, funcs: list[func@compiler/source], names: map[bytes, bool]) -> list[func@compiler/source] {
+  match self.function_type_identity() {
+    missing() => funcs,
+    found(fn_id) => funcs.fn_impls_opened(names, fn_id)
+  }
+}
+
+fn fn_impls_opened(self: list[func@compiler/source], names: map[bytes, bool], fn_id: bytes) -> list[func@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if names.contains(head.name) { head.fn_impl_opened(fn_id) } else { head },
+      tail: tail.fn_impls_opened(names, fn_id))
+  }
+}
+
+fn fn_impl_opened(self: func@compiler/source, fn_id: bytes) -> func@compiler/source {
+  let c = closing@compiler/check/context(types: empty_map(), names: empty_map(), params: [], module: self.at.file.module_of@compiler/source(),
+    records: empty_map().with_entry(fn_id, t_param(name: fn_type_param@compiler/check/derive)));
+  let opened = self.func_closed@compiler/check/context(c, self.name);
+  opened with { type_params: cons(head: fn_type_param@compiler/check/derive, tail: opened.type_params) }
+}
+
+pub fn member_impls(self: list[trait_decl@compiler/source], table: map[bytes, impl_decl@compiler/source])
+  -> map[bytes, impl_decl@compiler/source] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.member_impls(head.members.member_impls_of(head, table))
+  }
+}
+
+fn member_impls_of(self: list[ty@compiler/source], t: trait_decl@compiler/source, table: map[bytes, impl_decl@compiler/source])
+  -> map[bytes, impl_decl@compiler/source] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.member_impls_of(t, table.with_entry(t.name.impl_key@compiler/check/context(head),
+      impl_decl@compiler/source(at: t.at, trait: t.name, type_params: [], constraints: [], for_type: head, funcs: [])))
+  }
+}
+
+pub record closed_expansion { impls: list[impl_decl@compiler/source], made: list[func@compiler/source] }
+
+fn parts_for(self: list[impl_func@compiler/source], member: ty@compiler/source) -> list[impl_func@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { name: head.name.unlabelled@compiler/source().impl_label@compiler/source(member) },
+      tail: tail.parts_for(member))
+  }
+}
+
+fn funcs_for(self: list[impl_func@compiler/source], picked: map[bytes, func@compiler/source], param: bytes,
+  member: ty@compiler/source) -> list[func@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match picked.value_of(head.name) {
+      found(f) => cons(head: f.func_closed@compiler/check/context(closing_of@compiler/check/context([param], [member], f.at), f.name.unlabelled@compiler/source().impl_label@compiler/source(member)),
+        tail: tail.funcs_for(picked, param, member)),
+      missing() => tail.funcs_for(picked, param, member)
+    }
+  }
+}
+
+fn impls_for_members(self: impl_decl@compiler/source, param: bytes, members: list[ty@compiler/source],
+  picked: map[bytes, func@compiler/source], done: closed_expansion) -> closed_expansion {
+  match members {
+    nil() => done,
+    cons(head, tail) => self.impls_for_members(param, tail, picked, closed_expansion(
+      impls: cons(head: self with {
+        type_params: self.type_params.without_params@compiler/check/context([param]),
+        constraints: self.constraints.constraints_without@compiler/check/context([param]),
+        for_type: head,
+        funcs: self.funcs.parts_for(head)
+      }, tail: done.impls),
+      made: self.funcs.funcs_for(picked, param, head) ++ done.made))
+  }
+}
+
+pub fn param_of_closed_impl(self: impl_decl@compiler/source, table: map[bytes, list[ty@compiler/source]]) -> maybe[closed_param@compiler/check/context] {
+  match self.for_type {
+    t_param(param) => match self.constraints.members_for@compiler/check/context(param, table, missing()) {
+      found(members) => found(value: closed_param@compiler/check/context(param: param, members: members)),
+      missing() => missing()
+    },
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+      | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => missing()
+  }
+}
+
+pub fn impls_expanded(self: list[impl_decl@compiler/source], picked: map[bytes, func@compiler/source],
+  table: map[bytes, list[ty@compiler/source]], done: closed_expansion) -> closed_expansion {
+  match self {
+    nil() => done,
+    cons(head, tail) => tail.impls_expanded(picked, table, match head.param_of_closed_impl(table) {
+      found(closed) => head.impls_for_members(closed.param, closed.members, picked, done),
+      missing() => done with { impls: cons(head: head, tail: done.impls) }
+    })
+  }
+}

@@ -1,0 +1,120 @@
+fn param_env(self: func@compiler/source, params: list[param@compiler/source], env: map[bytes, itype@compiler/check/context]) -> map[bytes, itype@compiler/check/context] {
+  match params {
+    nil() => env,
+    cons(head, tail) => match env.value_of(not_ignored_name@compiler/check/context(self.at, head.name)) {
+      found(_) => fail@compiler/report(self.at, "parameter '" ++ head.name ++ "' of '" ++ self.name.unlabelled@compiler/source()
+        ++ "' is declared more than once"),
+      missing() => self.param_env(tail, env.with_entry(head.name, head.type.to_itype@compiler/check/func/infer()))
+    }
+  }
+}
+
+fn lifted_closures(self: list[closure_found@compiler/check/context], solved: solver@compiler/check/context, type_params: list[bytes], done: list[generic@compiler/check/context])
+  -> list[generic@compiler/check/context] {
+  match self {
+    nil() => done,
+    cons(head, tail) => {
+      let ret = solved.concrete_ty(head.ret);
+      let lifted = generic@compiler/check/context(type_params: type_params,
+        value: func(name: head.name, params: head.params, param_types: solved.all_concrete_ty(head.param_types),
+          ret: ret, bindings: empty_map(),
+          body: block@compiler/check/checked(stmts: [], result: solved.finalize_expr@compiler/check/func/finalize(head.body))),
+        result: ret, captures: head.captures);
+      tail.lifted_closures(solved, type_params, cons(head: lifted, tail: done))
+    }
+  }
+}
+
+pub record checked_batch { funcs: list[generic@compiler/check/context], errors: list[bytes] }
+
+pub fn checked_func(self: context@compiler/check/context, f: func@compiler/source) -> checked_batch {
+  region {
+    let expected: maybe[itype@compiler/check/context] = match f.test {
+      missing() => found(value: f.ret.to_itype@compiler/check/func/infer()),
+      found(t) => match t.stops {
+        missing() => found(value: f.ret.to_itype@compiler/check/func/infer()),
+        found(_) => missing()
+      }
+    };
+    let body = self.inside_function(f)
+      .typed_block_of@compiler/check/func/infer(f.param_env(f.params, empty_map()),
+      f.body, expected, empty_solver@compiler/check/context());
+    let pre_solve = match f.test {
+      missing() => body.state.unify_assign@compiler/check/func/unify(f.body.result.at,
+        "result of '" ++ f.name.unlabelled@compiler/source() ++ "'", f.ret.to_itype@compiler/check/func/infer(), body.type),
+      found(_) => body.state
+    };
+    let solved = pre_solve.solve_all();
+    if solved.errors != [] {
+      checked_batch(funcs: [], errors: solved.errors.reversed())
+    } else {
+      let finalized = solved.finalize_block@compiler/check/func/finalize(body.value);
+      let res_type = solved.concrete_ty(body.type);
+      match f.test {
+        missing() => 0,
+        found(t) => f.check_test_body(t, finalized, res_type)
+      };
+      checked_batch(
+        funcs: cons(head: generic@compiler/check/context(type_params: f.type_params,
+          value: func(name: f.name, params: f.params.param_names@compiler/source(),
+            param_types: f.params.param_types@compiler/source(), ret: f.ret, bindings: empty_map(), body: finalized),
+          result: res_type, captures: false), tail: solved.closures.lifted_closures(solved, f.type_params, [])),
+        errors: [])
+    }
+  }
+}
+
+pub fn check_derived_funcs(self: context@compiler/check/context, t: trait_decl@compiler/source, funcs: list[trait_func@compiler/source],
+  errors: list[bytes]) -> list[bytes] {
+  match funcs {
+    nil() => errors,
+    cons(head, tail) => {
+      let next_errors = match head.derived {
+        missing() => errors,
+        found(d) => {
+          let env = head.params.params_env(empty_map());
+          let ret = head.ret.to_itype@compiler/check/func/infer();
+          let checked = self.inside_derived(t, head, d).typed_block_of@compiler/check/func/infer(env, d.body, found(value: ret), empty_solver@compiler/check/context());
+          let after = checked.state.unify_assign@compiler/check/func/unify(d.body.result.at,
+            "result of '" ++ head.name.bare_name@compiler/source() ++ "'", ret, checked.type);
+          let solved = after.solve_all();
+          if solved.errors != [] { errors ++ solved.errors.reversed() }
+          else { solved.finalize_block@compiler/check/func/finalize(checked.value); errors }
+        }
+      };
+      self.check_derived_funcs(t, tail, next_errors)
+    }
+  }
+}
+
+fn params_env(self: list[param@compiler/source], env: map[bytes, itype@compiler/check/context]) -> map[bytes, itype@compiler/check/context] {
+  match self {
+    nil() => env,
+    cons(head, tail) => tail.params_env(env.with_entry(head.name, head.type.to_itype@compiler/check/func/infer()))
+  }
+}
+
+fn inside_function(self: context@compiler/check/context, f: func@compiler/source) -> context@compiler/check/context {
+  let is_impl = match f.impl_of {
+    found(_) => true,
+    missing() => false
+  };
+  self with {
+    constraints: f.constraints,
+    module: f.at.file.module_of@compiler/source(),
+    derived: missing(),
+    returning: found(value: f.ret),
+    owner: owner_func@compiler/check/context(name: f.name, type_params: f.type_params, is_impl: is_impl),
+    mut_locals: empty_map()
+  }
+}
+
+fn inside_derived(self: context@compiler/check/context, t: trait_decl@compiler/source, f: trait_func@compiler/source, d: derived_body@compiler/source) -> context@compiler/check/context {
+  let on_self = cons(head: t.name, tail: d.needs).constraints_on@compiler/source(self_param@compiler/source);
+  self with {
+    constraints: on_self ++ f.constraints,
+    module: t.at.file.module_of@compiler/source(),
+    derived: found(value: derived_scope@compiler/check/context(trait: t.name, needs: d.needs, part: d.part)),
+    returning: found(value: f.ret)
+  }
+}

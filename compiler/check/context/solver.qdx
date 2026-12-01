@@ -1,0 +1,95 @@
+pub union itype {
+  iv_var(id: i64),
+  iv_record(name: bytes, args: list[itype]),
+  iv_union(name: bytes, args: list[itype]),
+  iv_fn(params: list[itype], ret: itype),
+  iv_vec(elem: itype),
+  iv_tuple(items: list[itype]),
+  iv_fixed(t: ty@compiler/source)
+}
+
+pub union var_kind { vk_general(), vk_int() }
+
+pub union var_origin {
+  o_int(at: pos@compiler/source),
+  o_empty_list(at: pos@compiler/source),
+  o_type_param(at: pos@compiler/source, param: bytes, owner: bytes),
+  o_result(at: pos@compiler/source)
+}
+
+pub record var_info {
+  kind: var_kind,
+  origin: var_origin,
+  bound: maybe[itype],
+  bound_at: maybe[pos@compiler/source]
+}
+
+pub record solver {
+  next: i64,
+  vars: map[i64, var_info],
+  deferred: list[deferred_item],
+  holes: map[i64, p_expr],
+  next_hole: i64,
+  closures: list[closure_found],
+  errors: list[bytes]
+}
+
+pub record closure_found { name: bytes, params: list[bytes], param_types: list[itype], ret: itype, body: p_expr, captures: bool }
+
+pub union unify_res {
+  u_ok(state: solver),
+  u_occurs(),
+  u_mismatch(decided_at: maybe[pos@compiler/source])
+}
+
+pub fn empty_solver() -> solver {
+  solver(next: 0, vars: empty_map(), deferred: [], holes: empty_map(), next_hole: 0, closures: [], errors: [])
+}
+
+pub fn var_of(self: solver, id: i64) -> var_info {
+  match self.vars.value_of(id) {
+    found(info) => info,
+    missing() => panic("missing solver variable")
+  }
+}
+
+pub fn resolve(self: solver, t: itype) -> itype {
+  match t {
+    iv_var(id) => match self.var_of(id).bound {
+      missing() => t,
+      found(inner) => self.resolve(inner)
+    },
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => t
+  }
+}
+
+fn fail_unresolved(origin: var_origin) -> never {
+  match origin {
+    o_empty_list(at) => fail@compiler/report(at,
+      "the type of [] is not known here; give the let a type, as in let items: list[i64] = []"),
+    o_type_param(at, param, owner) => fail@compiler/report(at,
+      "type parameter '" ++ param ++ "' of '" ++ owner ++ "' is not known here; write it in brackets after '"
+        ++ owner ++ "'"),
+    o_result(at) => fail@compiler/report(at, "the type of this expression is not known here"),
+    o_int(_) => panic("an integer literal variable was left unresolved")
+  }
+}
+
+pub fn concrete_ty(self: solver, raw: itype) -> ty@compiler/source {
+  match self.resolve(raw) {
+    iv_var(id) => fail_unresolved(self.var_of(id).origin),
+    iv_record(name, args) => t_record(name: name, args: self.all_concrete_ty(args)),
+    iv_union(name, args) => t_union(name: name, args: self.all_concrete_ty(args)),
+    iv_fn(params, ret) => t_fn(params: self.all_concrete_ty(params), ret: self.concrete_ty(ret)),
+    iv_vec(elem) => t_vec(elem: self.concrete_ty(elem)),
+    iv_tuple(items) => t_tuple(items: self.all_concrete_ty(items)),
+    iv_fixed(t) => t
+  }
+}
+
+pub fn all_concrete_ty(self: solver, items: list[itype]) -> list[ty@compiler/source] {
+  match items {
+    nil() => [],
+    cons(head, tail) => cons(head: self.concrete_ty(head), tail: self.all_concrete_ty(tail))
+  }
+}
