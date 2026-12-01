@@ -1,0 +1,228 @@
+pub fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, bool] {
+  match a.atom_name@compiler/codegen/places() {
+    found(name) => self.with_entry(name, true),
+    missing() => self
+  }
+}
+
+pub fn note_add_use(self: pending, a: atom@compiler/ir) -> pending {
+  match a.atom_name@compiler/codegen/places() {
+    missing() => self,
+    found(name) =>
+      if self.added_to.contains(name) { self with { add_blocked: self.add_blocked.with_entry(name, true) } }
+      else { self with { added_to: self.added_to.with_entry(name, true) } }
+  }
+}
+
+pub fn atoms_blocked(self, names: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = names { if type_holds[field.type, atom@compiler/ir]() { field.value.atoms_blocked(s) } else { s } }
+}
+
+pub fn atoms_blocked(self: atom@compiler/ir, names: map[bytes, bool]) -> map[bytes, bool] { names.with_atom_name(self) }
+
+pub fn noted_value(self: pending, v: value@compiler/ir) -> pending {
+  match v.kind {
+    v_binary(op, kind, _, left, right) => if op == arith_append@compiler/check/checked() {
+      self with { append_pieces: self.append_pieces.with_atom_name(left).with_atom_name(right),
+        add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) }
+    } else if op == arith_bit_and@compiler/check/checked() {
+      self with { masked: self.masked.with_atom_name(left).with_atom_name(right),
+        add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) }
+    } else if op == arith_add@compiler/check/checked()
+      and (kind == ik_u32@compiler/source() or kind == ik_i32@compiler/source()
+        or kind == ik_u64@compiler/source() or kind == ik_i64@compiler/source()) {
+      self.note_add_use(left).note_add_use(right)
+    } else { self with { add_blocked: self.add_blocked.with_atom_name(left).with_atom_name(right) } },
+    v_if(cond, _, _) => self with { conditions: self.conditions.with_atom_name(cond),
+      add_blocked: v.atoms_blocked(self.add_blocked) },
+    v_short(_, _, _) | v_switch(_, _) | v_block(_) | v_region(_, _, _) | v_atom(_) | v_neg(_, _) | v_not(_)
+      | v_cast(_, _, _) | v_get(_, _, _, _) | v_compare(_, _, _, _) | v_call(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_call_indirect(_, _) | v_make(_, _, _) =>
+      self with { add_blocked: v.atoms_blocked(self.add_blocked) }
+  }
+}
+
+pub record narrowing { demanded: map[bytes, bool], narrow: map[bytes, bool], masked_reads: map[bytes, bool], fed: map[bytes, bool] }
+
+pub fn with_narrow(self: pending, n: narrowing) -> pending {
+  self.with_widths(self.widths with { narrow: n.narrow, now: false, fed: n.fed })
+}
+
+pub fn demanding(self: narrowing, a: atom@compiler/ir) -> narrowing {
+  self with { demanded: self.demanded.with_atom_name(a) }
+}
+
+pub fn demanded_by(self: narrowing, v: value@compiler/ir) -> narrowing {
+  match v.masked_operand() {
+    found(operand) => self with {
+      demanded: self.demanded.with_atom_name(operand),
+      masked_reads: self.masked_reads.with_atom_name(operand)
+    },
+    missing() => self
+  }
+}
+
+pub fn narrowed(self: narrowing, name: bytes) -> narrowing {
+  self with {
+    narrow: self.narrow.with_entry(name, true),
+    fed: if self.masked_reads.contains(name) { self.fed.with_entry(name, true) } else { self.fed }
+  }
+}
+
+pub fn narrowed_steps(self: list[step@compiler/ir], n: narrowing) -> narrowing {
+  match self {
+    nil() => n,
+    cons(head, tail) => tail.narrowed_steps(match head {
+      st_let(name, made, bound) => {
+        let asked = n.demanded_by(bound);
+        match bound.kind {
+          v_binary(op, kind, _, left, right) =>
+            if made and asked.demanded.contains(name) and kind.int_bits() == wide_width and op.keeps_low_half() {
+              asked.narrowed(name).demanding(left).demanding(right)
+            } else { asked },
+          v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+            | v_region(_, _, _) | v_switch(_, _) => asked
+        }
+      },
+      st_run(ran) => n.demanded_by(ran),
+      st_fields(_, bound) => n.demanded_by(bound)
+    })
+  }
+}
+
+pub fn narrow_names(self: list[step@compiler/ir], result: value@compiler/ir) -> narrowing {
+  self.reversed().narrowed_steps(narrowing(demanded: empty_map(), narrow: empty_map(), masked_reads: empty_map(),
+    fed: empty_map()).demanded_by(result))
+}
+
+pub fn noted_term(self: term@compiler/ir) -> pending {
+  let steps_noted = self.steps.noted_steps(no_pending(), self.result);
+  let noted = steps_noted with { conditions: self.result.short_condition(self.steps.short_conditions(steps_noted.conditions)) };
+  if noted.masked.map_height() == 0 { noted } else { noted.with_narrow(self.steps.narrow_names(self.result)) }
+}
+
+pub fn short_condition(self: value@compiler/ir, conditions: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_short(_, left, _) => conditions.with_atom_name(left),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => conditions
+  }
+}
+
+pub fn short_conditions(self: list[step@compiler/ir], conditions: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => conditions,
+    cons(head, tail) => tail.short_conditions(match head {
+      st_let(_, _, bound) => bound.short_condition(conditions),
+      st_run(_) | st_fields(_, _) => conditions
+    })
+  }
+}
+
+pub record chain { p: pending, cond: atom@compiler/ir }
+
+pub fn branch_chain(self: term@compiler/ir) -> maybe[chain] {
+  let named = self.result_named();
+  match named.result.kind {
+    v_atom(a) => {
+      let noted = named.steps.noted_steps(no_pending(), named.result);
+      let conditions = named.steps.short_conditions(noted.conditions.with_atom_name(a));
+      match (noted with { conditions: conditions }).all_deferred(named.steps) {
+        found(p) => found(value: chain(p: p, cond: a)),
+        missing() => missing()
+      }
+    },
+    v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+pub fn result_named(self: term@compiler/ir) -> term@compiler/ir {
+  let at = self.result.at;
+  match self.result.kind {
+    v_compare(_, _, _, _) | v_short(_, _, _) => term@compiler/ir(
+      steps: self.steps ++ [st_let@compiler/ir(name: branch_mark, made: true, value: self.result)],
+      result: value@compiler/ir(at: at, kind: v_atom@compiler/ir(a: atom@compiler/ir(at: at, kind: a_var@compiler/ir(name: branch_mark))))),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => self
+  }
+}
+
+pub const branch_mark = "%branch"
+
+pub fn all_deferred(self: pending, steps: list[step@compiler/ir]) -> maybe[pending] {
+  match steps {
+    nil() => found(value: self),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => match bound.kind {
+        v_compare(_, _, _, _) | v_short(_, _, _) => match self.deferred(name, made, bound) {
+          found(waiting) => waiting.all_deferred(tail),
+          missing() => missing()
+        },
+        v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
+          | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+          | v_region(_, _, _) | v_switch(_, _) => missing()
+      },
+      st_run(_) | st_fields(_, _) => missing()
+    }
+  }
+}
+
+pub fn noted_steps(self: list[step@compiler/ir], p: pending, result: value@compiler/ir) -> pending {
+  match self {
+    nil() => p.noted_value(result),
+    cons(head, tail) => match head {
+      st_let(_, _, bound) | st_fields(_, bound) => tail.noted_steps(p.noted_value(bound), result),
+      st_run(ran) => tail.noted_steps(p.noted_value(ran), result)
+    }
+  }
+}
+
+pub fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> maybe[pending] {
+  if not made { missing() } else {
+    match v.kind {
+      v_binary(op, kind, _, left, right) => if self.widths.fed.contains(name) { found(value: self.with_sum(name, v)) }
+      else if op == arith_append@compiler/check/checked() and self.append_pieces.contains(name) {
+        found(value: self with { appends: self.appends.with_entry(name, v) })
+      } else if op == arith_bit_xor@compiler/check/checked() and right.written_int() == found(value: kind.complement_mask())
+        and self.masked.contains(name) and left.written_int() == missing() {
+        found(value: self with { complements: self.complements.with_entry(name, left) })
+      } else if op == arith_add@compiler/check/checked() and self.added_to.contains(name)
+        and not self.add_blocked.contains(name) and not self.masked.contains(name)
+        and self.add_const_of(left) == missing()
+        and (kind == ik_u32@compiler/source() or kind == ik_i32@compiler/source()
+          or kind == ik_u64@compiler/source() or kind == ik_i64@compiler/source())
+        and left.written_int() == missing() {
+        match right.written_int() {
+          found(k) =>
+            if kind.int_bits() == narrow_width or (k >= -2147483648 and k <= 2147483647) {
+              found(value: self with { add_consts: self.add_consts.with_entry(name, add_const(base: left, disp: k, kind: kind)) })
+            } else { missing() },
+          missing() => missing()
+        }
+      } else { missing() },
+      v_compare(_, _, _, _) => if self.conditions.contains(name) {
+        found(value: self with { compares: self.compares.with_entry(name, v) })
+      } else { missing() },
+      v_short(_, _, _) => if self.conditions.contains(name) {
+        found(value: self with { shorts: self.shorts.with_entry(name, v) })
+      } else { missing() },
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_if(_, _, _)
+        | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+        | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+        | v_switch(_, _) => missing()
+    }
+  }
+}
+
+pub fn is_condition_kind(self: value@compiler/ir) -> bool {
+  match self.kind {
+    v_compare(_, _, _, _) | v_short(_, _, _) => true,
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}

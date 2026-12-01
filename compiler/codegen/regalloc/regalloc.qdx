@@ -1,0 +1,578 @@
+pub record defined { name: bytes, at: i64, made: bool }
+
+pub record arm_mark { switch: i64, arm: i64 }
+
+pub record point { at: i64, arms: list[arm_mark] }
+
+pub record partial_loss { at: point, registers: list[i64], after_reads: bool }
+
+pub record lost { all: list[point], partial: list[partial_loss] }
+
+pub fn allocation_clobbers() -> list[i64] { [register_rax@compiler/codegen/x86, register_rcx@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdi@compiler/codegen/x86, register_r11@compiler/codegen/x86] }
+
+pub fn partly_lost_at(self: live, registers: list[i64], after_reads: bool, at: i64) -> live {
+  if registers == [] { self } else {
+    self.with_clobbers(self.clobbers with {
+      partial: cons(head: partial_loss(at: point(at: at, arms: self.arms), registers: registers, after_reads: after_reads),
+        tail: self.clobbers.partial)
+    })
+  }
+}
+
+pub record live { next: i64, defs: list[defined], ends: map[bytes, i64], reads: map[bytes, list[point]], clobbers: lost,
+  in_rax: bytes, arms: list[arm_mark], shapes: shapes@compiler/check/checked, seen: map[bytes, bool], twice: map[bytes, bool],
+  blocks_const_make: bool }
+
+pub fn with_clobbers(self: live, clobbers: lost) -> live {
+  self with { clobbers: clobbers }
+}
+
+pub fn scratch_at(self: live, rcx: bool, rdx: bool, at: i64) -> live {
+  self.partly_lost_at((if rcx { [register_rcx@compiler/codegen/x86] } else { [] }) ++ (if rdx { [register_rdx@compiler/codegen/x86] } else { [] }), false, at)
+}
+
+pub fn holds_in_rax(self: live, a: atom@compiler/ir) -> bool {
+  match a.atom_name@compiler/codegen/places() {
+    found(name) => name == self.in_rax,
+    missing() => false
+  }
+}
+
+pub fn direct_operand(self: live, a: atom@compiler/ir) -> bool {
+  match a.kind {
+    a_int(value) => value >= imm32_lowest@compiler/codegen/x86 and value <= imm32_highest@compiler/codegen/x86,
+    a_bool(_) => true,
+    a_bytes(_) | a_fn(_) => false,
+    a_var(_) => not self.holds_in_rax(a)
+  }
+}
+
+pub fn combined_uses_rcx(self: live, commutes: bool, left: atom@compiler/ir, right: atom@compiler/ir) -> bool {
+  if right.is_text@compiler/codegen/places() { true }
+  else if self.holds_in_rax(right) { not (commutes and self.direct_operand(left)) }
+  else { not self.direct_operand(right) }
+}
+
+pub fn binary_uses_rcx(self: live, p: pending@compiler/codegen/operators, op: arith_op@compiler/check/checked, kind: int_kind@compiler/source,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> bool {
+  match op {
+    arith_add() | arith_mul() | arith_bit_or() | arith_bit_xor() =>
+      self.combined_uses_rcx(true, left, right),
+    arith_sub() => self.combined_uses_rcx(false, left, right),
+    arith_bit_and() =>
+      if p.complemented(left) != missing() or p.complemented(right) != missing() { true }
+      else if kind.int_bits() == wide_width@compiler/codegen/operators
+        and (right.written_int@compiler/codegen/operators() == found(value: low_half_mask@compiler/codegen/operators) or left.written_int@compiler/codegen/operators() == found(value: low_half_mask@compiler/codegen/operators)) {
+        false
+      } else { self.combined_uses_rcx(true, left, right) },
+    arith_shift_left() | arith_shift_right() | arith_shift_right_zero() =>
+      right.written_int@compiler/codegen/operators() == missing(),
+    arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() => true
+  }
+}
+
+pub fn divides(self: arith_op@compiler/check/checked) -> bool { self == arith_div@compiler/check/checked() or self == arith_mod@compiler/check/checked() }
+
+pub fn defining(self: live, name: bytes, made: bool, at: i64) -> live {
+  let again = self.seen.contains(name);
+  self with {
+    next: at + 1,
+    defs: cons(head: defined(name: name, at: at, made: made), tail: self.defs),
+    in_rax: "",
+    seen: if again { self.seen } else { self.seen.with_entry(name, true) },
+    twice: if again { self.twice.with_entry(name, true) } else { self.twice }
+  }
+}
+
+pub fn reads_of(self: map[bytes, list[point]], name: bytes) -> list[point] {
+  match self.value_of(name) {
+    found(points) => points,
+    missing() => []
+  }
+}
+
+pub fn used_at(self: live, a: atom@compiler/ir, at: i64) -> live {
+  match a.atom_name@compiler/codegen/places() {
+    found(name) => if name == self.in_rax { self } else {
+      self with {
+        ends: self.ends.with_entry(name, at),
+        reads: self.reads.with_entry(name, cons(head: point(at: at, arms: self.arms), tail: self.reads.reads_of(name)))
+      }
+    },
+    missing() => self
+  }
+}
+
+pub fn holding(self: live, name: bytes) -> live {
+  self with { in_rax: name }
+}
+
+pub fn within(self: live, arms: list[arm_mark]) -> live {
+  self with { arms: arms }
+}
+
+pub fn in_arm(self: live, outer: list[arm_mark], switch: i64, arm: i64) -> live {
+  self.within(cons(head: arm_mark(switch: switch, arm: arm), tail: outer))
+}
+
+pub fn all_used_at(self: live, atoms: list[atom@compiler/ir], at: i64) -> live {
+  match atoms {
+    nil() => self,
+    cons(head, tail) => self.used_at(head, at).all_used_at(tail, at)
+  }
+}
+
+pub fn clobbered_at(self: live, at: i64) -> live {
+  self.with_clobbers(self.clobbers with { all: cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all) })
+}
+
+pub fn advanced(self: live) -> live {
+  self with { next: self.next + 1 }
+}
+
+pub fn keeps_registers(self: machine_op@compiler/check/builtins) -> bool {
+  match self {
+    m_vec_at(elem) | m_vec_at_unchecked(elem) => not elem.is_simd_type(),
+    m_byte_at() | m_byte_at_unchecked() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_)
+      | m_rotate_left(_) | m_function_hash() | m_fn_case_index() | m_function_at(_, _) | m_function_hash_at(_, _)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => true,
+    m_function_count(_) | m_fn_case_of(_) => panic("a count of functions reached the emitter"),
+    m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
+      | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_compared_int(_) | m_compared_bytes() | m_closure(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+      | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_to_bytes() => false
+  }
+}
+
+pub fn needs_rcx(self: machine_op@compiler/check/builtins, args: list[atom@compiler/ir]) -> bool {
+  match self {
+    m_len() | m_swap_bytes(_) | m_function_hash() | m_fn_case_index()
+      | m_simd_splat(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
+      | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
+      | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq() | m_simd_ne()
+      | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false,
+    m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
+      | m_byte_at() | m_byte_at_unchecked() | m_load_le(_) | m_overflows(_, _) | m_slice() | m_arg_count()
+      | m_arg() | m_no_entity() | m_expect() | m_compared_int(_) | m_compared_bytes() | m_function_at(_, _)
+      | m_function_hash_at(_, _) | m_closure(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+      | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
+      | m_simd_load_le(_) | m_simd_to_bytes() => true,
+    m_function_count(_) | m_fn_case_of(_) => panic("a count of functions reached the emitter"),
+    m_rotate_right(_) | m_rotate_left(_) | m_simd_lane(_) | m_simd_shl(_)
+      | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) => args.atom_at@compiler/codegen/operators(1).written_int@compiler/codegen/operators() == missing()
+  }
+}
+
+pub fn needs_rdx(self: machine_op@compiler/check/builtins) -> bool {
+  self == m_overflows@compiler/check/builtins(op: ov_mul@compiler/check/builtins(), width: ik_u64@compiler/source())
+    or match self {
+      m_simd_load_le(_) => true,
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+        | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
+        | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+        | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+        | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+        | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+        | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+        | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_to_bytes() | m_simd_lane(_)
+        | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and()
+        | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_)
+        | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_)
+        | m_simd_movemask() | m_simd_eq() | m_simd_ne() | m_simd_shuffle_bytes()
+        | m_simd_unpack_lo32() | m_simd_unpack_hi32() | m_simd_unpack_lo64()
+        | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false
+    }
+}
+
+pub fn fields_defined(self: live, names: list[bytes]) -> live {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.defining(head, true, self.next).fields_defined(tail)
+  }
+}
+
+pub fn binders_defined(self: live, binders: list[bytes]) -> live {
+  match binders {
+    nil() => self,
+    cons(head, tail) => self.defining(head, true, self.next).binders_defined(tail)
+  }
+}
+
+pub fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], switch: i64, index: i64) -> live {
+  match arms {
+    nil() => self.within(outer),
+    cons(head, tail) => self.in_arm(outer, switch, index).binders_defined(head.bound_names()).live_term(head.body)
+      .live_arms(tail, outer, switch, index + 1)
+  }
+}
+
+pub fn live_condition(self: live, p: pending@compiler/codegen/operators, cond: atom@compiler/ir, at: i64) -> live {
+  let named: maybe[value@compiler/ir] = match cond.atom_name@compiler/codegen/places() {
+    missing() => missing(),
+    found(name) => match p.compares.value_of(name) {
+      found(v) => found(value: v),
+      missing() => p.shorts.value_of(name)
+    }
+  };
+  match named {
+    missing() => self.used_at(cond, at),
+    found(v) => match v.kind {
+      v_compare(_, kind, left, right) => {
+        let read = self.used_at(left, at).used_at(right, at);
+        if kind == t_bytes@compiler/source() or kind.is_world@compiler/codegen/operators() { read.clobbered_at(at) }
+        else { read.scratch_at(self.combined_uses_rcx(false, left, right), false, at) }
+      },
+      v_short(_, left, right) => self.live_condition(p, left, at).live_term(right),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+        | v_switch(_, _) => self.used_at(cond, at)
+    }
+  }
+}
+
+pub fn live_value(self: live, p: pending@compiler/codegen/operators, v: value@compiler/ir) -> live {
+  let at = self.next;
+  let s = self.advanced();
+  match v.kind {
+    v_atom(a) => s.used_at(a, at),
+    v_binary(op, kind, _, left, right) => if op == arith_append@compiler/check/checked() {
+      s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).partly_lost_at(allocation_clobbers(), true, at)
+    } else {
+      let masked_sum: maybe[value@compiler/ir] = if p.widths.sums.map_height() == 0 { missing() } else {
+        match v.masked_operand@compiler/codegen/operators() {
+          found(operand) => p.sum_of(operand),
+          missing() => missing()
+        }
+      };
+      match masked_sum {
+        found(sum) => match sum.kind {
+          v_binary(inner, inner_kind, _, a, b) => s.used_at(p.and_operand(a), at).used_at(p.and_operand(b), at)
+            .scratch_at(s.binary_uses_rcx(p, inner, inner_kind, a, b), false, at),
+          v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+            | v_region(_, _, _) | v_switch(_, _) => panic("a deferred sum is not an operation")
+        },
+        missing() => s.used_at(p.add_operand(left), at).used_at(p.add_operand(right), at)
+          .scratch_at(s.binary_uses_rcx(p, op, kind, left, right), op.divides(), at)
+      }
+    },
+    v_short(_, left, right) => s.live_condition(p, left, at).live_term(right),
+    v_compare(_, compared, left, right) => {
+      let read = s.used_at(left, at).used_at(right, at);
+      if compared == t_bytes@compiler/source() or compared.is_world@compiler/codegen/operators() { read.clobbered_at(at) }
+      else { read.scratch_at(s.combined_uses_rcx(false, left, right), false, at) }
+    },
+    v_if(cond, then_term, else_term) =>
+      s.live_condition(p, cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
+        .within(s.arms),
+    v_call(_, _, args) | v_world(_, _, _, _, args) => s.all_used_at(args, at).clobbered_at(at),
+    v_call_indirect(callee, args) => s.used_at(callee, at).all_used_at(args, at).clobbered_at(at),
+    v_builtin(which, args) => if which.keeps_registers() {
+      s.all_used_at(args, at).scratch_at(which.needs_rcx(args), which.needs_rdx(), at)
+    } else { s.all_used_at(args, at).clobbered_at(at) },
+    v_make(tagged, case_index, fields) =>
+      if not s.blocks_const_make and const_make_bytes@compiler/codegen/places(tagged, case_index, fields) != missing() { s }
+      else { s.all_used_at(fields.placed_atoms@compiler/codegen/places(), at).partly_lost_at(allocation_clobbers(), true, at) },
+    v_block(body) => s.live_term(body),
+    v_get(target, _, _, _) => s.used_at(target, at),
+    v_region(body, _, _) => {
+      let inside = s.live_term(body);
+      inside.clobbered_at(inside.next).advanced()
+    },
+    v_switch(scrutinee, arms) => s.used_at(scrutinee, at).live_arms(arms, s.arms, at, 0),
+    v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => s.used_at(operand, at)
+  }
+}
+
+pub fn live_steps(self: live, p: pending@compiler/codegen/operators, steps: list[step@compiler/ir], result: value@compiler/ir) -> live {
+  match steps {
+    nil() => self.live_value(p, result),
+    cons(head, later) => match head {
+      st_let(name, made, bound) => match p.deferred(name, made, bound) {
+        found(waiting) => self.live_steps(waiting, later, result),
+        missing() => {
+          let after = self.live_value(p, bound);
+          if made and self.shapes.read_next(p, name, later, result) { after.holding(name).live_steps(p, later, result) }
+          else { after.defining(name, made, after.next).live_steps(p, later, result) }
+        }
+      },
+      st_run(ran) => self.live_value(p, ran).holding("").live_steps(p, later, result),
+      st_fields(names, bound) => {
+        let after = self.live_value(p, bound).holding("");
+        let lost = match bound.kind {
+          v_if(_, _, _) | v_switch(_, _) | v_block(_) =>
+            after.partly_lost_at(return_registers@compiler/codegen/places().first_registers@compiler/codegen/places(names.len()), true, after.next).advanced(),
+          v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
+            | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+            | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => after
+        };
+        lost.fields_defined(names).live_steps(p, later, result)
+      }
+    }
+  }
+}
+
+pub fn live_term(self: live, t: term@compiler/ir) -> live {
+  self.live_steps(t.noted_term@compiler/codegen/operators(), t.steps, t.result)
+}
+
+pub record active { end: i64, number: i64, name: bytes }
+
+pub fn after(self: list[point], start: i64) -> list[point] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.at > start { self } else { tail.after(start) }
+  }
+}
+
+pub fn first_before(self: list[point], end: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, _) => head.at < end
+  }
+}
+
+pub fn other_arm_of(self: list[arm_mark], mark: arm_mark) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.switch == mark.switch and head.arm != mark.arm) or tail.other_arm_of(mark)
+  }
+}
+
+pub fn apart(self: list[arm_mark], other: list[arm_mark]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => other.other_arm_of(head) or tail.apart(other)
+  }
+}
+
+pub fn reaches(self: list[point], read: point) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.at >= read.at { false }
+      else { not head.arms.apart(read.arms) or tail.reaches(read) }
+  }
+}
+
+pub fn crossed_before(self: list[point], reads: list[point]) -> bool {
+  match reads {
+    nil() => false,
+    cons(head, tail) => self.reaches(head) or self.crossed_before(tail)
+  }
+}
+
+pub fn still_active(self: list[active], start: i64, free: list[i64]) -> got_actives {
+  match self {
+    nil() => got_actives(actives: [], free: free),
+    cons(head, tail) => {
+      let rest = tail.still_active(start, free);
+      if head.end < start { got_actives(actives: rest.actives, free: cons(head: head.number, tail: rest.free)) }
+      else { got_actives(actives: cons(head: head, tail: rest.actives), free: rest.free) }
+    }
+  }
+}
+
+pub record got_actives { actives: list[active], free: list[i64] }
+
+pub fn loses_before(self: partial_loss, read: point) -> bool {
+  let in_time = if self.after_reads { self.at.at < read.at } else { self.at.at <= read.at };
+  in_time and not self.at.arms.apart(read.arms)
+}
+
+pub fn loses_before_any(self: partial_loss, reads: list[point]) -> bool {
+  match reads {
+    nil() => false,
+    cons(head, tail) => self.loses_before(head) or self.loses_before_any(tail)
+  }
+}
+
+pub fn keeps_through(self: i64, ahead: lost, reads: list[point]) -> bool {
+  match ahead.partial {
+    nil() => true,
+    cons(head, tail) =>
+      not (head.registers.contains(self) and head.loses_before_any(reads))
+        and self.keeps_through(lost(all: ahead.all, partial: tail), reads)
+  }
+}
+
+pub fn partial_after(self: list[partial_loss], start: i64) -> list[partial_loss] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.at.at > start { self } else { tail.partial_after(start) }
+  }
+}
+
+pub record chosen { number: i64, rest: list[i64] }
+
+pub fn latest_ending(self: list[active], beyond: i64, ahead: lost, reads: list[point]) -> maybe[active] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => {
+      let later = tail.latest_ending(beyond, ahead, reads);
+      let usable = head.end > beyond and head.number.keeps_through(ahead, reads);
+      match later {
+        found(other) => if usable and head.end > other.end { found(value: head) } else { later },
+        missing() => if usable { found(value: head) } else { missing() }
+      }
+    }
+  }
+}
+
+pub fn without_active(self: list[active], gone: active) -> list[active] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.number == gone.number { tail } else { cons(head: head, tail: tail.without_active(gone)) }
+  }
+}
+
+pub fn without_evicted(self: list[map_entry[bytes, i64]], evicted: map[bytes, bool], kept: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => kept,
+    cons(head, tail) => tail.without_evicted(evicted,
+      if evicted.contains(head.key) { kept } else { kept.with_entry(head.key, head.value) })
+  }
+}
+
+pub fn chosen_from(self: list[i64], ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.keeps_through(ahead, reads) { found(value: chosen(number: head, rest: tail)) }
+      else {
+        match tail.chosen_from(ahead, reads) {
+          found(c) => found(value: chosen(number: c.number, rest: cons(head: head, tail: c.rest))),
+          missing() => missing()
+        }
+      }
+  }
+}
+
+pub fn without_register(self: list[i64], number: i64) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head == number { tail } else { cons(head: head, tail: tail.without_register(number)) }
+  }
+}
+
+pub fn preferred_from(self: list[i64], hint: maybe[i64], ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match hint {
+    found(number) => if self.contains(number) and number.keeps_through(ahead, reads) {
+      found(value: chosen(number: number, rest: self.without_register(number)))
+    } else { self.chosen_from(ahead, reads) },
+    missing() => self.chosen_from(ahead, reads)
+  }
+}
+
+pub record placing { registers: map[bytes, i64], evicted: map[bytes, bool] }
+
+pub fn assigned(self: list[defined], ends: map[bytes, i64], reads: map[bytes, list[point]], clobbers: lost,
+  actives: list[active], free: list[i64], done: placing, twice: map[bytes, bool], hints: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => done.registers.map_entries().without_evicted(done.evicted, empty_map()),
+    cons(head, tail) => {
+      let end = match ends.value_of(head.name) {
+        found(last) => last,
+        missing() => head.at
+      };
+      let now = actives.still_active(head.at, free);
+      let ahead = lost(all: clobbers.all.after(head.at), partial: clobbers.partial.partial_after(head.at));
+      let value_reads = reads.reads_of(head.name);
+      let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
+      if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
+      else {
+        match now.free.preferred_from(hints.value_of(head.name), ahead, value_reads) {
+          found(c) => tail.assigned(ends, reads, ahead,
+            cons(head: active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
+            placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
+          missing() => match now.actives.latest_ending(end, ahead, value_reads) {
+            missing() => tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints),
+            found(longest) => tail.assigned(ends, reads, ahead,
+              cons(head: active(end: end, number: longest.number, name: head.name), tail: now.actives.without_active(longest)),
+              now.free, placing(registers: done.registers.with_entry(head.name, longest.number),
+                evicted: done.evicted.with_entry(longest.name, true)), twice, hints)
+          }
+        }
+      }
+    }
+  }
+}
+
+pub record allocation { registers: map[bytes, i64], ymm_registers: map[bytes, i64], unread: map[bytes, bool] }
+
+pub fn unread_of(self: list[defined], ends: map[bytes, i64], unread: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => unread,
+    cons(head, tail) => tail.unread_of(ends,
+      if head.made and not ends.contains(head.name) { unread.with_entry(head.name, true) } else { unread })
+  }
+}
+
+pub const before_body = -1
+
+pub fn param_defs(self: list[bytes], index: i64, done: list[defined]) -> list[defined] {
+  match self {
+    nil() => done,
+    cons(head, tail) => if index >= register_count@compiler/codegen/places() { done }
+      else { tail.param_defs(index + 1, cons(head: defined(name: head, at: before_body, made: false), tail: done)) }
+  }
+}
+
+pub fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.names_seen(seen.with_entry(head, true))
+  }
+}
+
+pub fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/check/checked, params: list[bytes],
+  param_ymm: list[bool], ymm_vars: map[bytes, bool], blocks_const_make: bool) -> allocation {
+  let has_ymm = ymm_vars.map_height() > 0 or param_ymm.any_ymm();
+  let start_defs = if has_ymm { mixed_param_defs(params, param_ymm, 0, 0, []) } else { params.param_defs(0, []) };
+  let found_live = live(next: 0, defs: start_defs, ends: empty_map(), reads: empty_map(),
+    clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
+    twice: empty_map(), blocks_const_make: blocks_const_make).live_term(self);
+  let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
+  let all_defs = found_live.defs.reversed();
+  if not has_ymm {
+    allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      params.param_hints(argument_registers@compiler/codegen/places(), empty_map())),
+      ymm_registers: empty_map(),
+      unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+  } else {
+    let gpr_defs = all_defs.filter_defs(ymm_vars, false);
+    let ymm_defs = all_defs.filter_defs(ymm_vars, true);
+    let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()));
+    let ymm_lost = lost(all: lost_in_order.all, partial: []);
+    let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
+      [], ymm_value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()));
+    allocation(registers: gpr_regs, ymm_registers: ymm_regs,
+      unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+  }
+}
+
+pub fn param_hints(self: list[bytes], registers: list[i64], hints: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => hints,
+    cons(head, tail) => match registers {
+      nil() => hints,
+      cons(number, later) => tail.param_hints(later, hints.with_entry(head, number))
+    }
+  }
+}
