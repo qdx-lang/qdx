@@ -33,6 +33,7 @@ compiler/
     operators/   arithmetic, widths, shifts, rotations and comparisons
     calls/       direct, indirect and tail calls with their parallel moves
     functions/   function values, descriptors and closure entries
+    emit/        the IR of each function to code and the program to its parts, the parts that call each other
     exec/        what every executable carries in place of a C runtime and a linker
       start/       entering main, the arguments, exiting and stopping with a message
       memory/      growing the heap and the stack
@@ -114,6 +115,6 @@ These are the seams each large file already has. They are checked again after th
    - `calls` holds the moves of a tail call.
    - `functions` holds function values, their descriptors and tables, and closure entries.
 
-   Most of their functions take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call from the rest of `codegen/` carries the module's address, which also makes each use of a module easy to find. What stays in `codegen/` itself calls itself back and forth, so it is split into files by concern: builtins and making records, calls, branches, `match` arms and bound fields, values and terms, loop facts, and emitting a function and the program. `emitted_call` and `emitted_indirect_call` stay there because they read the caller's `fn_info`.
+   Most of their functions take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call from `emit` carries the module's address, which also makes each use of a module easy to find. The code that calls itself back and forth sits in `codegen/emit`, split into files by concern: builtins and making records, calls, branches, `match` arms and bound fields, values and terms, loop facts, regions, vectors, SIMD, worlds, counting, laying out the parts, and emitting a function and the program. `emitted_call` and `emitted_indirect_call` stay there because they read the caller's `fn_info`. `codegen/` itself holds only `codegen.qdx`, the pipeline from a checked program to an executable that `main`, `test` and `bench` call, as `test/` holds only the command that picks its parts.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
