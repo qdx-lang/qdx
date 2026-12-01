@@ -14,7 +14,7 @@ fn no_pending() -> pending {
 }
 
 fn add_const_of(self: pending, a: atom@compiler/ir) -> maybe[add_const] {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => self.add_consts.value_of(name),
     missing() => missing()
   }
@@ -48,7 +48,7 @@ fn with_sum(self: pending, name: bytes, sum: value@compiler/ir) -> pending {
 fn for_let(self: pending, name: bytes) -> pending { self.narrowed_now(self.widths.narrow.contains(name)) }
 
 fn sum_of(self: pending, a: atom@compiler/ir) -> maybe[value@compiler/ir] {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => self.widths.sums.value_of(name),
     missing() => missing()
   }
@@ -57,14 +57,14 @@ fn sum_of(self: pending, a: atom@compiler/ir) -> maybe[value@compiler/ir] {
 fn is_wide(self: pending) -> bool { not self.widths.now }
 
 fn is_narrow_atom(self: pending, a: atom@compiler/ir) -> bool {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => self.widths.narrow.contains(name),
     missing() => false
   }
 }
 
 fn complemented(self: pending, a: atom@compiler/ir) -> maybe[atom@compiler/ir] {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     missing() => missing(),
     found(name) => self.complements.value_of(name)
   }
@@ -77,260 +77,12 @@ fn and_operand(self: pending, a: atom@compiler/ir) -> atom@compiler/ir {
   }
 }
 
-union place {
-  in_frame(disp: i64), in_register(number: i64), in_rax(),
-  in_ymm_frame(disp: i64), in_ymm(number: i64), in_ymm0()
-}
-
-fn value_registers() -> list[i64] {
-  [register_rbx@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdi@compiler/codegen/x86, register_r8@compiler/codegen/x86, register_r9@compiler/codegen/x86, register_r10@compiler/codegen/x86, register_r11@compiler/codegen/x86, register_r12@compiler/codegen/x86, register_rcx@compiler/codegen/x86,
-    register_rdx@compiler/codegen/x86]
-}
-
-const ret_removing = "\xC2"
-
-fn text_into(self: bytes, target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  lea_reg_to@compiler/codegen/x86(target, to_const(data: self.len().imm64@compiler/codegen/x86() ++ self ++ "\x00"))
-}
-
-fn argument_registers() -> list[i64] {
-  [register_rdi@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdx@compiler/codegen/x86, register_r10@compiler/codegen/x86, register_r8@compiler/codegen/x86, register_r9@compiler/codegen/x86, register_rax@compiler/codegen/x86, register_rcx@compiler/codegen/x86,
-    register_r11@compiler/codegen/x86, register_rbx@compiler/codegen/x86, register_r12@compiler/codegen/x86]
-}
-
-fn register_count() -> i64 { argument_registers().len() }
-
-fn indirect_argument_registers() -> list[i64] {
-  [register_rdi@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdx@compiler/codegen/x86, register_r10@compiler/codegen/x86, register_r8@compiler/codegen/x86, register_r9@compiler/codegen/x86, register_r11@compiler/codegen/x86, register_rbx@compiler/codegen/x86,
-    register_r12@compiler/codegen/x86]
-}
-
-fn indirect_register_count() -> i64 { indirect_argument_registers().len() }
-
-record reg_move { target: i64, source: i64 }
-
-record load_move { target: i64, source: atom@compiler/ir }
-
-record arranged { moves: list[reg_move], loads: list[load_move] }
-
-fn int_at(self: list[i64], index: i64) -> i64 {
-  match self {
-    nil() => panic("no register for an argument"),
-    cons(head, tail) => if index == 0 { head } else { tail.int_at(index - 1) }
-  }
-}
-
-fn call_register(indirect: bool, index: i64) -> i64 {
-  if not indirect { argument_registers().int_at(index) }
-  else if index == 0 { register_rax@compiler/codegen/x86 }
-  else { indirect_argument_registers().int_at(index - 1) }
-}
-
-fn call_register_count(indirect: bool) -> i64 {
-  if indirect { indirect_register_count() + 1 } else { register_count() }
-}
-
-fn arranged_args_into(self: map[bytes, place], args: list[atom@compiler/ir], indirect: bool, index: i64,
-  done: arranged) -> arranged {
-  match args {
-    nil() => done,
-    cons(head, tail) => if index >= call_register_count(indirect) { done } else {
-      let target = call_register(indirect, index);
-      let source: maybe[i64] = match head.atom_name() {
-        missing() => missing(),
-        found(name) => match self.place_of(name) {
-          in_register(number) => found(value: number),
-          in_rax() => found(value: register_rax@compiler/codegen/x86),
-          in_frame(_) | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
-        }
-      };
-      let next = match source {
-        found(number) => if number == target { done }
-          else { arranged(moves: cons(head: reg_move(target: target, source: number), tail: done.moves), loads: done.loads) },
-        missing() => arranged(moves: done.moves, loads: cons(head: load_move(target: target, source: head), tail: done.loads))
-      };
-      self.arranged_args_into(tail, indirect, index + 1, next)
-    }
-  }
-}
-
-fn is_source(self: list[reg_move], number: i64) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.source == number or tail.is_source(number)
-  }
-}
-
-fn free_move(self: list[reg_move], all: list[reg_move]) -> maybe[reg_move] {
-  match self {
-    nil() => missing(),
-    cons(head, tail) => if all.is_source(head.target) { tail.free_move(all) } else { found(value: head) }
-  }
-}
-
-fn without_move(self: list[reg_move], gone: reg_move) -> list[reg_move] {
-  match self {
-    nil() => [],
-    cons(head, tail) => if head.target == gone.target { tail } else { cons(head: head, tail: tail.without_move(gone)) }
-  }
-}
-
-fn after_swap(self: list[reg_move], first: i64, second: i64) -> list[reg_move] {
-  match self {
-    nil() => [],
-    cons(head, tail) => {
-      let source = if head.source == first { second } else if head.source == second { first } else { head.source };
-      if source == head.target { tail.after_swap(first, second) }
-      else { cons(head: reg_move(target: head.target, source: source), tail: tail.after_swap(first, second)) }
-    }
-  }
-}
-
-fn sequenced(self: list[reg_move]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match self {
-    nil() => c_empty(),
-    cons(head, _) => match self.free_move(self) {
-      found(free) => mov_registers@compiler/codegen/x86(free.target, free.source).seq(self.without_move(free).sequenced()),
-      missing() => xchg_registers@compiler/codegen/x86(head.target, head.source)
-        .seq(self.without_move(head).after_swap(head.target, head.source).sequenced())
-    }
-  }
-}
-
-fn fn_into(self: bytes, target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  lea_reg_to@compiler/codegen/x86(target, to_fn_desc(name: self))
-}
-
-fn loaded_into(self: map[bytes, place], target: i64, a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match a.kind {
-    a_int(value) => mov_register_number@compiler/codegen/x86(target, value),
-    a_bool(value) => mov_register_number@compiler/codegen/x86(target, value.bool_value()),
-    a_bytes(text) => text.text_into(target),
-    a_fn(name) => name.fn_into(target),
-    a_var(name) => match self.place_of(name) {
-      in_frame(disp) => mov_register_from_frame@compiler/codegen/x86(target, disp),
-      in_register(number) => mov_registers@compiler/codegen/x86(target, number),
-      in_rax() => mov_registers@compiler/codegen/x86(target, register_rax@compiler/codegen/x86),
-      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => panic("expected a gpr place in loaded_into")
-    }
-  }
-}
-
-fn performed(self: map[bytes, place], loads: list[load_move]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match loads {
-    nil() => c_empty(),
-    cons(head, tail) => self.loaded_into(head.target, head.source).seq(self.performed(tail))
-  }
-}
-
-fn stack_args_from(self: list[atom@compiler/ir], index: i64, limit: i64) -> list[atom@compiler/ir] {
-  match self {
-    nil() => [],
-    cons(_, tail) => if index >= limit { self } else { tail.stack_args_from(index + 1, limit) }
-  }
-}
-
-fn stack_args(self: list[atom@compiler/ir], index: i64) -> list[atom@compiler/ir] {
-  self.stack_args_from(index, register_count())
-}
-
-fn args_in_registers(self: map[bytes, place], args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let placed = self.arranged_args_into(args, false, 0, arranged(moves: [], loads: []));
-  placed.moves.sequenced().seq(self.performed(placed.loads))
-}
-
-fn indirect_args_in_registers(self: map[bytes, place], callee: atom@compiler/ir, args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let placed = self.arranged_args_into(cons(head: callee, tail: args), true, 0, arranged(moves: [], loads: []));
-  placed.moves.sequenced().seq(self.performed(placed.loads))
-}
-
-fn popped_into_slots(self: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match self {
-    nil() => c_empty(),
-    cons(head, tail) => pop_rax@compiler/codegen/x86().seq3(mov_frame_from_rax@compiler/codegen/x86(head), tail.popped_into_slots())
-  }
-}
-
-fn popped_registers(count: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if count == 0 { c_empty() } else { pop_register@compiler/codegen/x86(argument_registers().int_at(count - 1)).seq(popped_registers(count - 1)) }
-}
-
-fn ret_removing_words(count: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if count == 0 { ret@compiler/codegen/x86() } else { (ret_removing ++ (word * count).imm16@compiler/codegen/x86()).raw@compiler/codegen/x86() }
-}
-
-fn place_of(self: map[bytes, place], wanted: bytes) -> place {
-  match self.value_of(wanted) {
-    missing() => panic("the name '" ++ wanted ++ "' reached the emitter without a place"),
-    found(where) => where
-  }
-}
-
-fn load_rax(self: map[bytes, place], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match a.kind {
-    a_int(value) => mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86,value),
-    a_bool(value) => mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86,value.bool_value()),
-    a_bytes(text) => text.gen_bytes_literal(),
-    a_fn(name) => name.fn_into(register_rax@compiler/codegen/x86),
-    a_var(name) => match self.place_of(name) {
-      in_frame(disp) => mov_rax_from_frame@compiler/codegen/x86(disp),
-      in_register(number) => mov_from_register@compiler/codegen/x86(number, register_rax@compiler/codegen/x86),
-      in_rax() => c_empty(),
-      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => panic("expected a gpr place in load_rax")
-    }
-  }
-}
-
-fn is_in_rax(self: map[bytes, place], a: atom@compiler/ir) -> bool {
-  match a.atom_name() {
-    missing() => false,
-    found(name) => match self.value_of(name) {
-      found(where) => match where {
-        in_rax() => true,
-        in_frame(_) | in_register(_) | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => false
-      },
-      missing() => false
-    }
-  }
-}
-
-fn is_text(self: atom@compiler/ir) -> bool {
-  match self.kind {
-    a_bytes(_) => true,
-    a_int(_) | a_bool(_) | a_fn(_) | a_var(_) => false
-  }
-}
-
-fn load_rcx(self: map[bytes, place], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match a.kind {
-    a_int(value) => mov_rcx_imm64@compiler/codegen/x86(value),
-    a_bool(value) => mov_rcx_imm64@compiler/codegen/x86(value.bool_value()),
-    a_bytes(text) => text.gen_bytes_literal().seq(mov_rcx_rax@compiler/codegen/x86()),
-    a_fn(name) => name.fn_into(register_rcx@compiler/codegen/x86),
-    a_var(name) => match self.place_of(name) {
-      in_frame(disp) => mov_rcx_from_frame@compiler/codegen/x86(disp),
-      in_register(number) => mov_from_register@compiler/codegen/x86(number, register_rcx@compiler/codegen/x86),
-      in_rax() => mov_rcx_rax@compiler/codegen/x86(),
-      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => panic("expected a gpr place in load_rcx")
-    }
-  }
-}
-
-fn loaded_operands(self: map[bytes, place], left: atom@compiler/ir, right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if self.is_in_rax(left) {
-    if right.is_text() { mov_rdx_rax@compiler/codegen/x86().seq4(self.load_rax(right), mov_rcx_rax@compiler/codegen/x86(), mov_rax_rdx@compiler/codegen/x86()) }
-    else { self.load_rcx(right) }
-  }
-  else if right.is_text() or self.is_in_rax(right) { self.load_rcx(right).seq(self.load_rax(left)) }
-  else { self.load_rax(left).seq(self.load_rcx(right)) }
-}
-
-fn applied_from(self: map[bytes, place], op: operation@compiler/codegen/x86, source: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+fn applied_from(self: map[bytes, place@compiler/codegen/places], op: operation@compiler/codegen/x86, source: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
   match source.kind {
     a_int(value) => if op.fits_immediate(value) { found(value: op.with_immediate(value)) } else { missing() },
-    a_bool(value) => found(value: op.with_immediate(value.bool_value())),
+    a_bool(value) => found(value: op.with_immediate(value.bool_value@compiler/codegen/places())),
     a_bytes(_) | a_fn(_) => missing(),
-    a_var(name) => match self.place_of(name) {
+    a_var(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => found(value: op.with_register(number)),
       in_frame(disp) => found(value: op.with_frame(disp)),
       in_rax() | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
@@ -338,45 +90,45 @@ fn applied_from(self: map[bytes, place], op: operation@compiler/codegen/x86, sou
   }
 }
 
-fn combined(self: map[bytes, place], op: operation@compiler/codegen/x86, left: atom@compiler/ir, right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let fallback = self.loaded_operands(left, right).seq(op.with_rcx());
-  if self.is_in_rax(right) {
+fn combined(self: map[bytes, place@compiler/codegen/places], op: operation@compiler/codegen/x86, left: atom@compiler/ir, right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let fallback = self.loaded_operands@compiler/codegen/places(left, right).seq(op.with_rcx());
+  if self.is_in_rax@compiler/codegen/places(right) {
     if op.commutes {
       match self.applied_from(op, left) {
         found(applied) => applied,
         missing() => fallback
       }
     } else { fallback }
-  } else if right.is_text() { fallback }
-  else if op.is_adding() and not self.is_in_rax(left) {
+  } else if right.is_text@compiler/codegen/places() { fallback }
+  else if op.is_adding() and not self.is_in_rax@compiler/codegen/places(left) {
     match self.operated_into(op, register_rax@compiler/codegen/x86, left, right) {
       found(summed) => summed,
       missing() => match self.applied_from(op, right) {
-        found(applied) => self.load_rax(left).seq(applied),
+        found(applied) => self.load_rax@compiler/codegen/places(left).seq(applied),
         missing() => fallback
       }
     }
   } else {
     match self.applied_from(op, right) {
-      found(applied) => self.load_rax(left).seq(applied),
+      found(applied) => self.load_rax@compiler/codegen/places(left).seq(applied),
       missing() => fallback
     }
   }
 }
 
-fn pushed_atom(self: map[bytes, place], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn pushed_atom(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match a.kind {
-    a_var(name) => match self.place_of(name) {
+    a_var(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => push_register@compiler/codegen/x86(number),
-      in_frame(_) => self.load_rax(a).seq(push_rax@compiler/codegen/x86()),
+      in_frame(_) => self.load_rax@compiler/codegen/places(a).seq(push_rax@compiler/codegen/x86()),
       in_rax() => push_rax@compiler/codegen/x86(),
       in_ymm_frame(_) | in_ymm(_) | in_ymm0() => panic("expected a gpr place in pushed_atom")
     },
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self.load_rax(a).seq(push_rax@compiler/codegen/x86())
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self.load_rax@compiler/codegen/places(a).seq(push_rax@compiler/codegen/x86())
   }
 }
 
-fn pushed_atoms(self: map[bytes, place], atoms: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn pushed_atoms(self: map[bytes, place@compiler/codegen/places], atoms: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match atoms {
     nil() => c_empty(),
     cons(head, tail) => self.pushed_atom(head).seq(self.pushed_atoms(tail))
@@ -390,22 +142,15 @@ fn written_int(self: atom@compiler/ir) -> maybe[i64] {
   }
 }
 
-fn atom_name(self: atom@compiler/ir) -> maybe[bytes] {
-  match self.kind {
-    a_var(name) => found(value: name),
-    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
-  }
-}
-
 fn with_atom_name(self: map[bytes, bool], a: atom@compiler/ir) -> map[bytes, bool] {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => self.with_entry(name, true),
     missing() => self
   }
 }
 
 fn note_add_use(self: pending, a: atom@compiler/ir) -> pending {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     missing() => self,
     found(name) =>
       if self.added_to.contains(name) { self with { add_blocked: self.add_blocked.with_entry(name, true) } }
@@ -637,7 +382,7 @@ fn deferred(self: pending, name: bytes, made: bool, v: value@compiler/ir) -> may
 }
 
 fn pieces_of(self: pending, a: atom@compiler/ir, later: list[atom@compiler/ir]) -> list[atom@compiler/ir] {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     missing() => cons(head: a, tail: later),
     found(name) => match self.appends.value_of(name) {
       missing() => cons(head: a, tail: later),
@@ -652,7 +397,7 @@ fn pieces_of(self: pending, a: atom@compiler/ir, later: list[atom@compiler/ir]) 
   }
 }
 
-fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn emitted_append(self: map[bytes, place@compiler/codegen/places], pieces: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let count = pieces.len();
   self.pushed_atoms(pieces)
     .seq5(xor_eax_eax@compiler/codegen/x86(), summed_lengths(0, count),
@@ -660,14 +405,14 @@ fn emitted_append(self: map[bytes, place], pieces: list[atom@compiler/ir]) -> co
     lea_rdi_data_of_rax().seq3(copied_pieces(0, count), pop_words@compiler/codegen/x86(count)))
 }
 
-fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/source, left: atom@compiler/ir,
+fn atom_flags(self: fn_info, env: map[bytes, place@compiler/codegen/places], compared: ty@compiler/source, left: atom@compiler/ir,
   right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   if compared == t_bytes@compiler/source() {
-    env.loaded_operands(left, right)
+    env.loaded_operands@compiler/codegen/places(left, right)
       .seq4(c_call(to: to_bytes_order()), mov_ecx_imm32@compiler/codegen/x86(0), cmp_rax_rcx@compiler/codegen/x86())
   } else if compared.is_world() {
     let eq = "qdx_world_equal" ++ address_mark@compiler/source ++ world_runtime_name@compiler/source;
-    env.args_in_registers([left, right])
+    env.args_in_registers@compiler/codegen/places([left, right])
       .seq4(c_call(to: to_function(name: eq)), xor_rax_1@compiler/codegen/x86(), mov_ecx_imm32@compiler/codegen/x86(0).seq(cmp_rax_rcx@compiler/codegen/x86()))
   } else {
     let cmp_wide = match compared {
@@ -690,12 +435,12 @@ fn atom_flags(self: fn_info, env: map[bytes, place], compared: ty@compiler/sourc
   }
 }
 
-fn emitted_compare(self: fn_info, env: map[bytes, place], op: compare_op@compiler/check/checked, compared: ty@compiler/source,
+fn emitted_compare(self: fn_info, env: map[bytes, place@compiler/codegen/places], op: compare_op@compiler/check/checked, compared: ty@compiler/source,
   left: atom@compiler/ir, right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.atom_flags(env, compared, left, right).seq(flag_value@compiler/codegen/x86(op.condition_of(compared)))
 }
 
-fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/source, kind: int_kind@compiler/source,
+fn emitted_division(self: fn_info, env: map[bytes, place@compiler/codegen/places], at: pos@compiler/source, kind: int_kind@compiler/source,
   left: atom@compiler/ir, right: atom@compiler/ir, wants_remainder: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let wide = kind.int_bits() == wide_width;
   if not kind.int_signed() {
@@ -704,11 +449,11 @@ fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/sour
     } else {
       if wants_remainder { xor_edx_edx@compiler/codegen/x86().seq3(div_ecx@compiler/codegen/x86(), mov_rax_rdx@compiler/codegen/x86()) } else { xor_edx_edx@compiler/codegen/x86().seq(div_ecx@compiler/codegen/x86()) }
     };
-    let checked = env.loaded_operands(left, right)
+    let checked = env.loaded_operands@compiler/codegen/places(left, right)
       .seq3(test_rcx_rcx@compiler/codegen/x86().seq(stop_when@compiler/codegen/exec/start(if_zero@compiler/codegen/x86, stop_message@compiler/codegen/exec/start(at, "division by zero"))), divide);
     match right.written_int() {
       found(divisor) => if divisor != 0 {
-        env.load_rax(left).seq3(mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, divisor), divide)
+        env.load_rax@compiler/codegen/places(left).seq3(mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, divisor), divide)
       } else { checked },
       missing() => checked
     }
@@ -723,13 +468,13 @@ fn emitted_division(self: fn_info, env: map[bytes, place], at: pos@compiler/sour
       let wrapped_result = if wants_remainder { xor_eax_eax@compiler/codegen/x86() } else if wide { neg_rax@compiler/codegen/x86() }
         else { neg_eax@compiler/codegen/x86().seq(canonicalize_into(register_rax@compiler/codegen/x86, kind)) };
       let by_minus_one = wrapped_result.seq(jmp_over@compiler/codegen/x86(divide.size()));
-      env.loaded_operands(left, right)
+      env.loaded_operands@compiler/codegen/places(left, right)
         .seq3(test_rcx_rcx@compiler/codegen/x86().seq(stop_when@compiler/codegen/exec/start(if_zero@compiler/codegen/x86, stop_message@compiler/codegen/exec/start(at, "division by zero"))),
         cmp_rcx_imm8@compiler/codegen/x86(minus_one).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, by_minus_one.size()), by_minus_one, divide))
     };
     match right.written_int() {
       found(divisor) => if divisor != 0 and divisor != minus_one {
-        env.load_rax(left).seq3(mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, divisor), divide)
+        env.load_rax@compiler/codegen/places(left).seq3(mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, divisor), divide)
       } else { checked },
       missing() => checked
     }
@@ -755,15 +500,15 @@ fn shifted_by_rcx(self: rm_operand@compiler/codegen/x86, wide: bool, kind: bytes
     ++ shift_by_register_opcode ++ u8(self.modrm_low).byte() ++ self.disp).raw@compiler/codegen/x86()
 }
 
-fn shift_by_rcx(self: map[bytes, place], left: atom@compiler/ir, wide: bool, kind: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn shift_by_rcx(self: map[bytes, place@compiler/codegen/places], left: atom@compiler/ir, wide: bool, kind: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self.rm_of(left) {
     found(operand) => operand.shifted_by_rcx(wide, kind),
-    missing() => self.load_rax(left).seq(rm_operand(modrm_low: register_direct_rax@compiler/codegen/x86, extended: false, disp: "")
+    missing() => self.load_rax@compiler/codegen/places(left).seq(rm_operand(modrm_low: register_direct_rax@compiler/codegen/x86, extended: false, disp: "")
       .shifted_by_rcx(wide, kind))
   }
 }
 
-fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/source, op: arith_op@compiler/check/checked,
+fn emitted_shift(self: fn_info, env: map[bytes, place@compiler/codegen/places], at: pos@compiler/source, op: arith_op@compiler/check/checked,
   kind: int_kind@compiler/source, shift_signed: bool, left: atom@compiler/ir, right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let bits = kind.int_bits();
   let max_shift = bits - 1;
@@ -785,7 +530,7 @@ fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/source,
     } else { c_empty() };
   let shift = if needs_pre_zero {
     let unsigned_kind = if kind == ik_i8@compiler/source() { ik_u8@compiler/source() } else { ik_u16@compiler/source() };
-    env.load_rax(left).seq4(extend_reg_into(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, unsigned_kind),
+    env.load_rax@compiler/codegen/places(left).seq4(extend_reg_into(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, unsigned_kind),
       rm_operand(modrm_low: register_direct_rax@compiler/codegen/x86, extended: false, disp: "").shifted_by_rcx(false, shift_right_zero_kind@compiler/codegen/x86),
       post_canon)
   } else {
@@ -793,23 +538,23 @@ fn emitted_shift(self: fn_info, env: map[bytes, place], at: pos@compiler/source,
   };
   let neg_check = if shift_signed { test_rcx_rcx@compiler/codegen/x86().seq(stop_when@compiler/codegen/exec/start(if_negative@compiler/codegen/x86, stop_message@compiler/codegen/exec/start(at, "shift count is negative"))) }
     else { c_empty() };
-  let outside = neg_check.seq4(env.load_rax(left), past_width, jmp_over@compiler/codegen/x86(shift.size()));
-  let checked = env.load_rcx(right)
+  let outside = neg_check.seq4(env.load_rax@compiler/codegen/places(left), past_width, jmp_over@compiler/codegen/x86(shift.size()));
+  let checked = env.load_rcx@compiler/codegen/places(right)
     .seq3(cmp_rcx_imm8@compiler/codegen/x86(max_shift).seq3(jump_over@compiler/codegen/x86(if_below_or_equal@compiler/codegen/x86, outside.size()), outside), shift);
   match right.written_int() {
     found(count) =>
-      if count == 0 { env.load_rax(left) }
+      if count == 0 { env.load_rax@compiler/codegen/places(left) }
       else if count > 0 and count <= max_shift {
         let single_shift = if op_wide { shift_rax_by@compiler/codegen/x86(x86_kind, count) } else { shift_eax_by@compiler/codegen/x86(x86_kind, count) };
         if needs_pre_zero {
           let unsigned_kind = if kind == ik_i8@compiler/source() { ik_u8@compiler/source() } else { ik_u16@compiler/source() };
-          env.load_rax(left).seq3(extend_reg_into(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, unsigned_kind), single_shift)
+          env.load_rax@compiler/codegen/places(left).seq3(extend_reg_into(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, unsigned_kind), single_shift)
         } else if op == arith_shift_right_zero@compiler/check/checked() {
-          env.load_rax(left).seq(single_shift)
+          env.load_rax@compiler/codegen/places(left).seq(single_shift)
         } else {
-          env.load_rax(left).seq3(single_shift, post_canon)
+          env.load_rax@compiler/codegen/places(left).seq3(single_shift, post_canon)
         }
-      } else if not shift_signed or count > max_shift { env.load_rax(left).seq(past_width) }
+      } else if not shift_signed or count > max_shift { env.load_rax@compiler/codegen/places(left).seq(past_width) }
       else { checked },
     missing() => checked
   }
@@ -819,10 +564,10 @@ const low_half_mask = (1 << 32) - 1
 
 const mov_32_from_rm = "\x8B"
 
-fn low_half_into_eax(self: map[bytes, place], p: pending, a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn low_half_into_eax(self: map[bytes, place@compiler/codegen/places], p: pending, a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match p.sum_of(a) {
     found(sum) => self.narrow_sum_into_rax(p.narrowed_now(true), sum),
-    missing() => if p.is_narrow_atom(a) { self.load_rax(a) } else { self.masked_low_half_into_eax(a) }
+    missing() => if p.is_narrow_atom(a) { self.load_rax@compiler/codegen/places(a) } else { self.masked_low_half_into_eax(a) }
   }
 }
 
@@ -839,7 +584,7 @@ fn operation_of(self: arith_op@compiler/check/checked) -> maybe[operation@compil
   }
 }
 
-fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn narrow_sum_into_rax(self: map[bytes, place@compiler/codegen/places], p: pending, sum: value@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match sum.kind {
     v_binary(op, kind, _, left, right) => match op.operation_of() {
       found(o) => self.combined(o.sized(false), left, right),
@@ -853,9 +598,9 @@ fn narrow_sum_into_rax(self: map[bytes, place], p: pending, sum: value@compiler/
   }
 }
 
-fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn masked_low_half_into_eax(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match a.kind {
-    a_var(name) => match self.place_of(name) {
+    a_var(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => ((if number.is_extended@compiler/codegen/x86() { rex_extends_only_rm@compiler/codegen/x86.byte() } else { "" }) ++ mov_32_from_rm
         ++ u8(register_direct_rax@compiler/codegen/x86 | (number & register_low_bits@compiler/codegen/x86)).byte()).raw@compiler/codegen/x86(),
       in_frame(disp) => (mov_32_from_rm ++ frame_operand@compiler/codegen/x86(register_rax@compiler/codegen/x86, disp)).raw@compiler/codegen/x86(),
@@ -863,7 +608,7 @@ fn masked_low_half_into_eax(self: map[bytes, place], a: atom@compiler/ir) -> cod
       in_ymm_frame(_) | in_ymm(_) | in_ymm0() => panic("expected a gpr place in masked_low_half")
     },
     a_int(value) => mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86,value & low_half_mask),
-    a_bool(value) => mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86,value.bool_value()),
+    a_bool(value) => mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86,value.bool_value@compiler/codegen/places()),
     a_bytes(_) => panic("a mask of bytes reached the emitter"),
     a_fn(_) => panic("a mask of a function reached the emitter")
   }
@@ -879,11 +624,11 @@ fn rcx_operand() -> rm_operand@compiler/codegen/x86 {
   rm_operand(modrm_low: register_direct@compiler/codegen/x86 | register_rcx@compiler/codegen/x86, extended: false, disp: "")
 }
 
-fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let general = self.load_rcx(kept).seq3(self.load_rax(inverted), andn_into_rax(register_rax@compiler/codegen/x86, rcx_operand(), wide));
-  match inverted.atom_name() {
+fn not_and(self: map[bytes, place@compiler/codegen/places], inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let general = self.load_rcx@compiler/codegen/places(kept).seq3(self.load_rax@compiler/codegen/places(inverted), andn_into_rax(register_rax@compiler/codegen/x86, rcx_operand(), wide));
+  match inverted.atom_name@compiler/codegen/places() {
     missing() => general,
-    found(name) => match self.place_of(name) {
+    found(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => match self.rm_of(kept) {
         found(operand) => andn_into_rax(number, operand, wide),
         missing() => general
@@ -893,7 +638,7 @@ fn not_and(self: map[bytes, place], inverted: atom@compiler/ir, kept: atom@compi
   }
 }
 
-fn masked(self: map[bytes, place], p: pending, kind: int_kind@compiler/source, left: atom@compiler/ir,
+fn masked(self: map[bytes, place@compiler/codegen/places], p: pending, kind: int_kind@compiler/source, left: atom@compiler/ir,
   right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let wide = bit_is_wide(kind, p);
   match p.complemented(left) {
@@ -910,7 +655,7 @@ fn masked(self: map[bytes, place], p: pending, kind: int_kind@compiler/source, l
   }
 }
 
-fn emitted_binary(self: fn_info, env: map[bytes, place], p: pending, at: pos@compiler/source,
+fn emitted_binary(self: fn_info, env: map[bytes, place@compiler/codegen/places], p: pending, at: pos@compiler/source,
   op: arith_op@compiler/check/checked, kind: int_kind@compiler/source, shift_signed: bool, left: atom@compiler/ir,
   right: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match op {
@@ -947,10 +692,10 @@ const narrow_width = 32
 
 const wide_width = 64
 
-fn rm_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[rm_operand@compiler/codegen/x86] {
-  match a.atom_name() {
+fn rm_of(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> maybe[rm_operand@compiler/codegen/x86] {
+  match a.atom_name@compiler/codegen/places() {
     missing() => missing(),
-    found(name) => match self.place_of(name) {
+    found(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => found(value: rm_operand@compiler/codegen/x86(modrm_low: register_direct@compiler/codegen/x86 | (number & register_low_bits@compiler/codegen/x86),
         extended: number.is_extended@compiler/codegen/x86(), disp: "")),
       in_rax() => found(value: rm_operand@compiler/codegen/x86(modrm_low: register_direct_rax@compiler/codegen/x86, extended: false, disp: "")),
@@ -968,64 +713,64 @@ fn right_count(r: rotation, count: i64) -> i64 {
 
 fn within_width(r: rotation, count: i64) -> i64 { count & (r.width.int_bits() - 1) }
 
-fn emitted_rotation(self: map[bytes, place], r: rotation, args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn emitted_rotation(self: map[bytes, place@compiler/codegen/places], r: rotation, args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match args.atom_at(1).written_int() {
     found(count) => match self.rm_of(args.atom_at(0)) {
       found(source) => if r.has_rorx() {
         source.rorx_into_rax(r.wide(), right_count(r, count)).seq(rax_canonical_after_narrow_op(r.width))
       } else {
-        self.load_rax(args.atom_at(0))
+        self.load_rax@compiler/codegen/places(args.atom_at(0))
           .seq3(rotate_rax_by@compiler/codegen/x86(r.width.width_of(), r.kind, within_width(r, count)), rax_canonical_after_narrow_op(r.width))
       },
-      missing() => self.load_rax(args.atom_at(0))
+      missing() => self.load_rax@compiler/codegen/places(args.atom_at(0))
         .seq3(rotate_rax_by@compiler/codegen/x86(r.width.width_of(), r.kind, within_width(r, count)), rax_canonical_after_narrow_op(r.width))
     },
-    missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1))
+    missing() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1))
       .seq3(rotate_rax_by_cl@compiler/codegen/x86(r.width.width_of(), r.kind), rax_canonical_after_narrow_op(r.width))
   }
 }
 
-fn emitted_builtin(self: map[bytes, place], target: target@compiler/codegen/target, at: pos@compiler/source,
+fn emitted_builtin(self: map[bytes, place@compiler/codegen/places], target: target@compiler/codegen/target, at: pos@compiler/source,
   which: machine_op@compiler/check/builtins,
   args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match which.rotation_of() {
     found(r) => self.emitted_rotation(r, args),
     missing() => match which {
-      m_byte_at() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(byte_at_body(at)),
+      m_byte_at() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(byte_at_body(at)),
       m_byte_at_unchecked() => match self.source_of(args.atom_at(0)) {
         found(s0) => match s0 {
           from_register(base) => match self.source_of(args.atom_at(1)) {
             found(s1) => match s1 {
               from_register(idx) =>
                 if idx != 4 and idx != 12 { movzx_eax_sib_byte(base, idx) }
-                else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx()) },
+                else { self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx()) },
               from_frame(_) | from_immediate(_) =>
-                self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+                self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
             },
-            missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+            missing() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
           },
           from_frame(_) | from_immediate(_) =>
-            self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+            self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
         },
-        missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
+        missing() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(movzx_eax_byte_at_rax_plus_rcx())
       },
-      m_load_le(width) => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(load_le_body(at, width)),
-      m_overflows(op, width) => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(overflow_body(op, width)),
+      m_load_le(width) => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(load_le_body(at, width)),
+      m_overflows(op, width) => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(overflow_body(op, width)),
       m_swap_bytes(width) =>
-        self.load_rax(args.atom_at(0)).seq3(swap_rax_bytes@compiler/codegen/x86(width.width_of()), rax_canonical_after_narrow_op(width)),
+        self.load_rax@compiler/codegen/places(args.atom_at(0)).seq3(swap_rax_bytes@compiler/codegen/x86(width.width_of()), rax_canonical_after_narrow_op(width)),
       m_len() => match self.source_of(args.atom_at(0)) {
         found(s) => match s {
           from_register(number) => field_into@compiler/codegen/x86(register_rax@compiler/codegen/x86, number, 0),
           from_frame(_) | from_immediate(_) =>
-            self.load_rax(args.atom_at(0)).seq(mov_rax_from_rax_plus@compiler/codegen/x86(0))
+            self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(mov_rax_from_rax_plus@compiler/codegen/x86(0))
         },
-        missing() => self.load_rax(args.atom_at(0)).seq(mov_rax_from_rax_plus@compiler/codegen/x86(0))
+        missing() => self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(mov_rax_from_rax_plus@compiler/codegen/x86(0))
       },
-      m_function_hash() => self.load_rax(args.atom_at(0)).seq(fn_hash_from_rax()),
-      m_fn_case_index() => self.load_rax(args.atom_at(0)).seq(fn_case_index_from_rax()),
-      m_function_at(table, entries) => self.load_rax(args.atom_at(0)).seq(function_at_from_rax(at, table, entries)),
+      m_function_hash() => self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(fn_hash_from_rax()),
+      m_fn_case_index() => self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(fn_case_index_from_rax()),
+      m_function_at(table, entries) => self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(function_at_from_rax(at, table, entries)),
       m_function_hash_at(table, entries) =>
-        self.load_rax(args.atom_at(0)).seq(function_hash_at_from_rax(at, table, entries)),
+        self.load_rax@compiler/codegen/places(args.atom_at(0)).seq(function_hash_at_from_rax(at, table, entries)),
       m_function_count(_) | m_fn_case_of(_) => panic("a count of functions reached the emitter"),
       m_closure(label) => self.emitted_closure(label, args),
       m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
@@ -1037,7 +782,7 @@ fn emitted_builtin(self: map[bytes, place], target: target@compiler/codegen/targ
         self.emitted_simd_builtin(at, which, args, ymm_acc),
       m_vec_at(elem) =>
         if elem.is_simd_type() { gen_vec_at_ymm(self, at, ymm_acc, args.atom_at(0), args.atom_at(1)) }
-        else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_body(at)) },
+        else { self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_body(at)) },
       m_vec_at_unchecked(elem) =>
         if elem.is_simd_type() { gen_vec_at_ymm(self, at, ymm_acc, args.atom_at(0), args.atom_at(1)) }
         else {
@@ -1047,16 +792,16 @@ fn emitted_builtin(self: map[bytes, place], target: target@compiler/codegen/targ
                 found(s1) => match s1 {
                   from_register(idx) =>
                     if idx != 4 and idx != 12 { mov_rax_sib_vec(base, idx) }
-                    else { self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body()) },
+                    else { self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body()) },
                   from_frame(_) | from_immediate(_) =>
-                    self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+                    self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
                 },
-                missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+                missing() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
               },
               from_frame(_) | from_immediate(_) =>
-                self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+                self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
             },
-            missing() => self.loaded_operands(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
+            missing() => self.loaded_operands@compiler/codegen/places(args.atom_at(0), args.atom_at(1)).seq(vec_at_unchecked_body())
           }
         },
       m_vec_with_at(elem) =>
@@ -1088,7 +833,7 @@ fn captures_stored(index: i64) -> code@compiler/codegen/x86[destination@compiler
   if index == 0 { c_empty() } else { pop_rcx@compiler/codegen/x86().seq3(mov_rax_plus_from_rcx@compiler/codegen/x86(closure_capture_offset@compiler/check/checked(index - 1)), captures_stored(index - 1)) }
 }
 
-fn emitted_closure(self: map[bytes, place], label: bytes, captures: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn emitted_closure(self: map[bytes, place@compiler/codegen/places], label: bytes, captures: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.pushed_atoms(captures)
     .seq7(mov_eax_imm32@compiler/codegen/x86(closure_block_size@compiler/check/checked(captures.len())), c_call(to: to_alloc()),
       captures_stored(captures.len()), lea_rcx_to@compiler/codegen/x86(to_fn_desc(name: label)), minus@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86),
@@ -1116,7 +861,7 @@ fn const_make_fields(fields: list[placed_atom@compiler/ir], slot: i64) -> maybe[
     cons(head, tail) => if head.slot != slot { missing() } else {
       let word_bytes: maybe[bytes] = match head.value.kind {
         a_int(n) => found(value: n.imm64@compiler/codegen/x86()),
-        a_bool(b) => found(value: b.bool_value().imm64@compiler/codegen/x86()),
+        a_bool(b) => found(value: b.bool_value@compiler/codegen/places().imm64@compiler/codegen/x86()),
         a_bytes(_) | a_fn(_) | a_var(_) => missing()
       };
       match word_bytes {
@@ -1140,7 +885,7 @@ fn const_make_bytes(tagged: bool, case_index: i64, fields: list[placed_atom@comp
   }
 }
 
-fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir],
+fn emitted_make(self: map[bytes, place@compiler/codegen/places], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir],
   allow_const: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   if not tagged and fields.len() == 0 { mov_eax_imm32@compiler/codegen/x86(0) }
   else if allow_const {
@@ -1151,7 +896,7 @@ fn emitted_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: 
   } else { self.emitted_heap_make(tagged, case_index, fields) }
 }
 
-fn emitted_heap_make(self: map[bytes, place], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn emitted_heap_make(self: map[bytes, place@compiler/codegen/places], tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   if fields.any_ymm_placed(self) { self.emitted_mixed_make(tagged, case_index, fields) }
   else {
     self.pushed_atoms(fields.placed_atoms())
@@ -1165,7 +910,7 @@ fn emitted_heap_make(self: map[bytes, place], tagged: bool, case_index: i64, fie
 fn stack_slots(self: list[i64], index: i64) -> list[i64] {
   match self {
     nil() => [],
-    cons(head, tail) => if index >= register_count() { self } else { tail.stack_slots(index + 1) }
+    cons(head, tail) => if index >= register_count@compiler/codegen/places() { self } else { tail.stack_slots(index + 1) }
   }
 }
 
@@ -1177,10 +922,10 @@ record fixed_move { target: spot, source: atom@compiler/ir }
 
 record tail_moves { moves: list[spot_move], fixed: list[fixed_move], direct: bool }
 
-fn spot_of(self: map[bytes, place], a: atom@compiler/ir) -> maybe[spot] {
-  match a.atom_name() {
+fn spot_of(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> maybe[spot] {
+  match a.atom_name@compiler/codegen/places() {
     missing() => missing(),
-    found(name) => match self.place_of(name) {
+    found(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => found(value: at_register(number: number)),
       in_rax() => found(value: at_register(number: register_rax@compiler/codegen/x86)),
       in_frame(disp) => found(value: at_slot(disp: disp)),
@@ -1198,11 +943,11 @@ fn fits_slot(self: atom@compiler/ir) -> bool {
 }
 
 fn target_of(self: list[i64], index: i64) -> spot {
-  if index < register_count() { at_register(number: argument_registers().int_at(index)) }
-  else { at_slot(disp: self.int_at(index)) }
+  if index < register_count@compiler/codegen/places() { at_register(number: argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(index)) }
+  else { at_slot(disp: self.int_at@compiler/codegen/places(index)) }
 }
 
-fn planned_tail(self: map[bytes, place], disps: list[i64], args: list[atom@compiler/ir], index: i64) -> tail_moves {
+fn planned_tail(self: map[bytes, place@compiler/codegen/places], disps: list[i64], args: list[atom@compiler/ir], index: i64) -> tail_moves {
   match args {
     nil() => tail_moves(moves: [], fixed: [], direct: true),
     cons(head, later) => {
@@ -1213,7 +958,7 @@ fn planned_tail(self: map[bytes, place], disps: list[i64], args: list[atom@compi
           else { tail_moves(moves: cons(head: spot_move(target: target, source: source), tail: rest.moves), fixed: rest.fixed,
             direct: rest.direct) },
         missing() => tail_moves(moves: rest.moves, fixed: cons(head: fixed_move(target: target, source: head), tail: rest.fixed),
-          direct: rest.direct and (index < register_count() or head.fits_slot()))
+          direct: rest.direct and (index < register_count@compiler/codegen/places() or head.fits_slot()))
       }
     }
   }
@@ -1434,14 +1179,14 @@ fn tail_moves_done(self: tail_moves, depth: i64) -> code@compiler/codegen/x86[de
   split.now.spot_moves_done(depth, scratch).seq(split.later.spot_moves_in_order())
 }
 
-fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn fixed_done(self: list[fixed_move], env: map[bytes, place@compiler/codegen/places]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => match head.target {
-      at_register(number) => env.loaded_into(number, head.source),
+      at_register(number) => env.loaded_into@compiler/codegen/places(number, head.source),
       at_slot(disp) => mov_frame_imm32@compiler/codegen/x86(disp, match head.source.kind {
         a_int(value) => value,
-        a_bool(value) => value.bool_value(),
+        a_bool(value) => value.bool_value@compiler/codegen/places(),
         a_bytes(_) => panic("a text reached a parameter slot of a tail call"),
         a_fn(_) => panic("a function reached a parameter slot of a tail call"),
         a_var(_) => panic("a name reached a parameter slot as a fixed value")
@@ -1450,7 +1195,7 @@ fn fixed_done(self: list[fixed_move], env: map[bytes, place]) -> code@compiler/c
   }
 }
 
-fn emitted_call(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, label: bytes, args: list[atom@compiler/ir])
+fn emitted_call(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, label: bytes, args: list[atom@compiler/ir])
   -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self.sigs.param_ymm.value_of(label) {
     found(callee_ymm) => self.emitted_mixed_call(env, tail, label, args, callee_ymm),
@@ -1458,27 +1203,27 @@ fn emitted_call(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, l
       let count = args.len();
       let count = args.len();
       if tail and label == self.self_name {
-        if count > register_count() {
+        if count > register_count@compiler/codegen/places() {
           let plan = env.planned_tail(self.self_param_disps, args, 0);
           if plan.direct {
             plan.tail_moves_done(depth).seq3(plan.fixed.fixed_done(env), c_jump_to_body_start())
           } else {
             env.pushed_atoms(args)
-              .seq3(self.self_param_disps.stack_slots(0).reversed().popped_into_slots(), popped_registers(register_count()))
+              .seq3(self.self_param_disps.stack_slots(0).reversed().popped_into_slots@compiler/codegen/places(), popped_registers@compiler/codegen/places(register_count@compiler/codegen/places()))
               .seq(c_jump_to_body_start())
           }
-        } else { env.args_in_registers(args).seq(c_jump_to_body_start()) }
+        } else { env.args_in_registers@compiler/codegen/places(args).seq(c_jump_to_body_start()) }
       } else if tail {
-        let own_stack = (self.self_param_disps.len() - register_count()).larger(0);
-        let passed_stack = (count - register_count()).larger(0);
+        let own_stack = (self.self_param_disps.len() - register_count@compiler/codegen/places()).larger(0);
+        let passed_stack = (count - register_count@compiler/codegen/places()).larger(0);
         if self.self_param_ymm.any_ymm() {
-          env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), c_call(to: to_function(name: label)))
+          env.pushed_atoms(args.stack_args@compiler/codegen/places(0)).seq3(env.args_in_registers@compiler/codegen/places(args), c_call(to: to_function(name: label)))
         } else {
-          env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), frame_handed_over(own_stack, passed_stack))
+          env.pushed_atoms(args.stack_args@compiler/codegen/places(0)).seq3(env.args_in_registers@compiler/codegen/places(args), frame_handed_over(own_stack, passed_stack))
             .seq(c_branch(condition: jump_opcode@compiler/codegen/x86, to: to_function(name: label)))
         }
       } else {
-        env.pushed_atoms(args.stack_args(0)).seq3(env.args_in_registers(args), c_call(to: to_function(name: label)))
+        env.pushed_atoms(args.stack_args@compiler/codegen/places(0)).seq3(env.args_in_registers@compiler/codegen/places(args), c_call(to: to_function(name: label)))
       }
     }
   }
@@ -1488,13 +1233,13 @@ fn indirect_entry_into_rcx() -> code@compiler/codegen/x86[destination@compiler/c
   mov_rcx_from_rax@compiler/codegen/x86().seq4(add_rcx_rax@compiler/codegen/x86(), add_rcx_from_rcx_plus8@compiler/codegen/x86(descriptor_entry), add_rcx_imm8@compiler/codegen/x86(descriptor_entry))
 }
 
-fn emitted_indirect_call(self: fn_info, env: map[bytes, place], tail: bool, callee: atom@compiler/ir,
+fn emitted_indirect_call(self: fn_info, env: map[bytes, place@compiler/codegen/places], tail: bool, callee: atom@compiler/ir,
   args: list[atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let pushed = env.pushed_atoms(args.stack_args_from(0, indirect_register_count()));
-  let placed = env.indirect_args_in_registers(callee, args);
+  let pushed = env.pushed_atoms(args.stack_args_from@compiler/codegen/places(0, indirect_register_count@compiler/codegen/places()));
+  let placed = env.indirect_args_in_registers@compiler/codegen/places(callee, args);
   if tail {
-    let own_stack = (self.self_param_disps.len() - register_count()).larger(0);
-    let passed_stack = (args.len() - indirect_register_count()).larger(0);
+    let own_stack = (self.self_param_disps.len() - register_count@compiler/codegen/places()).larger(0);
+    let passed_stack = (args.len() - indirect_register_count@compiler/codegen/places()).larger(0);
     pushed.seq5(placed, frame_handed_over(own_stack, passed_stack), indirect_entry_into_rcx(), jmp_rcx@compiler/codegen/x86())
   } else {
     pushed.seq4(placed, indirect_entry_into_rcx(), call_rcx@compiler/codegen/x86())
@@ -1517,7 +1262,7 @@ fn stack_args_moved(own: i64, passed: i64, index: i64) -> code@compiler/codegen/
   }
 }
 
-fn emitted_if(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, cond: atom@compiler/ir,
+fn emitted_if(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending, cond: atom@compiler/ir,
   then_term: term@compiler/ir, else_term: term@compiler/ir, into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
   let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(self.past(tail, else_code.size()));
@@ -1537,19 +1282,19 @@ fn is_condition_kind(self: value@compiler/ir) -> bool {
 }
 
 fn is_deferred_condition(self: pending, cond: atom@compiler/ir) -> bool {
-  match cond.atom_name() {
+  match cond.atom_name@compiler/codegen/places() {
     missing() => false,
     found(name) => self.compares.contains(name) or self.shorts.contains(name)
   }
 }
 
-fn tested_jump(self: map[bytes, place], cond: atom@compiler/ir, when: bool, distance: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  self.load_rax(cond).seq3(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if when { if_not_zero@compiler/codegen/x86 } else { if_zero@compiler/codegen/x86 }, distance))
+fn tested_jump(self: map[bytes, place@compiler/codegen/places], cond: atom@compiler/ir, when: bool, distance: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  self.load_rax@compiler/codegen/places(cond).seq3(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if when { if_not_zero@compiler/codegen/x86 } else { if_zero@compiler/codegen/x86 }, distance))
 }
 
-fn branch(self: fn_info, env: map[bytes, place], depth: i64, p: pending, cond: atom@compiler/ir, when: bool, distance: i64)
+fn branch(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, p: pending, cond: atom@compiler/ir, when: bool, distance: i64)
   -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let named: maybe[value@compiler/ir] = match cond.atom_name() {
+  let named: maybe[value@compiler/ir] = match cond.atom_name@compiler/codegen/places() {
     missing() => missing(),
     found(name) => match p.compares.value_of(name) {
       found(v) => found(value: v),
@@ -1574,7 +1319,7 @@ fn branch(self: fn_info, env: map[bytes, place], depth: i64, p: pending, cond: a
   }
 }
 
-fn term_branch(self: fn_info, env: map[bytes, place], depth: i64, t: term@compiler/ir, when: bool, distance: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn term_branch(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, t: term@compiler/ir, when: bool, distance: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match t.branch_chain() {
     found(chained) => self.branch(env, depth, chained.p, chained.cond, when, distance),
     missing() => self.with_fields_tail(false).emitted_term(env, depth, false, t).seq3(test_rax_rax@compiler/codegen/x86(),
@@ -1643,9 +1388,9 @@ fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: i64) -> code@compiler
   }
 }
 
-record bound_targets { env: map[bytes, place], slots: map[bytes, i64], pushed: i64 }
+record bound_targets { env: map[bytes, place@compiler/codegen/places], slots: map[bytes, i64], pushed: i64 }
 
-fn arm_targets(self: fn_info, names: list[bytes], env: map[bytes, place], depth: i64,
+fn arm_targets(self: fn_info, names: list[bytes], env: map[bytes, place@compiler/codegen/places], depth: i64,
   slots: map[bytes, i64], pushed: i64) -> bound_targets {
   match names {
     nil() => bound_targets(env: env, slots: slots, pushed: pushed),
@@ -1745,7 +1490,7 @@ fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: lis
   }
 }
 
-fn emitted_arms(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, from: subject,
+fn emitted_arms(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject,
   arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match arms {
     nil() => c_empty(),
@@ -1782,9 +1527,9 @@ fn emitted_arms(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, f
   }
 }
 
-record bound_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place], pushed: i64 }
+record bound_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64 }
 
-record taken_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place], pushed: i64, moves: list[reg_move] }
+record taken_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64, moves: list[reg_move@compiler/codegen/places] }
 
 fn return_registers() -> list[i64] {
   [register_rax@compiler/codegen/x86, register_rdx@compiler/codegen/x86, register_rcx@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdi@compiler/codegen/x86, register_r8@compiler/codegen/x86, register_r9@compiler/codegen/x86, register_r10@compiler/codegen/x86, register_r11@compiler/codegen/x86,
@@ -1809,7 +1554,7 @@ fn fields_taken(self: fn_info, names: list[bytes], sources: list[i64], depth: i6
         match self.registers.value_of(head) {
         found(number) => done with {
           env: done.env.with_entry(head, in_register(number: number)),
-          moves: if number == source { done.moves } else { cons(head: reg_move(target: number, source: source), tail: done.moves) }
+          moves: if number == source { done.moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: source), tail: done.moves) }
         },
         missing() => done with {
           code: done.code.seq(slot_stored(depth + done.pushed, source)),
@@ -1821,15 +1566,15 @@ fn fields_taken(self: fn_info, names: list[bytes], sources: list[i64], depth: i6
   }
 }
 
-fn arranged_into(self: map[bytes, place], atoms: list[atom@compiler/ir], targets: list[i64], done: arranged) -> arranged {
+fn arranged_into(self: map[bytes, place@compiler/codegen/places], atoms: list[atom@compiler/ir], targets: list[i64], done: arranged@compiler/codegen/places) -> arranged@compiler/codegen/places {
   match atoms {
     nil() => done,
     cons(head, tail) => match targets {
       nil() => panic("a record has more fields than there are registers to return them in"),
       cons(target, later) => {
-        let source: maybe[i64] = match head.atom_name() {
+        let source: maybe[i64] = match head.atom_name@compiler/codegen/places() {
           missing() => missing(),
-          found(name) => match self.place_of(name) {
+          found(name) => match self.place_of@compiler/codegen/places(name) {
             in_register(number) => found(value: number),
             in_rax() => found(value: register_rax@compiler/codegen/x86),
             in_frame(_) | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
@@ -1837,8 +1582,8 @@ fn arranged_into(self: map[bytes, place], atoms: list[atom@compiler/ir], targets
         };
         self.arranged_into(tail, later, match source {
           found(number) => if number == target { done }
-            else { arranged(moves: cons(head: reg_move(target: target, source: number), tail: done.moves), loads: done.loads) },
-          missing() => arranged(moves: done.moves, loads: cons(head: load_move(target: target, source: head), tail: done.loads))
+            else { arranged(moves: cons(head: reg_move@compiler/codegen/places(target: target, source: number), tail: done.moves), loads: done.loads) },
+          missing() => arranged(moves: done.moves, loads: cons(head: load_move@compiler/codegen/places(target: target, source: head), tail: done.loads))
         })
       }
     }
@@ -1856,16 +1601,16 @@ fn in_slot_order(self: list[placed_atom@compiler/ir], slot: i64) -> list[atom@co
   if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
 }
 
-fn fields_returned(self: map[bytes, place], fields: list[placed_atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let placed = self.arranged_into(fields.in_slot_order(0), return_registers(), arranged(moves: [], loads: []));
-  placed.moves.sequenced().seq(self.performed(placed.loads))
+fn fields_returned(self: map[bytes, place@compiler/codegen/places], fields: list[placed_atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let placed = self.arranged_into(fields.in_slot_order(0), return_registers(), arranged@compiler/codegen/places(moves: [], loads: []));
+  placed.moves.sequenced@compiler/codegen/places().seq(self.performed@compiler/codegen/places(placed.loads))
 }
 
 union subject { in_subject_frame(disp: i64), in_subject_register(number: i64) }
 
-fn subject_of(self: map[bytes, place], scrutinee: atom@compiler/ir) -> maybe[subject] {
-  match scrutinee.atom_name() {
-    found(name) => match self.place_of(name) {
+fn subject_of(self: map[bytes, place@compiler/codegen/places], scrutinee: atom@compiler/ir) -> maybe[subject] {
+  match scrutinee.atom_name@compiler/codegen/places() {
+    found(name) => match self.place_of@compiler/codegen/places(name) {
       in_register(number) => found(value: in_subject_register(number: number)),
       in_frame(disp) => found(value: in_subject_frame(disp: disp)),
       in_rax() | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
@@ -1951,18 +1696,18 @@ fn fields_bound(self: fn_info, binders: list[bytes], offsets: list[i64], ymms: l
   }
 }
 
-fn emitted_common_arm(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, from: subject,
+fn emitted_common_arm(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject,
   binders: list[bytes], offsets: list[i64], ymms: list[bool], body: term@compiler/ir, into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let kept = self.fields_bound(binders, offsets, ymms, from, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
   let bound = self.fields_bound(binders, offsets, ymms, from, depth, kept, true);
   bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, body, into))
 }
 
-fn switched(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, scrutinee: atom@compiler/ir,
+fn switched(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, scrutinee: atom@compiler/ir,
   arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match env.subject_of(scrutinee) {
     found(from) => self.emitted_arms(env, depth, tail, from, arms, into),
-    missing() => env.load_rax(scrutinee).seq(slot_stored(depth, register_rax@compiler/codegen/x86))
+    missing() => env.load_rax@compiler/codegen/places(scrutinee).seq(slot_stored(depth, register_rax@compiler/codegen/x86))
       .seq(self.emitted_arms(env, depth + 1, tail, in_subject_frame(disp: local_disp(depth)), arms, into))
   }
 }
@@ -1971,7 +1716,7 @@ fn smaller(self: i64, other: i64) -> i64 { if self < other { self } else { other
 
 fn with_fields_tail(self: fn_info, value: bool) -> fn_info { if self.fields_tail == value { self } else { self with { fields_tail: value } } }
 
-fn emitted_region(self: fn_info, env: map[bytes, place], depth: i64, at: pos@compiler/source, body: term@compiler/ir,
+fn emitted_region(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, at: pos@compiler/source, body: term@compiler/ir,
   kept: ty@compiler/source, loose: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let site = position_text@compiler/report(at);
   let mark = match self.looping.mark {
@@ -1996,15 +1741,15 @@ fn emitted_region(self: fn_info, env: map[bytes, place], depth: i64, at: pos@com
   }
 }
 
-fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, v: value@compiler/ir)
+fn emitted_value(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending, v: value@compiler/ir)
   -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match v.kind {
-    v_atom(a) => if env.is_ymm_atom(a) { env.load_ymm(ymm_acc, a) } else { env.load_rax(a) },
+    v_atom(a) => if env.is_ymm_atom(a) { env.load_ymm(ymm_acc, a) } else { env.load_rax@compiler/codegen/places(a) },
     v_neg(kind, operand) => {
       let wide = kind == ik_i64@compiler/source() or kind == ik_u64@compiler/source();
-      env.load_rax(operand).seq3(if wide { neg_rax@compiler/codegen/x86() } else { neg_eax@compiler/codegen/x86() }, canonicalize_32_into(register_rax@compiler/codegen/x86, kind))
+      env.load_rax@compiler/codegen/places(operand).seq3(if wide { neg_rax@compiler/codegen/x86() } else { neg_eax@compiler/codegen/x86() }, canonicalize_32_into(register_rax@compiler/codegen/x86, kind))
     },
-    v_not(operand) => env.load_rax(operand).seq(xor_rax_1@compiler/codegen/x86()),
+    v_not(operand) => env.load_rax@compiler/codegen/places(operand).seq(xor_rax_1@compiler/codegen/x86()),
     v_cast(from, to, operand) => env.cast_into(register_rax@compiler/codegen/x86, from, to, operand),
     v_binary(op, kind, shift_signed, left, right) => self.emitted_binary(env, p, v.at, op, kind, shift_signed, left, right),
     v_short(op, left, right) => {
@@ -2015,7 +1760,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
         let rest = right_code.seq(jmp_over@compiler/codegen/x86(decided.size()));
         self.branch(env, depth, p, left, is_or, rest.size()).seq3(rest, decided)
       } else {
-        env.load_rax(left).seq3(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if is_or { if_not_zero@compiler/codegen/x86 } else { if_zero@compiler/codegen/x86 }, right_code.size()))
+        env.load_rax@compiler/codegen/places(left).seq3(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if is_or { if_not_zero@compiler/codegen/x86 } else { if_zero@compiler/codegen/x86 }, right_code.size()))
           .seq(right_code)
       }
     },
@@ -2031,8 +1776,8 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
       else { env.emitted_make(tagged, case_index, fields, not self.blocks_const_make) },
     v_block(body) => self.emitted_term(env, depth, tail, body),
     v_get(target, _, offset, is_ymm) =>
-      if is_ymm { env.load_rax(target).seq(vmovdqu_load_mem@compiler/codegen/x86(ymm_acc, register_rax@compiler/codegen/x86, offset)) }
-      else { env.load_rax(target).seq(mov_rax_from_rax_plus@compiler/codegen/x86(offset)) },
+      if is_ymm { env.load_rax@compiler/codegen/places(target).seq(vmovdqu_load_mem@compiler/codegen/x86(ymm_acc, register_rax@compiler/codegen/x86, offset)) }
+      else { env.load_rax@compiler/codegen/places(target).seq(mov_rax_from_rax_plus@compiler/codegen/x86(offset)) },
     v_region(body, kept, loose) => self.emitted_region(env, depth, v.at, body, kept,
       if (tail and self.returns_fields) or self.fields_tail { loose } else { 0 }),
     v_switch(scrutinee, arms) => self.switched(env, depth, tail, scrutinee, arms, missing())
@@ -2040,7 +1785,7 @@ fn emitted_value(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
 }
 
 fn is_named(self: atom@compiler/ir, name: bytes) -> bool {
-  match self.atom_name() {
+  match self.atom_name@compiler/codegen/places() {
     found(held) => held == name,
     missing() => false
   }
@@ -2066,8 +1811,8 @@ fn reads_first(self: shapes@compiler/check/checked, v: value@compiler/ir, name: 
     v_builtin(which, args) =>
       if which.keeps_registers() { args.first_is_named(name) or (args.len() > 1 and args.atom_at(1).is_named(name)) }
       else { args.first_is_named(name) },
-    v_call(_, _, args) => args.len() <= register_count() and args.first_is_named(name),
-    v_call_indirect(callee, args) => args.len() <= indirect_register_count() and callee.is_named(name),
+    v_call(_, _, args) => args.len() <= register_count@compiler/codegen/places() and args.first_is_named(name),
+    v_call_indirect(callee, args) => args.len() <= indirect_register_count@compiler/codegen/places() and callee.is_named(name),
     v_world(_, _, _, _, args) => args.first_is_named(name),
     v_make(_, _, fields) => fields.placed_atoms().first_is_named(name),
     v_block(_) | v_region(_, _, _) => false
@@ -2089,7 +1834,7 @@ fn read_next(self: shapes@compiler/check/checked, p: pending, name: bytes, later
   }
 }
 
-fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn value_to(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, p: pending, v: value@compiler/ir, target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match env.emitted_into(p, v, target) {
     found(direct) => direct,
     missing() => match v.kind {
@@ -2104,7 +1849,7 @@ fn value_to(self: fn_info, env: map[bytes, place], depth: i64, p: pending, v: va
   }
 }
 
-fn result_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending, v: value@compiler/ir,
+fn result_to(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending, v: value@compiler/ir,
   into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match into {
     found(target) => self.value_to(env, depth, p, v, target),
@@ -2112,7 +1857,7 @@ fn result_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: p
   }
 }
 
-fn emitted_steps(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, p: pending,
+fn emitted_steps(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending,
   steps: list[step@compiler/ir], result: value@compiler/ir, into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match steps {
     nil() => self.result_to(env, depth, tail, p, result, into),
@@ -2166,17 +1911,17 @@ fn emitted_steps(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, 
             | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) =>
             self.with_fields_tail(false).emitted_value(env, depth, false, p, bound)
         };
-        produced.seq4(taken.code, taken.moves.sequenced(),
+        produced.seq4(taken.code, taken.moves.sequenced@compiler/codegen/places(),
           self.emitted_steps(taken.env, depth + taken.pushed, tail, p, later, result, into))
       }
     }
   }
 }
 
-fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[i64] {
+fn frame_copied(self: map[bytes, place@compiler/codegen/places], v: value@compiler/ir) -> maybe[i64] {
   match v.kind {
-    v_atom(a) => match a.atom_name() {
-      found(source) => match self.place_of(source) {
+    v_atom(a) => match a.atom_name@compiler/codegen/places() {
+      found(source) => match self.place_of@compiler/codegen/places(source) {
         in_frame(disp) => found(value: disp),
         in_register(_) | in_rax() | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
       },
@@ -2189,12 +1934,12 @@ fn frame_copied(self: map[bytes, place], v: value@compiler/ir) -> maybe[i64] {
   }
 }
 
-fn emitted_term_to(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, t: term@compiler/ir, into: maybe[i64])
+fn emitted_term_to(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, t: term@compiler/ir, into: maybe[i64])
   -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.emitted_steps(env, depth, tail, t.noted_term(), t.steps, t.result, into)
 }
 
-fn emitted_term(self: fn_info, env: map[bytes, place], depth: i64, tail: bool, t: term@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn emitted_term(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, t: term@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.emitted_term_to(env, depth, tail, t, missing())
 }
 
@@ -2389,7 +2134,7 @@ fn emitted_func(self: shapes@compiler/check/checked, target: target@compiler/cod
   if not has_ymm_params and ymm_vars.map_height() == 0 {
     let disps = param_disps(f.params.len(), 0);
     let places = region { f.body.allocation_of(self, f.params, f.param_ymm, ymm_vars, blocks_const_make) };
-    let in_registers = f.params.len().smaller(register_count());
+    let in_registers = f.params.len().smaller(register_count@compiler/codegen/places());
     let start = f.params.entered(places.registers, disps, 0, entry(code: c_empty(), env: empty_map(), pushed: 0, moves: []));
     let loops = match f.loop_regions_of() {
       found(facts) => looping(mark: found(value: local_disp(start.pushed)), facts: facts,
@@ -2397,13 +2142,13 @@ fn emitted_func(self: shapes@compiler/check/checked, target: target@compiler/cod
       missing() => looping(mark: missing(), facts: loop_facts(regions: false, self_args: [], arith: empty_map(), seen: empty_map(),
         twice: empty_map()), free: empty_map(), now: false)
     };
-    let leaving = mov_rsp_rbp@compiler/codegen/x86().seq3(pop_rbp@compiler/codegen/x86(), ret_removing_words(f.params.len() - in_registers));
+    let leaving = mov_rsp_rbp@compiler/codegen/x86().seq3(pop_rbp@compiler/codegen/x86(), ret_removing_words@compiler/codegen/places(f.params.len() - in_registers));
     let info = fn_info(shapes: self, target: target, self_name: f.name, self_param_disps: disps, profile: profile, returns_fields: returns_fields,
       registers: places.registers, unread: places.unread, looping: loops, leaving: leaving,
       sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false,
       blocks_const_make: blocks_const_make);
     let marked = loops.mark != missing();
-    let rest = start.code.seq4(start.moves.sequenced(),
+    let rest = start.code.seq4(start.moves.sequenced@compiler/codegen/places(),
       info.emitted_term(start.env, if marked { start.pushed + 1 } else { start.pushed }, true, f.body), leaving);
     let mark_code = if marked { slot_stored(start.pushed, register_r15@compiler/codegen/x86) } else { c_empty() };
     prologue().seq(frame_reserved(word * rest.frame_words().larger(mark_code.frame_words()))).seq(mark_code).seq(rest)
@@ -2419,7 +2164,7 @@ fn emitted_func(self: shapes@compiler/check/checked, target: target@compiler/cod
       registers: places.registers, unread: places.unread, looping: loops, leaving: leaving,
       sigs: sigs, ymm_vars: ymm_vars, ymm_registers: places.ymm_registers, self_param_ymm: f.param_ymm, fields_tail: false,
       blocks_const_make: blocks_const_make);
-    let rest = start.code.seq5(start.gpr_moves.sequenced(), start.ymm_moves.ymm_moves_sequenced(),
+    let rest = start.code.seq5(start.gpr_moves.sequenced@compiler/codegen/places(), start.ymm_moves.ymm_moves_sequenced(),
       info.emitted_term(start.env, start.pushed, true, f.body), leaving);
     prologue().seq(frame_reserved(word * rest.frame_words())).seq(rest)
   }
@@ -2442,7 +2187,7 @@ fn args_kept_apart(self: list[atom@compiler/ir], kept: bytes, l: looping, found_
 fn args_kept_apart_fields(self: list[atom@compiler/ir], kept: list[bytes], l: looping) -> bool {
   match self {
     nil() => true,
-    cons(head, tail) => match head.atom_name() {
+    cons(head, tail) => match head.atom_name@compiler/codegen/places() {
       found(n) => if kept.contains(n) { tail.args_kept_apart_fields(kept, l) } else { head.address_free(l.facts, l.free) and tail.args_kept_apart_fields(kept, l) },
       missing() => head.address_free(l.facts, l.free) and tail.args_kept_apart_fields(kept, l)
     }
@@ -2503,21 +2248,21 @@ fn frame_reserved(bytes_needed: i64) -> code@compiler/codegen/x86[destination@co
   else { sub_rsp_imm32@compiler/codegen/x86(page_size@core/sys).seq3(probe_rsp@compiler/codegen/x86(), frame_reserved(bytes_needed - page_size@core/sys)) }
 }
 
-record entry { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place], pushed: i64, moves: list[reg_move] }
+record entry { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64, moves: list[reg_move@compiler/codegen/places] }
 
 fn entered(self: list[bytes], registers: map[bytes, i64], disps: list[i64], index: i64, e: entry) -> entry {
   match self {
     nil() => e,
     cons(head, tail) => match disps {
       nil() => e,
-      cons(disp, later) => if index >= register_count() {
+      cons(disp, later) => if index >= register_count@compiler/codegen/places() {
         tail.entered(registers, later, index + 1, e with { env: e.env.with_entry(head, in_frame(disp: disp)) })
       } else {
-        let arrival = argument_registers().int_at(index);
+        let arrival = argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(index);
         match registers.value_of(head) {
           found(number) => tail.entered(registers, later, index + 1, e with {
             env: e.env.with_entry(head, in_register(number: number)),
-            moves: if number == arrival { e.moves } else { cons(head: reg_move(target: number, source: arrival), tail: e.moves) }
+            moves: if number == arrival { e.moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: arrival), tail: e.moves) }
           }),
           missing() => tail.entered(registers, later, index + 1, e with {
             code: e.code.seq(slot_stored(e.pushed, arrival)),
@@ -2564,7 +2309,7 @@ fn scratch_at(self: live, rcx: bool, rdx: bool, at: i64) -> live {
 }
 
 fn holds_in_rax(self: live, a: atom@compiler/ir) -> bool {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => name == self.in_rax,
     missing() => false
   }
@@ -2580,7 +2325,7 @@ fn direct_operand(self: live, a: atom@compiler/ir) -> bool {
 }
 
 fn combined_uses_rcx(self: live, commutes: bool, left: atom@compiler/ir, right: atom@compiler/ir) -> bool {
-  if right.is_text() { true }
+  if right.is_text@compiler/codegen/places() { true }
   else if self.holds_in_rax(right) { not (commutes and self.direct_operand(left)) }
   else { not self.direct_operand(right) }
 }
@@ -2624,7 +2369,7 @@ fn reads_of(self: map[bytes, list[point]], name: bytes) -> list[point] {
 }
 
 fn used_at(self: live, a: atom@compiler/ir, at: i64) -> live {
-  match a.atom_name() {
+  match a.atom_name@compiler/codegen/places() {
     found(name) => if name == self.in_rax { self } else {
       self with {
         ends: self.ends.with_entry(name, at),
@@ -2752,7 +2497,7 @@ fn live_arms(self: live, arms: list[ir_arm@compiler/ir], outer: list[arm_mark], 
 }
 
 fn live_condition(self: live, p: pending, cond: atom@compiler/ir, at: i64) -> live {
-  let named: maybe[value@compiler/ir] = match cond.atom_name() {
+  let named: maybe[value@compiler/ir] = match cond.atom_name@compiler/codegen/places() {
     missing() => missing(),
     found(name) => match p.compares.value_of(name) {
       found(v) => found(value: v),
@@ -3057,7 +2802,7 @@ const before_body = -1
 fn param_defs(self: list[bytes], index: i64, done: list[defined]) -> list[defined] {
   match self {
     nil() => done,
-    cons(head, tail) => if index >= register_count() { done }
+    cons(head, tail) => if index >= register_count@compiler/codegen/places() { done }
       else { tail.param_defs(index + 1, cons(head: defined(name: head, at: before_body, made: false), tail: done)) }
   }
 }
@@ -3080,16 +2825,16 @@ fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/check/checked, 
   let all_defs = found_live.defs.reversed();
   if not has_ymm {
     allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
-      [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      params.param_hints(argument_registers(), empty_map())),
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      params.param_hints(argument_registers@compiler/codegen/places(), empty_map())),
       ymm_registers: empty_map(),
       unread: found_live.defs.unread_of(found_live.ends, empty_map()))
   } else {
     let gpr_defs = all_defs.filter_defs(ymm_vars, false);
     let ymm_defs = all_defs.filter_defs(ymm_vars, true);
     let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
-      [], value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      mixed_param_hints(params, param_ymm, false, argument_registers(), empty_map()));
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()));
     let ymm_lost = lost(all: lost_in_order.all, partial: []);
     let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
       [], ymm_value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
@@ -3189,7 +2934,7 @@ fn shared_prefix(self: list[i64], other: list[i64]) -> i64 {
   }
 }
 
-fn shared_register_count() -> i64 { argument_registers().shared_prefix(indirect_argument_registers()) }
+fn shared_register_count() -> i64 { argument_registers@compiler/codegen/places().shared_prefix(indirect_argument_registers@compiler/codegen/places()) }
 
 record closure_shape { explicit: i64, total: i64 }
 
@@ -3206,14 +2951,14 @@ fn captures_into_low(self: closure_shape, position: i64) -> code@compiler/codege
   if position >= self.total or position >= shared_register_count() { c_empty() }
   else if position < self.explicit { self.captures_into_low(position + 1) }
   else {
-    loaded@compiler/codegen/x86(argument_registers().register_at(position), register_rax@compiler/codegen/x86, self.capture_disp(position))
+    loaded@compiler/codegen/x86(argument_registers@compiler/codegen/places().register_at(position), register_rax@compiler/codegen/x86, self.capture_disp(position))
       .seq(self.captures_into_low(position + 1))
   }
 }
 
 fn pushed_source(self: closure_shape, position: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   if position >= self.explicit { pushed_from(register_rax@compiler/codegen/x86, self.capture_disp(position)) }
-  else if position < indirect_register_count() { push_register@compiler/codegen/x86(indirect_argument_registers().register_at(position)) }
+  else if position < indirect_register_count@compiler/codegen/places() { push_register@compiler/codegen/x86(indirect_argument_registers@compiler/codegen/places().register_at(position)) }
   else { push_from_rbp@compiler/codegen/x86(word * (saved_words_above_frame_base + self.explicit - 1 - position)) }
 }
 
@@ -3222,19 +2967,19 @@ fn sources_pushed(self: closure_shape, from: i64, to: i64) -> code@compiler/code
 }
 
 fn registers_popped(from: i64, to: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if to <= from { c_empty() } else { pop_register@compiler/codegen/x86(argument_registers().register_at(to - 1)).seq(registers_popped(from, to - 1)) }
+  if to <= from { c_empty() } else { pop_register@compiler/codegen/x86(argument_registers@compiler/codegen/places().register_at(to - 1)).seq(registers_popped(from, to - 1)) }
 }
 
 fn closure_entry_code(name: bytes, shape: closure_shape) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let in_registers = shape.total.smaller(register_count());
+  let in_registers = shape.total.smaller(register_count@compiler/codegen/places());
   let moved_high = shape.sources_pushed(shared_register_count(), in_registers)
     .seq(registers_popped(shared_register_count(), in_registers));
-  if shape.total <= register_count() and shape.explicit <= indirect_register_count() {
+  if shape.total <= register_count@compiler/codegen/places() and shape.explicit <= indirect_register_count@compiler/codegen/places() {
     shape.captures_into_low(0).seq3(moved_high, c_branch(condition: jump_opcode@compiler/codegen/x86, to: to_function(name: name)))
   } else {
-    prologue().seq7(shape.captures_into_low(0), shape.sources_pushed(register_count(), shape.total), moved_high,
+    prologue().seq7(shape.captures_into_low(0), shape.sources_pushed(register_count@compiler/codegen/places(), shape.total), moved_high,
       c_call(to: to_function(name: name)), mov_rsp_rbp@compiler/codegen/x86(), pop_rbp@compiler/codegen/x86())
-      .seq(ret_removing_words((shape.explicit - indirect_register_count()).larger(0)))
+      .seq(ret_removing_words@compiler/codegen/places((shape.explicit - indirect_register_count@compiler/codegen/places()).larger(0)))
   }
 }
 
