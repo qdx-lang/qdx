@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `K1` | Partial | Fix the numbers and tests from the 24 to 27 November review (`opaque` and benchmarks as library code in `std/bench`, the messages and help text, and the removal of Landlock built) | `primitives.md` | none | Tools whose limits are stated, and tests that each pin a rule |
+| `K1` | Partial | Open questions from the 24 to 27 November review (the `;` after a block statement, the test commands naming `std/testing`, where the bench statistics live); the numbers, tests, `opaque`, `std/bench`, messages and Landlock removal are built | `primitives.md` | none | Tools whose limits are stated, and tests that each pin a rule |
 | `K2` | Partial | Compiler layout (the tree of components, the derived walks and `codegen/x86` built): the tree of components first, then walks derived from each tree's types, `check/` split by returning wants instead of calling back, the backend split into `x86`, `codegen`, `os/*` and formats, tool commands in their own directories, large files split by concern | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target` and `codegen/exec` built), `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
@@ -28,7 +28,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 ## Suggested order
 
-1. **Back to primitives (`K1`).** Finish this before more optimizations, because it changes how benchmarks are written and measured.
+1. **Back to primitives (`K1`).** Built except three open questions, which wait for the owner and block nothing below.
 2. **Compiler layout (`K2`).** The tree of components comes first, so each later change is made where its code ends up, then the hand-written walkers become derived walks, since they shrink every pass, and the backend step builds the Linux runtime module that `O1` needs.
 3. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
 4. **Performance Stage 1 (`P10e`–`P10i`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
