@@ -1,0 +1,105 @@
+pub record built_image { code: bytes, symbols: list[elf_symbol@compiler/codegen/exec/elf] }
+
+fn program_image(self: shapes@compiler/check/checked, func_parts: list[code_part@compiler/codegen/destination], root: bytes,
+  target: target@compiler/codegen/target, counting: bool, symbols: bool, layout_seed: maybe[i64]) -> built_image {
+  let with_bytes = cons(head: code_part@compiler/codegen/destination(to: to_bytes_order(), body: bytes_order_code@compiler/codegen/routines()), tail: func_parts);
+  let funcs = self.region_parts@compiler/codegen/routines(with_bytes).reachable_parts@compiler/codegen/layout(to_function(name: root)).laid_out_funcs@compiler/codegen/layout(layout_seed);
+  let profiled = funcs.profiled_sites@compiler/codegen/exec/profile();
+  let runtime = [
+    code_part@compiler/codegen/destination(to: to_alloc(), body: alloc_code@compiler/codegen/exec/memory(target)),
+    code_part(to: to_new_bytes(), body: new_bytes_code@compiler/codegen/routines()),
+    code_part(to: to_runtime_error(), body: runtime_error_code@compiler/codegen/exec/start(target))
+  ];
+  let stops = (runtime ++ funcs).stops_of@compiler/codegen/routines();
+  let consts = (runtime ++ funcs).consts_of@compiler/codegen/routines();
+  let parts = cons(head: code_part@compiler/codegen/destination(to: to_entry(),
+      body: root.entry_code@compiler/codegen/exec(target, profiled.sites, counting)),
+    tail: counted_if@compiler/codegen/count(counting, runtime)
+      ++ report_parts@compiler/codegen/exec/profile(target, profiled.count > 0 or counting,
+        counted_if@compiler/codegen/count(counting, funcs ++ stops)) ++ consts);
+  built_image(
+    code: layout@compiler/codegen/x86(table: parts.addresses@compiler/codegen/layout(0, empty_map(), layout_seed), sites: profiled.site_disps())
+      .parts_pieces@compiler/codegen/layout(parts, 0, layout_seed).joined(""),
+    symbols: if symbols { parts.symbols_of@compiler/codegen/layout(0, layout_seed) } else { [] })
+}
+
+const closure_header_words = closure_header_words@compiler/check/checked
+
+fn emitted_funcs(self: shapes@compiler/check/checked, target: target@compiler/codegen/target, profile: bool,
+  fields: map[bytes, i64], fn_refs: map[bytes, bool], hashes: function_hashes@compiler/check/hash, sigs: simd_sigs,
+  funcs: list[ir_func@compiler/ir]) -> list[code_part@compiler/codegen/destination] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = self.emitted_funcs(target, profile, fields, fn_refs, hashes, sigs, tail);
+      let fn_part = code_part@compiler/codegen/destination(to: to_function(name: head.name),
+        body: region { self.emitted_func(target, profile, fields.contains(head.name), sigs, head) });
+      if not fn_refs.contains(head.name) { cons(head: fn_part, tail: rest) }
+      else {
+        match hashes.captures.value_of(head.name) {
+          found(captures) => {
+            let shape = closure_shape@compiler/codegen/functions(explicit: head.params.len() - captures.len(), total: head.params.len());
+            let desc = fn_desc_part@compiler/codegen/functions(head.name, to_fn_entry(name: head.name), closure_block@compiler/codegen/functions(head.name, captures.len()), hashes);
+            let entry = code_part@compiler/codegen/destination(to: to_fn_entry(name: head.name), body: closure_entry_code@compiler/codegen/functions(head.name, shape));
+            let scan = code_part@compiler/codegen/destination(to: to_closure_scan(name: head.name), body: self.closure_scan_routine@compiler/codegen/routines(captures));
+            cons(head: fn_part, tail: cons(head: desc, tail: cons(head: entry, tail: cons(head: scan, tail: rest))))
+          },
+          missing() =>
+            if head.params.len() > shared_register_count@compiler/codegen/functions() {
+              let desc = fn_desc_part@compiler/codegen/functions(head.name, to_fn_entry(name: head.name), plain_block@compiler/codegen/functions(), hashes);
+              let bridge = code_part@compiler/codegen/destination(to: to_fn_entry(name: head.name),
+                body: indirect_bridge_code@compiler/codegen/functions(head.name, head.params.len()));
+              cons(head: fn_part, tail: cons(head: desc, tail: cons(head: bridge, tail: rest)))
+            } else {
+              let desc = fn_desc_part@compiler/codegen/functions(head.name, to_function(name: head.name), plain_block@compiler/codegen/functions(), hashes);
+              cons(head: fn_part, tail: cons(head: desc, tail: rest))
+            }
+        }
+      }
+    }
+  }
+}
+
+pub fn emitted_program(self: ir_program@compiler/ir, target: target@compiler/codegen/target, profile: bool,
+  counting: bool, symbols: bool, layout_seed: maybe[i64]) -> built_image {
+  let shapes = self.program_shapes();
+  let funcs = self.program_funcs();
+  let fn_refs = funcs.fn_refs_in_funcs@compiler/ir([]).names_true@compiler/codegen/loops(empty_map());
+  let sigs = funcs.collect_simd_sigs(empty_simd_sigs());
+  let parts = shapes.emitted_funcs(target, profile, self.program_fields(), fn_refs, self.program_hashes(), sigs, funcs);
+  shapes.program_image(parts ++ parts.fn_tables_of@compiler/codegen/functions(empty_map()).map_entries().table_parts@compiler/codegen/functions(), self.program_root(),
+    target, counting, symbols, layout_seed)
+}
+
+test emitted_program_writes_symbols_only_when_asked {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let i64t = t_i64@compiler/source();
+  let shapes = [].shapes_of@compiler/check/checked([], empty_map(), []);
+  let e_int: fn(i64) -> expr@compiler/check/checked = |v| expr@compiler/check/checked(at: at, kind: k_int@compiler/check/checked(value: v));
+  let e_var: fn(bytes) -> expr@compiler/check/checked = |n| expr@compiler/check/checked(at: at, kind: k_var@compiler/check/checked(name: n));
+  let sum_fn = func@compiler/check/checked(name: "sum_to", params: ["n", "acc"], param_types: [i64t, i64t],
+    ret: i64t, bindings: empty_map(),
+    body: block@compiler/check/checked(stmts: [], result: expr@compiler/check/checked(at: at, kind: k_if@compiler/check/checked(
+      cond: expr@compiler/check/checked(at: at, kind: k_compare@compiler/check/checked(op: cmp_le@compiler/check/checked(),
+        compared: i64t, left: e_var("n"), right: e_int(0))),
+      then_block: block@compiler/check/checked(stmts: [], result: e_var("acc")),
+      else_block: block@compiler/check/checked(stmts: [], result: expr@compiler/check/checked(at: at, kind: k_call@compiler/check/checked(
+        name: "sum_to", type_args: [], args: [
+          expr@compiler/check/checked(at: at, kind: k_binary@compiler/check/checked(op: arith_sub@compiler/check/checked(),
+            kind: ik_i64@compiler/source(), shift_signed: true, left: e_var("n"), right: e_int(1))),
+          expr@compiler/check/checked(at: at, kind: k_binary@compiler/check/checked(op: arith_add@compiler/check/checked(),
+            kind: ik_i64@compiler/source(), shift_signed: true, left: e_var("acc"), right: e_var("n")))])))))));
+  let main_fn = func@compiler/check/checked(name: "main", params: [], param_types: [], ret: i64t, bindings: empty_map(),
+    body: block@compiler/check/checked(stmts: [], result: expr@compiler/check/checked(at: at, kind: k_call@compiler/check/checked(
+      name: "sum_to", type_args: [], args: [e_int(5), e_int(0)]))));
+  let checked = program@compiler/check/checked(shapes: shapes, funcs: [sum_fn, main_fn], root: "main", tests: [], embeds: []);
+  let hashes = checked.hash_functions@compiler/check/hash();
+  let ir = checked.lowered@compiler/ir(hashes)
+    .without_unreached()
+    .with_stopping_paths_last();
+  let linux = x86_64_linux@compiler/codegen/target();
+  let img_plain = ir.emitted_program(linux, false, false, false, missing());
+  let img_sym = ir.emitted_program(linux, true, true, true, found(value: 7));
+  img_plain.code.len() > 0 and img_plain.symbols.len() == 0
+    and img_sym.code.len() > img_plain.code.len() and img_sym.symbols.len() > 0
+}
