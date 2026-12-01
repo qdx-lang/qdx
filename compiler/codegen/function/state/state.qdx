@@ -1,0 +1,64 @@
+pub record simd_sigs { param_ymm: map[bytes, list[bool]], ret_ymm: map[bytes, bool] }
+
+pub record fn_info {
+  shapes: shapes@compiler/check/checked, target: target@compiler/codegen/target, self_name: bytes, self_param_disps: list[i64], profile: bool,
+  registers: map[bytes, i64], unread: map[bytes, bool], returns_fields: bool, looping: looping, leaving: code@compiler/codegen/x86[destination@compiler/codegen/destination],
+  sigs: simd_sigs, ymm_vars: map[bytes, bool], ymm_registers: map[bytes, i64], self_param_ymm: list[bool], fields_tail: bool,
+  blocks_const_make: bool
+}
+
+pub record looping { mark: maybe[i64], facts: loop_facts@compiler/codegen/function/loops, free: map[bytes, bool], now: bool }
+
+const word = word_size@core/sys
+
+pub fn with_loop_now(self: fn_info, now: bool) -> fn_info {
+  if self.looping.now == now { self } else {
+    self with { looping: self.looping with { now: now } }
+  }
+}
+
+fn args_kept_apart(self: list[atom@compiler/ir], kept: bytes, l: looping, found_kept: bool) -> bool {
+  match self {
+    nil() => found_kept,
+    cons(head, tail) => if head.is_named@compiler/codegen/function/regalloc(kept) { not found_kept and tail.args_kept_apart(kept, l, true) }
+      else { head.address_free@compiler/codegen/function/loops(l.facts, l.free) and tail.args_kept_apart(kept, l, found_kept) }
+  }
+}
+
+fn args_kept_apart_fields(self: list[atom@compiler/ir], kept: list[bytes], l: looping) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match head.atom_name@compiler/codegen/places() {
+      found(n) => if kept.contains(n) { tail.args_kept_apart_fields(kept, l) } else { head.address_free@compiler/codegen/function/loops(l.facts, l.free) and tail.args_kept_apart_fields(kept, l) },
+      missing() => head.address_free@compiler/codegen/function/loops(l.facts, l.free) and tail.args_kept_apart_fields(kept, l)
+    }
+  }
+}
+
+pub fn is_loop_region_fields(self: fn_info, names: list[bytes], bound: value@compiler/ir, later: list[step@compiler/ir], tail: bool, result: value@compiler/ir) -> bool {
+  self.looping.mark != missing() and tail and later == [] and match bound.kind {
+    v_region(_, _, _) => match result.kind {
+      v_call(callee, type_args, args) => callee.instance_label@compiler/source(type_args) == self.self_name and args.args_kept_apart_fields(names, self.looping),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+    },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_switch(_, _) => false
+  }
+}
+
+pub fn is_loop_region(self: fn_info, name: bytes, bound: value@compiler/ir, later: list[step@compiler/ir], tail: bool,
+  result: value@compiler/ir) -> bool {
+  self.looping.mark != missing() and tail and later == [] and match bound.kind {
+    v_region(_, _, _) => match result.kind {
+      v_call(callee, type_args, args) => callee.instance_label@compiler/source(type_args) == self.self_name
+        and args.args_kept_apart(name, self.looping, false),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+        | v_region(_, _, _) | v_switch(_, _) => false
+    },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_switch(_, _) => false
+  }
+}

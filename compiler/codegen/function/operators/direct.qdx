@@ -1,0 +1,312 @@
+pub fn source_of(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> maybe[source@compiler/codegen/x86] { self.sized_source_of(a, true) }
+
+pub fn sized_source_of(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir, wide: bool) -> maybe[source@compiler/codegen/x86] {
+  match a.kind {
+    a_int(value) => if not wide or (value >= imm32_lowest@compiler/codegen/x86 and value <= imm32_highest@compiler/codegen/x86) { found(value: from_immediate(value: value)) }
+      else { missing() },
+    a_bool(value) => found(value: from_immediate(value: value.bool_value@compiler/codegen/places())),
+    a_bytes(_) | a_fn(_) => missing(),
+    a_var(name) => match self.place_of@compiler/codegen/places(name) {
+      in_register(number) => found(value: from_register(number: number)),
+      in_rax() => found(value: from_register(number: register_rax@compiler/codegen/x86)),
+      in_frame(disp) => found(value: from_frame(disp: disp)),
+      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
+    }
+  }
+}
+
+pub fn is_register(self: maybe[source@compiler/codegen/x86], number: i64) -> bool {
+  match self {
+    found(s) => match s {
+      from_register(held) => held == number,
+      from_frame(_) | from_immediate(_) => false
+    },
+    missing() => false
+  }
+}
+
+pub fn add_three_into(self: map[bytes, place@compiler/codegen/places], target: i64, base: atom@compiler/ir, other: atom@compiler/ir,
+  disp: i64, wide: bool) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let sb = self.sized_source_of(base, wide)?;
+  let so = self.sized_source_of(other, wide)?;
+  let op = adding@compiler/codegen/x86().sized(wide);
+  match sb {
+    from_register(rb) => match so {
+      from_register(ro) => match summed_three_into@compiler/codegen/x86(target, rb, ro, disp, wide) {
+        found(c) => found(value: c),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_frame(df) => match summed_into@compiler/codegen/x86(target, rb, from_immediate(value: disp), wide) {
+        found(c) => found(value: c.seq(op.applied_into(target, from_frame(disp: df)))),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_immediate(v) =>
+        if not wide or (disp + v >= -2147483648 and disp + v <= 2147483647) {
+          summed_into@compiler/codegen/x86(target, rb, from_immediate(value: disp + v), wide)
+        } else {
+          found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+        }
+    },
+    from_frame(db) => match so {
+      from_register(ro) => match summed_into@compiler/codegen/x86(target, ro, from_immediate(value: disp), wide) {
+        found(c) => found(value: c.seq(op.applied_into(target, from_frame(disp: db)))),
+        missing() => found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+      },
+      from_frame(_) | from_immediate(_) =>
+        found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+    },
+    from_immediate(_) =>
+      found(value: self.moved_into(target, base).seq3(op.applied_into(target, from_immediate(value: disp)), op.applied_into(target, so)))
+  }
+}
+
+pub fn add_into(self: map[bytes, place@compiler/codegen/places], p: pending, target: i64, kind: int_kind@compiler/source,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let wide = arith_is_wide(kind, p);
+  match p.add_const_of(left) {
+    found(ac1) => match p.add_const_of(right) {
+      found(ac2) =>
+        if ac1.kind == kind and ac2.kind == kind
+          and (not wide or (ac1.disp + ac2.disp >= -2147483648 and ac1.disp + ac2.disp <= 2147483647)) {
+          self.add_three_into(target, ac1.base, ac2.base, ac1.disp + ac2.disp, wide)
+        } else {
+          let op = adding@compiler/codegen/x86().sized(wide);
+          let c1 = self.add_three_into(target, ac1.base, ac2.base, ac1.disp, wide)?;
+          found(value: c1.seq(op.applied_into(target, from_immediate(value: ac2.disp))))
+        },
+      missing() =>
+        if ac1.kind == kind { self.add_three_into(target, ac1.base, right, ac1.disp, wide) }
+        else { self.operated_into(adding@compiler/codegen/x86().sized(wide), target, left, right) }
+    },
+    missing() => match p.add_const_of(right) {
+      found(ac) =>
+        if ac.kind == kind { self.add_three_into(target, ac.base, left, ac.disp, wide) }
+        else { self.operated_into(adding@compiler/codegen/x86().sized(wide), target, left, right) },
+      missing() => self.operated_into(adding@compiler/codegen/x86().sized(wide), target, left, right)
+    }
+  }
+}
+
+pub fn moved_into(self: map[bytes, place@compiler/codegen/places], target: i64, a: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] { self.loaded_into@compiler/codegen/places(target, a) }
+
+pub fn operated_into(self: map[bytes, place@compiler/codegen/places], op: operation@compiler/codegen/x86, target: i64, left: atom@compiler/ir, right: atom@compiler/ir)
+  -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let from_left = self.sized_source_of(left, op.wide);
+  let from_right = self.sized_source_of(right, op.wide);
+  if from_right.is_register(target) {
+    if op.commutes { found(value: op.applied_into(target, from_left?)) } else { missing() }
+  } else if from_left.is_register(target) {
+    found(value: op.applied_into(target, from_right?))
+  } else {
+    let s = from_right?;
+    if left.is_text@compiler/codegen/places() { missing() } else {
+      let summed: maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] = if not op.is_adding() { missing() } else {
+        match from_left {
+          found(l) => match l {
+            from_register(base) => summed_into@compiler/codegen/x86(target, base, s, op.wide),
+            from_frame(_) | from_immediate(_) => missing()
+          },
+          missing() => missing()
+        }
+      };
+      match summed {
+        found(c) => found(value: c),
+        missing() => found(value: self.moved_into(target, left).seq(op.applied_into(target, s)))
+      }
+    }
+  }
+}
+
+pub fn masked_into(self: map[bytes, place@compiler/codegen/places], p: pending, target: i64, a: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match p.sum_of(a) {
+    found(sum) => match sum.kind {
+      v_binary(op, kind, _, left, right) =>
+        self.binary_into(p.narrowed_now(true), target, op, kind, left, right),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+        | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+        | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+        | v_switch(_, _) => missing()
+    },
+    missing() => if p.is_narrow_atom(a) { found(value: self.moved_into(target, a)) } else { self.low_half_into(target, a) }
+  }
+}
+
+pub fn low_half_into(self: map[bytes, place@compiler/codegen/places], target: i64, a: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match self.source_of(a)? {
+    from_register(number) => found(value: (narrow_rex@compiler/codegen/x86(target, number) ++ load_opcode@compiler/codegen/x86
+      ++ u8(register_direct@compiler/codegen/x86 | reg_bits@compiler/codegen/x86(target) | (number & register_low_bits@compiler/codegen/x86)).byte()).raw@compiler/codegen/x86()),
+    from_frame(disp) => found(value: (narrow_rex@compiler/codegen/x86(target, 0) ++ load_opcode@compiler/codegen/x86 ++ frame_operand@compiler/codegen/x86(target, disp)).raw@compiler/codegen/x86()),
+    from_immediate(value) => found(value: mov_register_number@compiler/codegen/x86(target, value & low_half_mask))
+  }
+}
+
+pub fn extend_reg_into(target: i64, src: i64, kind: int_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  extended_into@compiler/codegen/x86(target, src, kind.width_of(), kind.int_signed())
+}
+
+pub fn canonicalize_into(target: i64, kind: int_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match kind {
+    ik_u64() | ik_i64() => c_empty(),
+    ik_u8() | ik_u16() | ik_u32() | ik_i8() | ik_i16() | ik_i32() => extend_reg_into(target, target, kind)
+  }
+}
+
+pub fn canonicalize_32_into(target: i64, kind: int_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match kind {
+    ik_u32() | ik_u64() | ik_i64() => c_empty(),
+    ik_u8() | ik_u16() | ik_i8() | ik_i16() | ik_i32() => extend_reg_into(target, target, kind)
+  }
+}
+
+pub fn cast_is_noop(from: int_kind@compiler/source, to: int_kind@compiler/source) -> bool {
+  from == to or to.int_bits() == wide_width
+    or (from.int_signed() and to.int_signed()
+      and to.int_bits() >= from.int_bits())
+    or (not from.int_signed() and to.int_bits() > from.int_bits())
+}
+
+pub fn cast_into(self: map[bytes, place@compiler/codegen/places], target: i64, from: int_kind@compiler/source, to: int_kind@compiler/source,
+  operand: atom@compiler/ir) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if cast_is_noop(from, to) { self.moved_into(target, operand) }
+  else {
+    match operand.written_int() {
+      found(value) => mov_register_number@compiler/codegen/x86(target, canonicalize_bits@compiler/source(value, to)),
+      missing() => match self.source_of(operand) {
+        found(s) => match s {
+          from_register(number) => extend_reg_into(target, number, to),
+          from_frame(_) | from_immediate(_) => self.moved_into(target, operand).seq(canonicalize_into(target, to))
+        },
+        missing() => self.moved_into(target, operand).seq(canonicalize_into(target, to))
+      }
+    }
+  }
+}
+
+pub fn arith_is_wide(kind: int_kind@compiler/source, p: pending) -> bool {
+  match kind {
+    ik_u64() | ik_i64() => p.is_wide(),
+    ik_u8() | ik_u16() | ik_u32() | ik_i8() | ik_i16() | ik_i32() => false
+  }
+}
+
+pub fn flipped_into(target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  (u8(rex_for@compiler/codegen/x86(true, 0, target)).byte() ++ small_immediate_group@compiler/codegen/x86 ++ u8(xor_digit@compiler/codegen/x86 | (target & register_low_bits@compiler/codegen/x86)).byte()
+    ++ truth_flip.imm8@compiler/codegen/x86()).raw@compiler/codegen/x86()
+}
+
+pub const truth_flip = 1
+
+pub fn not_and_into(self: map[bytes, place@compiler/codegen/places], target: i64, inverted: atom@compiler/ir, kept: atom@compiler/ir, wide: bool)
+  -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match self.source_of(inverted)? {
+    from_register(number) => found(value: andn_into@compiler/codegen/x86(target, number, self.rm_of(kept)?, wide)),
+    from_frame(disp) =>
+      if self.sized_source_of(kept, wide).is_register(target) { missing() }
+      else {
+        found(value: mov_register_from_frame@compiler/codegen/x86(target, disp).seq(andn_into@compiler/codegen/x86(target, target, self.rm_of(kept)?, wide)))
+      },
+    from_immediate(_) => missing()
+  }
+}
+
+pub fn bitwise_and_into(self: map[bytes, place@compiler/codegen/places], p: pending, target: i64, kind: int_kind@compiler/source,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let wide = bit_is_wide(kind, p);
+  match p.complemented(left) {
+    found(inverted) => self.not_and_into(target, inverted, right, wide),
+    missing() => match p.complemented(right) {
+      found(inverted) => self.not_and_into(target, inverted, left, wide),
+      missing() =>
+        if kind.int_bits() == wide_width and right.written_int() == found(value: low_half_mask) {
+          self.masked_into(p, target, left)
+        } else if kind.int_bits() == wide_width and left.written_int() == found(value: low_half_mask) {
+          self.masked_into(p, target, right)
+        } else { self.operated_into(masking@compiler/codegen/x86().sized(wide), target, left, right) }
+    }
+  }
+}
+
+pub fn shift_into(self: map[bytes, place@compiler/codegen/places], target: i64, op: arith_op@compiler/check/checked, kind: int_kind@compiler/source,
+  left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let bits = kind.int_bits();
+  let max_shift = bits - 1;
+  let signed_value = kind.int_signed();
+  let count = right.written_int()?;
+  if count >= 0 and count <= max_shift and not left.is_text@compiler/codegen/places() {
+    if count == 0 { found(value: self.moved_into(target, left)) }
+    else { match op {
+      arith_shift_left() => found(value: self.moved_into(target, left)
+        .seq3(sized_shifted_into@compiler/codegen/x86(target, shift_left_kind@compiler/codegen/x86, count, bits == wide_width), canonicalize_32_into(target, kind))),
+      arith_shift_right() => found(value: self.moved_into(target, left).seq(sized_shifted_into@compiler/codegen/x86(target,
+        if signed_value { shift_right_kind@compiler/codegen/x86 } else { shift_right_zero_kind@compiler/codegen/x86 }, count,
+        signed_value or bits == wide_width))),
+      arith_shift_right_zero() =>
+        if kind == ik_i8@compiler/source() or kind == ik_i16@compiler/source() {
+          let unsigned_kind = if kind == ik_i8@compiler/source() { ik_u8@compiler/source() } else { ik_u16@compiler/source() };
+          found(value: self.moved_into(target, left).seq3(extend_reg_into(target, target, unsigned_kind),
+            sized_shifted_into@compiler/codegen/x86(target, shift_right_zero_kind@compiler/codegen/x86, count, false)))
+        } else {
+          found(value: self.moved_into(target, left)
+            .seq(sized_shifted_into@compiler/codegen/x86(target, shift_right_zero_kind@compiler/codegen/x86, count, bits == wide_width)))
+        },
+      arith_add() | arith_sub() | arith_mul() | arith_div() | arith_mod() | arith_bit_and()
+        | arith_bit_or() | arith_bit_xor() | arith_append() | arith_and() | arith_or() => missing()
+    } }
+  } else { missing() }
+}
+
+pub fn binary_into(self: map[bytes, place@compiler/codegen/places], p: pending, target: i64, op: arith_op@compiler/check/checked,
+  kind: int_kind@compiler/source, left: atom@compiler/ir, right: atom@compiler/ir) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match op {
+    arith_add() => found(value: self.add_into(p, target, kind, left, right)?
+      .seq(canonicalize_32_into(target, kind))),
+    arith_sub() => found(value: self.operated_into(subtracting@compiler/codegen/x86().sized(arith_is_wide(kind, p)), target, left, right)?
+      .seq(canonicalize_32_into(target, kind))),
+    arith_mul() => found(value: self.operated_into(multiplying@compiler/codegen/x86().sized(arith_is_wide(kind, p)), target, left, right)?
+      .seq(canonicalize_32_into(target, kind))),
+    arith_bit_or() => self.operated_into(merging@compiler/codegen/x86().sized(bit_is_wide(kind, p)), target, left, right),
+    arith_bit_xor() => self.operated_into(flipping@compiler/codegen/x86().sized(bit_is_wide(kind, p)), target, left, right),
+    arith_bit_and() => self.bitwise_and_into(p, target, kind, left, right),
+    arith_shift_left() | arith_shift_right() | arith_shift_right_zero() =>
+      self.shift_into(target, op, kind, left, right),
+    arith_append() | arith_div() | arith_mod() | arith_and() | arith_or() => missing()
+  }
+}
+
+pub fn emitted_into(self: map[bytes, place@compiler/codegen/places], p: pending, v: value@compiler/ir, target: i64) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match v.kind {
+    v_atom(a) => found(value: self.moved_into(target, a)),
+    v_neg(kind, operand) => if operand.is_text@compiler/codegen/places() { missing() } else {
+      let wide = kind == ik_i64@compiler/source() or kind == ik_u64@compiler/source();
+      found(value: self.moved_into(target, operand).seq3(negated_into@compiler/codegen/x86(target, wide), canonicalize_32_into(target, kind)))
+    },
+    v_not(operand) => if operand.is_text@compiler/codegen/places() { missing() } else { found(value: self.moved_into(target, operand).seq(flipped_into(target))) },
+    v_cast(from, to, operand) => found(value: self.cast_into(target, from, to, operand)),
+    v_get(subject, _, offset, is_ymm) => if is_ymm { missing() } else {
+      match self.source_of(subject) {
+        found(s) => match s {
+          from_register(number) => found(value: field_into@compiler/codegen/x86(target, number, offset)),
+          from_frame(_) | from_immediate(_) => missing()
+        },
+        missing() => missing()
+      }
+    },
+    v_binary(op, kind, _, left, right) => self.binary_into(p, target, op, kind, left, right),
+    v_builtin(which, args) => match which.rotation_of() {
+      found(r) => if not r.has_rorx() { missing() } else {
+        match args.atom_at(1).written_int() {
+          found(count) => match self.rm_of(args.atom_at(0)) {
+            found(operand) => found(value: operand.rorx_into(target, r.wide(), right_count(r, count))
+              .seq(if r.width.int_signed() { canonicalize_into(target, r.width) } else { c_empty() })),
+            missing() => missing()
+          },
+          missing() => missing()
+        }
+      },
+      missing() => missing()
+    },
+    v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_region(_, _, _)
+      | v_switch(_, _) => missing()
+  }
+}

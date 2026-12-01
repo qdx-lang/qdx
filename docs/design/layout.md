@@ -28,16 +28,20 @@ compiler/
   ir/          the checked program to optimised IR, with the IR and one file per pass
   codegen/     the IR to an executable, and a checked program or a program's directory to one
     x86/         encoding instructions and the code tree, knowing nothing of qdx
-    emit/        the IR of each function to code, the parts that call each other
-      places/      where each value lives and how it moves between registers and the frame
-      regalloc/    liveness and register allocation
+    places/      where each value lives, the frame, the registers, and the layout of bytes, vectors and descriptors
+    function/    one IR function to code: entering it, its vector signatures, and its body
+      state/       fn_info and the loop state everything below reads
       operators/   arithmetic, widths, shifts, rotations and comparisons
-      calls/       the parallel moves of a tail call
-      functions/   function values, descriptors and closure entries
+      regalloc/    liveness and register allocation
       loops/       the facts about a loop that let its values stay in registers
-      worlds/      the calls into the world runtime
-      routines/    builtin bodies and the routines for bytes, vectors, regions and ordering
-    program/     the emitted functions and routines assembled into one image
+      calls/       the parallel moves of a tail call
+      body/        the values, terms, `if` and `match` that call each other, builtins, calls and worlds
+        fields/      binding a match case's fields and the jumps between arms
+        simd/        vector values
+        inline/      builtin code emitted inside a function, and reading function values
+    program/     the emitted functions and the program's own parts assembled into one image
+      values/      function descriptors, closure entries, bridges and tables
+      runtime/     the routines a program carries once: bytes, ordering, regions, constants and stops
       layout/      the parts of a program in order, reached, padded and placed
       count/       instruction counting for --count-instructions
     exec/        what every executable carries in place of a C runtime and a linker
@@ -114,13 +118,6 @@ These are the seams each large file already has. They are checked again after th
 
 1. Built: the tree of components, with the stages run where they live, `test/` cut into `cache`, `run`, `mutants` and `coverage`, and the compiler's system calls behind `std`, each move leaving `tasks` and the examples byte for byte the same. `elf/` sits in `codegen/` until step 3 makes `exec/` and puts it there. It came first so that every later step, the walkers included, is written in the place it ends up.
 2. Built: the walkers of the IR, the checked tree and the AST rewritten as derived walks under short names, each step leaving `tasks` and the examples byte for byte the same and every benchmark measured. The walks still written by hand are those whose every case does its own work, such as typing, the closure flow analysis, constant evaluation and turning the pending tree into the checked one, and the functions for `term`, `list[step]` and blocks that pass a scope from one step to the next. Unboxing removes the `part` records a derived `build` makes, so a derived rewrite uses no more heap than the same rewrite written by hand.
-3. Built: `codegen/`, with `x86` at its bottom, `destination` and `target` above it, `exec` and its `linux` modules as step 3 of `targets.md`, and `emit.qdx` split into `places`, `operators`, `regalloc`, `calls` and `functions`, each move leaving `tasks` and the examples byte for byte the same.
-   - `places` holds where a value lives, the frame, the register lists, and the loads and moves between them.
-   - `operators` holds the width state of a function's operands and the analysis that notes it, arithmetic, shifts, rotations, comparisons, appending bytes, and the operations that write straight into a register.
-   - `regalloc` holds liveness and register allocation, the vector registers included.
-   - `calls` holds the moves of a tail call.
-   - `functions` holds function values, their descriptors and tables, and closure entries.
-
-   Most of their functions take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call from `emit` carries the module's address, which also makes each use of a module easy to find. Each part that uses nothing above it is its own module, found by listing which file uses which name: `loops` uses nothing, `worlds` only the word size, `routines`, `layout` and `count` only the modules below them once `body_entry` and the vector source of an operand moved into `places`. Assembling the program uses `emit` and is used by nothing in it, and it is the only user of `layout` and `count`, so `program` sits beside `emit` with those two inside it. Every other one is used only from inside `emit`, so they sit inside it, as `run` and `mutants` sit inside `test/`, while `x86`, `destination`, `target` and `exec`, which the rest of `codegen/` or other components also use, stay at the top. What is left in the files of `codegen/emit` itself is the part that calls itself back and forth, a value emitting a `match` whose arms emit values, split into files: values and terms, branches, `match` arms and bound fields, builtins and making records, calls, SIMD values, and emitting one function with its `fn_info`. `emitted_call` and `emitted_indirect_call` stay there because they read the caller's `fn_info`. `codegen/` itself holds only `codegen.qdx`, the pipeline from a checked program to an executable that `main`, `test` and `bench` call, as `test/` holds only the command that picks its parts.
+3. Built: `codegen/`, with `x86` at its bottom, `destination` and `target` above it, `exec` and its `linux` modules as step 3 of `targets.md`, and `emit.qdx` split into the two stages of the tree above, each move leaving `tasks` and the examples byte for byte the same. The stages follow the program: `codegen.qdx` runs the IR passes and asks `program` for the image, `program.qdx` emits each function through `function`, adds the parts a program carries once, and lays them out, and `function.qdx` enters a function and emits its body. Each part sits at the lowest common ancestor of the stages that use it, found by listing which function uses which. Only 14 functions call each other back and forth, the values, terms, `if` and `match` of `function/body`, since a value can hold a `match` whose arms hold values. Every other function sat beside them only by chance, and moved below them. The modules that held two jobs were split by what each stage reaches: the builtin code emitted inside a function went to `function/body/inline` and the routines a program carries once to `program/runtime`, and reading a function value went to `inline` while descriptors, entries and tables went to `program/values`. The layout of bytes, vectors and descriptors, which both sides read, went to `places`. What both stages share is the vocabulary they speak, `x86`, `destination`, `target`, `places` and `exec`, as every component shares `report` and `source`. Most functions here take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call between modules carries the module's address, which also makes each use of a module easy to find.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
