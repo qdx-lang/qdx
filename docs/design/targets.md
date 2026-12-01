@@ -111,6 +111,6 @@ The compiler has no `target os` block, since it reaches its host only through `s
 2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
 3. Built: the jobs in `codegen/exec`, `start`, `memory`, `machine`, `profile` and `elf`, each with its `linux` module where it has one, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 3 of `layout.md`. `profile` has no `linux` module, since it writes through the routines `start` provides. Signal handlers are installed by `memory/linux`, which `machine/linux` uses for its own handler. `raw_kernel_call` still emits `syscall` from `codegen/`, until step 5 refuses it on other OSes.
 4. The root of `std` as the prelude, `print` moved there, `core/machine` for the portable part of `core/sys`, `std/sys` grouped by job with its `linux` branches, `std/os/linux` for what only Linux has, and `std/io` and `std/process` written once on `std/sys`.
-5. Capabilities on portable functions, replacing the capability step in `primitives.md`.
+5. Capabilities on portable functions.
 6. `extern` blocks and `codegen/exec/pe`.
 7. The Windows module of each job, which settles the Windows minimum, then `windows` added to the list of OSes and every block and `match` it reports filled in.
