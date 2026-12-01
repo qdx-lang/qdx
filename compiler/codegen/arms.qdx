@@ -1,0 +1,372 @@
+record binder_slot { name: bytes, offset: i64, ymm: bool }
+
+fn named_slots_in(binders: list[bytes], offsets: list[i64], ymms: list[bool]) -> list[binder_slot] {
+  match binders {
+    nil() => [],
+    cons(head, tail) => match offsets {
+      nil() => [],
+      cons(off, ot) => match ymms {
+        nil() => [],
+        cons(is_ymm, yt) =>
+          if head == ignored_field@compiler/source { named_slots_in(tail, ot, yt) }
+          else { cons(head: binder_slot(name: head, offset: off, ymm: is_ymm), tail: named_slots_in(tail, ot, yt)) }
+      }
+    }
+  }
+}
+
+fn named_slots(self: ir_case@compiler/ir) -> list[binder_slot] {
+  named_slots_in(self.binders, self.offsets, self.ymm)
+}
+
+fn same_binder_slots(left: list[binder_slot], right: list[binder_slot]) -> bool {
+  match left {
+    nil() => match right {
+      nil() => true,
+      cons(_, _) => false
+    },
+    cons(lh, lt) => match right {
+      nil() => false,
+      cons(rh, rt) => lh.name == rh.name and lh.offset == rh.offset and lh.ymm == rh.ymm and same_binder_slots(lt, rt)
+    }
+  }
+}
+
+fn same_slots_as(self: list[ir_case@compiler/ir], want: list[binder_slot]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => same_binder_slots(want, head.named_slots()) and tail.same_slots_as(want)
+  }
+}
+
+fn same_layout(self: list[ir_case@compiler/ir]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => tail.same_slots_as(head.named_slots())
+  }
+}
+
+fn tag_dispatch(self: list[ir_case@compiler/ir], arm_size: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => match tail {
+      nil() => cmp_rax_number@compiler/codegen/x86(head.case_index).seq(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, arm_size)),
+      cons(_, _) => {
+        let rest = tail.tag_dispatch(arm_size);
+        cmp_rax_number@compiler/codegen/x86(head.case_index).seq3(jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, rest.size()), rest)
+      }
+    }
+  }
+}
+
+record bound_targets { env: map[bytes, place@compiler/codegen/places], slots: map[bytes, i64], pushed: i64 }
+
+fn arm_targets(self: fn_info, names: list[bytes], env: map[bytes, place@compiler/codegen/places], depth: i64,
+  slots: map[bytes, i64], pushed: i64) -> bound_targets {
+  match names {
+    nil() => bound_targets(env: env, slots: slots, pushed: pushed),
+    cons(head, tail) =>
+      if self.ymm_vars.contains(head) {
+        match self.ymm_registers.value_of(head) {
+          found(number) => self.arm_targets(tail, env.with_entry(head, in_ymm(number: number)), depth, slots, pushed),
+          missing() => self.arm_targets(tail, env.with_entry(head, in_ymm_frame(disp: ymm_local_disp(depth + pushed))),
+            depth, slots.with_entry(head, depth + pushed), pushed + simd_words)
+        }
+      } else {
+        match self.registers.value_of(head) {
+          found(number) => self.arm_targets(tail, env.with_entry(head, in_register(number: number)), depth, slots, pushed),
+          missing() => self.arm_targets(tail, env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + pushed))), depth,
+            slots.with_entry(head, depth + pushed), pushed + 1)
+        }
+      }
+  }
+}
+
+fn binder_offset_of(binders: list[bytes], offsets: list[i64], wanted: bytes) -> i64 {
+  match binders {
+    nil() => panic("binder missing from case pattern"),
+    cons(head, tail) => match offsets {
+      nil() => panic("offset missing from case pattern"),
+      cons(off, ot) => if head == wanted { off } else { binder_offset_of(tail, ot, wanted) }
+    }
+  }
+}
+
+fn fields_into_targets_pass(self: fn_info, canonical: list[bytes], c: ir_case@compiler/ir, from: subject,
+  slots: map[bytes, i64], overwriting: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match canonical {
+    nil() => c_empty(),
+    cons(head, tail) => {
+      let disp = binder_offset_of(c.binders, c.offsets, head);
+      let piece = if self.ymm_vars.contains(head) {
+        if overwriting { c_empty@compiler/codegen/x86() } else {
+          match self.ymm_registers.value_of(head) {
+            found(number) => from.ymm_into(number, disp),
+            missing() => match slots.value_of(head) {
+              found(slot_depth) => from.ymm_into(ymm_acc@compiler/codegen/places, disp).seq(ymm_slot_stored(slot_depth, ymm_acc@compiler/codegen/places)),
+              missing() => panic("missing frame slot for ymm arm binder")
+            }
+          }
+        }
+      } else {
+        match self.registers.value_of(head) {
+          found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+            c_empty()
+          } else {
+            from.word_into(number, disp)
+          },
+          missing() => if overwriting { c_empty() } else {
+            match slots.value_of(head) {
+              found(slot_depth) => from.word_into(register_rax@compiler/codegen/x86, disp).seq(slot_stored@compiler/codegen/calls(slot_depth, register_rax@compiler/codegen/x86)),
+              missing() => panic("missing frame slot for arm binder")
+            }
+          }
+        }
+      };
+      piece.seq(self.fields_into_targets_pass(tail, c, from, slots, overwriting))
+    }
+  }
+}
+
+fn fields_into_targets(self: fn_info, canonical: list[bytes], c: ir_case@compiler/ir, from: subject,
+  slots: map[bytes, i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  self.fields_into_targets_pass(canonical, c, from, slots, false)
+    .seq(self.fields_into_targets_pass(canonical, c, from, slots, true))
+}
+
+record stub_chain { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], before_body: i64 }
+
+fn general_stubs(self: fn_info, cases: list[ir_case@compiler/ir], canonical: list[bytes], from: subject,
+  slots: map[bytes, i64], shared_body_size: i64, is_last: bool) -> stub_chain {
+  match cases {
+    nil() => stub_chain(code: c_empty(), before_body: 0),
+    cons(head, tail) => {
+      let stub = self.fields_into_targets(canonical, head, from, slots);
+      match tail {
+        nil() => if is_last {
+          stub_chain(code: stub, before_body: stub.size())
+        } else {
+          let check = cmp_rax_number@compiler/codegen/x86(head.case_index)
+            .seq3(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, stub.size() + shared_body_size), stub);
+          stub_chain(code: check, before_body: check.size())
+        },
+        cons(_, _) => {
+          let rest = self.general_stubs(tail, canonical, from, slots, shared_body_size, is_last);
+          let hit = stub.seq(jmp_over@compiler/codegen/x86(rest.before_body));
+          let whole = cmp_rax_number@compiler/codegen/x86(head.case_index).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, hit.size()), hit, rest.code);
+          stub_chain(code: whole, before_body: whole.size())
+        }
+      }
+    }
+  }
+}
+
+fn emitted_arms(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject,
+  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match arms {
+    nil() => c_empty(),
+    cons(head, later) => if head.cases.same_layout() {
+      let arm_body = match head.cases {
+        nil() => self.emitted_common_arm(env, depth, tail, from, [], [], [], head.body, into),
+        cons(c, _) => self.emitted_common_arm(env, depth, tail, from, c.binders, c.offsets, c.ymm, head.body, into)
+      };
+      match later {
+        nil() => arm_body,
+        cons(_, _) => {
+          let later_code = self.emitted_arms(env, depth, tail, from, later, into);
+          let arm_code = arm_body.seq(self.past(tail, later_code.size()));
+          from.word_into(register_rax@compiler/codegen/x86, 0).seq4(head.cases.tag_dispatch(arm_code.size()), arm_code, later_code)
+        }
+      }
+    } else {
+      let canonical = head.bound_names();
+      let targets = self.arm_targets(canonical, env, depth, empty_map(), 0);
+      let body_code = self.emitted_term_to(targets.env, depth + targets.pushed, tail, head.body, into);
+      match later {
+        nil() => {
+          let chain = self.general_stubs(head.cases, canonical, from, targets.slots, body_code.size(), true);
+          from.word_into(register_rax@compiler/codegen/x86, 0).seq3(chain.code, body_code)
+        },
+        cons(_, _) => {
+          let later_code = self.emitted_arms(env, depth, tail, from, later, into);
+          let shared_body = body_code.seq(self.past(tail, later_code.size()));
+          let chain = self.general_stubs(head.cases, canonical, from, targets.slots, shared_body.size(), false);
+          from.word_into(register_rax@compiler/codegen/x86, 0).seq4(chain.code, shared_body, later_code)
+        }
+      }
+    }
+  }
+}
+
+record bound_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64 }
+
+record taken_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64, moves: list[reg_move@compiler/codegen/places] }
+
+fn fields_taken(self: fn_info, names: list[bytes], sources: list[i64], depth: i64, done: taken_fields) -> taken_fields {
+  match names {
+    nil() => done,
+    cons(head, tail) => match sources {
+      nil() => panic("a function returned more fields than there are registers"),
+      cons(source, later) => self.fields_taken(tail, later, depth, if self.unread.contains(head) { done } else {
+        match self.registers.value_of(head) {
+        found(number) => done with {
+          env: done.env.with_entry(head, in_register(number: number)),
+          moves: if number == source { done.moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: source), tail: done.moves) }
+        },
+        missing() => done with {
+          code: done.code.seq(slot_stored@compiler/codegen/calls(depth + done.pushed, source)),
+          env: done.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))),
+          pushed: done.pushed + 1
+        }
+      } })
+    }
+  }
+}
+
+fn arranged_into(self: map[bytes, place@compiler/codegen/places], atoms: list[atom@compiler/ir], targets: list[i64], done: arranged@compiler/codegen/places) -> arranged@compiler/codegen/places {
+  match atoms {
+    nil() => done,
+    cons(head, tail) => match targets {
+      nil() => panic("a record has more fields than there are registers to return them in"),
+      cons(target, later) => {
+        let source: maybe[i64] = match head.atom_name@compiler/codegen/places() {
+          missing() => missing(),
+          found(name) => match self.place_of@compiler/codegen/places(name) {
+            in_register(number) => found(value: number),
+            in_rax() => found(value: register_rax@compiler/codegen/x86),
+            in_frame(_) | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
+          }
+        };
+        self.arranged_into(tail, later, match source {
+          found(number) => if number == target { done }
+            else { arranged(moves: cons(head: reg_move@compiler/codegen/places(target: target, source: number), tail: done.moves), loads: done.loads) },
+          missing() => arranged(moves: done.moves, loads: cons(head: load_move@compiler/codegen/places(target: target, source: head), tail: done.loads))
+        })
+      }
+    }
+  }
+}
+
+fn slot_atom(self: list[placed_atom@compiler/ir], slot: i64) -> atom@compiler/ir {
+  match self {
+    nil() => panic("a record reached a return without one of its fields"),
+    cons(head, tail) => if head.slot == slot { head.value } else { tail.slot_atom(slot) }
+  }
+}
+
+fn in_slot_order(self: list[placed_atom@compiler/ir], slot: i64) -> list[atom@compiler/ir] {
+  if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
+}
+
+fn fields_returned(self: map[bytes, place@compiler/codegen/places], fields: list[placed_atom@compiler/ir]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let placed = self.arranged_into(fields.in_slot_order(0), return_registers@compiler/codegen/places(), arranged@compiler/codegen/places(moves: [], loads: []));
+  placed.moves.sequenced@compiler/codegen/places().seq(self.performed@compiler/codegen/places(placed.loads))
+}
+
+union subject { in_subject_frame(disp: i64), in_subject_register(number: i64) }
+
+fn subject_of(self: map[bytes, place@compiler/codegen/places], scrutinee: atom@compiler/ir) -> maybe[subject] {
+  match scrutinee.atom_name@compiler/codegen/places() {
+    found(name) => match self.place_of@compiler/codegen/places(name) {
+      in_register(number) => found(value: in_subject_register(number: number)),
+      in_frame(disp) => found(value: in_subject_frame(disp: disp)),
+      in_rax() | in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
+    },
+    missing() => missing()
+  }
+}
+
+fn word_into(self: subject, target: i64, disp: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    in_subject_frame(slot) => mov_rax_from_frame@compiler/codegen/x86(slot).seq(field_into@compiler/codegen/x86(target, register_rax@compiler/codegen/x86, disp)),
+    in_subject_register(number) => field_into@compiler/codegen/x86(target, number, disp)
+  }
+}
+
+fn ymm_into(self: subject, target: i64, disp: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    in_subject_frame(slot) => mov_rax_from_frame@compiler/codegen/x86(slot).seq(vmovdqu_load_mem@compiler/codegen/x86(target, register_rax@compiler/codegen/x86, disp)),
+    in_subject_register(number) => vmovdqu_load_mem@compiler/codegen/x86(target, number, disp)
+  }
+}
+
+fn overwrites(self: subject, number: i64) -> bool {
+  match self {
+    in_subject_frame(_) => false,
+    in_subject_register(held) => held == number
+  }
+}
+
+fn any_overwriting(self: fn_info, binders: list[bytes], from: subject) -> bool {
+  match binders {
+    nil() => false,
+    cons(head, tail) => if head == ignored_field@compiler/source { self.any_overwriting(tail, from) } else {
+      match self.registers.value_of(head) {
+        found(number) => from.overwrites(number) or self.any_overwriting(tail, from),
+        missing() => self.any_overwriting(tail, from)
+      }
+    }
+  }
+}
+
+fn fields_bound(self: fn_info, binders: list[bytes], offsets: list[i64], ymms: list[bool], from: subject,
+  depth: i64, done: bound_fields, overwriting: bool) -> bound_fields {
+  match binders {
+    nil() => done,
+    cons(head, tail) => match offsets {
+      nil() => done,
+      cons(disp, ot) => match ymms {
+        nil() => done,
+        cons(is_ymm, yt) => {
+          let next = if head == ignored_field@compiler/source or self.unread.contains(head) { done }
+            else if is_ymm {
+              if overwriting { done } else {
+                match self.ymm_registers.value_of(head) {
+                  found(number) => bound_fields(
+                    code: done.code.seq(from.ymm_into(number, disp)),
+                    env: done.env.with_entry(head, in_ymm(number: number)),
+                    pushed: done.pushed),
+                  missing() => bound_fields(
+                    code: done.code.seq(from.ymm_into(ymm_acc@compiler/codegen/places, disp)).seq(ymm_slot_stored(depth + done.pushed, ymm_acc@compiler/codegen/places)),
+                    env: done.env.with_entry(head, in_ymm_frame(disp: ymm_local_disp(depth + done.pushed))),
+                    pushed: done.pushed + simd_words)
+                }
+              }
+            } else {
+              match self.registers.value_of(head) {
+                found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+                  done
+                } else {
+                  bound_fields(code: done.code.seq(from.word_into(number, disp)),
+                    env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
+                },
+                missing() => if overwriting { done } else {
+                  bound_fields(code: done.code.seq(from.word_into(register_rax@compiler/codegen/x86, disp)).seq(slot_stored@compiler/codegen/calls(depth + done.pushed, register_rax@compiler/codegen/x86)),
+                    env: done.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))), pushed: done.pushed + 1)
+                }
+              }
+            };
+          self.fields_bound(tail, ot, yt, from, depth, next, overwriting)
+        }
+      }
+    }
+  }
+}
+
+fn emitted_common_arm(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject,
+  binders: list[bytes], offsets: list[i64], ymms: list[bool], body: term@compiler/ir, into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let kept = self.fields_bound(binders, offsets, ymms, from, depth, bound_fields(code: c_empty(), env: env, pushed: 0), false);
+  let bound = self.fields_bound(binders, offsets, ymms, from, depth, kept, true);
+  bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, body, into))
+}
+
+fn switched(self: fn_info, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, scrutinee: atom@compiler/ir,
+  arms: list[ir_arm@compiler/ir], into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match env.subject_of(scrutinee) {
+    found(from) => self.emitted_arms(env, depth, tail, from, arms, into),
+    missing() => env.load_rax@compiler/codegen/places(scrutinee).seq(slot_stored@compiler/codegen/calls(depth, register_rax@compiler/codegen/x86))
+      .seq(self.emitted_arms(env, depth + 1, tail, in_subject_frame(disp: local_disp@compiler/codegen/places(depth)), arms, into))
+  }
+}
+
+fn with_fields_tail(self: fn_info, value: bool) -> fn_info { if self.fields_tail == value { self } else { self with { fields_tail: value } } }
