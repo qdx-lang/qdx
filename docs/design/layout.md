@@ -31,9 +31,14 @@ compiler/
     places/      where each value lives and how it moves between registers and the frame
     regalloc/    liveness and register allocation
     operators/   arithmetic, widths, shifts, rotations and comparisons
-    calls/       direct, indirect and tail calls with their parallel moves
+    calls/       the parallel moves of a tail call
     functions/   function values, descriptors and closure entries
-    emit/        the IR of each function to code and the program to its parts, the parts that call each other
+    loops/       the facts about a loop that let its values stay in registers
+    worlds/      the calls into the world runtime
+    routines/    builtin bodies and the routines for bytes, vectors, regions and ordering
+    layout/      the parts of a program in order, reached, padded and placed
+    count/       instruction counting for --count-instructions
+    emit/        the IR of each function to code, the parts that call each other
     exec/        what every executable carries in place of a C runtime and a linker
       start/       entering main, the arguments, exiting and stopping with a message
       memory/      growing the heap and the stack
@@ -115,6 +120,6 @@ These are the seams each large file already has. They are checked again after th
    - `calls` holds the moves of a tail call.
    - `functions` holds function values, their descriptors and tables, and closure entries.
 
-   Most of their functions take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call from `emit` carries the module's address, which also makes each use of a module easy to find. The code that calls itself back and forth sits in `codegen/emit`, split into files by concern: builtins and making records, calls, branches, `match` arms and bound fields, values and terms, loop facts, regions, vectors, SIMD, worlds, counting, laying out the parts, and emitting a function and the program. `emitted_call` and `emitted_indirect_call` stay there because they read the caller's `fn_info`. `codegen/` itself holds only `codegen.qdx`, the pipeline from a checked program to an executable that `main`, `test` and `bench` call, as `test/` holds only the command that picks its parts.
+   Most of their functions take `self: map[bytes, place]`, and a dot call finds a function only in the module of its `self` type, so a call from `emit` carries the module's address, which also makes each use of a module easy to find. Each part that uses nothing above it is its own module, found by listing which file uses which name: `loops` uses nothing, `worlds` only the word size, `routines`, `layout` and `count` only the modules below them once `body_entry` and the vector source of an operand moved into `places`. What is left in `codegen/emit` is the part that calls itself back and forth, a value emitting a `match` whose arms emit values, split into files: values and terms, branches, `match` arms and bound fields, builtins and making records, calls, SIMD values, emitting one function with its `fn_info`, and the program. `emitted_call` and `emitted_indirect_call` stay there because they read the caller's `fn_info`. `codegen/` itself holds only `codegen.qdx`, the pipeline from a checked program to an executable that `main`, `test` and `bench` call, as `test/` holds only the command that picks its parts.
 4. `declare` out of `check/`, then derivation returning code for wants, then `mono`, then `ambient`, measuring the graph after each.
 5. The `ir/` helpers beside the tree, and the large files that are still large split along their seams.
