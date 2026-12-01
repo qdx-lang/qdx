@@ -1,0 +1,246 @@
+pub record active { end: i64, number: i64, name: bytes }
+
+pub fn after(self: list[point], start: i64) -> list[point] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.at > start { self } else { tail.after(start) }
+  }
+}
+
+pub fn first_before(self: list[point], end: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, _) => head.at < end
+  }
+}
+
+pub fn other_arm_of(self: list[arm_mark], mark: arm_mark) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.switch == mark.switch and head.arm != mark.arm) or tail.other_arm_of(mark)
+  }
+}
+
+pub fn apart(self: list[arm_mark], other: list[arm_mark]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => other.other_arm_of(head) or tail.apart(other)
+  }
+}
+
+pub fn reaches(self: list[point], read: point) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.at >= read.at { false }
+      else { not head.arms.apart(read.arms) or tail.reaches(read) }
+  }
+}
+
+pub fn crossed_before(self: list[point], reads: list[point]) -> bool {
+  match reads {
+    nil() => false,
+    cons(head, tail) => self.reaches(head) or self.crossed_before(tail)
+  }
+}
+
+pub fn still_active(self: list[active], start: i64, free: list[i64]) -> got_actives {
+  match self {
+    nil() => got_actives(actives: [], free: free),
+    cons(head, tail) => {
+      let rest = tail.still_active(start, free);
+      if head.end < start { got_actives(actives: rest.actives, free: cons(head: head.number, tail: rest.free)) }
+      else { got_actives(actives: cons(head: head, tail: rest.actives), free: rest.free) }
+    }
+  }
+}
+
+pub record got_actives { actives: list[active], free: list[i64] }
+
+pub fn loses_before(self: partial_loss, read: point) -> bool {
+  let in_time = if self.after_reads { self.at.at < read.at } else { self.at.at <= read.at };
+  in_time and not self.at.arms.apart(read.arms)
+}
+
+pub fn loses_before_any(self: partial_loss, reads: list[point]) -> bool {
+  match reads {
+    nil() => false,
+    cons(head, tail) => self.loses_before(head) or self.loses_before_any(tail)
+  }
+}
+
+pub fn keeps_through(self: i64, ahead: lost, reads: list[point]) -> bool {
+  match ahead.partial {
+    nil() => true,
+    cons(head, tail) =>
+      not (head.registers.contains(self) and head.loses_before_any(reads))
+        and self.keeps_through(lost(all: ahead.all, partial: tail), reads)
+  }
+}
+
+pub fn partial_after(self: list[partial_loss], start: i64) -> list[partial_loss] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.at.at > start { self } else { tail.partial_after(start) }
+  }
+}
+
+pub record chosen { number: i64, rest: list[i64] }
+
+pub fn latest_ending(self: list[active], beyond: i64, ahead: lost, reads: list[point]) -> maybe[active] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => {
+      let later = tail.latest_ending(beyond, ahead, reads);
+      let usable = head.end > beyond and head.number.keeps_through(ahead, reads);
+      match later {
+        found(other) => if usable and head.end > other.end { found(value: head) } else { later },
+        missing() => if usable { found(value: head) } else { missing() }
+      }
+    }
+  }
+}
+
+pub fn without_active(self: list[active], gone: active) -> list[active] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.number == gone.number { tail } else { cons(head: head, tail: tail.without_active(gone)) }
+  }
+}
+
+pub fn without_evicted(self: list[map_entry[bytes, i64]], evicted: map[bytes, bool], kept: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => kept,
+    cons(head, tail) => tail.without_evicted(evicted,
+      if evicted.contains(head.key) { kept } else { kept.with_entry(head.key, head.value) })
+  }
+}
+
+pub fn chosen_from(self: list[i64], ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.keeps_through(ahead, reads) { found(value: chosen(number: head, rest: tail)) }
+      else {
+        match tail.chosen_from(ahead, reads) {
+          found(c) => found(value: chosen(number: c.number, rest: cons(head: head, tail: c.rest))),
+          missing() => missing()
+        }
+      }
+  }
+}
+
+pub fn without_register(self: list[i64], number: i64) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head == number { tail } else { cons(head: head, tail: tail.without_register(number)) }
+  }
+}
+
+pub fn preferred_from(self: list[i64], hint: maybe[i64], ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match hint {
+    found(number) => if self.contains(number) and number.keeps_through(ahead, reads) {
+      found(value: chosen(number: number, rest: self.without_register(number)))
+    } else { self.chosen_from(ahead, reads) },
+    missing() => self.chosen_from(ahead, reads)
+  }
+}
+
+pub record placing { registers: map[bytes, i64], evicted: map[bytes, bool] }
+
+pub fn assigned(self: list[defined], ends: map[bytes, i64], reads: map[bytes, list[point]], clobbers: lost,
+  actives: list[active], free: list[i64], done: placing, twice: map[bytes, bool], hints: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => done.registers.map_entries().without_evicted(done.evicted, empty_map()),
+    cons(head, tail) => {
+      let end = match ends.value_of(head.name) {
+        found(last) => last,
+        missing() => head.at
+      };
+      let now = actives.still_active(head.at, free);
+      let ahead = lost(all: clobbers.all.after(head.at), partial: clobbers.partial.partial_after(head.at));
+      let value_reads = reads.reads_of(head.name);
+      let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
+      if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
+      else {
+        match now.free.preferred_from(hints.value_of(head.name), ahead, value_reads) {
+          found(c) => tail.assigned(ends, reads, ahead,
+            cons(head: active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
+            placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
+          missing() => match now.actives.latest_ending(end, ahead, value_reads) {
+            missing() => tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints),
+            found(longest) => tail.assigned(ends, reads, ahead,
+              cons(head: active(end: end, number: longest.number, name: head.name), tail: now.actives.without_active(longest)),
+              now.free, placing(registers: done.registers.with_entry(head.name, longest.number),
+                evicted: done.evicted.with_entry(longest.name, true)), twice, hints)
+          }
+        }
+      }
+    }
+  }
+}
+
+pub record allocation { registers: map[bytes, i64], ymm_registers: map[bytes, i64], unread: map[bytes, bool] }
+
+pub fn unread_of(self: list[defined], ends: map[bytes, i64], unread: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => unread,
+    cons(head, tail) => tail.unread_of(ends,
+      if head.made and not ends.contains(head.name) { unread.with_entry(head.name, true) } else { unread })
+  }
+}
+
+pub const before_body = -1
+
+pub fn param_defs(self: list[bytes], index: i64, done: list[defined]) -> list[defined] {
+  match self {
+    nil() => done,
+    cons(head, tail) => if index >= register_count@compiler/codegen/places() { done }
+      else { tail.param_defs(index + 1, cons(head: defined(name: head, at: before_body, made: false), tail: done)) }
+  }
+}
+
+pub fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => seen,
+    cons(head, tail) => tail.names_seen(seen.with_entry(head, true))
+  }
+}
+
+pub fn allocation_of(self: term@compiler/ir, shapes: shapes@compiler/check/checked, params: list[bytes],
+  param_ymm: list[bool], ymm_vars: map[bytes, bool], blocks_const_make: bool) -> allocation {
+  let has_ymm = ymm_vars.map_height() > 0 or param_ymm.any_ymm();
+  let start_defs = if has_ymm { mixed_param_defs(params, param_ymm, 0, 0, []) } else { params.param_defs(0, []) };
+  let found_live = live(next: 0, defs: start_defs, ends: empty_map(), reads: empty_map(),
+    clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
+    twice: empty_map(), blocks_const_make: blocks_const_make).live_term(self);
+  let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
+  let all_defs = found_live.defs.reversed();
+  if not has_ymm {
+    allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      params.param_hints(argument_registers@compiler/codegen/places(), empty_map())),
+      ymm_registers: empty_map(),
+      unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+  } else {
+    let gpr_defs = all_defs.filter_defs(ymm_vars, false);
+    let ymm_defs = all_defs.filter_defs(ymm_vars, true);
+    let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
+      [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()));
+    let ymm_lost = lost(all: lost_in_order.all, partial: []);
+    let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
+      [], ymm_value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
+      mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()));
+    allocation(registers: gpr_regs, ymm_registers: ymm_regs,
+      unread: found_live.defs.unread_of(found_live.ends, empty_map()))
+  }
+}
+
+pub fn param_hints(self: list[bytes], registers: list[i64], hints: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => hints,
+    cons(head, tail) => match registers {
+      nil() => hints,
+      cons(number, later) => tail.param_hints(later, hints.with_entry(head, number))
+    }
+  }
+}
