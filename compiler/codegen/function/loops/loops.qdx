@@ -1,0 +1,173 @@
+pub record loop_facts {
+  regions: bool, self_args: list[list[atom@compiler/ir]], arith: map[bytes, list[atom@compiler/ir]],
+  seen: map[bytes, bool], twice: map[bytes, bool]
+}
+
+pub fn bound_by(self: loop_facts, name: bytes) -> loop_facts {
+  self with {
+    seen: self.seen.with_entry(name, true),
+    twice: if self.seen.contains(name) { self.twice.with_entry(name, true) } else { self.twice }
+  }
+}
+
+pub fn all_bound_by(self: loop_facts, names: list[bytes]) -> loop_facts {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.bound_by(head).all_bound_by(tail)
+  }
+}
+
+pub fn arith_operands(self: value@compiler/ir) -> maybe[list[atom@compiler/ir]] {
+  match self.kind {
+    v_binary(op, _, _, left, right) => if op == arith_append@compiler/check/checked() { missing() } else { found(value: [left, right]) },
+    v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => found(value: [operand]),
+    v_compare(_, compared, left, right) => if compared.is_int_type() or compared == t_bool@compiler/source() {
+      found(value: [left, right])
+    } else { missing() },
+    v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+pub fn loop_facts_in(self, own: bytes, facts: loop_facts) -> loop_facts derived {
+  fold field in self from s = facts {
+    if type_holds[field.type, value@compiler/ir]() { field.value.loop_facts_in(own, s) } else { s }
+  }
+}
+
+pub fn loop_facts_in(self: term@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  self.result.loop_facts_in(own, self.steps.loop_facts_steps(own, facts))
+}
+
+pub fn loop_facts_steps(self: list[step@compiler/ir], own: bytes, facts: loop_facts) -> loop_facts {
+  match self {
+    nil() => facts,
+    cons(head, tail) => tail.loop_facts_steps(own, match head {
+      st_let(name, _, bound) => {
+        let inner = bound.loop_facts_in(own, facts).bound_by(name);
+        match bound.arith_operands() {
+          found(operands) => inner with { arith: inner.arith.with_entry(name, operands) },
+          missing() => inner
+        }
+      },
+      st_run(ran) => ran.loop_facts_in(own, facts),
+      st_fields(names, bound) => bound.loop_facts_in(own, facts).all_bound_by(names)
+    })
+  }
+}
+
+pub fn loop_facts_in(self: ir_arm@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  self.body.loop_facts_in(own, facts.all_bound_by(self.bound_names()))
+}
+
+pub fn loop_facts_in(self: value@compiler/ir, own: bytes, facts: loop_facts) -> loop_facts {
+  match self.kind {
+    v_call(name, type_args, args) => if name.instance_label@compiler/source(type_args) != own { facts } else {
+      facts with { self_args: cons(head: args, tail: facts.self_args) }
+    },
+    v_region(body, _, _) => body.loop_facts_in(own, facts) with { regions: true },
+    others => derived self.loop_facts_in(own, facts)
+  }
+}
+
+pub fn address_free(self: atom@compiler/ir, facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self.kind {
+    a_bytes(_) | a_fn(_) => false,
+    a_var(name) => free.contains(name) or (not facts.twice.contains(name) and match facts.arith.value_of(name) {
+      found(operands) => operands.all_address_free(facts, free),
+      missing() => false
+    }),
+    a_int(_) | a_bool(_) => true
+  }
+}
+
+pub fn all_address_free(self: list[atom@compiler/ir], facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => head.address_free(facts, free) and tail.all_address_free(facts, free)
+  }
+}
+
+pub fn param_free_at(self: list[list[atom@compiler/ir]], index: i64, facts: loop_facts, free: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match head.item_at(index) {
+      found(arg) => arg.address_free(facts, free) and tail.param_free_at(index, facts, free),
+      missing() => false
+    }
+  }
+}
+
+pub fn item_at(self: list[atom@compiler/ir], index: i64) -> maybe[atom@compiler/ir] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.item_at(index - 1) }
+  }
+}
+
+pub fn free_params(self: list[bytes], index: i64, facts: loop_facts, free: map[bytes, bool], kept: map[bytes, bool])
+  -> map[bytes, bool] {
+  match self {
+    nil() => kept,
+    cons(head, tail) => tail.free_params(index + 1, facts, free,
+      if free.contains(head) and not facts.twice.contains(head) and facts.self_args.param_free_at(index, facts, free) {
+        kept.with_entry(head, true)
+      } else { kept })
+  }
+}
+
+pub fn settled_free(self: list[bytes], facts: loop_facts, free: map[bytes, bool]) -> map[bytes, bool] {
+  let next = self.free_params(0, facts, free, empty_map());
+  if next.map_entries() == free.map_entries() { free } else { self.settled_free(facts, next) }
+}
+
+pub record loop_shape { has_region: bool, calls_itself: bool }
+
+pub fn both(self: loop_shape, other: loop_shape) -> loop_shape {
+  loop_shape(has_region: self.has_region or other.has_region, calls_itself: self.calls_itself or other.calls_itself)
+}
+
+pub fn loop_shape_of(self, own: bytes) -> loop_shape derived {
+  fold field in self from s = loop_shape(has_region: false, calls_itself: false) {
+    if type_holds[field.type, value@compiler/ir]() {
+      let inner = field.value.loop_shape_of(own);
+      loop_shape(has_region: s.has_region or inner.has_region, calls_itself: s.calls_itself or inner.calls_itself)
+    } else { s }
+  }
+}
+
+pub fn loop_shape_of(self: value@compiler/ir, own: bytes) -> loop_shape {
+  match self.kind {
+    v_call(name, type_args, _) => loop_shape(has_region: false, calls_itself: name.instance_label@compiler/source(type_args) == own),
+    v_region(body, _, _) => loop_shape(has_region: true, calls_itself: false).both(body.loop_shape_of(own)),
+    others => derived self.loop_shape_of(own)
+  }
+}
+
+pub fn loop_regions_of(self: ir_func@compiler/ir) -> maybe[loop_facts] {
+  let shape = self.body.loop_shape_of(self.name);
+  if not (shape.has_region and shape.calls_itself) { missing() } else { self.loop_regions_walked() }
+}
+
+pub fn loop_regions_walked(self: ir_func@compiler/ir) -> maybe[loop_facts] {
+  let facts = self.body.loop_facts_in(self.name, loop_facts(regions: false, self_args: [], arith: empty_map(),
+    seen: self.params.names_true@compiler/codegen/places(empty_map()), twice: empty_map()));
+  if facts.regions and facts.self_args != [] { found(value: facts) } else { missing() }
+}
+
+pub fn blocks_const_make(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir]() { field.value.blocks_const_make() } else { seen }
+  }
+}
+
+pub fn blocks_const_make(self: value@compiler/ir) -> bool {
+  match self.kind {
+    v_builtin(which, _) => which == m_heap_size@compiler/check/builtins()
+      or which == m_raw_store@compiler/check/builtins()
+      or which == m_raw_poke@compiler/check/builtins()
+      or which == m_raw_addr@compiler/check/builtins(),
+    others => derived self.blocks_const_make()
+  }
+}

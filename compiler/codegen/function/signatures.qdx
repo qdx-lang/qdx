@@ -1,0 +1,149 @@
+pub fn empty_simd_sigs() -> simd_sigs@compiler/codegen/function/state {
+  simd_sigs@compiler/codegen/function/state(param_ymm: empty_map(), ret_ymm: empty_map())
+}
+
+pub fn collect_simd_sigs(self: list[ir_func@compiler/ir], acc: simd_sigs@compiler/codegen/function/state) -> simd_sigs@compiler/codegen/function/state {
+  match self {
+    nil() => acc,
+    cons(head, tail) => {
+      let next = if head.has_ymm_sig() {
+        simd_sigs@compiler/codegen/function/state(
+          param_ymm: if head.param_ymm.any_ymm@compiler/codegen/function/regalloc() { acc.param_ymm.with_entry(head.name, head.param_ymm) } else { acc.param_ymm },
+          ret_ymm: if head.ret_ymm { acc.ret_ymm.with_entry(head.name, true) } else { acc.ret_ymm }
+        )
+      } else { acc };
+      tail.collect_simd_sigs(next)
+    }
+  }
+}
+
+fn is_simd_builtin(self: machine_op@compiler/check/builtins) -> bool {
+  match self {
+    m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => true,
+    m_opaque(of) => of.is_simd_type(),
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte()
+      | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect()
+      | m_rotate_right(_) | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _)
+      | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_function_count(_) | m_function_at(_, _) | m_function_hash_at(_, _) | m_closure(_)
+      | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
+      | m_vec_truncated_in_place(_) => false
+  }
+}
+
+fn cases_have_ymm(self: list[ir_case@compiler/ir]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.ymm.any_ymm@compiler/codegen/function/regalloc() or tail.cases_have_ymm()
+  }
+}
+
+fn uses_simd(self, sigs: simd_sigs@compiler/codegen/function/state) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir]() { field.value.uses_simd(sigs) } else { seen }
+  }
+}
+
+fn uses_simd(self: value@compiler/ir, sigs: simd_sigs@compiler/codegen/function/state) -> bool {
+  match self.kind {
+    v_builtin(which, _) => which.is_simd_builtin() or which.is_wide_vec_builtin(),
+    v_call(name, type_args, _) => {
+      let label = name.instance_label@compiler/source(type_args);
+      sigs.ret_ymm.contains(label) or sigs.param_ymm.contains(label)
+    },
+    v_get(_, _, _, is_ymm) => is_ymm,
+    others => derived self.uses_simd(sigs)
+  }
+}
+
+fn uses_simd(self: ir_arm@compiler/ir, sigs: simd_sigs@compiler/codegen/function/state) -> bool {
+  self.cases.cases_have_ymm() or self.body.uses_simd(sigs)
+}
+
+fn param_ymm_map(params: list[bytes], flags: list[bool], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match params {
+    nil() => acc,
+    cons(p, pt) => match flags {
+      nil() => acc,
+      cons(f, ft) => param_ymm_map(pt, ft, if f { acc.with_entry(p, true) } else { acc })
+    }
+  }
+}
+
+fn ymm_vars_of(f: ir_func@compiler/ir, sigs: simd_sigs@compiler/codegen/function/state) -> map[bytes, bool] {
+  if not f.has_ymm_sig() and not f.body.uses_simd(sigs) { empty_map() }
+  else {
+    let start = param_ymm_map(f.params, f.param_ymm, empty_map());
+    f.body.ymm_collected@compiler/codegen/function/body/simd(sigs, start)
+  }
+}
+
+pub record mixed_entry {
+  code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], pushed: i64,
+  gpr_moves: list[reg_move@compiler/codegen/places], ymm_moves: list[reg_move@compiler/codegen/places]
+}
+
+fn entered_mixed(params: list[bytes], flags: list[bool], gpr_regs: map[bytes, i64], ymm_regs: map[bytes, i64],
+  disps: list[i64], gpr_idx: i64, ymm_idx: i64, e: mixed_entry) -> mixed_entry {
+  match params {
+    nil() => e,
+    cons(head, tail) => match flags {
+      nil() => e,
+      cons(is_ymm, ft) => match disps {
+        nil() => e,
+        cons(disp, dt) =>
+          if is_ymm {
+            if ymm_idx >= ymm_register_count@compiler/codegen/function/regalloc() {
+              entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1,
+                e with { env: e.env.with_entry(head, in_ymm_frame(disp: disp)) })
+            } else {
+              let arrival = ymm_argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(ymm_idx);
+              match ymm_regs.value_of(head) {
+                found(number) => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, e with {
+                  env: e.env.with_entry(head, in_ymm(number: number)),
+                  ymm_moves: if number == arrival { e.ymm_moves }
+                    else { cons(head: reg_move@compiler/codegen/places(target: number, source: arrival), tail: e.ymm_moves) }
+                }),
+                missing() => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx, ymm_idx + 1, e with {
+                  code: e.code.seq(ymm_slot_stored@compiler/codegen/places(e.pushed, arrival)),
+                  env: e.env.with_entry(head, in_ymm_frame(disp: ymm_local_disp@compiler/codegen/places(e.pushed))),
+                  pushed: e.pushed + simd_words@compiler/codegen/places
+                })
+              }
+            }
+          } else {
+            if gpr_idx >= register_count@compiler/codegen/places() {
+              entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx,
+                e with { env: e.env.with_entry(head, in_frame(disp: disp)) })
+            } else {
+              let arrival = argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(gpr_idx);
+              match gpr_regs.value_of(head) {
+                found(number) => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, e with {
+                  env: e.env.with_entry(head, in_register(number: number)),
+                  gpr_moves: if number == arrival { e.gpr_moves }
+                    else { cons(head: reg_move@compiler/codegen/places(target: number, source: arrival), tail: e.gpr_moves) }
+                }),
+                missing() => entered_mixed(tail, ft, gpr_regs, ymm_regs, dt, gpr_idx + 1, ymm_idx, e with {
+                  code: e.code.seq(slot_stored@compiler/codegen/function/calls(e.pushed, arrival)),
+                  env: e.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(e.pushed))),
+                  pushed: e.pushed + 1
+                })
+              }
+            }
+          }
+      }
+    }
+  }
+}
+
+fn ret_removing_bytes(bytes_count: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if bytes_count == 0 { ret@compiler/codegen/x86() }
+  else { (ret_removing@compiler/codegen/places ++ bytes_count.imm16@compiler/codegen/x86()).raw@compiler/codegen/x86() }
+}

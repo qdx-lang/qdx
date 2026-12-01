@@ -1,0 +1,158 @@
+const word = word_size@core/sys
+
+pub const push_rm_reg_bits = 0x30
+
+pub fn table_body(self: list[bytes]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => c_rel64@compiler/codegen/x86(to: to_fn_desc@compiler/codegen/destination(name: head)).seq(tail.table_body())
+  }
+}
+
+pub fn descriptor_body(entry: destination@compiler/codegen/destination, case_index: i64, block: code@compiler/codegen/x86[destination@compiler/codegen/destination], hash: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let own_distance = 0.imm64@compiler/codegen/x86();
+  own_distance.inline_data@compiler/codegen/x86().seq5(c_rel64(to: entry), case_index.imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86(), block,
+    (hash.len().imm64@compiler/codegen/x86() ++ hash ++ "\x00").inline_data@compiler/codegen/x86())
+}
+
+pub fn plain_block() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] { (0.imm64@compiler/codegen/x86() ++ 0.imm64@compiler/codegen/x86() ++ 0.imm64@compiler/codegen/x86()).inline_data@compiler/codegen/x86() }
+
+pub fn closure_block(name: bytes, captures: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  closure_block_size@compiler/check/checked(captures).imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86()
+    .seq3(c_rel64(to: to_closure_scan(name: name)), 0.imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86())
+}
+
+pub fn fn_desc_part(name: bytes, entry: destination@compiler/codegen/destination, block: code@compiler/codegen/x86[destination@compiler/codegen/destination], hashes: function_hashes@compiler/check/hash) -> code_part@compiler/codegen/destination {
+  match hashes.by_func.value_of(name) {
+    found(info) => code_part(to: to_fn_desc(name: name),
+      body: descriptor_body(entry, info.case_index, block, info.hash)),
+    missing() => panic("a function value reached the emitter without a hash")
+  }
+}
+
+pub fn pushed_from(base: i64, disp: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rex = if base.is_extended@compiler/codegen/x86() { rex_extends_only_rm@compiler/codegen/x86.byte() } else { "" };
+  let sib = if (base & register_low_bits@compiler/codegen/x86) == stack_pointer_low_bits@compiler/codegen/x86 { sib_base_only@compiler/codegen/x86.byte() } else { "" };
+  (rex ++ push_rm@compiler/codegen/x86 ++ u8(rm_frame_base@compiler/codegen/x86 | push_rm_reg_bits | (base & register_low_bits@compiler/codegen/x86)).byte() ++ sib ++ disp.imm32@compiler/codegen/x86()).raw@compiler/codegen/x86()
+}
+
+pub fn shared_prefix(self: list[i64], other: list[i64]) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => match other {
+      nil() => 0,
+      cons(first, later) => if head == first { 1 + tail.shared_prefix(later) } else { 0 }
+    }
+  }
+}
+
+pub fn shared_register_count() -> i64 { argument_registers@compiler/codegen/places().shared_prefix(indirect_argument_registers@compiler/codegen/places()) }
+
+pub record closure_shape { explicit: i64, total: i64 }
+
+pub fn capture_disp(self: closure_shape, position: i64) -> i64 { closure_capture_offset@compiler/check/checked(position - self.explicit) }
+
+pub fn register_at(self: list[i64], position: i64) -> i64 {
+  match self {
+    nil() => panic("a closure entry ran out of registers"),
+    cons(head, tail) => if position == 0 { head } else { tail.register_at(position - 1) }
+  }
+}
+
+pub fn captures_into_low(self: closure_shape, position: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if position >= self.total or position >= shared_register_count() { c_empty() }
+  else if position < self.explicit { self.captures_into_low(position + 1) }
+  else {
+    loaded@compiler/codegen/x86(argument_registers@compiler/codegen/places().register_at(position), register_rax@compiler/codegen/x86, self.capture_disp(position))
+      .seq(self.captures_into_low(position + 1))
+  }
+}
+
+pub fn pushed_source(self: closure_shape, position: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if position >= self.explicit { pushed_from(register_rax@compiler/codegen/x86, self.capture_disp(position)) }
+  else if position < indirect_register_count@compiler/codegen/places() { push_register@compiler/codegen/x86(indirect_argument_registers@compiler/codegen/places().register_at(position)) }
+  else { push_from_rbp@compiler/codegen/x86(word * (saved_words_above_frame_base@compiler/codegen/places + self.explicit - 1 - position)) }
+}
+
+pub fn sources_pushed(self: closure_shape, from: i64, to: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if from >= to { c_empty() } else { self.pushed_source(from).seq(self.sources_pushed(from + 1, to)) }
+}
+
+pub fn registers_popped(from: i64, to: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if to <= from { c_empty() } else { pop_register@compiler/codegen/x86(argument_registers@compiler/codegen/places().register_at(to - 1)).seq(registers_popped(from, to - 1)) }
+}
+
+pub fn closure_entry_code(name: bytes, shape: closure_shape) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let in_registers = shape.total.smaller@compiler/codegen/places(register_count@compiler/codegen/places());
+  let moved_high = shape.sources_pushed(shared_register_count(), in_registers)
+    .seq(registers_popped(shared_register_count(), in_registers));
+  if shape.total <= register_count@compiler/codegen/places() and shape.explicit <= indirect_register_count@compiler/codegen/places() {
+    shape.captures_into_low(0).seq3(moved_high, c_branch(condition: jump_opcode@compiler/codegen/x86, to: to_function(name: name)))
+  } else {
+    prologue@compiler/codegen/places().seq7(shape.captures_into_low(0), shape.sources_pushed(register_count@compiler/codegen/places(), shape.total), moved_high,
+      c_call(to: to_function(name: name)), mov_rsp_rbp@compiler/codegen/x86(), pop_rbp@compiler/codegen/x86())
+      .seq(ret_removing_words@compiler/codegen/places((shape.explicit - indirect_register_count@compiler/codegen/places()).larger@compiler/codegen/places(0)))
+  }
+}
+
+pub fn shifted_bridge_slots(k: i64, shift: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if k < 0 { c_empty() } else {
+    push_from_rbp@compiler/codegen/x86(word * k).seq3(pop_to_rbp@compiler/codegen/x86(word * (k + shift)), shifted_bridge_slots(k - 1, shift))
+  }
+}
+
+pub fn indirect_bridge_code(name: bytes, count: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let jump = c_branch@compiler/codegen/x86(condition: jump_opcode@compiler/codegen/x86, to: to_function@compiler/codegen/destination(name: name));
+  if count == 7 { mov_registers@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r11@compiler/codegen/x86).seq(jump) }
+  else if count == 8 { mov_registers@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r11@compiler/codegen/x86).seq3(mov_registers@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rbx@compiler/codegen/x86), jump) }
+  else if count == 9 {
+    mov_registers@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r11@compiler/codegen/x86).seq4(mov_registers@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rbx@compiler/codegen/x86),
+      mov_registers@compiler/codegen/x86(register_r11@compiler/codegen/x86, register_r12@compiler/codegen/x86), jump)
+  } else if count == 10 {
+    prologue@compiler/codegen/places().seq7(
+      mov_registers@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r11@compiler/codegen/x86),
+      mov_registers@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rbx@compiler/codegen/x86),
+      mov_registers@compiler/codegen/x86(register_r11@compiler/codegen/x86, register_r12@compiler/codegen/x86),
+      mov_register_from_frame@compiler/codegen/x86(register_rbx@compiler/codegen/x86, word * 2),
+      shifted_bridge_slots(1, 1),
+      add_rsp_imm8@compiler/codegen/x86(word).seq3(pop_rbp@compiler/codegen/x86(), jump))
+  } else {
+    prologue@compiler/codegen/places().seq7(
+      mov_registers@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r11@compiler/codegen/x86),
+      mov_registers@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rbx@compiler/codegen/x86),
+      mov_registers@compiler/codegen/x86(register_r11@compiler/codegen/x86, register_r12@compiler/codegen/x86),
+      mov_register_from_frame@compiler/codegen/x86(register_rbx@compiler/codegen/x86, word * (count - 8))
+        .seq(mov_register_from_frame@compiler/codegen/x86(register_r12@compiler/codegen/x86, word * (count - 9))),
+      shifted_bridge_slots(count - 10, 2),
+      add_rsp_imm8@compiler/codegen/x86(2 * word).seq3(pop_rbp@compiler/codegen/x86(), jump))
+  }
+}
+
+pub fn fn_tables_of(self: list[code_part@compiler/codegen/destination], acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.fn_tables_of(head.body.fn_tables_in(acc))
+  }
+}
+
+pub fn table_parts(self: list[map_entry[bytes, list[bytes]]]) -> list[code_part@compiler/codegen/destination] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: code_part(to: to_fn_table(name: head.key, entries: head.value),
+      body: head.value.table_body()), tail: tail.table_parts())
+  }
+}
+
+pub fn fn_tables_in(self: code@compiler/codegen/x86[destination@compiler/codegen/destination], acc: map[bytes, list[bytes]]) -> map[bytes, list[bytes]] {
+  match self {
+    c_seq(_, first, second) => second.fn_tables_in(first.fn_tables_in(acc)),
+    c_call(to) | c_branch(_, to) | c_rip(_, to) | c_rel64(to) => match to {
+      to_fn_table(name, entries) => acc.with_entry(name, entries),
+      to_entry() | to_alloc() | to_new_bytes() | to_runtime_error() | to_function(_) | to_fn_desc(_)
+        | to_fn_entry(_) | to_closure_scan(_) | to_copy(_) | to_scan(_) | to_evacuate() | to_write_text()
+        | to_write_number() | to_bytes_order() | to_stop(_) | to_const(_) => acc
+    },
+    c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_relative(_, _)
+      | c_site(_, _, _, _) | c_jump_to_body_start() | c_frame_slot(_) => acc
+  }
+}
