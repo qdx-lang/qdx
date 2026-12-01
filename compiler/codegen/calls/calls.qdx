@@ -1,0 +1,309 @@
+const word = word_size@core/sys
+
+pub fn stack_slots(self: list[i64], index: i64) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if index >= register_count@compiler/codegen/places() { self } else { tail.stack_slots(index + 1) }
+  }
+}
+
+pub union spot { at_register(number: i64), at_slot(disp: i64) }
+
+pub record spot_move { target: spot, source: spot }
+
+pub record fixed_move { target: spot, source: atom@compiler/ir }
+
+pub record tail_moves { moves: list[spot_move], fixed: list[fixed_move], direct: bool }
+
+pub fn spot_of(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir) -> maybe[spot] {
+  match a.atom_name@compiler/codegen/places() {
+    missing() => missing(),
+    found(name) => match self.place_of@compiler/codegen/places(name) {
+      in_register(number) => found(value: at_register(number: number)),
+      in_rax() => found(value: at_register(number: register_rax@compiler/codegen/x86)),
+      in_frame(disp) => found(value: at_slot(disp: disp)),
+      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
+    }
+  }
+}
+
+pub fn fits_slot(self: atom@compiler/ir) -> bool {
+  match self.kind {
+    a_int(value) => value >= imm32_lowest@compiler/codegen/x86 and value <= imm32_highest@compiler/codegen/x86,
+    a_bytes(_) | a_fn(_) => false,
+    a_bool(_) | a_var(_) => true
+  }
+}
+
+pub fn target_of(self: list[i64], index: i64) -> spot {
+  if index < register_count@compiler/codegen/places() { at_register(number: argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(index)) }
+  else { at_slot(disp: self.int_at@compiler/codegen/places(index)) }
+}
+
+pub fn planned_tail(self: map[bytes, place@compiler/codegen/places], disps: list[i64], args: list[atom@compiler/ir], index: i64) -> tail_moves {
+  match args {
+    nil() => tail_moves(moves: [], fixed: [], direct: true),
+    cons(head, later) => {
+      let rest = self.planned_tail(disps, later, index + 1);
+      let target = disps.target_of(index);
+      match self.spot_of(head) {
+        found(source) => if source == target { rest }
+          else { tail_moves(moves: cons(head: spot_move(target: target, source: source), tail: rest.moves), fixed: rest.fixed,
+            direct: rest.direct) },
+        missing() => tail_moves(moves: rest.moves, fixed: cons(head: fixed_move(target: target, source: head), tail: rest.fixed),
+          direct: rest.direct and (index < register_count@compiler/codegen/places() or head.fits_slot()))
+      }
+    }
+  }
+}
+
+pub fn spot_moved(target: spot, source: spot) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match target {
+    at_register(t) => match source {
+      at_register(s) => mov_registers@compiler/codegen/x86(t, s),
+      at_slot(d) => mov_register_from_frame@compiler/codegen/x86(t, d)
+    },
+    at_slot(td) => match source {
+      at_register(s) => mov_frame_from_register@compiler/codegen/x86(td, s),
+      at_slot(sd) => push_frame@compiler/codegen/x86(sd).seq(pop_frame@compiler/codegen/x86(td))
+    }
+  }
+}
+
+pub fn slot_stored(depth: i64, number: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  mov_frame_from_register@compiler/codegen/x86(local_disp@compiler/codegen/places(depth), number).seq(c_frame_slot(index: depth))
+}
+
+pub fn spot_stored(self: spot, depth: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    at_register(number) => slot_stored(depth, number),
+    at_slot(disp) => push_frame@compiler/codegen/x86(disp).seq3(pop_frame@compiler/codegen/x86(local_disp@compiler/codegen/places(depth)), c_frame_slot(index: depth))
+  }
+}
+
+pub fn reads_spot(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.source == wanted or tail.reads_spot(wanted)
+  }
+}
+
+pub fn unread_target(self: list[spot_move], all: list[spot_move]) -> maybe[spot_move] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if all.reads_spot(head.target) { tail.unread_target(all) } else { found(value: head) }
+  }
+}
+
+pub fn without_spot_move(self: list[spot_move], gone: spot_move) -> list[spot_move] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.target == gone.target { tail } else { cons(head: head, tail: tail.without_spot_move(gone)) }
+  }
+}
+
+pub fn read_from(self: list[spot_move], old: spot, new: spot) -> list[spot_move] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: spot_move(target: head.target, source: if head.source == old { new } else { head.source }),
+      tail: tail.read_from(old, new))
+  }
+}
+
+pub fn is_register(self: spot) -> bool {
+  match self {
+    at_register(_) => true,
+    at_slot(_) => false
+  }
+}
+
+pub fn read_into_registers(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => (head.source != wanted or head.target.is_register()) and tail.read_into_registers(wanted)
+  }
+}
+
+pub fn cheapest_to_save(self: list[spot_move], all: list[spot_move], first: spot_move) -> spot_move {
+  match self {
+    nil() => first,
+    cons(head, tail) => if head.target.is_register() and all.read_into_registers(head.target) { head }
+      else { tail.cheapest_to_save(all, first) }
+  }
+}
+
+pub fn writes_spot(self: list[spot_move], wanted: spot) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.target == wanted or tail.writes_spot(wanted)
+  }
+}
+
+pub fn waits(self: spot_move, all: list[spot_move]) -> bool {
+  self.target.is_register() and not self.source.is_register() and not all.reads_spot(self.target)
+    and not all.writes_spot(self.source)
+}
+
+pub record split_moves { now: list[spot_move], later: list[spot_move] }
+
+pub fn split_waiting(self: list[spot_move], all: list[spot_move]) -> split_moves {
+  match self {
+    nil() => split_moves(now: [], later: []),
+    cons(head, tail) => {
+      let rest = tail.split_waiting(all);
+      if head.waits(all) { split_moves(now: rest.now, later: cons(head: head, tail: rest.later)) }
+      else { split_moves(now: cons(head: head, tail: rest.now), later: rest.later) }
+    }
+  }
+}
+
+pub fn targets_of(self: list[spot_move]) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => cons(head: number, tail: tail.targets_of()),
+      at_slot(_) => tail.targets_of()
+    }
+  }
+}
+
+pub fn free_fixed_targets(self: list[fixed_move], moves: list[spot_move]) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => if moves.reads_spot(head.target) { tail.free_fixed_targets(moves) }
+        else { cons(head: number, tail: tail.free_fixed_targets(moves)) },
+      at_slot(_) => tail.free_fixed_targets(moves)
+    }
+  }
+}
+
+pub fn spot_moves_in_order(self: list[spot_move]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => spot_moved(head.target, head.source).seq(tail.spot_moves_in_order())
+  }
+}
+
+pub fn register_moves(self: list[spot_move]) -> list[spot_move] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.target.is_register() { cons(head: head, tail: tail.register_moves()) } else { tail.register_moves() }
+  }
+}
+
+pub fn unread_registers(self: list[spot_move], all: list[spot_move]) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.target {
+      at_register(number) => if all.reads_spot(head.target) { tail.unread_registers(all) }
+        else { cons(head: number, tail: tail.unread_registers(all)) },
+      at_slot(_) => tail.unread_registers(all)
+    }
+  }
+}
+
+pub record slot_copy { move: spot_move, target: i64, source: i64 }
+
+pub fn as_slot_copy(self: spot_move) -> maybe[slot_copy] {
+  match self.target {
+    at_register(_) => missing(),
+    at_slot(target) => match self.source {
+      at_register(_) => missing(),
+      at_slot(source) => found(value: slot_copy(move: self, target: target, source: source))
+    }
+  }
+}
+
+pub fn unread_slot_copy(self: list[spot_move], all: list[spot_move]) -> maybe[slot_copy] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.as_slot_copy() {
+      found(copy) => if all.reads_spot(head.target) { tail.unread_slot_copy(all) } else { found(value: copy) },
+      missing() => tail.unread_slot_copy(all)
+    }
+  }
+}
+
+pub fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self.unread_slot_copy(self) {
+    found(copy) => {
+      let rest = self.without_spot_move(copy.move);
+      match rest.unread_registers(rest) ++ scratch {
+        cons(spare, _) => mov_register_from_frame@compiler/codegen/x86(spare, copy.source).seq(mov_frame_from_register@compiler/codegen/x86(copy.target, spare))
+          .seq(rest.spot_moves_done(depth, scratch)),
+        nil() => match rest.register_moves() {
+          cons(first, _) => {
+            let blocked = rest.cheapest_to_save(rest, first).target;
+            let saved = at_slot(disp: local_disp@compiler/codegen/places(depth));
+            blocked.spot_stored(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
+          },
+          nil() => self.spot_moves_in_turn(depth, scratch)
+        }
+      }
+    },
+    missing() => self.spot_moves_in_turn(depth, scratch)
+  }
+}
+
+pub fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(first, _) => match self.unread_target(self) {
+      found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
+      missing() => {
+        let blocked = self.cheapest_to_save(self, first).target;
+        match scratch {
+          cons(spare, others) => spot_moved(at_register(number: spare), blocked)
+            .seq(self.read_from(blocked, at_register(number: spare)).spot_moves_done(depth, others)),
+          nil() => {
+            let saved = at_slot(disp: local_disp@compiler/codegen/places(depth));
+            blocked.spot_stored(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
+          }
+        }
+      }
+    }
+  }
+}
+
+pub fn tail_moves_done(self: tail_moves, depth: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let split = self.moves.split_waiting(self.moves);
+  let scratch = split.later.targets_of() ++ self.fixed.free_fixed_targets(split.now);
+  split.now.spot_moves_done(depth, scratch).seq(split.later.spot_moves_in_order())
+}
+
+pub fn fixed_done(self: list[fixed_move], env: map[bytes, place@compiler/codegen/places]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => match head.target {
+      at_register(number) => env.loaded_into@compiler/codegen/places(number, head.source),
+      at_slot(disp) => mov_frame_imm32@compiler/codegen/x86(disp, match head.source.kind {
+        a_int(value) => value,
+        a_bool(value) => value.bool_value@compiler/codegen/places(),
+        a_bytes(_) => panic("a text reached a parameter slot of a tail call"),
+        a_fn(_) => panic("a function reached a parameter slot of a tail call"),
+        a_var(_) => panic("a name reached a parameter slot as a fixed value")
+      })
+    }.seq(tail.fixed_done(env))
+  }
+}
+
+pub fn indirect_entry_into_rcx() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  mov_rcx_from_rax@compiler/codegen/x86().seq4(add_rcx_rax@compiler/codegen/x86(), add_rcx_from_rcx_plus8@compiler/codegen/x86(descriptor_entry@compiler/codegen/functions), add_rcx_imm8@compiler/codegen/x86(descriptor_entry@compiler/codegen/functions))
+}
+
+pub fn frame_handed_over(own: i64, passed: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if own == 0 and passed == 0 { mov_rsp_rbp@compiler/codegen/x86().seq(pop_rbp@compiler/codegen/x86()) } else {
+    let return_offset = word * (1 + own - passed);
+    let adjusted_top = if return_offset == 0 { c_empty@compiler/codegen/x86() } else { add_top_imm32@compiler/codegen/x86(return_offset) };
+    push_from_rbp@compiler/codegen/x86(word).seq3(push_from_rbp@compiler/codegen/x86(0), stack_args_moved(own, passed, passed - 1))
+      .seq6(push_from_rsp@compiler/codegen/x86(word), pop_to_rbp@compiler/codegen/x86(return_offset), xchg_rbp_top@compiler/codegen/x86(), adjusted_top, mov_rsp_top@compiler/codegen/x86())
+  }
+}
+
+pub fn stack_args_moved(own: i64, passed: i64, index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if index < 0 { c_empty() } else {
+    push_from_rsp@compiler/codegen/x86(word * (saved_words_above_frame_base@compiler/codegen/places + index))
+      .seq3(pop_to_rbp@compiler/codegen/x86(word * (saved_words_above_frame_base@compiler/codegen/places + own - passed + index)), stack_args_moved(own, passed, index - 1))
+  }
+}
