@@ -1,0 +1,307 @@
+pub union declared {
+  d_builtin_type(),
+  d_builtin_function(sig: signature@compiler/check/builtins),
+  d_world(decl: world_decl@compiler/source),
+  d_record(decl: record_decl@compiler/source),
+  d_union(decl: union_decl@compiler/source),
+  d_case(owner: union_decl@compiler/source, index: i64, fields: list[param@compiler/source]),
+  d_constant(),
+  d_ambient(decl: ambient_decl@compiler/source),
+  d_function(sig: signature@compiler/check/builtins),
+  d_test(),
+  d_trait(decl: trait_decl@compiler/source),
+  d_family(variants: list[bytes], language: bool)
+}
+
+pub record symbol { declared: declared, from_world: maybe[bytes], at: maybe[pos@compiler/source] }
+
+pub record derived_scope { trait: bytes, needs: list[bytes], part: bytes }
+
+pub record context {
+  symbols: map[bytes, symbol], constraints: list[type_constraint@compiler/source],
+  impls: map[bytes, impl_decl@compiler/source], public: map[bytes, bool], suggestions: map[bytes, bytes],
+  module: bytes, derived: maybe[derived_scope], layers: layers@compiler/resolve,
+  returning: maybe[ty@compiler/source], closed: map[bytes, list[ty@compiler/source]], owner: owner_func,
+  mut_locals: map[bytes, bool], instance_impls: bool
+}
+
+pub record owner_func { name: bytes, type_params: list[bytes], is_impl: bool }
+
+pub fn with_constraints(self: context, constraints: list[type_constraint@compiler/source]) -> context {
+  self with { constraints: constraints }
+}
+
+pub fn has_constraint(self: context, param: bytes, trait: bytes) -> bool {
+  self.constraints.contains(type_constraint@compiler/source(param: param, trait: trait))
+}
+
+pub fn impl_key(self: bytes, t: ty@compiler/source) -> bytes { self.impl_label@compiler/source(t) }
+
+pub fn declared_impl_key(self: bytes, t: ty@compiler/source) -> bytes { self.self_label@compiler/source(t) }
+
+pub fn impl_named(self: context, trait: bytes, t: ty@compiler/source) -> maybe[impl_decl@compiler/source] {
+  let own = if self.instance_impls and t.has_concrete_args() { self.impls.value_of(trait.declared_impl_key(t)) }
+    else { missing() };
+  match own {
+    found(i) => found(value: i),
+    missing() => self.impls.value_of(trait.impl_key(t))
+  }
+}
+
+pub fn check_representation_visible(self: context, at: pos@compiler/source, parts: bytes, name: bytes,
+  home: pos@compiler/source, hidden: hiding@compiler/source) -> i64 {
+  let home_module = home.file.module_of@compiler/source();
+  if hidden.opaque and home_module != self.module {
+    fail@compiler/report(at, "the " ++ parts ++ " of '" ++ name ++ "' are not visible outside "
+      ++ home_module ++ ", because it is opaque")
+  } else { 0 }
+}
+
+fn declared_text(self: declared) -> bytes {
+  match self {
+    d_builtin_type() => "a built-in type",
+    d_builtin_function(_) => "a built-in function",
+    d_world(_) => "a world",
+    d_record(_) => "a record",
+    d_union(_) => "a union",
+    d_case(_, _, _) => "a union case",
+    d_constant() => "a constant",
+    d_ambient(_) => "an ambient",
+    d_function(_) => "a function",
+    d_test() => "a test",
+    d_trait(_) => "a trait",
+    d_family(_, language) => if language { "a built-in function" } else { "a function that takes self" }
+  }
+}
+
+pub fn symbol_text(self: symbol) -> bytes {
+  let what = match self.from_world {
+    missing() => self.declared.declared_text(),
+    found(value) => self.declared.declared_text() ++ " of world '" ++ value ++ "'"
+  };
+  match self.at {
+    missing() => what,
+    found(value) => what ++ ", declared at " ++ position_text@compiler/report(value)
+  }
+}
+
+pub fn declared_named(self: context, name: bytes) -> maybe[declared] {
+  match self.symbols.value_of(name) {
+    missing() => missing(),
+    found(value) => found(value: value.declared)
+  }
+}
+
+pub record made {
+  type: ty@compiler/source, tagged: bool, case_index: i64, params: list[bytes],
+  fields: list[param@compiler/source], home: pos@compiler/source, hidden: hiding@compiler/source
+}
+
+pub fn is_never(self: ty@compiler/source) -> bool { self == t_never() }
+
+pub fn record_named(self: context, name: bytes) -> maybe[record_decl@compiler/source] {
+  match self.declared_named(name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_record(decl) => found(value: decl),
+      d_builtin_type() | d_builtin_function(_) | d_world(_) | d_union(_)
+        | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_)
+        | d_family(_, _) => missing()
+    }
+  }
+}
+
+pub fn record_fields(self: context, name: bytes) -> maybe[list[param@compiler/source]] {
+  match self.record_named(name) {
+    missing() => missing(),
+    found(found) => found(value: found.fields)
+  }
+}
+
+pub fn union_named(self: context, name: bytes) -> union_decl@compiler/source {
+  match self.declared_named(name) {
+    missing() => no_union_named(),
+    found(value) => match value {
+      d_union(decl) => decl,
+      d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_)
+        | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_)
+        | d_family(_, _) => no_union_named()
+    }
+  }
+}
+
+fn no_union_named() -> never { panic("a union type names no declared union") }
+
+pub fn world_named(self: context, name: bytes) -> maybe[world_decl@compiler/source] {
+  match self.declared_named(name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_world(decl) => found(value: decl),
+      d_builtin_type() | d_builtin_function(_) | d_record(_) | d_union(_)
+        | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_)
+        | d_family(_, _) => missing()
+    }
+  }
+}
+
+pub fn find_signature(self: context, name: bytes) -> maybe[signature@compiler/check/builtins] {
+  match self.declared_named(name) {
+    missing() => missing(),
+    found(value) => match value {
+      d_builtin_function(sig) | d_function(sig) => found(value: sig),
+      d_builtin_type() | d_world(_) | d_record(_) | d_union(_) | d_case(_, _, _)
+        | d_constant() | d_ambient(_) | d_test() | d_trait(_) | d_family(_, _) => missing()
+    }
+  }
+}
+
+pub fn cases_of(self: context, name: bytes, args: list[ty@compiler/source]) -> list[case_decl@compiler/source] {
+  let found = self.union_named(name);
+  found.cases.cases_substituted@compiler/source(found.params.bindings_of@compiler/source(args))
+}
+
+fn field_types(self: context, t: ty@compiler/source) -> list[ty@compiler/source] {
+  match t {
+    t_record(name, args) => match self.record_named(name) {
+      found(decl) => decl.fields.fields_substituted@compiler/source(decl.params.bindings_of@compiler/source(args))
+        .param_types@compiler/source(),
+      missing() => []
+    },
+    t_union(name, args) => self.cases_of(name, args).folded([], |types, c| types ++ c.fields.param_types@compiler/source()),
+    t_vec(elem) => [elem],
+    t_tuple(items) => items,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) | t_fn(_, _) | t_simd(_) => []
+  }
+}
+
+pub fn type_holds(self: context, outer: ty@compiler/source, inner: ty@compiler/source) -> bool {
+  [outer].holds_any@compiler/check/checked(inner, |t| self.field_types(t), empty_map())
+}
+
+pub fn params_as_types(self: list[bytes]) -> list[ty@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: t_param(name: head), tail: tail.params_as_types())
+  }
+}
+
+pub const function_record_name = "function"
+
+fn is_core_function_record(self: context, name: bytes) -> bool {
+  match self.declared_named(name) {
+    missing() => false,
+    found(value) => match value {
+      d_record(_) => self.declared_home(name) == core_module@compiler/source,
+      d_builtin_type() | d_builtin_function(_) | d_world(_) | d_union(_) | d_case(_, _, _)
+        | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_) | d_family(_, _) => false
+    }
+  }
+}
+
+pub fn function_type_identity(self: context) -> maybe[bytes] {
+  let qualified = function_record_name ++ address_mark@compiler/source ++ core_module@compiler/source;
+  if self.is_core_function_record(qualified) { found(value: qualified) }
+  else if self.is_core_function_record(function_record_name) { found(value: function_record_name) }
+  else { missing() }
+}
+
+pub fn is_function_sentinel(self: context, t: ty@compiler/source) -> bool {
+  match t {
+    t_record(name, args) =>
+      args.len() == 0 and self.function_type_identity() == found(value: name),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_union(_, _)
+      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+  }
+}
+
+fn declared_params(self: context, t: ty@compiler/source) -> i64 {
+  match t {
+    t_record(name, _) => match self.record_named(name) {
+      missing() => 0,
+      found(found) => found.params.len()
+    },
+    t_union(name, _) => self.union_named(name).params.len(),
+    t_vec(_) => 1,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) | t_simd(_) | t_tuple(_) => 0
+  }
+}
+
+pub fn type_args_of(self: ty@compiler/source) -> list[ty@compiler/source] { self.args_of@compiler/check/checked() }
+
+pub fn base_name(self: ty@compiler/source) -> bytes {
+  match self {
+    t_record(name, _) | t_union(name, _) => name,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_)
+      | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => ""
+  }
+}
+
+pub fn check_type_written(self: context, at: pos@compiler/source, t: ty@compiler/source, errors: list[bytes]) -> list[bytes] {
+  match t {
+    t_fn(params, ret) => self.check_type_written(at, ret, self.check_types_written(at, params, errors)),
+    t_vec(elem) => self.check_type_written(at, elem, errors),
+    t_tuple(items) => self.check_types_written(at, items, errors),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _)
+      | t_union(_, _) | t_world(_) | t_param(_) | t_simd(_) => {
+      let wanted = self.declared_params(t);
+      let given = t.type_args_of().len();
+      if wanted != given {
+        cons(head: format_error@compiler/report(at, "'" ++ t.base_name() ++ "' takes " ++ wanted.to_text()
+          ++ " type argument(s) but was given " ++ given.to_text()), tail: errors)
+      } else {
+        self.check_types_written(at, t.type_args_of(), errors)
+      }
+    }
+  }
+}
+
+pub fn check_types_written(self: context, at: pos@compiler/source, types: list[ty@compiler/source], errors: list[bytes]) -> list[bytes] {
+  match types {
+    nil() => errors,
+    cons(head, tail) => self.check_types_written(at, tail, self.check_type_written(at, head, errors))
+  }
+}
+
+pub fn not_ignored_name(at: pos@compiler/source, name: bytes) -> bytes {
+  if name.bare_name@compiler/source() == ignored_field@compiler/source {
+    fail@compiler/report(at, "'_' is not a name: it only stands for a field a pattern ignores")
+  } else { name }
+}
+
+pub fn plain(self: declared) -> symbol { symbol(declared: self, from_world: missing(), at: missing()) }
+
+fn placed_symbol(self: symbol, at: pos@compiler/source) -> symbol {
+  symbol(declared: self.declared, from_world: self.from_world, at: found(value: at))
+}
+
+pub fn declared_once(self: map[bytes, symbol], at: pos@compiler/source, name: bytes, s: symbol)
+  -> map[bytes, symbol] {
+  match self.value_of(not_ignored_name(at, name)) {
+    found(earlier) => fail@compiler/report(at, "'" ++ name.bare_name@compiler/source() ++ "' is already " ++ earlier.symbol_text()),
+    missing() => match self.value_of(name.bare_name@compiler/source() ++ name.label_of@compiler/source()) {
+      found(language) =>
+        if language.is_language() {
+          fail@compiler/report(at, "'" ++ name.bare_name@compiler/source() ++ "' is already " ++ language.symbol_text())
+        } else { self.with_entry(name, s.placed_symbol(at)) },
+      missing() => self.with_entry(name, s.placed_symbol(at))
+    }
+  }
+}
+
+pub fn is_language(self: symbol) -> bool {
+  match self.declared {
+    d_builtin_type() | d_builtin_function(_) => true,
+    d_family(_, language) => language,
+    d_union(_) | d_case(_, _, _) | d_world(_) | d_record(_) | d_constant() | d_ambient(_)
+      | d_function(_) | d_test() | d_trait(_) => false
+  }
+}
+
+pub fn is_family(self: symbol) -> bool {
+  match self.declared {
+    d_family(_, _) => true,
+    d_builtin_type() | d_builtin_function(_) | d_world(_) | d_record(_) | d_union(_)
+      | d_case(_, _, _) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_) => false
+  }
+}

@@ -1,0 +1,73 @@
+pub fn as_params(self: list[bytes]) -> list[ty@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: t_param(name: head), tail: tail.as_params())
+  }
+}
+
+pub fn renaming(self: list[bytes], to: list[bytes], names: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self {
+    nil() => names,
+    cons(head, tail) => match to {
+      nil() => names,
+      cons(other, later) => tail.renaming(later, names.with_entry(head, other))
+    }
+  }
+}
+
+pub fn constraints_renamed(self: list[type_constraint@compiler/source], names: map[bytes, bytes])
+  -> list[type_constraint@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: type_constraint@compiler/source(param: match names.value_of(head.param) {
+        found(other) => other,
+        missing() => head.param
+      }, trait: head.trait),
+      tail: tail.constraints_renamed(names))
+  }
+}
+
+pub fn trait_missing(self: context@compiler/check/context, trait: bytes, arg: ty@compiler/source) -> maybe[bytes] {
+  match arg {
+    t_param(own) =>
+      if self.has_constraint(own, trait) { missing() }
+      else if own.ends_with(field_type_mark@compiler/source) { found(value: "; write 'derived needs " ++ trait ++ "'") }
+      else { found(value: "; declare it as '" ++ own ++ ": " ++ trait ++ "'") },
+    t_never() => missing(),
+    t_int(_) | t_bool() | t_bytes() | t_entity() | t_world(_) | t_record(_, _)
+      | t_union(_, _) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => self.impl_missing(trait, arg)
+  }
+}
+
+fn needs_missing(self: context@compiler/check/context, needs: list[type_constraint@compiler/source], bindings: map[bytes, ty@compiler/source])
+  -> maybe[bytes] {
+  match needs {
+    nil() => missing(),
+    cons(head, tail) => match bindings.value_of(head.param) {
+      missing() => self.needs_missing(tail, bindings),
+      found(t) => match self.trait_missing(head.trait, t) {
+        found(reason) => found(value: reason),
+        missing() => self.needs_missing(tail, bindings)
+      }
+    }
+  }
+}
+
+fn impl_missing(self: context@compiler/check/context, trait: bytes, arg: ty@compiler/source) -> maybe[bytes] {
+  if self.is_function_sentinel(arg) {
+    found(value: ": 'function' stands for function types in impls; write a function type like fn(i64) -> i64")
+  } else {
+    match self.impl_for(trait, arg) {
+      found(_) => missing(),
+      missing() => match self.derived_impl_of(trait, arg) {
+        found(made) => self.needs_missing(made.constraints,
+          made.for_type.params_in_order().bindings_of@compiler/source(arg.type_args_of@compiler/check/context())),
+        missing() => found(value: match self.derive_refusal(trait, arg) {
+          missing() => ": it has no impl of '" ++ trait ++ "'",
+          found(reason) => ": " ++ reason
+        })
+      }
+    }
+  }
+}

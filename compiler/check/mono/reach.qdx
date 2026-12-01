@@ -1,0 +1,203 @@
+fn empty_flow_state() -> flow_state@compiler/check/mono/flow {
+  flow_state@compiler/check/mono/flow(params: empty_map(), returns: empty_map(), fields: empty_map(), obj_cases: empty_map(),
+    captures: empty_map(), ambients: empty_map(), locals: empty_map(), variant_reaches: empty_map(),
+    changed: false)
+}
+
+fn is_target_record(self: ty@compiler/source, target: bytes) -> bool {
+  match self {
+    t_record(name, args) => name == target and args.len() == 0,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_union(_, _) | t_world(_)
+      | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+  }
+}
+
+fn mentions_target_record(self: ty@compiler/source, target: bytes) -> bool {
+  match self {
+    t_record(name, args) => (name == target and args.len() == 0) or args.any_mentions_record(target),
+    t_union(_, args) => args.any_mentions_record(target),
+    t_fn(params, ret) => params.any_mentions_record(target) or ret.mentions_target_record(target),
+    t_vec(elem) => elem.mentions_target_record(target),
+    t_tuple(items) => items.any_mentions_record(target),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_param(_) | t_simd(_) => false
+  }
+}
+
+fn any_mentions_record(self: list[ty@compiler/source], target: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.mentions_target_record(target) or tail.any_mentions_record(target)
+  }
+}
+
+fn is_self_param_ty(self: ty@compiler/source) -> bool {
+  match self {
+    t_param(name) => name == self_param@compiler/source,
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _)
+      | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+  }
+}
+
+fn mentions_self_param(self: ty@compiler/source) -> bool {
+  match self {
+    t_param(name) => name == self_param@compiler/source,
+    t_record(_, args) | t_union(_, args) => args.any_mentions_self_param(),
+    t_fn(params, ret) => params.any_mentions_self_param() or ret.mentions_self_param(),
+    t_vec(elem) => elem.mentions_self_param(),
+    t_tuple(items) => items.any_mentions_self_param(),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_world(_) | t_simd(_) => false
+  }
+}
+
+fn any_mentions_self_param(self: list[ty@compiler/source]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.mentions_self_param() or tail.any_mentions_self_param()
+  }
+}
+
+fn written_fn_params(self: list[param@compiler/source], target: bytes, index: i64) -> list[fn_param_use@compiler/check/mono/flow] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.type.is_target_record(target) {
+        cons(head: fn_param_use@compiler/check/mono/flow(index: index, kind: fp_direct()), tail: tail.written_fn_params(target, index + 1))
+      } else if head.type.mentions_target_record(target) {
+        cons(head: fn_param_use@compiler/check/mono/flow(index: index, kind: fp_compound()), tail: tail.written_fn_params(target, index + 1))
+      } else { tail.written_fn_params(target, index + 1) }
+  }
+}
+
+fn derived_fn_params(self: list[param@compiler/source], index: i64) -> list[fn_param_use@compiler/check/mono/flow] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.type.is_self_param_ty() {
+        cons(head: fn_param_use@compiler/check/mono/flow(index: index, kind: fp_direct()), tail: tail.derived_fn_params(index + 1))
+      } else if head.type.mentions_self_param() {
+        cons(head: fn_param_use@compiler/check/mono/flow(index: index, kind: fp_compound()), tail: tail.derived_fn_params(index + 1))
+      } else { tail.derived_fn_params(index + 1) }
+  }
+}
+
+fn template_fn_params(self: fn_template, fn_type_name: bytes) -> list[fn_param_use@compiler/check/mono/flow] {
+  match self {
+    ft_written(f, _) => f.params.written_fn_params(fn_type_name, 0),
+    ft_derived(_, f) => f.params.derived_fn_params(0)
+  }
+}
+
+fn template_takes_fn(self: fn_template, fn_type_name: bytes) -> bool {
+  match self.template_fn_params(fn_type_name) {
+    nil() => false,
+    cons(_, _) => true
+  }
+}
+
+pub record flow_scan {
+  plain_fns: map[bytes, map[bytes, bool]],
+  call_variants: map[bytes, variant_call_info@compiler/check/mono/flow]
+}
+
+fn with_variant_call(self: flow_scan, name: bytes, type_args: list[ty@compiler/source],
+  templates: map[bytes, fn_template], fn_type_name: bytes) -> flow_scan {
+  match type_args {
+    nil() => self,
+    cons(own, _) =>
+      if not own.is_fn_type() { self }
+      else {
+        match templates.value_of(name) {
+          missing() => self,
+          found(template) => {
+            let callee = name.instance_label@compiler/source(type_args);
+            if self.call_variants.contains(callee) { self }
+            else {
+              let v_label = name.instance_label@compiler/source([own]);
+              let info = variant_call_info@compiler/check/mono/flow(variant: v_label, own: own.type_name(),
+                params: template.template_fn_params(fn_type_name));
+              self with { call_variants: self.call_variants.with_entry(callee, info) }
+            }
+          }
+        }
+      }
+  }
+}
+
+fn flow_scanned(self, templates: map[bytes, fn_template], fn_type_name: bytes, acc: flow_scan) -> flow_scan derived {
+  fold field in self from s = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.flow_scanned(templates, fn_type_name, s) }
+    else { s }
+  }
+}
+
+fn flow_scanned(self: expr@compiler/check/checked, templates: map[bytes, fn_template], fn_type_name: bytes,
+  acc: flow_scan) -> flow_scan {
+  match self.kind {
+    k_fn(name, type_args, fn_type, captures) => {
+      let with_var = acc.with_variant_call(name, type_args, templates, fn_type_name);
+      match captures {
+        nil() => {
+          let key = fn_type.type_name();
+          let label = name.instance_label@compiler/source(type_args);
+          with_var with { plain_fns: with_var.plain_fns.with_entry(key,
+            with_var.plain_fns.value_of(key).unwrap_or(empty_map()).with_entry(label, true)) }
+        },
+        cons(_, _) => captures.flow_scanned(templates, fn_type_name, with_var)
+      }
+    },
+    k_call(name, type_args, args) =>
+      args.flow_scanned(templates, fn_type_name, acc.with_variant_call(name, type_args, templates, fn_type_name)),
+    others => derived self.flow_scanned(templates, fn_type_name, acc)
+  }
+}
+
+fn scan_funcs(self: list[func@compiler/check/checked], templates: map[bytes, fn_template], fn_type_name: bytes,
+  acc: flow_scan) -> flow_scan {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.scan_funcs(templates, fn_type_name, head.body.flow_scanned(templates, fn_type_name, acc))
+  }
+}
+
+fn param_flow_env(params: list[bytes], row: map[i64, flow_val@compiler/check/mono/flow], index: i64, acc: map[bytes, flow_val@compiler/check/mono/flow])
+  -> map[bytes, flow_val@compiler/check/mono/flow] {
+  match params {
+    nil() => acc,
+    cons(head, tail) => param_flow_env(tail, row, index + 1,
+      match row.value_of(index) {
+        missing() => acc,
+        found(val) => acc.with_entry(head, val)
+      })
+  }
+}
+
+fn flow_funcs(self: flow_env@compiler/check/mono/flow, funcs: list[func@compiler/check/checked], state: flow_state@compiler/check/mono/flow, next_site: i64)
+  -> flow_funcs_step@compiler/check/mono/flow {
+  match funcs {
+    nil() => flow_funcs_step@compiler/check/mono/flow(state: state, next_site: next_site),
+    cons(head, tail) => {
+      let row = state.params.value_of(head.name).unwrap_or(empty_map());
+      let env = param_flow_env(head.params, row, 0, empty_map());
+      let b = self.flow_block(head.name, env, head.body, state, next_site);
+      let after = b.state.add_return(head.name, b.value);
+      self.flow_funcs(tail, after, b.next_site)
+    }
+  }
+}
+
+fn solve_flow(self: flow_env@compiler/check/mono/flow, funcs: list[func@compiler/check/checked], state: flow_state@compiler/check/mono/flow) -> flow_state@compiler/check/mono/flow {
+  let next = self.flow_funcs(funcs, state with { changed: false }, 0);
+  if next.state.changed { self.solve_flow(funcs, next.state) }
+  else { next.state }
+}
+
+fn reachable_variant_closures(funcs: list[func@compiler/check/checked], templates: map[bytes, fn_template],
+  fn_type_name: bytes, closures: map[bytes, map[bytes, closure_site@compiler/check/mono/flow]]) -> map[bytes, map[bytes, pos@compiler/source]] {
+  if closures.map_height() == 0 { empty_map() }
+  else {
+    let scanned = funcs.scan_funcs(templates, fn_type_name,
+      flow_scan(plain_fns: empty_map(), call_variants: empty_map()));
+    let fenv = flow_env@compiler/check/mono/flow(plain_fns: scanned.plain_fns, call_variants: scanned.call_variants, closures: closures);
+    fenv.solve_flow(funcs, empty_flow_state()).variant_reaches
+  }
+}

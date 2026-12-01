@@ -1,0 +1,79 @@
+pub union const_value {
+  cv_int(value: exact_int@compiler/source, hex: bool, text: bytes),
+  cv_bool(value: bool),
+  cv_bytes(text: bytes)
+}
+
+pub fn located(at: pos@compiler/source, v: const_value) -> expr@compiler/source {
+  match v {
+    cv_int(value, hex, text) => expr(at: at, kind: e_int(value: value, hex: hex, text: text)),
+    cv_bool(value) => expr(at: at, kind: e_bool(value: value)),
+    cv_bytes(text) => expr(at: at, kind: e_bytes(text: text))
+  }
+}
+
+fn resolved_name(self: map[bytes, const_value], bound: list[bytes], e: expr@compiler/source, name: bytes)
+  -> expr@compiler/source {
+  if bound.contains(name) { e } else {
+    match self.value_of(name) {
+      missing() => e,
+      found(value) => located(e.at, value)
+    }
+  }
+}
+
+pub fn resolved(self, values: map[bytes, const_value], bound: list[bytes]) -> self derived {
+  let rebuilt = build like self from state = bound {
+    part(value: if type_holds[field.type, expr@compiler/source]() { field.value.resolved(values, state) } else { field.value },
+      state: state)
+  };
+  rebuilt.value
+}
+
+pub fn resolved(self: expr@compiler/source, values: map[bytes, const_value], bound: list[bytes]) -> expr@compiler/source {
+  match self.kind {
+    e_var(name) => values.resolved_name(bound, self, name),
+    e_closure(params, body, captures) =>
+      self with { kind: e_closure(params: params, body: body.resolved(values, params ++ bound), captures: captures) },
+    e_fold(field, items, state, start, body, other) => self with { kind: e_fold(field: field,
+      values: items.resolved(values, bound), state: state, start: start.resolved(values, bound),
+      body: body.resolved(values, cons(head: field, tail: cons(head: state, tail: bound))),
+      other: other.resolved(values, bound)) },
+    e_build(form, state, start, body, other) => self with { kind: e_build(
+      form: form.resolved(values, bound), state: state, start: start.resolved(values, bound),
+      body: body.resolved(values, cons(head: build_field@compiler/source, tail: cons(head: state, tail: bound))),
+      other: other.resolved(values, bound)) },
+    others => derived self.resolved(values, bound)
+  }
+}
+
+pub fn resolved(self: arm@compiler/source, values: map[bytes, const_value], bound: list[bytes]) -> arm@compiler/source {
+  self with { body: self.body.resolved(values, self.arm_binders() ++ bound) }
+}
+
+pub fn resolved(self: block@compiler/source, values: map[bytes, const_value], bound: list[bytes]) -> block@compiler/source {
+  block(stmts: self.stmts.resolved_stmts(values, bound), result: self.result.resolved(values, self.stmts.bound_after(bound)))
+}
+
+fn resolved_stmts(self: list[stmt@compiler/source], values: map[bytes, const_value], bound: list[bytes])
+  -> list[stmt@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.resolved(values, bound), tail: tail.resolved_stmts(values, head.bound_after_stmt(bound)))
+  }
+}
+
+fn bound_after(self: list[stmt@compiler/source], bound: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => bound,
+    cons(head, tail) => tail.bound_after(head.bound_after_stmt(bound))
+  }
+}
+
+fn bound_after_stmt(self: stmt@compiler/source, bound: list[bytes]) -> list[bytes] {
+  match self {
+    s_let(_, name, _, _) | s_let_mut(_, name, _, _) => cons(head: name, tail: bound),
+    s_let_tuple(_, pat, _, _) => pat.let_pattern_names() ++ bound,
+    s_expr(_) | s_block(_) => bound
+  }
+}

@@ -1,0 +1,60 @@
+pub fn reflects(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, expr@compiler/source]() { field.value.reflects() } else { seen }
+  }
+}
+
+pub fn reflects(self: expr@compiler/source) -> bool {
+  match self.kind {
+    e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) => true,
+    others => derived self.reflects()
+  }
+}
+
+fn impl_shape(self: context@compiler/check/context, i: impl_decl@compiler/source, own: ty@compiler/source, cases: list[fn_case@compiler/check/context]) -> maybe[shape_decl@compiler/check/context] {
+  if self.is_function_sentinel(i.for_type) { self.fn_shape(own, cases) }
+  else { self.shape_decl_named(i.for_type.base_name@compiler/check/context()) }
+}
+
+fn is_record_shape(self: shape_decl@compiler/check/context) -> bool {
+  match self {
+    sd_record(_) | sd_tuple(_) => true,
+    sd_union(_) | sd_fn(_, _, _) => false
+  }
+}
+
+pub fn shape_unfolded(self: context@compiler/check/context, f: func@compiler/source, i: impl_decl@compiler/source, own: ty@compiler/source,
+  cases: list[fn_case@compiler/check/context], part: bytes) -> func@compiler/source {
+  match self.impl_shape(i, own, cases) {
+    missing() => fail@compiler/report(f.at, "'fold' and 'build' take apart a record, a union or a function value, and '"
+      ++ i.for_type.type_name() ++ "' is none of them"),
+    found(decl) =>
+      if f.body.builds_a_record() and not decl.is_record_shape() {
+        fail@compiler/report(f.at, "'build self' makes a record, but '" ++ i.for_type.type_name() ++ "' is not one")
+      } else {
+        let sw = swap(ctx: self, decl: decl, types: decl.decl_params().bindings_of@compiler/source(i.for_type.type_args_of@compiler/check/context()),
+          fields: empty_map(), reflect: true, others: missing(), part: part, refuse_at: decl.decl_at(), probing: false, known: missing(),
+          known_field: missing());
+        f.with_body(sw.expanded_block(f.body))
+      }
+  }
+}
+
+pub fn funcs_unfolded(self: context@compiler/check/context, funcs: list[func@compiler/source], impls: list[impl_decl@compiler/source], part: bytes,
+  program_module: bytes) -> list[func@compiler/source] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => cons(head: match head.impl_of {
+      missing() => head,
+      found(_) => if not head.body.reflects() { head } else {
+        match impls.impl_holding(head.name) {
+          found(i) =>
+            if self.is_function_sentinel(i.for_type)
+              and not head.at.file.module_of@compiler/source().is_compiled_here@compiler/source(program_module) { head }
+            else { self.shape_unfolded(head, i, t_param(name: fn_type_param), [], part) },
+          missing() => head
+        }
+      }
+    }, tail: self.funcs_unfolded(tail, impls, part, program_module))
+  }
+}
