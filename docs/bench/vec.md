@@ -1,11 +1,11 @@
 # Vec
 
 - **Source:** [`benches/vec.qdx`](../../benches/vec.qdx)
-- **Run:** `bootstrap/qdx bench benches/vec.qdx` (deterministic) / `bootstrap/qdx bench benches/vec.qdx --time` (wall-clock)
+- **Run:** `bootstrap/qdx bench benches/vec.qdx` (deterministic) / `bootstrap/qdx bench benches/vec.qdx --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`a1fb9f8`).
+Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in `f5b7d34`; re-run `qdx bench` to refresh).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -35,5 +35,5 @@ Updated in place on every change (`a1fb9f8`).
 
 ## Notes
 
-- Static uniqueness (`compiler/ir/unique.qdx`) lowers `vec_pushed` in `push_loop` to amortized $O(1)$ in-place growth (2× doubling) and `sum_vec` to `0 B` heap.
-- Run larger sizes on demand with `bootstrap/qdx bench benches/vec.qdx --size 1000000 --time`.
+- Static uniqueness (`compiler/ir/unique.qdx`) lowers `vec_pushed` in `push_loop` to amortized O(1) in-place growth (2× doubling) and `sum_vec` to `0 B` heap.
+- Run larger sizes on demand with `bootstrap/qdx bench benches/vec.qdx --size 1000000 --time --pin-cpu <core>`.

@@ -29,9 +29,9 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
    - Computes a content-addressed BLAKE3 key from the compiler binary hash and the reachable source files of `std/fmt` (reusing the same caching pattern as `compiler/test/cache/`).
    - On a cache hit, runs the cached executable in `build/fmt/` directly, with no compilation.
    - On a cache miss (first run or after editing `std/fmt`), compiles `std/fmt` once, writes the executable to `build/fmt/`, and runs it. `qdx clean` removes `build/fmt/` along with the rest of `build/`.
-3. **Stable token handoff:** Passes the flat token list (`kind`, `written`, `line`, `col`) to the `std/fmt` process (encoded via `core`'s `encoded`/`decoded` format) and receives the formatted bytes back.
+3. **Stable token handoff:** Passes the flat token list (`kind`, `at` with `line`/`col`, `written`) to the `std/fmt` process (encoded via `core`'s `encoded`/`decoded` format) and receives the formatted bytes back.
 
-Because the bridge only hands over the 7 primitive `token_kind` variants (`int`, `bytes`, `ident`, `keyword`, `symbol`, `address`, `end`), the compiler-side code stays small and stable even as the language and `std/fmt` grow.
+Because the bridge only hands over the 7 primitive `token_kind` variants (`tk_int`, `tk_bytes`, `tk_ident`, `tk_keyword`, `tk_symbol`, `tk_address`, `tk_end`), the compiler-side code stays small and stable even as the language and `std/fmt` grow.
 
 ### 2. Formatter library (`std/fmt`)
 

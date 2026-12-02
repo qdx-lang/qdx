@@ -14,7 +14,7 @@ Status: active roadmap (revised 27 November 2026). Completed passes are document
 ## Measuring
 
 - **Deterministic gate:** `bootstrap/qdx bench benches/ --save before` before a change and `--compare before --fail-on-regression` after. Instruction counts, `P1a` classes (`push_pop`, `mem`, `branch`, `call`, `div`, `rep`), and `heap` bytes are exact and machine-independent (0.00% noise).
-- **Wall-clock gate:** `bootstrap/qdx bench benches/ --time --compare before --layout-seeds 3` runs 30 interleaved A/B pairs pinned to one core with 95% binomial confidence intervals across seeded code layouts (`--layout-seed`).
+- **Wall-clock gate:** `bootstrap/qdx bench benches/ --time --pin-cpu <core> --compare before --layout-seeds 3` runs 30 interleaved A/B pairs pinned to one core with 95% binomial confidence intervals across seeded code layouts (`--layout-seed`).
 - **Benchmarks:** Standalone files in `benches/` (`allocation`, `blake3`, `sha256_parameters`, `sha256_records`, `sha256_lists`, `vec`), with current machine-independent and per-machine numbers in `docs/bench/`.
 
 ## Roadmap
@@ -55,7 +55,7 @@ Start only after Stage 1 general-purpose opportunities are exhausted:
    - *Target:* 15–25% fewer instructions/spills across non-inlined hot calls and self-compilation.
    - *Measured on 30 November 2026:* loads and stores relative to `rbp` were 83.8 million of the 570 million instructions the compiler ran to build `tasks` (14.7%), half of all its memory accesses. Every value register is lost at a call, so a value live across one lives in a frame slot, and that is the main source of this traffic and the ceiling for this pass. An extra call into `compress_words` in `blake3` costs about 28 instructions, 5 of them memory accesses.
    - *Design notes:* derive what a function writes from its emitted code, one instruction per `c_raw`, with a decoder that knows the destination of each instruction the emitter writes and treats anything else, any call, any indirect jump and any `rep` instruction as writing every register, so a gap in the decoder can only lose the gain and never corrupt a value. The allocator already loses a set of registers at a point (`partly_lost_at`), so a direct call loses the callee's set, plus the argument registers the caller fills and `rax`, after the arguments are read. The `ymm` allocator ignores partial losses, so a function with vector values keeps losing everything at a call. Generating leaves first is enough for a first step, and callees before callers in post-order over the call graph for the rest, with a call into a cycle losing everything.
-7. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
+7. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
    - *Target:* Zero-overhead `mapped`/`folded`/`sorted_by` matching hand-written loops.
 8. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15–20 Gops/s, 3–4× faster than scalar C).

@@ -92,7 +92,7 @@ mira has 17
 ines has not played
 ```
 
-Use `maybe` when a missing value is an ordinary outcome. Use `panic` when it means the program or its input is broken. When the missing case needs to say why, declare a union of your own with a case for each reason.
+Use `maybe` when a missing value is an ordinary outcome, and `result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
 
 To look values up by a key, keep them in a [map]({{< relref "library#maps" >}}) instead of a list.
 
@@ -142,7 +142,7 @@ One chain of `++` copies each piece once. Growing a text one piece at a time in 
 
 ## Carrying state
 
-There is nothing to store a running value in, so it is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops.
+Because repetition is written as a function calling itself, a running value is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops. (When a value only needs to be updated across local branches, use `let mut`; when many calls in a row share changing state, use `ambient mut`.)
 
 ```qdx
 fn highest(self: bytes, index: i64, best: u8) -> u8 {
@@ -224,4 +224,4 @@ fn main() -> i64 {
 
 To keep code and checks apart, put the code in a directory of its own with `pub` on the declarations to check, and put the checking `main` in a separate file or directory that calls them with their address.
 
-To test that a program stops with the right message, run it as another process with `run_program` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.
+To test that a function stops with the right message, write a `test` with `stops "message"` (see [tests]({{< relref "language#tests" >}})). To test a whole program from outside, run it as another process with `run_program@std/process` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.

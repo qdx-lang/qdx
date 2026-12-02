@@ -27,10 +27,11 @@ bootstrap/qdx build examples/scores -o scores
 | Path | Contents |
 | --- | --- |
 | `bootstrap/qdx` | Prebuilt compiler binary used to build the compiler from source. |
-| `compiler/` | Self-hosted qdx compiler, one directory per stage (lexer, parser, module resolver, type checker, ANF IR, x86-64 codegen). |
-| `core/` | Core language vocabulary (`compare`, `bytes`, `list`, `maybe`, `map`, `cases`, `io`, `shown`, `hashed`, `encoded`), with the Linux layer in `core/sys/`. |
-| `std/` | Addressed standard libraries (`std/io`, `std/process`, `std/crypto/sha256`). |
+| `compiler/` | Self-hosted qdx compiler, one directory per stage and tool (`source`, `lex`, `parse`, `resolve`, `check`, `ir`, `codegen`, `report`, `workspace`, `test`, `bench`). |
+| `core/` | Core language vocabulary (`bytes`, `cases`, `compare`, `encoded`, `function`, `hashed`, `integer`, `io`, `list`, `map`, `maybe`, `note`, `report`, `result`, `shown`, `simd`, `vec`), with the Linux layer in `core/sys/`. |
+| `std/` | Addressed standard libraries (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/process`, `std/testing`). |
 | `engine/` | Engine code (fixed-point arithmetic; worlds and entities are built into the language). |
+| `benches/` | Standalone benchmark programs run with `qdx bench`. |
 | `examples/` | Sample qdx programs. |
 | `tasks/` | The repository's build program: bootstrap check, tests and documentation checks. |
 | `tasks/cases/` | The compiler suite: one `.case` file per rule of the language, holding a program and what the compiler must do with it. Tests of library code sit next to that code as `test` declarations. |

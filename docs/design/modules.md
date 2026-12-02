@@ -13,7 +13,7 @@ In order of importance, unchanged from the module system:
 
 ## The qdx commands
 
-`run`, `build`, `test` and `clean` are built (on `std/cli`) and documented in `docs/content/commands.md`, and the `tasks/` build program in `docs/content/building.md`. The later steps for tests are in `testing.md`.
+`run`, `build`, `test`, `bench` and `clean` are built (on `std/cli`) and documented in `docs/content/commands.md`, and the `tasks/` build program in `docs/content/building.md`. The later steps for tests are in `testing.md`.
 
 ## Libraries
 
