@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 30 November 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 1 December 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -24,7 +24,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
-- Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with $O(1)$ indexing, `pushed`, `with_at`, `truncated`, `pop` (`vec_pop[T]`) and `++`.
+- Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with O(1) indexing, `pushed`, `with_at`, `truncated`, `pop` (`vec_pop[T]`) and `++`.
 - Function values, `fn(A) -> B`, and closures (`|a, b| ...`) that capture values, known by the BLAKE3 hash of their code, so equal code and captures are an equal value, and compared, ordered, hashed, shown, encoded, decoded and reported like any other value.
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
@@ -35,8 +35,9 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The toolchain**
 
-- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly.
-- Compile-and-run from memory, with arguments.
+- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly (`--target`, `--layout-seed`, `--symbols`).
+- Compile-and-run from memory, with arguments (`qdx run`), and workspace output cleanup (`qdx clean`).
+- Cached test execution (`qdx test`, `--no-cache`), mutation testing (`--mutants`) and static test/OS-reachability coverage (`--coverage`).
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
 - Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/bench` and `chosen_size@std/bench`, exact instruction/`P1a`/heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
@@ -200,7 +201,7 @@ Newest first. A change that can break an existing program is marked.
 **25 November 2026**
 
 - A record holding no addresses that a region gives back is returned in registers instead of being copied out of the region.
-- `list.sorted` uses a stable merge sort instead of insertion sort, so its time grows as $n \log n$ instead of $n^2$.
+- `list.sorted` uses a stable merge sort instead of insertion sort, so its time grows as O(n log n) instead of O(n²).
 - Added the eight 256-bit integer vector types, `u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4` and `i64x4`, kept in the processor's `ymm` registers. They can be fields of records and unions, items of lists and `vec`s, and kept out of a region. `core/simd.qdx` gives them comparison, showing, hashing and test reports. Searching bytes uses them, and BLAKE3 compresses eight chunks at once with them, hashing 2,030 MiB/s on one core, 2.71 times its speed before, with a constant 112 bytes of heap.
 - Updating a `vec` that nothing reads again, with `pushed`, `with_at` or `truncated`, changes it in place, which the compiler proves with no count kept while the program runs. Pushing 16,000 items takes 0.073 ms instead of 285 ms, and sorting a `vec` is 2.07 times as fast as sorting a list, with 0.22 of its heap.
 - Added `vec[T]`, a list kept in one block of memory, so reading any item takes the same time. `core/vec.qdx` gives it the functions lists have, `pop` and the traits its item type has.

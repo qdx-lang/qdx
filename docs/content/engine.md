@@ -51,7 +51,7 @@ fn main() -> i64 {
 tick 2, x 3
 ```
 
-- A component's fields are `i64`, `bool` and `entity` only. Text and other records live outside the world.
+- A component's fields are integers (`u8` to `u64`, `i8` to `i64`), `bool` and `entity` only. Text and other records live outside the world.
 - A component can be listed by several worlds.
 - `entity` is a built-in type: a handle to one entity, compared with `==` and `!=`. `no_entity()` is a handle that matches no entity.
 - `keeps` is the number of versions the world keeps readable, from 1 to 110. A world has at most 63 components.
@@ -165,7 +165,13 @@ These stop the program with the place of the call:
 | `only the newest version can be stepped; restore it first` | `arena_step` is given an older version. |
 | `the entity has no such component` | `arena_get_...` is asked for a component the entity does not have. |
 | `index is outside this step's spawns` | `arena_spawned` is given an index the step did not spawn. |
+
+Storage errors stop with `qdx: world` instead of a call site:
+
+| Message | When |
+| --- | --- |
 | `the operating system gave no memory for a world` | The kernel refuses to map a page for a world's storage. |
+| `a pool has no room for another block` | A component pool has filled every block slot its directory can hold. |
 
 ## Fixed-point numbers
 

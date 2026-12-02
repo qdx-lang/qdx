@@ -25,7 +25,7 @@ A function that calls itself last, as this one does, runs in constant stack. See
 
 ## Changing a variable
 
-There is no assignment, so `x = x + 1`, `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name.
+A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [ambients and `let mut`]({{< relref "language#ambients-and-let-mut" >}}).
 
 ```qdx
 fn main() -> i64 {
@@ -194,7 +194,7 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no arrays. The generic list is built in as `list[T]`. See [lists]({{< relref "language#lists" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "language#type-parameters" >}}) key type. See [maps]({{< relref "library#maps" >}}).
+There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "language#lists" >}}), [vectors]({{< relref "language#vectors" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "language#type-parameters" >}}) key type. See [maps]({{< relref "library#maps" >}}).
 
 ## Passing a function
 
@@ -271,7 +271,7 @@ The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `
 
 ## Hexadecimal, fractions and digit separators
 
-Numbers are whole numbers, written in decimal or as `0xFF`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5`, no `0b101` and no `1_000`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
+Numbers are whole numbers, written in decimal or as `0xFF`, with `_` allowed between digits as in `1_000` or `0xff_00`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5` and no `0b101`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
 
 ## import, modules and private
 

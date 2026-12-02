@@ -8,7 +8,7 @@ Every message the compiler can produce, each with a program that causes it and t
 When compilation fails, the compiler writes one line per error to standard error (reporting multiple independent type and signature errors together), writes no executable, and exits with status 1. Each line has this shape, where the numbers are the line and the column, counted from 1:
 
 ```text
-file.qdx:2:7: error: right operand must be i64 but is bool
+file.qdx:2:7: error: right operand must be an integer type but is bool
 ```
 
 On this page the file name is left out of each message.
@@ -77,7 +77,7 @@ number 0x10000000000000000 has more than 16 hexadecimal digits and does not fit 
 
 A hexadecimal literal gives the bits of its integer type (up to 64 bits), so it holds at most 16 digits. Leading zeros count too.
 
-### number does not fit in 64 bits
+### number does not fit in its integer type
 
 ```qdx
 fn main() -> i64 { 9223372036854775808 }
@@ -87,7 +87,7 @@ fn main() -> i64 { 9223372036854775808 }
 number 9223372036854775808 does not fit in i64 (-9223372036854775808 to 9223372036854775807)
 ```
 
-The largest decimal literal is 9223372036854775807. The smallest `i64` is written `0x8000000000000000`.
+A decimal literal must fit the range of its integer type (from `-9223372036854775808` to `9223372036854775807` for `i64`, and up to `18446744073709551615` for `u64`). A hexadecimal literal must fit the type's width (`0xFF` for `u8`, up to 16 digits for 64-bit types).
 
 ### a bytes literal must end on the line it starts on
 
@@ -417,7 +417,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes `i64`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`). A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -429,7 +429,7 @@ fn main() -> i64 { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, and `-` before a value takes an `i64`. `~` takes an `i64` too; on a `bool` it says `'~' works on i64, not bool: for truth values write 'not'`.
+`not` takes a `bool`, `-` before a value takes an integer type, and `~` takes an integer or SIMD vector type; on a `bool`, `~` says `'~' works on i64, not bool: for truth values write 'not'`.
 
 ### works on i64, not bool
 
@@ -441,7 +441,7 @@ fn main() -> i64 { if true & false { 1 } else { 0 } }
 '&' works on i64, not bool: for truth values write 'and'
 ```
 
-The bit operators take `i64`. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
+The bit operators take integers or SIMD vectors of one type. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
 
 ### values of type ... cannot be compared
 
@@ -473,7 +473,7 @@ fn main() -> i64 {
 values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
 ```
 
-`<`, `<=`, `>` and `>=` work on `i64`, `bytes`, a type parameter declared `ordered`, and a record, union or list whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity` and worlds have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer type, `bytes`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity`, SIMD vectors and worlds have no order. To sort by some fields only, compare those fields.
 
 ### condition of 'if' must be bool
 
@@ -1559,7 +1559,7 @@ fn main() -> i64 {
 'case_count' looks at the cases of 'map[i64, i64]', which is opaque, so its cases are hidden
 ```
 
-A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` is still allowed. Ask the type's directory for what you need, or compare it through its view.
+A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` and `type_notes` are still allowed. Ask the type's directory for what you need, or compare it through its view.
 
 ### 'fold' goes through the fields of a value of the type being derived
 
@@ -1593,7 +1593,7 @@ fn main() -> i64 { 0 }
 'field' here has name, index, notes and value, not 'width'
 ```
 
-A one-value `fold` and a `build like` give `name`, `index` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name` and `index`. `field.type` is a type, written where a type goes.
+A one-value `fold` and a `build like` give `name`, `index`, `notes` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name`, `index` and `notes`. `field.type` is a type, written where a type goes.
 
 ### ... needs an 'else' block, takes no 'else' block here
 
@@ -2122,7 +2122,7 @@ fn main() -> i64 { moved }
 constant 'moved' shifts by a negative count
 ```
 
-`<<`, `>>` and `>>>` take a count of 0 or more. A count of 64 or more is allowed and gives 0, or -1 for a negative value under `>>`.
+`<<`, `>>` and `>>>` take a count of 0 or more. Constants are computed with arbitrary precision: `<<` computes exact results up to a shift count of 4096 and stops with `constant '...' shifts by too large a count` above that (for a non-zero left side); `>>` gives 0 or -1 once the count reaches the number's own bit length; and `>>>` on a negative constant stops with `constant '...' cannot use '>>>' on a negative number, because a constant has no width`.
 
 ### cannot embed ...
 
@@ -2190,7 +2190,7 @@ fn main() -> i64 { 0 }
 field 'name' of component 'tag' is bytes; a component holds i64, bool and entity
 ```
 
-Keep text and other records outside the world, and store an `i64` or an `entity` that leads to them.
+Keep text and other records outside the world, and store an integer (`u8` to `u64`, `i8` to `i64`), `bool` or `entity` that leads to them.
 
 ### world ... names ..., which is not a component
 
@@ -2275,6 +2275,130 @@ fn main() -> i64 {
 
 A world has no fields to fill in. `w_new()` makes an empty one.
 
+## Ambients and mutability
+
+### uses ambient ... which is not bound by any 'with'
+
+```qdx
+ambient depth: i64
+
+fn main() -> i64 { depth }
+```
+
+```error
+'main' uses ambient 'depth' which is not bound by any 'with'
+```
+
+Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient mut`) around the call. A `test` gets the same error for any ambient it uses without binding it, including `io@core/sys`.
+
+### pub fn ... uses ambient ... without declaring 'using (...)'
+
+```qdx
+ambient depth: i64
+
+pub fn current() -> i64 { depth }
+
+fn main() -> i64 { with depth = 1 { current() } }
+```
+
+```error
+pub fn 'current' uses ambient 'depth' without declaring 'using (depth)'
+```
+
+List every ambient a `pub fn` reaches and does not bind itself in `using (...)`. Conversely, declaring an ambient that is never used says `pub fn '...' declares unused ambient '...' in 'using'`, and an `impl` function cannot use an ambient not declared on its trait (`impl function '...' uses ambient '...' not declared on trait '...'`). A function that uses an ambient cannot be taken as a function value, and a closure cannot mutate an `ambient mut`.
+
+### cannot assign to immutable binding / read-only ambient
+
+```qdx
+fn main() -> i64 {
+  let x = 1;
+  x = 2;
+  x
+}
+```
+
+```error
+cannot assign to immutable binding 'x'; declare it with 'let mut'
+```
+
+Only `let mut` bindings and `ambient mut` declarations can be assigned with `=`. Assigning to a read-only `ambient` says `cannot assign to read-only ambient '...'`, binding an `ambient mut` with plain `with` says `mutable ambient '...' must be bound with 'with mut'` (and the reverse for a read-only ambient), and capturing a `let mut` variable in a closure says `a closure cannot capture mutable variable '...'`.
+
+## Closures, tuples, notes, `?`, `refuse` and SIMD
+
+### a closure takes its parameter and result types from the function type expected
+
+```qdx
+fn main() -> i64 {
+  let f = |x| x + 1;
+  f(1)
+}
+```
+
+```error
+a closure takes its parameter and result types from the function type expected where it is written
+```
+
+Give the `let` a function type, such as `let f: fn(i64) -> i64 = |x| x + 1;`, or pass the closure directly to a function parameter whose type is known. Calling a non-function value says `cannot call a value of type '...'`, and calling a function value with the wrong number of arguments says `function of type '...' takes ... argument(s) but was given ...`.
+
+### tuple index out of range
+
+```qdx
+fn main() -> i64 {
+  let pair = (1, 2);
+  pair.2
+}
+```
+
+```error
+tuple '(i64, i64)' has 2 element(s), so it has no element .2
+```
+
+Tuple positions count from `.0`. Indexing a non-tuple with `.0` says `cannot index element .0 on non-tuple type '...'`. Writing `vec` without one type argument says `'vec' takes 1 type argument, as in vec[i64]`.
+
+### notes and 'refuse'
+
+```qdx
+#[flag]
+fn main() -> i64 { 0 }
+```
+
+```error
+notes can only be attached to a record, a union, a union case or a field
+```
+
+`#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`. `refuse(message)` is only allowed inside a derived body or an `impl` (`'refuse' can only be used in a derived body or an impl`), and its message must be known at compile time (`the message of 'refuse' must be known at compile time`).
+
+### '?' requires this function to return a result or maybe
+
+```qdx
+fn main() -> i64 {
+  let x = found(value: 1)?;
+  x
+}
+```
+
+```error
+'?' on 'maybe[i64]' requires this function to return a maybe, but it returns i64
+```
+
+Change the enclosing function's return type to `result[T, E]` or `maybe[T]` to match the operand of `?`, or handle the `err`/`missing` case with `match`.
+
+### values of type ... do not support ...
+
+```qdx
+fn main() -> i64 {
+  let a = u8x32_splat(1);
+  let b = a * a;
+  i64(b.lane(0))
+}
+```
+
+```error
+values of type 'u8x32' do not support '*'
+```
+
+`*` works on 16-bit and 32-bit SIMD vectors, and shifts work on 16-, 32- and 64-bit SIMD vectors; `/` and `%` are not defined on SIMD vectors.
+
 ## From a running program
 
 A program that stops because of an error writes one line to standard error and exits with status 1.
@@ -2305,7 +2429,7 @@ fn main() -> i64 { moved(1, 0 - 3) }
 1:46: error: shift count is negative
 ```
 
-Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of 64 or more does not stop: it gives 0, or -1 for a negative value under `>>`.
+Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of the left operand's bit width or more (8 for `u8`/`i8`, 16 for `u16`/`i16`, 32 for `u32`/`i32`, 64 for `u64`/`i64`) does not stop: it gives 0, or -1 for a negative signed value under `>>`.
 
 ### outside the bytes, outside the arguments
 
@@ -2326,6 +2450,13 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | `u8x32_le_at: offset is outside the bytes`, and the same for each vector type's reader | the vector readers, when the offset is negative or the 32 bytes they read run past the length |
 | `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
+| `at: index is outside the vec`, `with_at: index is outside the vec` | `vec.at` and `vec.with_at`, when the index is negative or not less than the length |
+| `truncated: length is outside the vec` | `vec.truncated`, when the new length is negative or greater than the length |
+| `vec_with_capacity: capacity is negative` | `vec_with_capacity`, when the capacity is below zero |
+| `lane: index is outside the vector` | SIMD `lane`, when the lane index is negative or not less than the vector's lane count |
+| `shift: count is negative` | SIMD shifts, when the shift count is below zero |
+| `expect: the condition is false` | `expect`, when its argument is `false` |
+| `function_at` / `function_hash_at` bounds or closure error | `function_at` or `function_hash_at`, when the index is out of range or `function_at` points at a closure |
 
 Check the index against `len` or `arg_count()` first.
 
@@ -2363,7 +2494,8 @@ A library function that cannot do what it was asked calls `panic`. These message
 | `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
 | `unwrap on missing` | `maybe.unwrap` |
 | `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
-| `write failed`, `read failed` | Any output or input |
+| `write failed` | `print` when writing to standard output fails |
+| `sliced: range is outside the vec` | `vec.sliced`, when `start` or `end` is outside `0..len` |
 
 ```qdx
 fn main() -> i64 { "12a".parse().unwrap() }

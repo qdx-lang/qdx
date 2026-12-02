@@ -1,11 +1,11 @@
 # Allocation
 
 - **Source:** [`benches/allocation.qdx`](../../benches/allocation.qdx)
-- **Run:** `bootstrap/qdx bench benches/allocation.qdx` (deterministic) / `bootstrap/qdx bench benches/allocation.qdx --time` (wall-clock)
+- **Run:** `bootstrap/qdx bench benches/allocation.qdx` (deterministic) / `bootstrap/qdx bench benches/allocation.qdx --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 
-Updated in place on every change (`a1fb9f8`).
+Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in `f5b7d34`; re-run `qdx bench` to refresh).
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

@@ -1,6 +1,6 @@
 # Targets
 
-Status: decided 27 November 2026, step 1 built. qdx will run on Windows as well as Linux. Today Linux is assumed at every level, from the compiler's output format to `print`, and nothing marks where. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
+Status: decided 27 November 2026, steps 1 and 3 built. qdx will run on Windows as well as Linux. Today Linux is assumed in `core/sys`, `std` and `codegen/exec`, and nothing marks where in source. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
 
 ## What is wrong today
 
@@ -10,7 +10,7 @@ The only way to reach the OS is `raw_kernel_call`, which runs a Linux system cal
 
 `print` in `core`, and all of `std/io` and `std/process`, call Linux system calls by number, so there is no portable function with a Linux implementation behind it. Source has no way to say that a declaration is for one OS.
 
-The compiler writes ELF only, and Linux is spread through its code generator. `halt` and `raw_stop` emit `exit` and `write`, the heap grows with `brk`, the stack grows from a `SIGSEGV` handler in `compiler/codegen/stack.qdx`, the check for an older machine catches `SIGILL` in `compiler/codegen/machine.qdx`, the region profile writes with `write`, and the start routine reads the arguments from the stack the way Linux lays them out.
+The compiler writes ELF only. Before step 3 gathered Linux runtime code under `compiler/codegen/exec/` (`start/linux`, `memory/linux`, `machine/linux`, `profile`, `elf`), Linux was spread through the code generator (`halt`/`raw_stop` emitting `exit`/`write`, `brk`, `SIGSEGV` stack growth, `SIGILL` machine checks, region profile output, and Linux startup arguments). `raw_kernel_call` still emits Linux `syscall` directly from `codegen/`.
 
 The `io` capability gates `raw_kernel_call` itself, a Linux mechanism, instead of the portable functions a program calls. On Windows the gate would have to be built again.
 
@@ -82,7 +82,7 @@ A call to such a function uses the Windows x64 calling convention for that call 
 The capability belongs on what a program calls, not on how the OS is reached.
 
 - **The entry binds every ambient whose type is `()`.** Such an ambient carries no value, so it can only mean permission, and `main` holds every capability. Nothing in the compiler names `io` or the module that declares it.
-- **A test gets no ambients.** A test that reaches `read_file` fails with the ordinary error that `io` is not bound, which replaces the name checks on `raw_kernel_call` and `raw_args` in `compiler/check/tests.qdx`.
+- **A test gets no ambients.** A test that reaches `read_file` fails with the ordinary error that `io` is not bound, which replaces the name checks on `raw_kernel_call` and `raw_args` in `compiler/check/func/tests.qdx` and `compiler/check/tests/tests.qdx`.
 - **The portable functions declare what they need.** `print`, `read_file` and the rest say `using (io)`, and the arguments a program was started with become a second capability, `arguments`, required by `arg_count` and `arg`, whose builtins become `raw_arg_count` and `raw_arg`.
 - **The compiler gates nothing.** `raw_kernel_call` and the functions of `extern` blocks are unchecked, so code that reaches the OS without a capability calls them on purpose, as code that writes memory directly calls `raw_poke`. `find_io_ambient` and the special case for `raw_kernel_call` in ambient inference are deleted.
 

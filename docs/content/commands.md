@@ -8,10 +8,10 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 ## Compile
 
 ```sh
-bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <N>] [--target <target>]
+bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <int>] [--target <target>]
 ```
 
-Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The one target today is `x86_64-linux`, so the option only spells out the default, and `qdx test` and `qdx bench` build for the machine they run on. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The one target today is `x86_64-linux`, so the option only spells out the default, and `qdx test` and `qdx bench` build for the machine they run on. `--layout-seed <int>` places functions in a deterministic order and padding chosen by the seed, used when measuring whether a timing change is real or only code alignment. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ## Help
 
@@ -26,7 +26,7 @@ Running `qdx` with no arguments or `--help` writes usage and option descriptions
 ## Compile and run
 
 ```sh
-bootstrap/qdx run [<program>] [--layout-seed <N>] [--target <target>] [-- <argument>...]
+bootstrap/qdx run [<program>] [--layout-seed <int>] [--target <target>] [-- <argument>...]
 ```
 
 Compiles the program (default `.`), for the target `--target` names as `qdx build` does, and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
@@ -139,7 +139,7 @@ Builds the program's tests, then runs each one, or only the one named, or only t
 
 With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted), skips equivalent mutants via Trivial Compiler Equivalence (identical post-optimisation machine code) and condition-proven non-zero boundary checks, runs each function's tests against each remaining mutant (caching both passing and killed outcomes by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and killing infinite-loop mutants on timeout), prints each surviving mutant with its source position, and exits with 0 only when every mutant is killed.
 
-With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints one summary line per tested directory plus the workspace total.
+With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints one summary line per tested directory plus the workspace total.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
@@ -176,7 +176,7 @@ fn main() -> i64 {
 `qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
 
 - **Default (counted mode):** compiles with exact instruction and `P1a` class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither work the body out while compiling nor remove it, subtracts what calling an empty closure costs, and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
-- **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench`, reports percentage deltas against a saved baseline, and exits with 1 if any benchmark regresses in instructions or heap bytes.
+- **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench` (or timed binaries to `build/bench/<name>.bins/<stem>.bin` with `--time --save <name>`), reports percentage deltas against a saved baseline, and in counted mode exits with 1 if any benchmark regresses in instructions or heap bytes (`--fail-on-regression` is ignored with `--time`).
 - **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to the CPU core `--pin-cpu` names, which `--time` requires because on a machine with performance and efficiency cores no one core is right for every machine, auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
 
 ## Clean
@@ -197,7 +197,7 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/io`, `std/process`, `std/testing`, `std/cli`, `std/crypto/sha256`, `std/crypto/blake3`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/process`, `std/testing`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
 
 ## What it writes
 

@@ -53,6 +53,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `a.cmpeq(b)`, `a.cmpgt(b)` | same vector | Lane-wise equality or greater-than mask (all 1s per true lane, 0 per false lane). | |
 | `v.movemask()` | `u32` | 32-bit mask built from the most significant bit of each byte of `v`. | One `vpmovmskb`. |
 | `v.simd_shl(n)`, `v.simd_shr(n)`, `v.simd_shr_zero(n)` | same vector | Lane-wise shifts on 16/32/64-bit SIMD vectors (also written `<<`, `>>`, `>>>`). | |
+| `v.rotate_right(count: i64)` | same vector | Lane-wise right rotation on 32-bit and 64-bit SIMD vectors (`u32x8`, `i32x8`, `u64x4`, `i64x4`). | |
 | `v.shuffle_bytes(mask)` | same vector | In-lane 16-byte lookup/shuffle using `mask` (`vpshufb`). | One `vpshufb`. |
 | `a.unpack_lo32(b)`, `a.unpack_hi32(b)`, `a.unpack_lo64(b)`, `a.unpack_hi64(b)` | same vector | Interleave low or high 32-bit or 64-bit lanes within each 128-bit half. | One `vpunpck*`. |
 | `a.permute_lo128(b)`, `a.permute_hi128(b)` | same vector | Combine the low (`0x20`) or high (`0x31`) 128-bit halves of `a` and `b`. | One `vperm2i128`. |
@@ -67,7 +68,7 @@ fn main() -> i64 { i64("abc".byte_at(3)) }
 
 ## Dynamic arrays
 
-In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with $O(1)$ indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`.
+In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -91,7 +92,7 @@ In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with $O(1)$ indexin
 | `v.folded(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
 | `v.first_where(holds: fn(T) -> bool)` | `maybe[T]` | The first item satisfying `holds`, or `missing()`. | |
-| `v.sorted()`, `v.sorted_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | $O(n \log n)$. |
+| `v.sorted()`, `v.sorted_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | O(n log n). |
 
 ## SIMD vectors
 
@@ -113,7 +114,6 @@ In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and th
 | `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
 | `text.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
 | `text.with_byte_replaced(old: u8, new: u8)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
-| `value.to_text()` | `bytes` | The `i64` `value` in decimal, with `-` in front if negative. | |
 | `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
 | `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
 
@@ -601,6 +601,7 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 
 ```text
 union run_outcome { exited(status: i64), interrupted() }
+union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
 record program_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
 ```
 
@@ -618,7 +619,7 @@ fn main() -> i64 {
 
 ## Command lines
 
-In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[default = ...]` and `#[value = "name"]`, which names an option's value in the usage line and the help, as in `--save <name>`, where the field's own name is shown otherwise.
+In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[long = "..."]`, `#[default = ...]` and `#[value = "name"]`, which names an option's value in the usage line and the help, as in `--save <name>`, where the field's own name is shown otherwise.
 
 ```text
 pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
@@ -637,7 +638,7 @@ pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
 
 ## Testing
 
-In `core/report.qdx`, the trait `reported`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
+In `core/report.qdx`, the trait `reported`, `report_file`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]`, `vec[T]`, `simd` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -645,7 +646,24 @@ In `core/report.qdx`, the trait `reported`, the `difference` and `outcome` union
 | `claim_untrue(part: bytes, returned: bool)` | `outcome` | Failure report for a call claim that returned `false` (or `true` after `not`). |
 | `stop_missed(returned: T)` | `outcome` | Failure report for a `stops` test whose body returned instead of stopping (with `returned.txt` when non-flat). |
 
-In `std/testing/testing.qdx`, `test_case`, `listing_line@std/testing`, `listing_text@std/testing`, `failure_report@std/testing`, `run_named_test@std/testing`, `run_test_cases@std/testing` and `run_tests@std/testing` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/io`.
+In `std/testing/testing.qdx`, `test_case`, `listing_line@std/testing`, `listing_text@std/testing`, `failure_report@std/testing`, `named_test@std/testing`, `run_named_test@std/testing`, `run_test_cases@std/testing` and `run_tests@std/testing` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/io`.
+
+## Benchmarking
+
+In `std/bench/bench.qdx`, used by benchmark programs run with [`qdx bench`]({{< relref "commands#run-benchmarks" >}}).
+
+```text
+record bench_snap { insns: i64, push_pop: i64, mem: i64, branch: i64, call: i64, div: i64, rep: i64, heap: i64 }
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `chosen_size@std/bench(sizes: list[i64])` | `i64` | Returns the size requested by `qdx bench`, or the first item of `sizes` when the program is run on its own. Uses `io@core/sys`. |
+| `measure@std/bench[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T)` | `T` | Runs `f` through `opaque`, measures its instruction counts and heap use (or wall-clock samples under `--time`) and returns `f`'s result. Uses `io@core/sys`. |
+| `verified@std/bench(right: bool)` | `i64` | Returns 0 when `right` is true, and stops the program with `the benchmark's result is wrong` otherwise. |
+| `pattern_bytes@std/bench(n: i64)` | `bytes` | Deterministic `n`-byte input buffer for benchmarks. |
+| `random_i64_vec@std/bench(n: i64, seed: i64)` | `vec[i64]` | Deterministic `vec[i64]` of `n` pseudo-random numbers from `seed`. |
+| `random_i64_list@std/bench(n: i64, seed: i64)` | `list[i64]` | Deterministic `list[i64]` of `n` pseudo-random numbers from `seed`. |
 
 ## The raw layer
 
@@ -700,9 +718,10 @@ written by the kernel
 
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
-- **A system call with three arguments:** `kernel_call(number, a, b, c)`.
+- **The IO ambient:** `io: ()`, required by `raw_kernel_call`, `kernel_call` and every standard library function that makes a system call.
+- **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
-- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, negative Linux error numbers returned by `kernel_call`, and `older_machine`, the message a program stops with when the machine lacks something it needs.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@core/sys`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.

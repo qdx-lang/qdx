@@ -2,7 +2,7 @@
 
 Status: mostly built, 24 November 2026. Traits, `impl`, constraints, coherence, derived functions with `fold`, `build` and `part`, the `others` arm, shape functions, compile-time notes (`#[key = value, flag]`, `core/note.qdx`, `field.notes`, `type_notes`, `case_notes_at`, `case_notes`), compile-time refusals (`refuse(message)`) and `command_line` in `std/cli` are built and documented in [traits](../content/language.md#traits), [derived functions](../content/language.md#derived-functions), [notes and refusals](../content/language.md#notes-and-refusals) and [command lines](../content/library.md#command-lines). Only reflection over declarations (`R2`) remains.
 
-The command line of `commands.md` needs two things reflection cannot do yet, notes and refusals. A third, seeing declarations and not only the fields of values, comes last, because no planned work needs it now. All three are general primitives, so every library gets them, and none teaches the compiler anything about command lines or tests.
+Notes and refusals are built (powering `command_line` in `std/cli`). Only the third primitive, seeing declarations and not only the fields of values (`R2`), remains deferred because no planned work needs it now. All three are general primitives, so every library gets them, and none teaches the compiler anything about command lines or tests.
 
 ## Requirements
 
@@ -22,15 +22,15 @@ The requirements apply to both sides, the agent writing generic code and the age
 
 The usual project constraints still hold outside this ranking, so everything is built here, no number is picked by feel, and the compiler enforces the rules. Above all of them stands the rule that the compiler knows only primitives (Reasons for the rules in `docs/content/internals.md`), so a need is met by a general primitive that libraries build on, never by teaching the compiler one library's feature.
 
-## Primitives still to add
+## Primitives
 
-- **Notes.** A type, a case or a field can carry notes, which are constant values that only reflection reads, as `field.notes` in a derived body. The command line keeps its descriptions, short spellings and defaults in them. The written form is the one agents most expect, decided with the benchmark harness in `docs/bench/`, and the obvious candidate is the attribute form of Rust's `clap` derive, which is how most agents have seen command lines declared.
-- **Refusals.** A derived body can refuse a type with a message, at compile time, while it is unrolled for that type. The message points at the declaration it refuses, so a library reports a mistake in a type the way the compiler reports its own errors, which keeps requirement 2.
-- **Declarations.** A `fold` can walk the program's tests as it walks a type's fields. The test harness of `testing.md` gets its tests from a list of function values (Function values in `language.md`) and does not wait for this, but this could later give `std/testing` the same list, and it is the general form for finding declarations, such as functions by their notes. Each step has the test's name, subject, place and claim text as `bytes`, its `stops` message as a `maybe[bytes]`, and `run`, the test as a function value that gives its outcome. The program's tests are those of its own directory, in source order, which keeps requirement 7. The body is checked once against those types, as a derived body is checked against its trait, which keeps requirement 2, and it is unrolled when the program is compiled, one step per test, which keeps requirement 6. Tests are the first kind it covers because they are the declarations a library already finds, through `program_tests()`. Functions with notes, such as the handlers of a command line, are the next kind it can cover, in the same form. The written form follows `fold field in self`, and like notes it is fixed with the benchmark harness.
+- **Notes (built).** A type, a case or a field can carry notes (`#[key = value, flag]`), which are constant values that only reflection reads, as `field.notes` in a derived body. `std/cli` keeps its descriptions, short spellings and defaults in them.
+- **Refusals (built).** A derived body or `impl` can refuse a type with `refuse(message)`, at compile time, while it is unrolled for that type. The message points at the declaration it refuses, so a library reports a mistake in a type the way the compiler reports its own errors, which keeps requirement 2.
+- **Declarations (`R2`, deferred).** A `fold` can walk the program's tests as it walks a type's fields. The test harness of `testing.md` gets its tests from a list of function values (Function values in `language.md`) and does not wait for this, but this could later give `std/testing` the same list, and it is the general form for finding declarations, such as functions by their notes. Each step has the test's name, subject, place and claim text as `bytes`, its `stops` message as a `maybe[bytes]`, and `run`, the test as a function value that gives its outcome. The program's tests are those of its own directory, in source order, which keeps requirement 7. The body is checked once against those types, as a derived body is checked against its trait, which keeps requirement 2, and it is unrolled when the program is compiled, one step per test, which keeps requirement 6. Tests are the first kind it covers because they are the declarations a library already finds, through `program_tests()`. Functions with notes, such as the handlers of a command line, are the next kind it can cover, in the same form.
 
-## Command lines with them
+## Command lines with them (built in `std/cli`)
 
-A tool declares its command line as an ordinary union with a case per subcommand, and puts the spellings and descriptions on it as notes. `std` declares the `command_line` trait, whose derived parser finds the subcommand with `case_named`, builds the case with `build`, and reads each field from the arguments by the notes on it. Help and errors come from the same notes, and a declaration the notes make invalid, such as two items with one spelling, is refused at compile time by the derived body. The author of a tool writes only the union.
+A tool declares its command line as an ordinary union with a case per subcommand, and puts the spellings and descriptions on it as notes. `std/cli` declares the `command_line` trait, whose derived parser finds the subcommand with `case_named`, builds the case with `build`, and reads each field from the arguments by the notes on it. Help and errors come from the same notes, and a declaration the notes make invalid, such as two items with one spelling, is refused at compile time by the derived body. The author of a tool writes only the union.
 
 ## Rejected
 
@@ -43,9 +43,9 @@ A tool declares its command line as an ordinary union with a case per subcommand
 
 ## Order of work
 
-1. Notes and refusals, with cases for each and the written form of notes chosen by the benchmark.
-2. The command line of `commands.md`, as `command_line` in `std`.
-3. Reflection over declarations, starting with the program's tests, with cases.
+1. Built: notes and refusals (`#[...]`, `core/note.qdx`, `refuse(message)`).
+2. Built: `command_line` in `std/cli`.
+3. Deferred (`R2`): reflection over declarations, starting with the program's tests, with cases.
 
 ## Sources
 

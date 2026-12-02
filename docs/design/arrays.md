@@ -7,7 +7,7 @@ Status: draft proposal, 24 November 2026. Not yet approved or scheduled. Builds 
 SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and `engine` grids all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
 
 1. **Flatten by hand into 16–25 function parameters** (as `std/crypto/sha256` does with `w0..w15`, copying 14 stack slots every round, or `std/crypto/blake3` packing `u32` pairs into `u64`).
-2. **Use `list[T]`** (heap-allocated linked list with $O(n)$ indexing, 15× slower in `sha256_lists`).
+2. **Use `list[T]`** (heap-allocated linked list with O(n) indexing, ~11× more instructions and ~12.5× slower wall-clock in `sha256_lists`).
 
 Neither satisfies requirement 1 of `performance.md` (clean code is never slower than hand-flattened code).
 
@@ -22,11 +22,11 @@ In order of importance:
 
 ## Language prerequisites
 
-Two language/compiler features are required before `[T; N]` can be built cleanly:
+Three language/compiler features underpin `[T; N]` (two are already built):
 
 1. **Multi-word value layout (`S2`, built):** Records, stack frames, calling conventions and monomorphized generics support values larger than 1 word (8 bytes).
-2. **Const generic length parameters:** A type such as `array[T, N]` (or `[T; N]`) requires integer constants `N` as type parameters, checked at compile time and specialized during monomorphization alongside type parameters.
-3. **Static uniqueness / linear-use analysis (for `with_at`):** A lightweight IR pass over ANF (`compiler/ir/`) that marks an array `with_at(arr, idx, val)` as in-place when `arr` has no subsequent reads on any control-flow path and does not escape to an outer scope. When uniqueness cannot be proved, `with_at` falls back to copying `N * size_of(T)` bytes.
+2. **Static uniqueness / linear-use analysis (built for `vec` in `compiler/ir/unique.qdx`):** An IR pass over ANF that marks in-place updates when a value has no subsequent reads on any control-flow path and does not escape to an outer scope; needs extending to fixed-size array `with_at` (falling back to copying `N * size_of(T)` bytes when uniqueness cannot be proved).
+3. **Const generic length parameters (not yet built):** A type such as `array[T, N]` (or `[T; N]`) requires integer constants `N` as type parameters, checked at compile time and specialized during monomorphization alongside type parameters.
 
 ## Open questions (to decide before implementation)
 
@@ -39,4 +39,4 @@ Two language/compiler features are required before `[T; N]` can be built cleanly
 1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/check/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
 3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`).
-4. Add static uniqueness in-place lowering for `with_at` in `compiler/ir/`, and measure on `sha256` and `gzip`.
+4. Extend static uniqueness in `compiler/ir/unique.qdx` to lower array `with_at` in place, and measure on `sha256` and `gzip`.

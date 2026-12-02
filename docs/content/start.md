@@ -55,7 +55,7 @@ echo $?
 
 ## Compile errors
 
-The compiler stops at the first mistake and reports it as a file, a line, a column and a sentence.
+Each error is reported as a file, a line, a column and a sentence. Syntax and resolution errors stop at the first mistake; the type checker reports every independent type or signature error it finds together.
 
 ```qdx
 fn main() -> i64 {
