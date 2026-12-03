@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `K2` | Partial | Compiler layout (steps 1–4 built: tree of components, derived walks, `codegen/` split into `x86`, `target`, `destination`, `places`, `exec`, `function`, `program`, and `check/` split into stage modules); step 5 remains (`ir/` helpers beside the tree and remaining large files split by concern) | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
+| `K2` | Partial | Compiler layout (steps 1–4 built: tree of components, derived walks, `codegen/` split into `x86`, `target`, `destination`, `places`, `exec`, `function`, `program`, and `check/` split into stage modules, and the `ir/` helpers moved beside the tree); step 5 remains (large files split by concern) | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target` and `codegen/exec` built), `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `core/sys` sockets | Remote `qdx get`; drives streaming byte/hash traits |
@@ -27,7 +27,7 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 ## Suggested order
 
-1. **Compiler layout (`K2`, step 5).** Steps 1–4 (tree of components, derived walks, `codegen/` including `codegen/exec/`, and `check/` stages) are built; only moving the remaining `ir/` helpers beside the tree and splitting remaining large files (`ir/`, `parse/`) left.
+1. **Compiler layout (`K2`, step 5).** Steps 1–4 (tree of components, derived walks, `codegen/` including `codegen/exec/`, and `check/` stages) are built, and so are the `ir/` helpers beside the tree. Only splitting the remaining large files (`ir/`, `parse/`) is left.
 2. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
 3. **Performance Stage 1 (`P10e`–`P10i`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
 4. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
