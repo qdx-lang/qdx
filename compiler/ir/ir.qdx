@@ -87,3 +87,379 @@ pub fn program_fields(self: ir_program) -> map[bytes, i64] { self.fields }
 
 pub fn program_hashes(self: ir_program) -> function_hashes@compiler/check/hash { self.hashes }
 
+const made_mark = "%"
+
+fn is_made_name(self: bytes) -> bool { self.starts_at(made_mark, 0) }
+
+fn is_set(self: map[bytes, bool], key: bytes) -> bool { self.value_of(key) == found(value: true) }
+
+fn call_label(self: bytes, type_args: list[ty@compiler/source]) -> bytes {
+  self.instance_label@compiler/source(type_args)
+}
+
+fn counted_call(self: map[bytes, i64], label: bytes) -> map[bytes, i64] {
+  match self.value_of(label) {
+    missing() => self.with_entry(label, 1),
+    found(count) => self.with_entry(label, count + 1)
+  }
+}
+
+fn funcs_by_label(self: list[ir_func], table: map[bytes, ir_func]) -> map[bytes, ir_func] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.funcs_by_label(table.with_entry(head.name, head))
+  }
+}
+
+fn labels_in(self, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = seen { if type_holds[field.type, atom]() { field.value.labels_in(direct, fn_refs, s) } else { s } }
+}
+
+fn labels_in(self: atom, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] {
+  if not fn_refs { seen } else {
+    match self.kind {
+      a_fn(name) => cons(head: name, tail: seen),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => seen
+    }
+  }
+}
+
+fn labels_in(self: value, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] {
+  match self.kind {
+    v_call(name, type_args, args) => {
+      let rest = args.labels_in(direct, fn_refs, seen);
+      if direct { cons(head: name.call_label(type_args), tail: rest) } else { rest }
+    },
+    v_builtin(which, args) => which.labels_in(direct, fn_refs, args.labels_in(direct, fn_refs, seen)),
+    others => derived self.labels_in(direct, fn_refs, seen)
+  }
+}
+
+fn labels_in(self: machine_op@compiler/check/builtins, direct: bool, fn_refs: bool, seen: list[bytes]) -> list[bytes] {
+  if not fn_refs { seen } else {
+    match self {
+      m_function_at(_, entries) | m_function_hash_at(_, entries) => entries ++ seen,
+      m_closure(label) => cons(head: label, tail: seen),
+      others => derived self.labels_in(direct, fn_refs, seen)
+    }
+  }
+}
+
+pub fn fn_refs_in_funcs(self: list[ir_func], acc: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.fn_refs_in_funcs(head.body.labels_in(false, true, acc))
+  }
+}
+
+fn is_runtime_label(self: bytes) -> bool {
+  self.contains(address_mark@compiler/source ++ "<")
+}
+
+fn view_functions(self: list[map_entry[bytes, view_shape@compiler/check/checked]]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value.function, tail: tail.view_functions())
+  }
+}
+
+fn is_copy_of(self: bytes, functions: list[bytes]) -> bool {
+  match functions {
+    nil() => false,
+    cons(head, tail) => self == head or self.starts_at(head ++ "[", 0) or self.is_copy_of(tail)
+  }
+}
+
+fn root_labels(self: list[ir_func], views: list[bytes], later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) =>
+      if head.name.is_runtime_label() or head.name.is_copy_of(views) {
+        cons(head: head.name, tail: tail.root_labels(views, later))
+      } else { tail.root_labels(views, later) }
+  }
+}
+
+record got_reached { seen: map[bytes, bool], counts: map[bytes, i64] }
+
+fn reached(self: ir_program, table: map[bytes, ir_func], counting: bool) -> got_reached {
+  let views = self.shapes.views.map_entries().view_functions();
+  table.reached_from(cons(head: self.root, tail: self.funcs.root_labels(views, [])), empty_map(),
+    counting, empty_map())
+}
+
+fn reached_from(self: map[bytes, ir_func], pending: list[bytes], seen: map[bytes, bool],
+  counting: bool, counts: map[bytes, i64]) -> got_reached {
+  match pending {
+    nil() => got_reached(seen: seen, counts: counts),
+    cons(head, tail) =>
+      if seen.contains(head) { self.reached_from(tail, seen, counting, counts) } else {
+        match self.value_of(head) {
+          missing() => self.reached_from(tail, seen.with_entry(head, true), counting, counts),
+          found(f) => {
+            let direct = f.body.labels_in(true, false, []);
+            let taken = f.body.labels_in(false, true, []);
+            let calls = if taken == [] { direct } else { taken ++ direct };
+            self.reached_from(calls ++ tail, seen.with_entry(head, true), counting,
+              if counting { direct.with_counts(counts) } else { counts })
+          }
+        }
+      }
+  }
+}
+
+fn with_counts(self: list[bytes], counts: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.with_counts(counts.counted_call(head))
+  }
+}
+
+fn renamed_atom(self: atom, renames: map[bytes, bytes]) -> atom {
+  match self.kind {
+    a_var(name) => match renames.value_of(name) {
+      found(new_name) => atom(at: self.at, kind: a_var(name: new_name)),
+      missing() => self
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+test renamed_atom_rewrites_bound_vars_only {
+  let here = pos@compiler/source(file: "t.qdx", line: 1, col: 1);
+  let empty: map[bytes, bytes] = empty_map();
+  let renames = empty.with_entry("x", "x_1");
+  atom(at: here, kind: a_var(name: "x")).renamed_atom(renames).kind == a_var(name: "x_1")
+    and atom(at: here, kind: a_int(value: 7)).renamed_atom(renames).kind == a_int(value: 7)
+}
+
+fn suffixed(self: list[bytes], suffix: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head ++ suffix, tail: tail.suffixed(suffix))
+  }
+}
+
+fn renamed_with(self: list[bytes], suffix: bytes, renames: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self {
+    nil() => renames,
+    cons(head, tail) => tail.renamed_with(suffix, renames.with_entry(head, head ++ suffix))
+  }
+}
+
+fn without_names(self: map[bytes, bytes], names: list[bytes]) -> map[bytes, bytes] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, head).without_names(tail)
+  }
+}
+
+fn renamed_binders(self: list[bytes], renames: map[bytes, bytes], suffix: bytes, all: bool) -> map[bytes, bytes] {
+  if all { self.renamed_with(suffix, renames) } else { renames.without_names(self) }
+}
+
+fn suffixed_binders(self: list[bytes], suffix: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head == ignored_field@compiler/source { head } else { head ++ suffix },
+      tail: tail.suffixed_binders(suffix))
+  }
+}
+
+fn renamed_cases(self: list[ir_case], suffix: bytes, all: bool) -> list[ir_case] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: head with { binders: if all { head.binders.suffixed_binders(suffix) } else { head.binders } },
+      tail: tail.renamed_cases(suffix, all))
+  }
+}
+
+fn renamed(self, renames: map[bytes, bytes], suffix: bytes, all: bool) -> self derived {
+  let rebuilt = build like self from state = renames {
+    part(value: if type_holds[field.type, atom]() { field.value.renamed(state, suffix, all) } else { field.value },
+      state: state)
+  };
+  rebuilt.value
+}
+
+fn renamed(self: atom, renames: map[bytes, bytes], suffix: bytes, all: bool) -> atom { self.renamed_atom(renames) }
+
+fn renamed(self: ir_arm, renames: map[bytes, bytes], suffix: bytes, all: bool) -> ir_arm {
+  ir_arm(cases: self.cases.renamed_cases(suffix, all),
+    body: self.body.renamed(self.bound_names().renamed_binders(renames, suffix, all), suffix, all))
+}
+
+fn renamed_steps(self: list[step], renames: map[bytes, bytes], suffix: bytes, all: bool, done: list[step],
+  result: value) -> term {
+  match self {
+    nil() => term(steps: done.reversed(), result: result.renamed(renames, suffix, all)),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let new_value = bound.renamed(renames, suffix, all);
+        let new_name = if made or all { name ++ suffix } else { name };
+        tail.renamed_steps(renames.with_entry(name, new_name), suffix, all,
+          cons(head: st_let(name: new_name, made: made, value: new_value), tail: done), result)
+      },
+      st_run(ran) => tail.renamed_steps(renames, suffix, all,
+        cons(head: st_run(value: ran.renamed(renames, suffix, all)), tail: done), result),
+      st_fields(names, bound) => {
+        let new_value = bound.renamed(renames, suffix, all);
+        if all {
+          tail.renamed_steps(names.renamed_with(suffix, renames), suffix, all,
+            cons(head: st_fields(names: names.suffixed(suffix), value: new_value), tail: done), result)
+        } else {
+          tail.renamed_steps(renames, suffix, all, cons(head: st_fields(names: names, value: new_value), tail: done), result)
+        }
+      }
+    }
+  }
+}
+
+fn renamed(self: term, renames: map[bytes, bytes], suffix: bytes, all: bool) -> term {
+  self.steps.renamed_steps(renames, suffix, all, [], self.result)
+}
+
+fn param_bound(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
+  renames: map[bytes, bytes], param: bytes, arg: atom, bound: list[bytes]) -> got_bindings {
+  self.param_bindings(args, suffix,
+    cons(head: st_let(name: param ++ suffix, made: false, value: value(at: arg.at, kind: v_atom(a: arg))), tail: done),
+    renames.with_entry(param, param ++ suffix), bound)
+}
+
+fn param_bindings(self: list[bytes], args: list[atom], suffix: bytes, done: list[step],
+  renames: map[bytes, bytes], bound: list[bytes]) -> got_bindings {
+  match self {
+    nil() => got_bindings(steps: done.reversed(), renames: renames),
+    cons(head, tail) => match args {
+      nil() => panic("a call reached inlining with too few arguments"),
+      cons(arg, later) => match arg.kind {
+        a_var(name) =>
+          if name.is_made_name() or bound.contains(name) { tail.param_bound(later, suffix, done, renames, head, arg, bound) }
+          else { tail.param_bindings(later, suffix, done, renames.with_entry(head, name), bound) },
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) =>
+          tail.param_bound(later, suffix, done, renames, head, arg, bound)
+      }
+    }
+  }
+}
+
+record got_bindings { steps: list[step], renames: map[bytes, bytes] }
+
+fn names_bound(self, seen: list[bytes]) -> list[bytes] derived {
+  fold field in self from s = seen { if type_holds[field.type, step]() { field.value.names_bound(s) } else { s } }
+}
+
+fn names_bound(self: step, seen: list[bytes]) -> list[bytes] {
+  match self {
+    st_let(name, _, bound) => cons(head: name, tail: bound.names_bound(seen)),
+    st_fields(names, bound) => names ++ bound.names_bound(seen),
+    others => derived self.names_bound(seen)
+  }
+}
+
+fn names_bound(self: ir_arm, seen: list[bytes]) -> list[bytes] { self.body.names_bound(self.bound_names() ++ seen) }
+
+fn names_read(self, used: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from seen = used { if type_holds[field.type, atom]() { field.value.names_read(seen) } else { seen } }
+}
+
+fn names_read(self: atom, used: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    a_var(name) => used.with_entry(name, true),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => used
+  }
+}
+
+fn mentions(self, name: bytes) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, atom]() { field.value.mentions(name) } else { seen }
+  }
+}
+
+fn mentions(self: atom, name: bytes) -> bool {
+  match self.kind {
+    a_var(held) => held == name,
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+  }
+}
+
+fn mentions(self: term, name: bytes) -> bool { self.steps.mentions_before(self.result, name) }
+
+fn mentions(self: ir_arm, name: bytes) -> bool { not self.bound_names().contains(name) and self.body.mentions(name) }
+
+fn mentions_before(self: list[step], result: value, name: bytes) -> bool {
+  match self {
+    nil() => result.mentions(name),
+    cons(head, tail) => match head {
+      st_let(bound_name, _, bound) => bound.mentions(name) or (bound_name != name and tail.mentions_before(result, name)),
+      st_run(bound) => bound.mentions(name) or tail.mentions_before(result, name),
+      st_fields(names, bound) => bound.mentions(name) or (not names.contains(name) and tail.mentions_before(result, name))
+    }
+  }
+}
+
+fn is_pure(self: value) -> bool {
+  match self.kind {
+    v_atom(_) | v_make(_, _, _) | v_get(_, _, _, _) => true,
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn copied_atom(self: value) -> maybe[bytes] {
+  match self.kind {
+    v_atom(a) => match a.kind {
+      a_var(name) => found(value: name),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn calls_any_of[V](self, labels: map[bytes, V]) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value]() { field.value.calls_any_of(labels) } else { seen }
+  }
+}
+
+fn calls_any_of[V](self: value, labels: map[bytes, V]) -> bool {
+  match self.kind {
+    v_call(name, type_args, _) => labels.contains(name.call_label(type_args)),
+    others => derived self.calls_any_of(labels)
+  }
+}
+
+record param_use { whole: bool, fields: list[i64] }
+
+fn param_use_in(self, param: bytes, u: param_use) -> param_use derived {
+  fold field in self from s = u { if type_holds[field.type, atom]() { field.value.param_use_in(param, s) } else { s } }
+}
+
+fn param_use_in(self: atom, param: bytes, u: param_use) -> param_use {
+  match self.kind {
+    a_var(name) => if name == param { param_use(whole: true, fields: u.fields) } else { u },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
+  }
+}
+
+fn param_use_in(self: value, param: bytes, u: param_use) -> param_use {
+  match self.kind {
+    v_get(target, index, off, is_ymm) => match target.kind {
+      a_var(name) => if name == param {
+        if is_ymm or off != scalar_field_offset@compiler/check/checked(false, index) {
+          param_use(whole: true, fields: u.fields)
+        } else {
+          param_use(whole: u.whole, fields: cons(head: index, tail: u.fields))
+        }
+      } else { u },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => u
+    },
+    others => derived self.param_use_in(param, u)
+  }
+}
+
