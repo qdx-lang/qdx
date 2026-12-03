@@ -1,0 +1,237 @@
+union fixed {
+  f_int(value: i64),
+  f_bool(value: bool),
+  f_name(name: bytes),
+  f_case(tagged: bool, case_index: i64, fields: list[placed_fixed])
+}
+
+record placed_fixed { slot: i64, value: fixed }
+
+record scope { env: map[bytes, maybe[fixed]], escaped: map[bytes, bool], rebound: map[bytes, bool] }
+
+fn is_case(self: fixed) -> bool {
+  match self {
+    f_case(_, _, _) => true,
+    f_int(_) | f_bool(_) | f_name(_) => false
+  }
+}
+
+fn atom_at(self: list[atom], index: i64) -> maybe[atom] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.atom_at(index - 1) }
+  }
+}
+
+fn fixed_named(self: map[bytes, maybe[fixed]], name: bytes) -> maybe[fixed] {
+  match self.value_of(name) {
+    found(value) => value,
+    missing() => missing()
+  }
+}
+
+fn fixed_atom(self: atom, env: map[bytes, maybe[fixed]]) -> maybe[fixed] {
+  match self.kind {
+    a_int(value) => found(value: f_int(value: value)),
+    a_bool(value) => found(value: f_bool(value: value)),
+    a_bytes(_) | a_fn(_) => missing(),
+    a_var(name) => env.fixed_named(name)
+  }
+}
+
+fn field_fixed(self: atom, sc: scope) -> maybe[fixed] {
+  match self.fixed_atom(sc.env) {
+    found(value) => found(value: value),
+    missing() => match self.var_name() {
+      found(name) => if sc.rebound.contains(name) { missing() } else { found(value: f_name(name: name)) },
+      missing() => missing()
+    }
+  }
+}
+
+fn fixed_fields(self: list[placed_atom], sc: scope, done: list[placed_fixed]) -> maybe[list[placed_fixed]] {
+  match self {
+    nil() => found(value: done.reversed()),
+    cons(head, tail) => match head.value.field_fixed(sc) {
+      found(value) => tail.fixed_fields(sc, cons(head: placed_fixed(slot: head.slot, value: value), tail: done)),
+      missing() => missing()
+    }
+  }
+}
+
+fn fixed_value(self: value, sc: scope) -> maybe[fixed] {
+  match self.kind {
+    v_atom(a) => a.fixed_atom(sc.env),
+    v_make(tagged, case_index, fields) => match fields.fixed_fields(sc, []) {
+      found(placed) => found(value: f_case(tagged: tagged, case_index: case_index, fields: placed)),
+      missing() => missing()
+    },
+    v_block(body) => match body.steps.fixed_steps(sc) {
+      found(inner) => body.result.fixed_value(inner),
+      missing() => missing()
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn with_fixed(self: scope, name: bytes, value: maybe[fixed]) -> scope {
+  let kept: maybe[fixed] = match value {
+    found(f) => if f.is_case() and self.escaped.contains(name) { missing() } else { value },
+    missing() => missing()
+  };
+  if kept == missing() and not self.env.contains(name) { self }
+  else { scope(env: self.env.with_entry(name, kept), escaped: self.escaped, rebound: self.rebound) }
+}
+
+fn bound_in(self: scope, name: bytes, bound: value) -> scope { self.with_fixed(name, bound.fixed_value(self)) }
+
+fn shadowed_by(self: scope, names: list[bytes]) -> scope {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_fixed(head, missing()).shadowed_by(tail)
+  }
+}
+
+fn fixed_steps(self: list[step], sc: scope) -> maybe[scope] {
+  match self {
+    nil() => found(value: sc),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => match bound.fixed_value(sc) {
+        found(given) => tail.fixed_steps(sc.with_fixed(name, found(value: given))),
+        missing() => missing()
+      },
+      st_run(_) | st_fields(_, _) => missing()
+    }
+  }
+}
+
+record binds_seen { seen: map[bytes, bool], twice: map[bytes, bool] }
+
+fn bound_once_more(self: binds_seen, name: bytes) -> binds_seen {
+  if self.seen.contains(name) { binds_seen(seen: self.seen, twice: self.twice.with_entry(name, true)) }
+  else { binds_seen(seen: self.seen.with_entry(name, true), twice: self.twice) }
+}
+
+fn all_bound_once_more(self: binds_seen, names: list[bytes]) -> binds_seen {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.bound_once_more(head).all_bound_once_more(tail)
+  }
+}
+
+fn bound_twice(self, b: binds_seen) -> binds_seen derived {
+  fold field in self from seen = b { if type_holds[field.type, step]() { field.value.bound_twice(seen) } else { seen } }
+}
+
+fn bound_twice(self: step, b: binds_seen) -> binds_seen {
+  match self {
+    st_let(name, _, bound) => bound.bound_twice(b).bound_once_more(name),
+    st_fields(names, bound) => bound.bound_twice(b).all_bound_once_more(names),
+    others => derived self.bound_twice(b)
+  }
+}
+
+fn bound_twice(self: ir_arm, b: binds_seen) -> binds_seen { self.body.bound_twice(b.all_bound_once_more(self.bound_names())) }
+
+fn var_name(self: atom) -> maybe[bytes] {
+  match self.kind {
+    a_var(name) => found(value: name),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
+  }
+}
+
+fn escaped(self, seen: map[bytes, bool]) -> map[bytes, bool] derived {
+  fold field in self from s = seen { if type_holds[field.type, value]() { field.value.escaped(s) } else { s } }
+}
+
+fn escaped(self: value, seen: map[bytes, bool]) -> map[bytes, bool] {
+  match self.kind {
+    v_binary(_, _, _, left, right) => right.names_read(left.names_read(seen)),
+    v_builtin(_, args) | v_world(_, _, _, _, args) => args.names_read(seen),
+    others => derived self.escaped(seen)
+  }
+}
+
+record call_site { label: bytes, args: list[atom] }
+
+record func_calls { func: ir_func, sites: list[call_site], built: map[bytes, bool], shaped: map[bytes, bool] }
+
+fn param_index(self: list[bytes], name: bytes, index: i64) -> maybe[i64] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head == name { found(value: index) } else { tail.param_index(name, index + 1) }
+  }
+}
+
+fn flag_at(self: list[bool], index: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if index == 0 { head } else { tail.flag_at(index - 1) }
+  }
+}
+
+fn is_promising(self: atom, caller: func_calls, possible: map[bytes, list[bool]]) -> bool {
+  match self.var_name() {
+    missing() => false,
+    found(name) => caller.built.contains(name) or match caller.func.params.param_index(name, 0) {
+      found(index) => match possible.value_of(caller.func.name) {
+        found(flags) => flags.flag_at(index),
+        missing() => false
+      },
+      missing() => false
+    }
+  }
+}
+
+fn could_unroll(self: func_calls, shrinking: map[bytes, i64], possible: map[bytes, list[bool]]) -> bool {
+  self.sites.any_promising_shrink(self, shrinking, possible)
+}
+
+fn any_promising_shrink(self: list[call_site], f: func_calls, shrinking: map[bytes, i64], possible: map[bytes, list[bool]])
+  -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head.label != f.func.name and match shrinking.value_of(head.label) {
+      found(index) => match head.args.atom_at(index) {
+        found(arg) => arg.is_promising(f, possible) or match arg.var_name() {
+          found(name) => f.shaped.contains(name),
+          missing() => false
+        },
+        missing() => false
+      },
+      missing() => false
+    }) or tail.any_promising_shrink(f, shrinking, possible)
+  }
+}
+
+fn entered(self: scope, s: step) -> scope {
+  match s {
+    st_let(name, _, bound) => self.bound_in(name, bound),
+    st_run(_) => self,
+    st_fields(names, _) => self.shadowed_by(names)
+  }
+}
+
+fn armed(self: scope, arm: ir_arm) -> scope { self.shadowed_by(arm.bound_names()) }
+
+fn params_scope(self: list[bytes], passed: list[maybe[fixed]], sc: scope) -> scope {
+  match self {
+    nil() => sc,
+    cons(head, tail) => match passed {
+      nil() => sc,
+      cons(given, later) => tail.params_scope(later, sc.with_fixed(head, given))
+    }
+  }
+}
+
+fn start_scope(self: ir_func, params: map[bytes, list[maybe[fixed]]]) -> scope {
+  let sc = scope(env: empty_map(), escaped: self.body.escaped(empty_map()),
+    rebound: self.body.bound_twice(binds_seen(seen: empty_map(), twice: empty_map()).all_bound_once_more(self.params))
+      .twice);
+  match params.value_of(self.name) {
+    found(passed) => self.params.params_scope(passed, sc),
+    missing() => sc
+  }
+}
