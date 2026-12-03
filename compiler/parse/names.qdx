@@ -1,0 +1,164 @@
+union type_kind { k_world(), k_record(), k_union(), k_trait() }
+
+record type_entry { kind: type_kind, public: bool, module: bytes }
+
+record type_names {
+  kinds: map[bytes, type_entry], params: list[bytes], module: bytes, program_module: bytes
+}
+
+fn with_type_params(self: type_names, params: list[bytes]) -> type_names {
+  self with { params: params }
+}
+
+fn in_module_of(self: type_names, tokens: list[token@compiler/lex]) -> type_names {
+  self with { module: tokens.first().at.file.module_of@compiler/source() }
+}
+
+fn identity_here(self: type_names, name: bytes, public: bool) -> bytes {
+  self.module.declared_identity@compiler/source(self.program_module, name, public)
+}
+
+fn with_declared(self: map[bytes, type_entry], word: bytes, rest: list[token@compiler/lex], public: bool,
+  module: bytes, program_module: bytes) -> map[bytes, type_entry] {
+  if not word.declares_type() { self } else {
+    let name = rest.declared_name();
+    if name.len() == 0 { self } else { self.with_type_entry(word, name, public, module, program_module) }
+  }
+}
+
+fn declares_type(self: bytes) -> bool {
+  self == "record" or self == "component" or self == "union" or self == "world" or self == trait_word
+}
+
+fn type_entries(self: list[token@compiler/lex], public: bool, module: bytes, program_module: bytes,
+  kinds: map[bytes, type_entry]) -> map[bytes, type_entry] {
+  match self {
+    nil() => kinds,
+    cons(head, tail) => match head.kind {
+      tk_keyword(word) => tail.type_entries(word == "pub", module, program_module,
+        kinds.with_declared(word, tail, public, module, program_module)),
+      tk_ident(name) => if name == trait_word {
+        tail.type_entries(false, module, program_module, kinds.with_declared(name, tail, public, module, program_module))
+      } else { tail.type_entries(public and name == opaque_word, module, program_module, kinds) },
+      tk_int(_, _, _) | tk_bytes(_) | tk_symbol(_) | tk_address(_) | tk_end() =>
+        tail.type_entries(false, module, program_module, kinds)
+    }
+  }
+}
+
+fn with_type_entry(self: map[bytes, type_entry], word: bytes, name: bytes, public: bool,
+  module: bytes, program_module: bytes) -> map[bytes, type_entry] {
+  let identity = module.declared_identity@compiler/source(program_module, name, public);
+  let entry_of = type_entry(kind: k_record(), public: public, module: module);
+  if word == "record" or word == "component" { self.with_first_entry(identity, entry_of) }
+  else if word == "union" {
+    self.with_first_entry(identity, type_entry(kind: k_union(), public: public, module: module))
+  }
+  else if word == "world" {
+    let union_entry = type_entry(kind: k_union(), public: public, module: module);
+    self.with_first_entry(identity, type_entry(kind: k_world(), public: public, module: module))
+      .with_first_entry(identity.with_suffix@compiler/source("change"), union_entry)
+      .with_first_entry(identity.with_suffix@compiler/source("part"), union_entry)
+  }
+  else if word == trait_word {
+    self.with_first_entry(identity, type_entry(kind: k_trait(), public: public, module: module))
+  }
+  else { self }
+}
+
+fn files_type_entries(self: list[list[token@compiler/lex]], program_module: bytes,
+  kinds: map[bytes, type_entry]) -> map[bytes, type_entry] {
+  match self {
+    nil() => kinds,
+    cons(head, tail) => tail.files_type_entries(program_module, match head {
+      nil() => kinds,
+      cons(first, _) => head.type_entries(false, first.at.file.module_of@compiler/source(), program_module, kinds)
+    })
+  }
+}
+
+record type_found { identity: bytes, kind: type_kind, public: bool, module: bytes }
+
+fn type_in(self: type_names, identity: bytes, module: bytes) -> maybe[type_found] {
+  match self.kinds.value_of(identity) {
+    missing() => missing(),
+    found(entry) =>
+      if entry.module != module { missing() }
+      else {
+        found(value: type_found(identity: identity, kind: entry.kind, public: entry.public, module: module))
+      }
+  }
+}
+
+fn public_type_in(self: type_names, identity: bytes, module: bytes) -> maybe[type_found] {
+  match self.type_in(identity, module) {
+    missing() => missing(),
+    found(value) => if value.public { found(value: value) } else { missing() }
+  }
+}
+
+fn resolved_type(self: type_names, at: pos@compiler/source, name: bytes) -> maybe[type_found] {
+  if name.has_address@compiler/source() {
+    let path = name.address_part@compiler/source();
+    let bare = name.bare_name@compiler/source();
+    if path == core_module@compiler/source { core_addressed@compiler/report(at, bare) };
+    match self.type_in(path.identity_in@compiler/source(self.program_module, bare), path) {
+      missing() => fail@compiler/report(at, "'" ++ bare ++ "' is not declared in " ++ path),
+      found(value) =>
+        if value.public or path == self.module { found(value: value) }
+        else { fail@compiler/report(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
+    }
+  } else {
+    match self.type_in(self.module.identity_in@compiler/source(self.program_module, name), self.module) {
+      found(value) => found(value: value),
+      missing() =>
+        self.public_type_in(core_module@compiler/source.identity_in@compiler/source(self.program_module, name), core_module@compiler/source)
+    }
+  }
+}
+
+record got_type_params {
+  values: list[bytes], constraints: list[type_constraint@compiler/source], rest: list[token@compiler/lex]
+}
+
+fn parse_type_params(self: type_names, tokens: list[token@compiler/lex]) -> got_type_params {
+  if not tokens.is_sym("[") { got_type_params(values: [], constraints: [], rest: tokens) }
+  else { self.type_params_loop(tokens.after()) }
+}
+
+fn type_params_loop(self: type_names, tokens: list[token@compiler/lex]) -> got_type_params {
+  let name = tokens.expect_ident();
+  let traits: parsed[list[bytes]] = if name.rest.is_sym(":") { self.traits_joined(name.rest.after()) }
+    else { parsed(value: [], rest: name.rest) };
+  let more = if traits.rest.is_sym(",") { self.type_params_loop(traits.rest.after()) }
+    else { got_type_params(values: [], constraints: [], rest: traits.rest.expect_sym("]")) };
+  got_type_params(values: cons(head: name.value, tail: more.values),
+    constraints: traits.value.constraints_on@compiler/source(name.value) ++ more.constraints, rest: more.rest)
+}
+
+fn traits_joined(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[bytes]] {
+  let one = self.expect_trait(tokens);
+  if one.rest.is_sym("+") {
+    let more = self.traits_joined(one.rest.after());
+    parsed(value: cons(head: one.value.identity, tail: more.value), rest: more.rest)
+  } else { parsed(value: [one.value.identity], rest: one.rest) }
+}
+
+fn expect_trait(self: type_names, tokens: list[token@compiler/lex]) -> parsed[type_found] {
+  let at = tokens.first().at;
+  let name = tokens.expect_reference();
+  let not_a_trait = "'" ++ name.value ++ "' is not a trait";
+  match self.resolved_type(at, name.value) {
+    missing() => fail@compiler/report(at, not_a_trait),
+    found(value) => match value.kind {
+      k_trait() => parsed(value: value, rest: name.rest),
+      k_world() | k_record() | k_union() => fail@compiler/report(at, not_a_trait)
+    }
+  }
+}
+
+fn only_functions_constrain(at: pos@compiler/source, name: bytes, params: got_type_params) -> i64 {
+  if params.constraints.len() > 0 {
+    fail@compiler/report(at, "'" ++ name ++ "' cannot put a constraint on a type parameter: only a function can")
+  } else { 0 }
+}

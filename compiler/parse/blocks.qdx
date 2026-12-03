@@ -1,0 +1,150 @@
+fn parse_block(self: type_names, tokens: list[token@compiler/lex]) -> parsed[block@compiler/source] {
+  self.block_items(tokens.expect_sym("{"))
+}
+
+fn parse_let_pattern(tokens: list[token@compiler/lex]) -> parsed[let_pattern@compiler/source] {
+  if tokens.is_sym("(") {
+    let after = tokens.after();
+    if after.is_sym(")") {
+      parsed(value: lp_tuple@compiler/source(items: []), rest: after.after())
+    } else {
+      let first = parse_let_pattern(after);
+      if first.rest.is_sym(",") {
+        let rest = first.rest.after();
+        if rest.is_sym(")") { parsed(value: lp_tuple@compiler/source(items: [first.value]), rest: rest.after()) }
+        else {
+          let more = parse_let_tuple_items(rest);
+          parsed(value: lp_tuple@compiler/source(items: cons(head: first.value, tail: more.value)), rest: more.rest)
+        }
+      } else {
+        parsed(value: lp_tuple@compiler/source(items: [first.value]), rest: first.rest.expect_sym(")"))
+      }
+    }
+  } else {
+    let name = tokens.expect_ident();
+    parsed(value: lp_name@compiler/source(name: name.value), rest: name.rest)
+  }
+}
+
+fn parse_let_tuple_items(tokens: list[token@compiler/lex]) -> parsed[list[let_pattern@compiler/source]] {
+  let one = parse_let_pattern(tokens);
+  if one.rest.is_sym(",") {
+    let more = parse_let_tuple_items(one.rest.after());
+    parsed(value: cons(head: one.value, tail: more.value), rest: more.rest)
+  } else {
+    parsed(value: [one.value], rest: one.rest.expect_sym(")"))
+  }
+}
+
+fn block_items(self: type_names, tokens: list[token@compiler/lex]) -> parsed[block@compiler/source] {
+  if tokens.is_kw("let") {
+    let after_let = tokens.after();
+    if after_let.is_sym("(") {
+      let pat = parse_let_pattern(after_let);
+      let annotation = self.parse_annotation(pat.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let_tuple@compiler/source(at: tokens.first().at, pat: pat.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    } else if after_let.first().ident_of() == "mut" and after_let.after().first().ident_of().len() > 0 {
+      let name = after_let.after().expect_ident();
+      let annotation = self.parse_annotation(name.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let_mut@compiler/source(at: tokens.first().at, name: name.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    } else {
+      let name = after_let.expect_ident();
+      let annotation = self.parse_annotation(name.rest);
+      let value = self.parse_expr(annotation.rest.expect_sym("="));
+      let more = self.block_items(value.rest.expect_sym(";"));
+      let made = s_let@compiler/source(at: tokens.first().at, name: name.value,
+        annotation: annotation.value, value: value.value);
+      parsed(
+        value: block(stmts: cons(head: made, tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    }
+  }
+  else if tokens.is_sym("}") {
+    parsed(
+      value: block(stmts: [], result: expr(at: tokens.first().at, kind: e_tuple(items: []))),
+      rest: tokens.after())
+  }
+  else if tokens.starts_block_statement() {
+    let head = self.method_dots(self.parse_primary(tokens));
+    if head.value.ends_in_block() and head.rest.continues_as_operand() {
+      let word = tokens.first().keyword_of() ++ tokens.first().ident_of() ++ tokens.first().symbol_of();
+      fail@compiler/report(head.rest.first().at, "a statement that starts with '" ++ word
+        ++ "' ends at its block, so put it in parentheses to use its value with an operator, as in (if a { 1 } else { 2 }) + 3")
+    } else if head.value.ends_in_block() and not head.rest.is_sym(";") and not head.rest.is_sym("}") {
+      let more = self.block_items(head.rest);
+      parsed(
+        value: block(stmts: cons(head: s_block(value: head.value), tail: more.value.stmts),
+          result: more.value.result),
+        rest: more.rest)
+    } else {
+      self.expression_items(tokens)
+    }
+  }
+  else {
+    self.expression_items(tokens)
+  }
+}
+
+fn continues_as_operand(self: list[token@compiler/lex]) -> bool {
+  let next = self.first();
+  let symbol = next.symbol_of();
+  let starts_its_own_value = symbol == "-" or symbol == "|";
+  self.is_kw("and") or self.is_kw("or")
+    or (not starts_its_own_value and (next.comparison_op() != missing() or next.arithmetic_op() != missing()
+      or next.bits_op() != missing()))
+}
+
+fn starts_block_statement(self: list[token@compiler/lex]) -> bool {
+  self.is_kw("if") or self.is_kw("match") or self.is_kw("region") or self.is_sym("{")
+    or (self.first().ident_of() == with_word and self.starts_ambient_with())
+}
+
+fn method_dots(self: type_names, target: parsed[expr@compiler/source]) -> parsed[expr@compiler/source] {
+  if target.rest.is_sym(".") { self.method_dots(self.after_dot(target)) }
+  else if target.rest.is_sym("?") {
+    self.method_dots(parsed(
+      value: expr(at: target.rest.first().at, kind: e_try(operand: target.value, names: try_names_syntax@compiler/source())),
+      rest: target.rest.after()))
+  }
+  else { target }
+}
+
+fn expression_items(self: type_names, tokens: list[token@compiler/lex]) -> parsed[block@compiler/source] {
+  let value = self.parse_expr(tokens);
+  if value.rest.is_sym(";") {
+    let more = self.block_items(value.rest.after());
+    parsed(
+      value: block(stmts: cons(head: s_expr(value: value.value), tail: more.value.stmts),
+        result: more.value.result),
+      rest: more.rest)
+  } else {
+    parsed(
+      value: block(stmts: [], result: value.value),
+      rest: value.rest.expect_sym("}"))
+  }
+}
+
+fn parse_annotation(self: type_names, tokens: list[token@compiler/lex])
+  -> parsed[maybe[ty@compiler/source]] {
+  if tokens.is_sym(":") {
+    let type = self.parse_type(tokens.after());
+    parsed(value: found(value: type.value), rest: type.rest)
+  } else {
+    parsed(value: missing(), rest: tokens)
+  }
+}

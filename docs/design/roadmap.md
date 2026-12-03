@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 1 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `fmt.md`, `layout.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
+Status: 4 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `fmt.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -8,7 +8,6 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `K2` | Partial | Compiler layout (steps 1–4 built: tree of components, derived walks, `codegen/` split into `x86`, `target`, `destination`, `places`, `exec`, `function`, `program`, and `check/` split into stage modules, and the `ir/` helpers moved beside the tree); step 5 remains (`parse/` large files split by concern) | `layout.md` | none | Enforced compiler structure, faster focused tests, and the runtime module per OS that `O1` needs |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target` and `codegen/exec` built), `target os` blocks checked on every build, one runtime module per OS, `core/sys` split, capabilities on portable functions, `extern` blocks, PE output and the Windows runtime | `targets.md` | none | Windows; an OS-free vocabulary in `core`; the Windows half of `D1` |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies; prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `core/sys` sockets | Remote `qdx get`; drives streaming byte/hash traits |
@@ -27,15 +26,14 @@ Every item follows the rule in `docs/content/internals.md`: the compiler knows a
 
 ## Suggested order
 
-1. **Compiler layout (`K2`, step 5).** Steps 1–4 (tree of components, derived walks, `codegen/` including `codegen/exec/`, and `check/` stages) are built, and so are the `ir/` helpers beside the tree. So are the splits of `ir/unroll.qdx`, `ir/fields.qdx` and `ir/unique.qdx`. Only splitting `parse/parser.qdx` and `parse/items.qdx` is left.
-2. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
-3. **Performance Stage 1 (`P10e`–`P10i`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
-4. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
-5. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
-6. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
-9. **Proposals & deferred (`A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+1. **Targets (`O1`).** Steps 1 to 5 of `targets.md` need no Windows machine and settle where OS code lives before more of it is written. The Windows steps follow.
+2. **Performance Stage 1 (`P10e`–`P10i`).** Squeeze all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 superpowers (`P12`–`P14`, `P11`).
+3. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
+4. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx superpowers: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+5. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
+6. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+7. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
+8. **Proposals & deferred (`A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them; 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
