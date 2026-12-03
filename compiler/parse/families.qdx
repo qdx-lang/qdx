@@ -1,0 +1,65 @@
+const derived_family_mark = "#"
+
+fn parse_derived_function(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/source, public: bool)
+  -> parsed[program@compiler/source] {
+  let one = self.parse_trait_func(tokens, public);
+  match one.value.derived {
+    missing() => fail@compiler/report(one.value.at, "a function whose 'self' has no type is written once for every "
+      ++ "type that has no function of its own, so it needs a derived body, as in fn f(self) -> bytes derived { ... }"),
+    found(_) => 0
+  };
+  let hidden = self.identity_here(derived_family_mark ++ one.value.name.bare_name@compiler/source(), public);
+  let trait = trait_decl@compiler/source(at: one.value.at, name: hidden, funcs: [one.value], members: []);
+  let tests = self.parse_tests(one.rest, one.value.name);
+  parsed(value: done.with_trait(trait).marked_public(hidden, public).trait_funcs_marked([one.value], public)
+    .with_funcs_parsed(tests.value.reversed()), rest: tests.rest)
+}
+
+fn is_derived_family(self: trait_decl@compiler/source) -> bool {
+  self.name.starts_at(derived_family_mark, 0)
+}
+
+fn typed_self(self: func@compiler/source) -> maybe[ty@compiler/source] {
+  match self.impl_of {
+    found(_) => missing(),
+    missing() => match self.params {
+      nil() => missing(),
+      cons(first, _) => if first.name == self_param@compiler/source { found(value: first.type) } else { missing() }
+    }
+  }
+}
+
+fn family_member(self: got_family, f: func@compiler/source, families: map[bytes, trait_decl@compiler/source])
+  -> got_family {
+  let kept = got_family(funcs: cons(head: f, tail: self.funcs), impls: self.impls);
+  match f.typed_self() {
+    missing() => kept,
+    found(own) => match families.value_of(f.name.unlabelled@compiler/source()) {
+      missing() => kept,
+      found(family) => {
+        let derived = f.name.unlabelled@compiler/source();
+        let name = derived.self_label@compiler/source(own);
+        let part = impl_func@compiler/source(written: derived.bare_name@compiler/source(), name: name);
+        got_family(funcs: cons(head: f with { name: name, impl_of: found(value: family.name) }, tail: self.funcs),
+          impls: cons(head: impl_decl@compiler/source(at: f.at, trait: family.name, type_params: own.params_in_order(),
+            constraints: [], for_type: own, funcs: [part]), tail: self.impls))
+      }
+    }
+  }
+}
+
+record got_family { funcs: list[func@compiler/source], impls: list[impl_decl@compiler/source] }
+
+fn with_derived_families(self: program@compiler/source) -> program@compiler/source {
+  let families = self.traits.folded(empty_map(), |m, t| if not t.is_derived_family() { m } else {
+    match t.funcs {
+      nil() => m,
+      cons(derived, _) => m.with_entry(derived.name, t)
+    }
+  });
+  if families.map_entries() == [] { self }
+  else {
+    let got = self.funcs.folded(got_family(funcs: [], impls: self.impls), |g, f| g.family_member(f, families));
+    self with { funcs: got.funcs.reversed(), impls: got.impls }
+  }
+}
