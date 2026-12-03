@@ -1,0 +1,446 @@
+record call_sites_info {
+  indirect: map[bytes, bool],
+  called: map[bytes, bool]
+}
+
+fn call_sites(self, info: call_sites_info) -> call_sites_info derived {
+  fold field in self from s = info { if type_holds[field.type, atom]() { field.value.call_sites(s) } else { s } }
+}
+
+fn call_sites(self: atom, info: call_sites_info) -> call_sites_info {
+  match self.kind {
+    a_fn(name) => info with { indirect: info.indirect.with_entry(name, true) },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_var(_) => info
+  }
+}
+
+fn call_sites(self: machine_op@compiler/check/builtins, info: call_sites_info) -> call_sites_info {
+  match self {
+    m_closure(label) => info with { indirect: info.indirect.with_entry(label, true) },
+    others => derived self.call_sites(info)
+  }
+}
+
+fn call_sites(self: value, info: call_sites_info) -> call_sites_info {
+  match self.kind {
+    v_call(name, type_args, args) =>
+      args.call_sites(info with { called: info.called.with_entry(name.instance_label@compiler/source(type_args), true) }),
+    v_builtin(which, args) => args.call_sites(which.call_sites(info)),
+    others => derived self.call_sites(info)
+  }
+}
+
+fn repeat_bools(n: i64, v: bool) -> list[bool] {
+  if n <= 0 { [] } else { cons(head: v, tail: repeat_bools(n - 1, v)) }
+}
+
+fn bool_at(self: list[bool], i: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if i == 0 { head } else { tail.bool_at(i - 1) }
+  }
+}
+
+fn with_bool_at(self: list[bool], i: i64, v: bool) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if i == 0 { cons(head: v, tail: tail) } else { cons(head: head, tail: tail.with_bool_at(i - 1, v)) }
+  }
+}
+
+fn init_facts(funcs: list[ir_func], sites: call_sites_info, fields: map[bytes, i64],
+  up: map[bytes, list[bool]], fr: map[bytes, bool], ff: map[bytes, list[bool]], callers: map[bytes, list[bytes]],
+  dirty: map[bytes, bool]) -> unique_facts {
+  match funcs {
+    nil() => unique_facts(unique_params: up, fresh_ret: fr, fresh_fields: ff, field_counts: fields, changed: false,
+      callers: callers, dirty: dirty),
+    cons(head, tail) => {
+      let allow_params = not sites.indirect.contains(head.name) and sites.called.contains(head.name);
+      let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
+      let next_fr = fr.with_entry(head.name, true);
+      let next_ff = match fields.value_of(head.name) {
+        found(n) => ff.with_entry(head.name, repeat_bools(n, true)),
+        missing() => ff
+      };
+      let called = head.body.call_sites(call_sites_info(indirect: empty_map(), called: empty_map())).called;
+      init_facts(tail, sites, fields, next_up, next_fr, next_ff, callers.with_caller(head.name, called.map_entries()),
+        dirty.with_entry(head.name, true))
+    }
+  }
+}
+
+fn with_caller(self: map[bytes, list[bytes]], caller: bytes, callees: list[map_entry[bytes, bool]])
+  -> map[bytes, list[bytes]] {
+  match callees {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head.key, cons(head: caller, tail: match self.value_of(head.key) {
+      found(known) => known,
+      missing() => []
+    })).with_caller(caller, tail)
+  }
+}
+
+fn marked_dirty(self: map[bytes, bool], names: list[bytes]) -> map[bytes, bool] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, true).marked_dirty(tail)
+  }
+}
+
+fn callers_dirty(self: unique_facts, name: bytes) -> map[bytes, bool] {
+  match self.callers.value_of(name) {
+    found(names) => self.dirty.marked_dirty(names),
+    missing() => self.dirty
+  }
+}
+
+fn kill_param(self: unique_facts, callee: bytes, idx: i64) -> unique_facts {
+  match self.unique_params.value_of(callee) {
+    missing() => self,
+    found(flags) =>
+      if not flags.bool_at(idx) { self }
+      else {
+        self with { unique_params: self.unique_params.with_entry(callee, flags.with_bool_at(idx, false)), changed: true,
+          dirty: self.dirty.with_entry(callee, true) }
+      }
+  }
+}
+
+fn kill_ret(self: unique_facts, name: bytes) -> unique_facts {
+  match self.fresh_ret.value_of(name) {
+    found(v) =>
+      if v { self with { fresh_ret: self.fresh_ret.with_entry(name, false), changed: true, dirty: self.callers_dirty(name) } }
+      else { self },
+    missing() => self
+  }
+}
+
+fn kill_field(self: unique_facts, name: bytes, slot: i64) -> unique_facts {
+  match self.fresh_fields.value_of(name) {
+    missing() => self,
+    found(flags) =>
+      if not flags.bool_at(slot) { self }
+      else {
+        self with { fresh_fields: self.fresh_fields.with_entry(name, flags.with_bool_at(slot, false)), changed: true,
+          dirty: self.callers_dirty(name) }
+      }
+  }
+}
+
+fn kill_all_fields(self: unique_facts, name: bytes, slot: i64, count: i64) -> unique_facts {
+  if slot >= count { self } else { self.kill_field(name, slot).kill_all_fields(name, slot + 1, count) }
+}
+
+fn count_var_in_atoms(self: list[atom], name: bytes) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => (if head.mentions(name) { 1 } else { 0 }) + tail.count_var_in_atoms(name)
+  }
+}
+
+fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom], args: list[atom], idx: i64,
+  owned: map[bytes, bool], after_steps: list[step], after_result: value, has_after: bool,
+  outer_read: list[map[bytes, bool]]) -> unique_facts {
+  match args {
+    nil() => facts,
+    cons(head, tail) => {
+      let ok = match head.kind {
+        a_var(v) =>
+          owned.is_owned(v)
+            and all_args.count_var_in_atoms(v) == 1
+            and not outer_read.read_later(v)
+            and (not has_after or not after_steps.mentions_before(after_result, v)),
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+      };
+      let next_facts = if ok { facts } else { facts.kill_param(callee, idx) };
+      check_call_args(next_facts, callee, all_args, tail, idx + 1, owned, after_steps, after_result, has_after, outer_read)
+    }
+  }
+}
+
+record value_check {
+  facts: unique_facts,
+  owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]],
+  fresh: bool,
+  cases: list[case_slots]
+}
+
+fn check_value(facts: unique_facts, v: value, owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]],
+  after_steps: list[step], after_result: value, has_after: bool, later: map[bytes, bool],
+  outer_read: list[map[bytes, bool]]) -> value_check {
+  match v.kind {
+    v_atom(a) => {
+      let is_f = match a.kind {
+        a_var(name) =>
+          owned.is_owned(name)
+            and not outer_read.read_later(name)
+            and (not has_after or not after_steps.mentions_before(after_result, name)),
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+      };
+      let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
+      value_check(facts: facts, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
+        fresh: is_f, cases: cs)
+    },
+    v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) =>
+      value_check(facts: facts, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
+        fresh: false, cases: []),
+    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
+      value_check(facts: facts, owned: owned.drop_atom_owned(left).drop_atom_owned(right),
+        owned_cases: owned_cases.drop_atom_cases(left).drop_atom_cases(right), fresh: false, cases: []),
+    v_short(_, left, right) => {
+      let r = check_term_val(facts, right, owned.drop_atom_owned(left), owned_cases.drop_atom_cases(left), outer_read);
+      r with { fresh: false, cases: [] }
+    },
+    v_if(cond, then_t, else_t) => {
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
+      let base_owned = owned.drop_atom_owned(cond);
+      let base_cases = owned_cases.drop_atom_cases(cond);
+      let rt = check_term_val(facts, then_t, base_owned, base_cases, next_outer);
+      let re = check_term_val(rt.facts, else_t, base_owned, base_cases, next_outer);
+      value_check(facts: re.facts, owned: intersect_owned(rt.owned, re.owned), owned_cases: base_cases,
+        fresh: rt.fresh and re.fresh, cases: merge_cases(rt.cases, re.cases))
+    },
+    v_call(name, type_args, args) => {
+      let label = name.instance_label@compiler/source(type_args);
+      let f2 = check_call_args(facts, label, args, args, 0, owned, after_steps, after_result, has_after, outer_read);
+      let is_f = match f2.fresh_ret.value_of(label) {
+        found(b) => b,
+        missing() => false
+      };
+      value_check(facts: f2, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
+        fresh: is_f, cases: [])
+    },
+    v_call_indirect(callee, args) =>
+      value_check(facts: facts, owned: owned.drop_atom_owned(callee).drop_atoms_owned(args),
+        owned_cases: owned_cases.drop_atom_cases(callee).drop_atoms_cases(args), fresh: false, cases: []),
+    v_builtin(which, args) =>
+      if which.is_pure_vec_read() {
+        value_check(facts: facts, owned: owned, owned_cases: owned_cases, fresh: false, cases: [])
+      } else {
+        value_check(facts: facts, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
+          fresh: which.is_fresh_vec_builtin(), cases: [])
+      },
+    v_world(_, _, _, _, args) =>
+      value_check(facts: facts, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
+        fresh: false, cases: []),
+    v_make(tagged, case_index, fields) => {
+      let cs = if tagged {
+        [case_slots(case_index: case_index,
+          slots: placed_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read))]
+      } else { [] };
+      value_check(facts: facts, owned: owned.drop_placed_owned(fields),
+        owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
+    },
+    v_block(body) => {
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
+      check_term_val(facts, body, owned, owned_cases, next_outer)
+    },
+    v_region(body, _, _) => {
+      let r = check_term_val(facts, body, empty_map(), empty_map(), []);
+      r with { owned: owned, owned_cases: owned_cases }
+    },
+    v_switch(scrutinee, arms) => {
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
+      let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
+      let base_owned = owned.drop_atom_owned(scrutinee);
+      let base_cases = owned_cases.drop_atom_cases(scrutinee);
+      check_arms_val(facts, arms, base_owned, base_cases, cs, next_outer, true, base_owned, [])
+    }
+  }
+}
+
+fn check_arms_val(facts: unique_facts, arms: list[ir_arm], base_owned: map[bytes, bool],
+  base_cases: map[bytes, list[case_slots]], sc_cases: list[case_slots],
+  outer_read: list[map[bytes, bool]], all_fresh: bool, acc_owned: map[bytes, bool],
+  acc_cases: list[case_slots]) -> value_check {
+  match arms {
+    nil() => value_check(facts: facts, owned: acc_owned, owned_cases: base_cases, fresh: all_fresh, cases: acc_cases),
+    cons(head, tail) => {
+      let arm_owned = arm_case_owned(base_owned, head, sc_cases);
+      let r = check_term_val(facts, head.body, arm_owned, base_cases.drop_names_cases(head.bound_names()), outer_read);
+      check_arms_val(r.facts, tail, base_owned, base_cases, sc_cases, outer_read,
+        all_fresh and r.fresh, intersect_owned(acc_owned, r.owned), merge_cases(acc_cases, r.cases))
+    }
+  }
+}
+
+fn check_steps_val(facts: unique_facts, steps: list[step], result: value, reads: list[map[bytes, bool]],
+  owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> value_check {
+  match steps {
+    nil() => check_value(facts, result, owned, owned_cases, [], result, false, empty_map(), outer_read),
+    cons(head, tail) => {
+      match head {
+        st_let(name, _, bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = r.owned.with_entry(name, r.fresh);
+          let next_cases = match r.cases {
+            nil() => r.owned_cases.with_entry(name, []),
+            cons(_, _) => r.owned_cases.with_entry(name, r.cases)
+          };
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), next_owned, next_cases, outer_read)
+        },
+        st_run(bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), r.owned, r.owned_cases, outer_read)
+        },
+        st_fields(names, bound) => {
+          let r = check_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = match bound.kind {
+            v_call(callee, type_args, _) => {
+              let label = callee.instance_label@compiler/source(type_args);
+              match r.facts.fresh_fields.value_of(label) {
+                found(flags) => r.owned.bind_fresh_fields(names, flags),
+                missing() => r.owned.drop_names_owned(names)
+              }
+            },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => r.owned.drop_names_owned(names)
+          };
+          check_steps_val(r.facts, tail, result, reads.rest_reads(), next_owned,
+            r.owned_cases.drop_names_cases(names), outer_read)
+        }
+      }
+    }
+  }
+}
+
+fn check_term_val(facts: unique_facts, t: term, owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> value_check {
+  check_steps_val(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, outer_read)
+}
+
+fn check_returned_fields_make(facts: unique_facts, fn_name: bytes, all_fields: list[placed_atom],
+  fields: list[placed_atom], owned: map[bytes, bool]) -> unique_facts {
+  match fields {
+    nil() => facts,
+    cons(head, tail) => {
+      let ok = match head.value.kind {
+        a_var(v) => owned.is_owned(v) and all_fields.count_var_in_placed(v) == 1,
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+      };
+      let next = if ok { facts } else { facts.kill_field(fn_name, head.slot) };
+      check_returned_fields_make(next, fn_name, all_fields, tail, owned)
+    }
+  }
+}
+
+fn check_returned_fields_term(facts: unique_facts, fn_name: bytes, count: i64, t: term,
+  owned: map[bytes, bool]) -> unique_facts {
+  check_returned_fields_steps(facts, fn_name, count, t.steps, t.result, t.steps.reads_after(t.result), owned)
+}
+
+fn check_returned_fields_steps(facts: unique_facts, fn_name: bytes, count: i64, steps: list[step],
+  result: value, reads: list[map[bytes, bool]], owned: map[bytes, bool]) -> unique_facts {
+  match steps {
+    nil() => check_returned_fields_val(facts, fn_name, count, result, owned),
+    cons(head, tail) => {
+      match head {
+        st_let(name, _, bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(),
+            r.owned.with_entry(name, r.fresh))
+        },
+        st_run(bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(), r.owned)
+        },
+        st_fields(names, bound) => {
+          let r = check_value(facts, bound, owned, empty_map(), tail, result, true, reads.first_reads(), []);
+          let next_owned = match bound.kind {
+            v_call(callee, type_args, _) => {
+              let label = callee.instance_label@compiler/source(type_args);
+              match r.facts.fresh_fields.value_of(label) {
+                found(flags) => r.owned.bind_fresh_fields(names, flags),
+                missing() => r.owned.drop_names_owned(names)
+              }
+            },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => r.owned.drop_names_owned(names)
+          };
+          check_returned_fields_steps(r.facts, fn_name, count, tail, result, reads.rest_reads(), next_owned)
+        }
+      }
+    }
+  }
+}
+
+fn check_returned_fields_arms(facts: unique_facts, fn_name: bytes, count: i64, arms: list[ir_arm],
+  owned: map[bytes, bool]) -> unique_facts {
+  match arms {
+    nil() => facts,
+    cons(head, tail) =>
+      check_returned_fields_arms(
+        check_returned_fields_term(facts, fn_name, count, head.body, owned.drop_names_owned(head.bound_names())),
+        fn_name, count, tail, owned)
+  }
+}
+
+fn check_returned_fields_val(facts: unique_facts, fn_name: bytes, count: i64, v: value,
+  owned: map[bytes, bool]) -> unique_facts {
+  match v.kind {
+    v_make(_, _, fields) => check_returned_fields_make(facts, fn_name, fields, fields, owned),
+    v_if(cond, then_t, else_t) => {
+      let base = owned.drop_atom_owned(cond);
+      let f1 = check_returned_fields_term(facts, fn_name, count, then_t, base);
+      check_returned_fields_term(f1, fn_name, count, else_t, base)
+    },
+    v_block(body) => check_returned_fields_term(facts, fn_name, count, body, owned),
+    v_switch(scrutinee, arms) => check_returned_fields_arms(facts, fn_name, count, arms, owned.drop_atom_owned(scrutinee)),
+    v_call(callee, type_args, _) => {
+      let label = callee.instance_label@compiler/source(type_args);
+      match facts.fresh_fields.value_of(label) {
+        found(flags) => merge_callee_fields(facts, fn_name, flags, 0, count),
+        missing() => facts.kill_all_fields(fn_name, 0, count)
+      }
+    },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_get(_, _, _, _) | v_region(_, _, _) => facts.kill_all_fields(fn_name, 0, count)
+  }
+}
+
+fn merge_callee_fields(facts: unique_facts, fn_name: bytes, flags: list[bool], slot: i64, count: i64) -> unique_facts {
+  if slot >= count { facts }
+  else {
+    let next = if flags.bool_at(slot) { facts } else { facts.kill_field(fn_name, slot) };
+    merge_callee_fields(next, fn_name, flags, slot + 1, count)
+  }
+}
+
+fn check_func_once(facts: unique_facts, f: ir_func) -> unique_facts {
+  let flags = match facts.unique_params.value_of(f.name) {
+    found(fl) => fl,
+    missing() => []
+  };
+  let start_owned = params_owned(f.params, flags, empty_map());
+  let r = check_term_val(facts, f.body, start_owned, empty_map(), []);
+  let after_ret = if r.fresh { r.facts } else { r.facts.kill_ret(f.name) };
+  match after_ret.field_counts.value_of(f.name) {
+    found(count) => check_returned_fields_term(after_ret, f.name, count, f.body, start_owned),
+    missing() => after_ret
+  }
+}
+
+fn check_funcs_once(facts: unique_facts, funcs: list[ir_func]) -> unique_facts {
+  match funcs {
+    nil() => facts,
+    cons(head, tail) =>
+      if not facts.dirty.is_owned(head.name) { check_funcs_once(facts, tail) }
+      else {
+        check_funcs_once(region { check_func_once(facts with { dirty: facts.dirty.with_entry(head.name, false) }, head) },
+          tail)
+      }
+  }
+}
+
+fn solve_unique(facts: unique_facts, funcs: list[ir_func]) -> unique_facts {
+  let next = region { check_funcs_once(facts with { changed: false }, funcs) };
+  if next.changed { solve_unique(next, funcs) } else { next }
+}

@@ -1,0 +1,357 @@
+fn is_fresh_vec_builtin(self: machine_op@compiler/check/builtins) -> bool {
+  match self {
+    m_vec_empty() | m_vec_with_capacity(_) | m_vec_pushed(_) | m_vec_with_at(_) | m_vec_truncated(_)
+      | m_vec_pushed_in_place(_) | m_vec_with_at_in_place(_) | m_vec_truncated_in_place(_) => true,
+    m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
+      | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)
+      | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
+      | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+      | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_at(_) | m_vec_at_unchecked(_)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false
+  }
+}
+
+fn is_pure_vec_read(self: machine_op@compiler/check/builtins) -> bool {
+  match self {
+    m_len() | m_vec_at(_) | m_vec_at_unchecked(_) => true,
+    m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
+      | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_expect() | m_rotate_right(_)
+      | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
+      | m_compared_bytes() | m_function_hash() | m_fn_case_index() | m_function_count(_) | m_function_at(_, _)
+      | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty() | m_vec_with_capacity(_)
+      | m_vec_with_at(_) | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
+      | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false
+  }
+}
+
+record unique_facts {
+  unique_params: map[bytes, list[bool]],
+  fresh_ret: map[bytes, bool],
+  fresh_fields: map[bytes, list[bool]],
+  field_counts: map[bytes, i64],
+  changed: bool,
+  callers: map[bytes, list[bytes]],
+  dirty: map[bytes, bool]
+}
+
+fn is_owned(self: map[bytes, bool], name: bytes) -> bool {
+  match self.value_of(name) {
+    found(v) => v,
+    missing() => false
+  }
+}
+
+fn drop_atom_owned(self: map[bytes, bool], a: atom) -> map[bytes, bool] {
+  match a.kind {
+    a_var(name) => if self.is_owned(name) { self.with_entry(name, false) } else { self },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn drop_atoms_owned(self: map[bytes, bool], args: list[atom]) -> map[bytes, bool] {
+  match args {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_owned(head).drop_atoms_owned(tail)
+  }
+}
+
+fn drop_placed_owned(self: map[bytes, bool], fields: list[placed_atom]) -> map[bytes, bool] {
+  match fields {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_owned(head.value).drop_placed_owned(tail)
+  }
+}
+
+fn drop_names_owned(self: map[bytes, bool], names: list[bytes]) -> map[bytes, bool] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, false).drop_names_owned(tail)
+  }
+}
+
+fn count_var_in_placed(self: list[placed_atom], name: bytes) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => (if head.value.mentions(name) { 1 } else { 0 }) + tail.count_var_in_placed(name)
+  }
+}
+
+record case_slots {
+  case_index: i64,
+  slots: list[bool]
+}
+
+fn placed_slot_fresh(all_fields: list[placed_atom], slot: i64, owned: map[bytes, bool],
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> bool {
+  match all_fields {
+    nil() => false,
+    cons(head, tail) =>
+      if head.slot == slot {
+        match head.value.kind {
+          a_var(v) =>
+            owned.is_owned(v)
+              and all_fields.count_var_in_placed(v) == 1
+              and not outer_read.read_later(v)
+              and (not has_after or not after_steps.mentions_before(after_result, v)),
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+        }
+      } else {
+        placed_slot_fresh(tail, slot, owned, after_steps, after_result, has_after, outer_read)
+      }
+  }
+}
+
+fn placed_fresh_list(all_fields: list[placed_atom], slot: i64, count: i64, owned: map[bytes, bool],
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[bool] {
+  if slot >= count { [] }
+  else {
+    cons(
+      head: placed_slot_fresh(all_fields, slot, owned, after_steps, after_result, has_after, outer_read),
+      tail: placed_fresh_list(all_fields, slot + 1, count, owned, after_steps, after_result, has_after, outer_read))
+  }
+}
+
+fn and_bools(a: list[bool], b: list[bool]) -> list[bool] {
+  match a {
+    nil() => [],
+    cons(ha, ta) => match b {
+      nil() => [],
+      cons(hb, tb) => cons(head: ha and hb, tail: and_bools(ta, tb))
+    }
+  }
+}
+
+fn find_case_slots(self: list[case_slots], ci: i64) -> maybe[list[bool]] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.case_index == ci { found(value: head.slots) } else { tail.find_case_slots(ci) }
+  }
+}
+
+fn merge_one_case(self: list[case_slots], item: case_slots) -> list[case_slots] {
+  match self {
+    nil() => [item],
+    cons(head, tail) =>
+      if head.case_index == item.case_index {
+        cons(head: case_slots(case_index: head.case_index, slots: and_bools(head.slots, item.slots)), tail: tail)
+      } else {
+        cons(head: head, tail: tail.merge_one_case(item))
+      }
+  }
+}
+
+fn merge_cases(a: list[case_slots], b: list[case_slots]) -> list[case_slots] {
+  match b {
+    nil() => a,
+    cons(head, tail) => merge_cases(a.merge_one_case(head), tail)
+  }
+}
+
+fn arm_case_owned(base: map[bytes, bool], arm: ir_arm, cs: list[case_slots]) -> map[bytes, bool] {
+  match arm.cases {
+    cons(only, rest) => match rest {
+      nil() => match cs.find_case_slots(only.case_index) {
+        found(flags) => base.bind_fresh_fields(only.binders, flags),
+        missing() => base.drop_names_owned(arm.bound_names())
+      },
+      cons(_, _) => base.drop_names_owned(arm.bound_names())
+    },
+    nil() => base
+  }
+}
+
+fn drop_atom_cases(self: map[bytes, list[case_slots]], a: atom) -> map[bytes, list[case_slots]] {
+  match a.kind {
+    a_var(name) => if self.contains(name) { self.with_entry(name, []) } else { self },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn drop_atoms_cases(self: map[bytes, list[case_slots]], args: list[atom]) -> map[bytes, list[case_slots]] {
+  match args {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_cases(head).drop_atoms_cases(tail)
+  }
+}
+
+fn drop_placed_cases(self: map[bytes, list[case_slots]], fields: list[placed_atom]) -> map[bytes, list[case_slots]] {
+  match fields {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_cases(head.value).drop_placed_cases(tail)
+  }
+}
+
+fn drop_names_cases(self: map[bytes, list[case_slots]], names: list[bytes]) -> map[bytes, list[case_slots]] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, []).drop_names_cases(tail)
+  }
+}
+
+fn switch_cases_for(scrutinee: atom, owned_cases: map[bytes, list[case_slots]],
+  after_steps: list[step], after_result: value, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[case_slots] {
+  match scrutinee.kind {
+    a_var(name) =>
+      if outer_read.read_later(name) or (has_after and after_steps.mentions_before(after_result, name)) { [] }
+      else {
+        match owned_cases.value_of(name) {
+          found(cs) => cs,
+          missing() => []
+        }
+      },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => []
+  }
+}
+
+fn intersect_owned(a: map[bytes, bool], b: map[bytes, bool]) -> map[bytes, bool] {
+  a.map_entries().intersect_entries(b, empty_map())
+}
+
+fn intersect_entries(self: list[map_entry[bytes, bool]], other: map[bytes, bool], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => acc,
+    cons(head, tail) =>
+      tail.intersect_entries(other,
+        if head.value and other.is_owned(head.key) { acc.with_entry(head.key, true) } else { acc })
+  }
+}
+
+fn mark_atom_read(self: map[bytes, bool], a: atom) -> map[bytes, bool] {
+  match a.kind {
+    a_var(name) => self.with_entry(name, true),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn mark_atoms_read(self: map[bytes, bool], args: list[atom]) -> map[bytes, bool] {
+  match args {
+    nil() => self,
+    cons(head, tail) => self.mark_atom_read(head).mark_atoms_read(tail)
+  }
+}
+
+fn mark_placed_read(self: map[bytes, bool], fields: list[placed_atom]) -> map[bytes, bool] {
+  match fields {
+    nil() => self,
+    cons(head, tail) => self.mark_atom_read(head.value).mark_placed_read(tail)
+  }
+}
+
+fn mark_value_read(self: map[bytes, bool], v: value) -> map[bytes, bool] {
+  match v.kind {
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) => self.mark_atom_read(a),
+    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
+      self.mark_atom_read(left).mark_atom_read(right),
+    v_short(_, left, right) => self.mark_atom_read(left).mark_term_read(right),
+    v_if(cond, then_t, else_t) => self.mark_atom_read(cond).mark_term_read(then_t).mark_term_read(else_t),
+    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) => self.mark_atoms_read(args),
+    v_call_indirect(callee, args) => self.mark_atom_read(callee).mark_atoms_read(args),
+    v_make(_, _, fields) => self.mark_placed_read(fields),
+    v_block(body) | v_region(body, _, _) => self.mark_term_read(body),
+    v_switch(scrutinee, arms) => self.mark_atom_read(scrutinee).mark_arms_read(arms)
+  }
+}
+
+fn mark_arms_read(self: map[bytes, bool], arms: list[ir_arm]) -> map[bytes, bool] {
+  match arms {
+    nil() => self,
+    cons(head, tail) => self.mark_term_read(head.body).mark_arms_read(tail)
+  }
+}
+
+fn mark_steps_read(self: map[bytes, bool], steps: list[step], result: value) -> map[bytes, bool] {
+  match steps {
+    nil() => self.mark_value_read(result),
+    cons(head, tail) => match head {
+      st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) =>
+        self.mark_value_read(bound).mark_steps_read(tail, result)
+    }
+  }
+}
+
+fn mark_term_read(self: map[bytes, bool], t: term) -> map[bytes, bool] {
+  self.mark_steps_read(t.steps, t.result)
+}
+
+fn collect_after_reads(outer: list[map[bytes, bool]], owned: map[bytes, bool],
+  owned_cases: map[bytes, list[case_slots]], later: map[bytes, bool], has_after: bool) -> list[map[bytes, bool]] {
+  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0) { cons(head: later, tail: outer) }
+  else { outer }
+}
+
+fn read_later(self: list[map[bytes, bool]], name: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => head.is_owned(name) or tail.read_later(name)
+  }
+}
+
+fn bound_value(self: step) -> value {
+  match self {
+    st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound
+  }
+}
+
+fn reads_after(self: list[step], result: value) -> list[map[bytes, bool]] {
+  match self {
+    nil() => [],
+    cons(_, tail) => {
+      let rest = tail.reads_after(result);
+      let here = match tail {
+        nil() => empty_map().mark_value_read(result),
+        cons(next, _) => match rest {
+          nil() => empty_map().mark_value_read(result),
+          cons(after_next, _) => after_next.mark_value_read(next.bound_value())
+        }
+      };
+      cons(head: here, tail: rest)
+    }
+  }
+}
+
+fn first_reads(self: list[map[bytes, bool]]) -> map[bytes, bool] {
+  match self {
+    nil() => empty_map(),
+    cons(head, _) => head
+  }
+}
+
+fn rest_reads(self: list[map[bytes, bool]]) -> list[map[bytes, bool]] {
+  match self {
+    nil() => [],
+    cons(_, tail) => tail
+  }
+}
+
+fn bind_fresh_fields(self: map[bytes, bool], names: list[bytes], flags: list[bool]) -> map[bytes, bool] {
+  match names {
+    nil() => self,
+    cons(head, tail) => match flags {
+      nil() => self.with_entry(head, false).bind_fresh_fields(tail, []),
+      cons(f, rest) => self.with_entry(head, f).bind_fresh_fields(tail, rest)
+    }
+  }
+}
+
+fn params_owned(params: list[bytes], flags: list[bool], acc: map[bytes, bool]) -> map[bytes, bool] {
+  match params {
+    nil() => acc,
+    cons(head, tail) => match flags {
+      nil() => params_owned(tail, [], acc),
+      cons(f, rest) => params_owned(tail, rest, if f { acc.with_entry(head, true) } else { acc })
+    }
+  }
+}
