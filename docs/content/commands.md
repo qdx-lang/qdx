@@ -139,7 +139,7 @@ Builds the program's tests, then runs each one, or only the one named, or only t
 
 With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted), skips equivalent mutants via Trivial Compiler Equivalence (identical post-optimisation machine code) and condition-proven non-zero boundary checks, runs each function's tests against each remaining mutant (caching both passing and killed outcomes by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and killing infinite-loop mutants on timeout), prints each surviving mutant with its source position, and exits with 0 only when every mutant is killed.
 
-With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints a summary line for every directory that holds a `.qdx` file, whether or not it has tests, and then the workspace total, so code no test reaches is never left out. A directory where more than one file declares `main` holds separate programs, as `benches/` does, so each of its files gets a line of its own.
+With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints a summary line for every directory that holds a `.qdx` file, whether or not it has tests, and then the workspace total, so code no test reaches is never left out.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
@@ -156,10 +156,10 @@ With no program, it runs the tests of every directory in the workspace that decl
 ## Run benchmarks
 
 ```sh
-bootstrap/qdx bench <file-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>]
+bootstrap/qdx bench <program-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>]
 ```
 
-Runs benchmark `.qdx` files. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
+Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
 
 ```qdx
 fn sum_to(n: i64, total: i64) -> i64 {
