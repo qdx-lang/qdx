@@ -1,0 +1,241 @@
+const fill_mark = "%fill"
+
+const cell_mark = "%cell"
+
+const hole_mark = "%hole"
+
+const value_mark = "%value"
+
+const later_mark = "%later"
+
+const first_mark = "%first"
+
+const dest_param = "%dest"
+
+const first_param = "%start"
+
+record site { before: list[step@compiler/ir/tree], at: pos@compiler/source, tagged: bool, case_index: i64, fields: list[placed_atom@compiler/ir/tree],
+  slot: i64, args: list[atom@compiler/ir/tree] }
+
+record filling { label: bytes, fill: bytes, dest: atom@compiler/ir/tree, first: atom@compiler/ir/tree }
+
+ambient mut trmc_next: i64
+
+fn fresh_trmc_id() -> i64 {
+  let n = trmc_next;
+  trmc_next = n + 1;
+  n
+}
+
+fn slot_holding(self: list[placed_atom@compiler/ir/tree], name: bytes) -> maybe[i64] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match head.value.kind {
+      a_var(held) => if held == name { found(value: head.slot) } else { tail.slot_holding(name) },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.slot_holding(name)
+    }
+  }
+}
+
+fn self_call_args(self: value@compiler/ir/tree, label: bytes) -> maybe[list[atom@compiler/ir/tree]] {
+  match self.kind {
+    v_call(name, type_args, args) =>
+      if label.starts_at(name, 0) and name.call_label@compiler/ir/tree(type_args) == label { found(value: args) } else { missing() },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn last_step(self: list[step@compiler/ir/tree]) -> maybe[step@compiler/ir/tree] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => match tail {
+      nil() => found(value: head),
+      cons(_, _) => tail.last_step()
+    }
+  }
+}
+
+fn without_last(self: list[step@compiler/ir/tree]) -> list[step@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match tail {
+      nil() => [],
+      cons(_, _) => cons(head: head, tail: tail.without_last())
+    }
+  }
+}
+
+fn site_from(self: list[step@compiler/ir/tree], label: bytes, at: pos@compiler/source, tagged: bool, case_index: i64,
+  fields: list[placed_atom@compiler/ir/tree]) -> maybe[site] {
+  match self.last_step() {
+    missing() => missing(),
+    found(last) => match last {
+      st_let(name, made, bound) => if not made { missing() } else {
+        match bound.self_call_args(label) {
+          missing() => missing(),
+          found(args) => match fields.slot_holding(name) {
+            missing() => missing(),
+            found(slot) => found(value: site(before: self.without_last(), at: at, tagged: tagged,
+              case_index: case_index, fields: fields, slot: slot, args: args))
+          }
+        }
+      },
+      st_run(_) | st_fields(_, _) => missing()
+    }
+  }
+}
+
+fn site_of(self: term@compiler/ir/tree, label: bytes) -> maybe[site] {
+  match self.result.kind {
+    v_make(tagged, case_index, fields) => self.steps.site_from(label, self.result.at, tagged, case_index, fields),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_switch(_, _) => missing()
+  }
+}
+
+fn arms_have_site(self: list[ir_arm@compiler/ir/tree], label: bytes) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => if head.body.has_site(label) { true } else { tail.arms_have_site(label) }
+  }
+}
+
+fn has_site(self: term@compiler/ir/tree, label: bytes) -> bool {
+  match self.site_of(label) {
+    found(_) => true,
+    missing() => match self.result.kind {
+      v_if(_, then_term, else_term) => if then_term.has_site(label) { true } else { else_term.has_site(label) },
+      v_switch(_, arms) => arms.arms_have_site(label),
+      v_block(body) => body.has_site(label),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => false
+    }
+  }
+}
+
+fn with_hole(self: list[placed_atom@compiler/ir/tree], slot: i64, at: pos@compiler/source) -> list[placed_atom@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: if head.slot == slot { placed_atom@compiler/ir/tree(slot: slot, value: atom@compiler/ir/tree(at: at, kind: a_int@compiler/ir/tree(value: 0))) } else { head },
+      tail: tail.with_hole(slot, at))
+  }
+}
+
+fn var_atom(at: pos@compiler/source, name: bytes) -> atom@compiler/ir/tree { atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: name)) }
+
+fn atom_term(at: pos@compiler/source, a: atom@compiler/ir/tree) -> term@compiler/ir/tree { term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at, kind: v_atom@compiler/ir/tree(a: a))) }
+
+fn stored(at: pos@compiler/source, dest: atom@compiler/ir/tree, held: atom@compiler/ir/tree) -> value@compiler/ir/tree {
+  value@compiler/ir/tree(at: at, kind: v_builtin@compiler/ir/tree(which: m_raw_store@compiler/check/builtins(), args: [dest, held]))
+}
+
+fn has_dest(self: filling, at: pos@compiler/source) -> value@compiler/ir/tree {
+  value@compiler/ir/tree(at: at, kind: v_compare@compiler/ir/tree(op: cmp_ne@compiler/check/checked(), compared: t_i64@compiler/source(), left: self.dest,
+    right: atom@compiler/ir/tree(at: at, kind: a_int@compiler/ir/tree(value: 0))))
+}
+
+fn later_name(next: i64) -> bytes { later_mark ++ next.to_text() }
+
+fn site_filled(self: filling, s: site, next: i64) -> term@compiler/ir/tree {
+  let cell = cell_mark ++ next.to_text();
+  let hole = hole_mark ++ next.to_text();
+  let later = later_name(next);
+  let first = first_mark ++ next.to_text();
+  let offset = scalar_field_offset@compiler/check/checked(s.tagged, s.slot);
+  term@compiler/ir/tree(steps: s.before ++ [
+      st_let@compiler/ir/tree(name: cell, made: false, value: value@compiler/ir/tree(at: s.at,
+        kind: v_make@compiler/ir/tree(tagged: s.tagged, case_index: s.case_index, fields: s.fields.with_hole(s.slot, s.at)))),
+      st_let@compiler/ir/tree(name: later, made: false, value: self.has_dest(s.at)),
+      st_let@compiler/ir/tree(name: first, made: false, value: value@compiler/ir/tree(at: s.at, kind: v_if@compiler/ir/tree(cond: var_atom(s.at, later),
+        then_term: term@compiler/ir/tree(steps: [st_run@compiler/ir/tree(value: stored(s.at, self.dest, var_atom(s.at, cell)))],
+          result: value@compiler/ir/tree(at: s.at, kind: v_atom@compiler/ir/tree(a: self.first))),
+        else_term: atom_term(s.at, var_atom(s.at, cell))))),
+      st_let@compiler/ir/tree(name: hole, made: true, value: value@compiler/ir/tree(at: s.at, kind: v_binary@compiler/ir/tree(op: arith_add@compiler/check/checked(),
+        kind: ik_i64@compiler/source(), shift_signed: false,
+        left: var_atom(s.at, cell), right: atom@compiler/ir/tree(at: s.at, kind: a_int@compiler/ir/tree(value: offset)))))],
+    result: value@compiler/ir/tree(at: s.at, kind: v_call@compiler/ir/tree(name: self.fill, type_args: [],
+      args: s.args ++ [var_atom(s.at, hole), var_atom(s.at, first)])))
+}
+
+fn leaf_filled(self: filling, t: term@compiler/ir/tree, next: i64) -> term@compiler/ir/tree {
+  let at = t.result.at;
+  let held = value_mark ++ next.to_text();
+  let later = later_name(next);
+  term@compiler/ir/tree(steps: t.steps ++ [st_let@compiler/ir/tree(name: held, made: false, value: t.result), st_let@compiler/ir/tree(name: later, made: false, value: self.has_dest(at))],
+    result: value@compiler/ir/tree(at: at, kind: v_if@compiler/ir/tree(cond: var_atom(at, later),
+      then_term: term@compiler/ir/tree(steps: [st_run@compiler/ir/tree(value: stored(at, self.dest, var_atom(at, held)))],
+        result: value@compiler/ir/tree(at: at, kind: v_atom@compiler/ir/tree(a: self.first))),
+      else_term: atom_term(at, var_atom(at, held)))))
+}
+
+fn with_result(self: term@compiler/ir/tree, kind: value_kind@compiler/ir/tree) -> term@compiler/ir/tree {
+  term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at, kind: kind))
+}
+
+fn filled_arms(self: filling, arms: list[ir_arm@compiler/ir/tree], done: list[ir_arm@compiler/ir/tree]) -> list[ir_arm@compiler/ir/tree] {
+  match arms {
+    nil() => done.reversed(),
+    cons(head, tail) => {
+      let b = self.filled_term(head.body);
+      self.filled_arms(tail, cons(head: ir_arm@compiler/ir/tree(cases: head.cases, body: b), tail: done))
+    }
+  }
+}
+
+fn filled_term(self: filling, t: term@compiler/ir/tree) -> term@compiler/ir/tree {
+  match t.site_of(self.label) {
+    found(s) => self.site_filled(s, fresh_trmc_id()),
+    missing() => match t.result.kind {
+      v_if(cond, then_term, else_term) => {
+        let a = self.filled_term(then_term);
+        let b = self.filled_term(else_term);
+        t.with_result(v_if@compiler/ir/tree(cond: cond, then_term: a, else_term: b))
+      },
+      v_switch(scrutinee, arms) =>
+        t.with_result(v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: self.filled_arms(arms, []))),
+      v_block(body) => t.with_result(v_block@compiler/ir/tree(body: self.filled_term(body))),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) =>
+        self.leaf_filled(t, fresh_trmc_id())
+    }
+  }
+}
+
+fn param_atoms(self: list[bytes], at: pos@compiler/source) -> list[atom@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: var_atom(at, head), tail: tail.param_atoms(at))
+  }
+}
+
+fn filled_funcs(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if head.body.has_site(head.name) {
+        let at = head.body.result.at;
+        let zero = atom@compiler/ir/tree(at: at, kind: a_int@compiler/ir/tree(value: 0));
+        let context = filling(label: head.name, fill: head.name ++ fill_mark, dest: var_atom(at, dest_param),
+          first: var_atom(at, first_param));
+        let forwarded = term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at,
+          kind: v_call@compiler/ir/tree(name: context.fill, type_args: [], args: head.params.param_atoms(at) ++ [zero, zero])));
+        let filled = with mut trmc_next = 0 { context.filled_term(head.body) };
+        cons(head: head with { body: forwarded },
+          tail: cons(head: ir_func@compiler/ir/tree(name: context.fill, params: head.params ++ [dest_param, first_param],
+            param_ymm: head.param_ymm ++ [false, false], ret_ymm: head.ret_ymm,
+            body: filled), tail: tail.filled_funcs()))
+      } else { cons(head: head, tail: tail.filled_funcs()) }
+  }
+}
+
+pub fn with_cells_filled_in_place(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().filled_funcs())
+}
