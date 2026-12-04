@@ -1,7 +1,7 @@
 # BLAKE3
 
-- **Source:** [`benches/blake3.qdx`](../../benches/blake3.qdx)
-- **Run:** `bootstrap/qdx bench benches/blake3.qdx` (deterministic) / `bootstrap/qdx bench benches/blake3.qdx --time --pin-cpu <core>` (wall-clock)
+- **Source:** [`benches/blake3`](../../benches/blake3/blake3.qdx)
+- **Run:** `bootstrap/qdx bench benches/blake3` (deterministic) / `bootstrap/qdx bench benches/blake3 --time --pin-cpu <core>` (wall-clock)
 
 ## Deterministic (machine-independent)
 
@@ -32,4 +32,4 @@ Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in 
 ## Notes
 
 - Uses 8-way AVX2 (`u32x8`) for inputs `>= 8 KiB` and scalar compression for smaller chunks; constant `48 B` heap is the returned 32-byte digest header + payload.
-- Run larger sizes on demand with `bootstrap/qdx bench benches/blake3.qdx --size 1048576 --time --pin-cpu <core>`.
+- Run larger sizes on demand with `bootstrap/qdx bench benches/blake3 --size 1048576 --time --pin-cpu <core>`.
