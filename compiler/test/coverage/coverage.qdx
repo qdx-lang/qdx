@@ -235,20 +235,80 @@ fn parse_cov_tally(self: bytes, so_far: cov_tally) -> cov_tally {
     shells: so_far.shells + shells_n)
 }
 
-fn cov_dir_line(directory: bytes, t: cov_tally) -> bytes {
+fn cov_target_line(target: bytes, t: cov_tally) -> bytes {
   let pct = if t.pure_total == 0 { 100 } else { t.pure_tested * 100 / t.pure_total };
   let mixed_part = if t.mixed == 0 { "" } else { ", " ++ t.mixed.to_text() ++ " mixed" };
-  directory ++ ": " ++ t.pure_tested.to_text() ++ "/" ++ t.pure_total.to_text()
+  target ++ ": " ++ t.pure_tested.to_text() ++ "/" ++ t.pure_total.to_text()
     ++ " pure (" ++ pct.to_text() ++ "%)" ++ mixed_part ++ "\n"
 }
 
-fn ran_coverage_directory(runner: i64, directory: bytes, so_far: cov_tally) -> cov_tally {
+record source_file { path: bytes, declares_main: bool }
+
+fn declares_main(self: list[token@compiler/lex]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => match tail {
+      nil() => false,
+      cons(next, _) =>
+        (head.keyword_of@compiler/parse() == "fn" and next.ident_of@compiler/parse() == "main") or tail.declares_main()
+    }
+  }
+}
+test declares_main_finds_only_a_function_named_main {
+  let no_tokens: list[token@compiler/lex] = [];
+  tokenize@compiler/lex("a.qdx", "fn main() -> i64 { 0 }").declares_main()
+    and not tokenize@compiler/lex("a.qdx", "fn mainly() -> i64 { 0 }\nconst main = 1").declares_main()
+    and not no_tokens.declares_main()
+}
+
+fn coverage_targets_of(self: list[source_file], directory: bytes) -> list[bytes] {
+  let programs = self.folded(0, |count, file| if file.declares_main { count + 1 } else { count });
+  if self == [] { [] } else if programs > 1 { self.mapped(|file| file.path) } else { [directory] }
+}
+test coverage_targets_of_splits_only_a_directory_of_programs {
+  let one = [source_file(path: "d/a.qdx", declares_main: true), source_file(path: "d/b.qdx", declares_main: false)];
+  let two = [source_file(path: "d/a.qdx", declares_main: true), source_file(path: "d/b.qdx", declares_main: true)];
+  let none: list[source_file] = [];
+  one.coverage_targets_of("d") == ["d"] and two.coverage_targets_of("d") == ["d/a.qdx", "d/b.qdx"]
+    and none.coverage_targets_of("d") == []
+}
+
+fn source_files_in(directory: bytes, names: list[bytes]) -> list[source_file] using (io@core/sys) {
+  match names {
+    nil() => [],
+    cons(head, tail) => {
+      let path = directory ++ "/" ++ head;
+      let rest = source_files_in(directory, tail);
+      if head.ends_with(source_ending@compiler/workspace) and is_file@std/io(path) {
+        let main = region { tokenize@compiler/lex(path, read_file@std/io(path).unwrap()).declares_main() };
+        cons(head: source_file(path: path, declares_main: main), tail: rest)
+      } else { rest }
+    }
+  }
+}
+
+fn coverage_targets(directory: bytes, names: list[bytes]) -> list[bytes] using (io@core/sys) {
+  match names {
+    nil() => [],
+    cons(head, tail) => {
+      let path = if directory.len() == 0 { head } else { directory ++ "/" ++ head };
+      let here = if head.is_module_name@compiler/lex() and is_directory@std/io(path)
+        and not (directory.len() == 0 and head == output_directory@compiler/test/run) {
+        let entries = file_names@std/io(path).unwrap();
+        source_files_in(path, entries).coverage_targets_of(path) ++ coverage_targets(path, entries)
+      } else { [] };
+      here ++ coverage_targets(directory, tail)
+    }
+  }
+}
+
+fn ran_coverage_target(runner: i64, target: bytes, so_far: cov_tally) -> cov_tally {
   region {
-    let base = test_output_root@compiler/test/cache ++ directory;
+    let base = test_output_root@compiler/test/cache ++ target;
     make_directories@std/io(base);
     let printed_path = base ++ "/.coverage.out";
     let written_path = base ++ "/.coverage.err";
-    let args = [test_subcommand@compiler/test/run, "--coverage", directory];
+    let args = [test_subcommand@compiler/test/run, "--coverage", target];
     match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
       interrupted() => {
         print(read_file@std/io(printed_path).unwrap());
@@ -258,15 +318,15 @@ fn ran_coverage_directory(runner: i64, directory: bytes, so_far: cov_tally) -> c
         let printed = read_file@std/io(printed_path).unwrap();
         let last = printed.counts_line_of@compiler/test/run();
         if last.is_coverage_line() {
-          let dir_tally = last.parse_cov_tally(empty_cov_tally());
-          print(cov_dir_line(directory, dir_tally));
+          let target_tally = last.parse_cov_tally(empty_cov_tally());
+          print(cov_target_line(target, target_tally));
           cov_tally(
-            pure_tested: so_far.pure_tested + dir_tally.pure_tested,
-            pure_total: so_far.pure_total + dir_tally.pure_total,
-            mixed: so_far.mixed + dir_tally.mixed,
-            shells: so_far.shells + dir_tally.shells)
+            pure_tested: so_far.pure_tested + target_tally.pure_tested,
+            pure_total: so_far.pure_total + target_tally.pure_total,
+            mixed: so_far.mixed + target_tally.mixed,
+            shells: so_far.shells + target_tally.shells)
         } else {
-          print("FAIL " ++ directory ++ "\n  " ++ read_file@std/io(written_path).unwrap().first_line_of@compiler/test/run() ++ "\n");
+          print("FAIL " ++ target ++ "\n  " ++ read_file@std/io(written_path).unwrap().first_line_of@compiler/test/run() ++ "\n");
           so_far
         }
       }
@@ -274,21 +334,21 @@ fn ran_coverage_directory(runner: i64, directory: bytes, so_far: cov_tally) -> c
   }
 }
 
-fn ran_coverage_directories(runner: i64, directories: list[bytes], so_far: cov_tally) -> cov_tally {
-  match directories {
+fn ran_coverage_targets(runner: i64, targets: list[bytes], so_far: cov_tally) -> cov_tally {
+  match targets {
     nil() => so_far,
-    cons(head, tail) => ran_coverage_directories(runner, tail, ran_coverage_directory(runner, head, so_far))
+    cons(head, tail) => ran_coverage_targets(runner, tail, ran_coverage_target(runner, head, so_far))
   }
 }
 
 pub fn run_coverage_workspace() -> i64 using (io@core/sys) {
-  let dirs = region { scan_test_directories@compiler/test/run("", file_names@std/io(".").unwrap(), [], true).to_run };
+  let targets = region { coverage_targets("", file_names@std/io(".").unwrap()) };
   let start = empty_cov_tally();
-  let result = match dirs {
+  let result = match targets {
     nil() => start,
     cons(_, _) => {
       let runner = runner_image@compiler/test/run();
-      let r = ran_coverage_directories(runner, dirs, start);
+      let r = ran_coverage_targets(runner, targets, start);
       close_image@std/process(runner);
       r
     }
