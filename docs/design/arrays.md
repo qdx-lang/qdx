@@ -25,7 +25,7 @@ In order of importance:
 Three language/compiler features underpin `[T; N]` (two are already built):
 
 1. **Multi-word value layout (`S2`, built):** Records, stack frames, calling conventions and monomorphized generics support values larger than 1 word (8 bytes).
-2. **Static uniqueness / linear-use analysis (built for `vec` in `compiler/ir/unique.qdx`):** An IR pass over ANF that marks in-place updates when a value has no subsequent reads on any control-flow path and does not escape to an outer scope; needs extending to fixed-size array `with_at` (falling back to copying `N * size_of(T)` bytes when uniqueness cannot be proved).
+2. **Static uniqueness / linear-use analysis (built for `vec` in `compiler/ir/unique`):** An IR pass over ANF that marks in-place updates when a value has no subsequent reads on any control-flow path and does not escape to an outer scope; needs extending to fixed-size array `with_at` (falling back to copying `N * size_of(T)` bytes when uniqueness cannot be proved).
 3. **Const generic length parameters (not yet built):** A type such as `array[T, N]` (or `[T; N]`) requires integer constants `N` as type parameters, checked at compile time and specialized during monomorphization alongside type parameters.
 
 ## Open questions (to decide before implementation)
@@ -39,4 +39,4 @@ Three language/compiler features underpin `[T; N]` (two are already built):
 1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/check/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
 3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`).
-4. Extend static uniqueness in `compiler/ir/unique.qdx` to lower array `with_at` in place, and measure on `sha256` and `gzip`.
+4. Extend static uniqueness in `compiler/ir/unique` to lower array `with_at` in place, and measure on `sha256` and `gzip`.

@@ -45,7 +45,7 @@ Before deciding, measure two things: (1) which world operations reflection canno
 
 ### Fixed-size value arrays (`A1`)
 
-Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique.qdx`), and motivates const generics `[T; N]`.
+Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
 
 ### Accumulating ambients and more capabilities (`C1`)
 

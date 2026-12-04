@@ -1,0 +1,69 @@
+fn counted_call(self: map[bytes, i64], label: bytes) -> map[bytes, i64] {
+  match self.value_of(label) {
+    missing() => self.with_entry(label, 1),
+    found(count) => self.with_entry(label, count + 1)
+  }
+}
+
+fn is_runtime_label(self: bytes) -> bool {
+  self.contains(address_mark@compiler/source ++ "<")
+}
+
+pub fn view_functions(self: list[map_entry[bytes, view_shape@compiler/check/checked]]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.value.function, tail: tail.view_functions())
+  }
+}
+
+fn is_copy_of(self: bytes, functions: list[bytes]) -> bool {
+  match functions {
+    nil() => false,
+    cons(head, tail) => self == head or self.starts_at(head ++ "[", 0) or self.is_copy_of(tail)
+  }
+}
+
+pub fn root_labels(self: list[ir_func@compiler/ir/tree], views: list[bytes], later: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => later,
+    cons(head, tail) =>
+      if head.name.is_runtime_label() or head.name.is_copy_of(views) {
+        cons(head: head.name, tail: tail.root_labels(views, later))
+      } else { tail.root_labels(views, later) }
+  }
+}
+
+pub record got_reached { seen: map[bytes, bool], counts: map[bytes, i64] }
+
+pub fn reached(self: ir_program@compiler/ir/tree, table: map[bytes, ir_func@compiler/ir/tree], counting: bool) -> got_reached {
+  let views = self.program_shapes().views.map_entries().view_functions();
+  table.reached_from(cons(head: self.program_root(), tail: self.program_funcs().root_labels(views, [])), empty_map(),
+    counting, empty_map())
+}
+
+fn reached_from(self: map[bytes, ir_func@compiler/ir/tree], pending: list[bytes], seen: map[bytes, bool],
+  counting: bool, counts: map[bytes, i64]) -> got_reached {
+  match pending {
+    nil() => got_reached(seen: seen, counts: counts),
+    cons(head, tail) =>
+      if seen.contains(head) { self.reached_from(tail, seen, counting, counts) } else {
+        match self.value_of(head) {
+          missing() => self.reached_from(tail, seen.with_entry(head, true), counting, counts),
+          found(f) => {
+            let direct = f.body.labels_in@compiler/ir/tree(true, false, []);
+            let taken = f.body.labels_in@compiler/ir/tree(false, true, []);
+            let calls = if taken == [] { direct } else { taken ++ direct };
+            self.reached_from(calls ++ tail, seen.with_entry(head, true), counting,
+              if counting { direct.with_counts(counts) } else { counts })
+          }
+        }
+      }
+  }
+}
+
+fn with_counts(self: list[bytes], counts: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => counts,
+    cons(head, tail) => tail.with_counts(counts.counted_call(head))
+  }
+}
