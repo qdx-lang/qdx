@@ -1,218 +1,7 @@
-const dos_header_size = 64
-
-const new_header_offset_at = 60
-
-const signature = "PE\x00\x00"
-
-const signature_size = 4
-
-const file_header_size = 20
-
-const optional_header_at = dos_header_size + signature_size + file_header_size
-
-const optional_header_size = 240
-
-const section_header_size = 40
-
-const section_count = 2
-
-const headers_size = optional_header_at + optional_header_size + section_count * section_header_size
-
-const file_alignment = 512
-
-const section_alignment = page_size@core/machine
-
-const image_base = 0x140000000
-
-const imports_address = section_alignment
-
-const machine_x86_64 = 0x8664
-
-const executable_image = 0x0002
-
-const large_address_aware = 0x0020
-
-const pe32_plus = 0x20B
-
-const subsystem_console = 3
-
-const high_entropy_addresses = 0x0020
-
-const dynamic_base = 0x0040
-
-const no_execute_compatible = 0x0100
-
-const terminal_server_aware = 0x8000
-
-const stack_commit = page_size@core/machine
-
-const process_heap_reserve = 1 << 20
-
-const process_heap_commit = page_size@core/machine
-
-const directory_count = 16
-
-const directory_entry_size = 8
-
-const import_directory = 1
-
-const import_address_directory = 12
-
-const contains_code = 0x00000020
-
-const contains_initialized_data = 0x00000040
-
-const memory_execute = 0x20000000
-
-const memory_read = 0x40000000
-
-const import_entry_size = 20
-
-const thunk_size = word_size@core/machine
-
-const hint_size = 2
-
-fn le16(self: i64) -> bytes { u16(self).to_le_bytes() }
-
-fn le32(self: i64) -> bytes { u32(self).to_le_bytes() }
-
-fn le64(self: i64) -> bytes { self.to_le_bytes() }
-
-fn rounded_up(self: i64, alignment: i64) -> i64 { (self + alignment - 1) / alignment * alignment }
-
-fn zeros(count: i64) -> bytes { if count == 0 { "" } else { "\x00" ++ zeros(count - 1) } }
-
-fn padded_to(self: bytes, alignment: i64) -> bytes { self ++ zeros(self.len().rounded_up(alignment) - self.len()) }
-
-record library_imports { library: bytes, names: list[bytes] }
-
-fn by_library(self: list[imported@compiler/codegen/destination]) -> list[library_imports] {
-  match self {
-    nil() => [],
-    cons(head, _) => cons(
-      head: library_imports(library: head.library,
-        names: self.filtered(|f| f.library == head.library).mapped(|f| f.name)),
-      tail: self.filtered(|f| f.library != head.library).by_library())
-  }
-}
-
-fn thunk_words(self: library_imports) -> i64 { self.names.len() + 1 }
-
-fn hint_entry(name: bytes) -> bytes { (0.le16() ++ name ++ "\x00").padded_to(hint_size) }
-
-record imports_layout { addresses_at: i64, lookups_at: i64, hints_at: i64, libraries_at: i64, size: i64 }
-
-fn layout_of(self: list[library_imports]) -> imports_layout {
-  let thunks = self.folded(0, |size, l| size + l.thunk_words() * thunk_size);
-  let hints = self.folded(0, |size, l| l.names.folded(size, |s, n| s + hint_entry(n).len()));
-  let libraries = self.folded(0, |size, l| size + l.library.len() + 1);
-  let addresses_at = (self.len() + 1) * import_entry_size;
-  let hints_at = addresses_at + 2 * thunks;
-  imports_layout(addresses_at: addresses_at, lookups_at: addresses_at + thunks, hints_at: hints_at,
-    libraries_at: hints_at + hints, size: hints_at + hints + libraries)
-}
-
-record hint_words { text: bytes, next: i64 }
-
-fn with_hint(self: hint_words, name: bytes) -> hint_words {
-  hint_words(text: self.text ++ (imports_address + self.next).le64(), next: self.next + hint_entry(name).len())
-}
-
-fn thunks(self: list[library_imports], hint_at: i64) -> bytes {
-  match self {
-    nil() => "",
-    cons(head, tail) => {
-      let words = head.names.folded(hint_words(text: "", next: hint_at), |done, n| done.with_hint(n));
-      words.text ++ 0.le64() ++ tail.thunks(words.next)
-    }
-  }
-}
-
-fn directory(self: list[library_imports], layout: imports_layout, thunk_at: i64, library_at: i64) -> bytes {
-  match self {
-    nil() => zeros(import_entry_size),
-    cons(head, tail) =>
-      (imports_address + layout.lookups_at + thunk_at).le32() ++ 0.le32() ++ 0.le32()
-        ++ (imports_address + library_at).le32() ++ (imports_address + layout.addresses_at + thunk_at).le32()
-        ++ tail.directory(layout, thunk_at + head.thunk_words() * thunk_size, library_at + head.library.len() + 1)
-  }
-}
-
-fn imports_section(self: list[library_imports], layout: imports_layout) -> bytes {
-  let thunk_words = self.thunks(layout.hints_at);
-  self.directory(layout, 0, layout.libraries_at) ++ thunk_words ++ thunk_words
-    ++ self.folded("", |done, l| l.names.folded(done, |d, n| d ++ hint_entry(n)))
-    ++ self.folded("", |done, l| done ++ l.library ++ "\x00")
-}
-
-fn code_address(self: imports_layout) -> i64 { imports_address + self.size.rounded_up(section_alignment) }
-
-fn names_placed(self: list[bytes], library: bytes, at: i64, table: map[bytes, i64]) -> map[bytes, i64] {
-  match self {
-    nil() => table,
-    cons(head, tail) => tail.names_placed(library, at + thunk_size, table.with_entry(
-      to_import@compiler/codegen/destination(function: imported@compiler/codegen/destination(library: library, name: head)).key@compiler/codegen/x86(), at))
-  }
-}
-
-fn slot_addresses(self: list[library_imports], at: i64, table: map[bytes, i64]) -> map[bytes, i64] {
-  match self {
-    nil() => table,
-    cons(head, tail) =>
-      tail.slot_addresses(at + head.thunk_words() * thunk_size, head.names.names_placed(head.library, at, table))
-  }
-}
-
 pub fn import_addresses(self: list[imported@compiler/codegen/destination]) -> map[bytes, i64] {
   let libraries = self.by_library();
   let layout = libraries.layout_of();
   libraries.slot_addresses(imports_address + layout.addresses_at - layout.code_address(), empty_map())
-}
-
-const dos_magic = "MZ"
-
-fn file_header() -> bytes {
-  machine_x86_64.le16() ++ section_count.le16() ++ 0.le32() ++ 0.le32() ++ 0.le32()
-    ++ optional_header_size.le16() ++ (executable_image | large_address_aware).le16()
-}
-
-fn data_directories(self: imports_layout, index: i64) -> bytes {
-  if index == directory_count { "" }
-  else {
-    let entry = if index == import_directory { imports_address.le32() ++ self.addresses_at.le32() }
-      else if index == import_address_directory {
-        (imports_address + self.addresses_at).le32() ++ (self.lookups_at - self.addresses_at).le32()
-      } else { zeros(directory_entry_size) };
-    entry ++ self.data_directories(index + 1)
-  }
-}
-
-record section { name: bytes, address: i64, size: i64, file_at: i64, file_size: i64, flags: i64 }
-
-const section_name_size = 8
-
-fn section_header(self: section) -> bytes {
-  self.name ++ zeros(section_name_size - self.name.len()) ++ self.size.le32() ++ self.address.le32()
-    ++ self.file_size.le32() ++ self.file_at.le32() ++ 0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16() ++ self.flags.le32()
-}
-
-const highest_loaded_major = 6
-
-const highest_loaded_minor = 2
-
-fn windows_version() -> bytes { highest_loaded_major.le16() ++ highest_loaded_minor.le16() }
-
-fn optional_header(code: section, imports: section, image_size: i64, layout: imports_layout) -> bytes {
-  pe32_plus.le16() ++ 0.le16() ++ code.file_size.le32() ++ imports.file_size.le32() ++ 0.le32()
-    ++ code.address.le32() ++ code.address.le32() ++ image_base.le64()
-    ++ section_alignment.le32() ++ file_alignment.le32()
-    ++ windows_version() ++ 0.le32() ++ windows_version() ++ 0.le32()
-    ++ image_size.le32() ++ headers_size.rounded_up(file_alignment).le32() ++ 0.le32()
-    ++ subsystem_console.le16()
-    ++ (high_entropy_addresses | dynamic_base | no_execute_compatible | terminal_server_aware).le16()
-    ++ main_stack_reserve@compiler/codegen/exec/memory/windows.le64() ++ stack_commit.le64()
-    ++ process_heap_reserve.le64() ++ process_heap_commit.le64()
-    ++ 0.le32() ++ directory_count.le32() ++ layout.data_directories(0)
 }
 
 const entry_at = optional_header_at + 16
@@ -221,13 +10,15 @@ const os_version_at = optional_header_at + 40
 
 const subsystem_version_at = optional_header_at + 48
 
+const resource_directory_at = optional_header_at + 112 + resource_directory * directory_entry_size
+
 const first_thunk_at = 16
 
 fn exit_import() -> imported@compiler/codegen/destination {
   imported@compiler/codegen/destination(library: "ntdll.dll", name: "NtTerminateProcess")
 }
 
-pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination]) -> bytes {
+pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination], resources: list[resource]) -> bytes {
   let libraries = imports.by_library();
   let layout = libraries.layout_of();
   let headers_end = headers_size.rounded_up(file_alignment);
@@ -237,14 +28,22 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
     file_size: import_bytes.len(), flags: contains_initialized_data | memory_read);
   let code_section = section(name: ".text", address: layout.code_address(), size: self.len(),
     file_at: headers_end + import_bytes.len(), file_size: code_bytes.len(), flags: contains_code | memory_execute | memory_read);
-  let image_size = code_section.address + self.len().rounded_up(section_alignment);
-  let headers = dos_magic ++ zeros(new_header_offset_at - dos_magic.len()) ++ dos_header_size.le32() ++ signature
-    ++ file_header() ++ optional_header(code_section, import_section, image_size, layout)
-    ++ import_section.section_header() ++ code_section.section_header();
-  headers.padded_to(file_alignment) ++ import_bytes ++ code_bytes
+  let resources_address = code_section.address + self.len().rounded_up(section_alignment);
+  let resource_table = resources.resource_section(resources_address);
+  let resource_bytes = resource_table.padded_to(file_alignment);
+  let resource_section = section(name: ".rsrc", address: resources_address, size: resource_table.len(),
+    file_at: code_section.file_at + code_bytes.len(), file_size: resource_bytes.len(),
+    flags: contains_initialized_data | memory_read);
+  let directories = [data_directory(index: import_directory, address: imports_address, size: layout.addresses_at),
+    data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
+    data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
+      size: layout.lookups_at - layout.addresses_at)];
+  let image_size = resources_address + resource_table.len().rounded_up(section_alignment);
+  headers(code_section, [import_section, code_section, resource_section], image_size, directories)
+    ++ import_bytes ++ code_bytes ++ resource_bytes
 }
 test pe_image_asks_for_the_newest_windows_the_loader_accepts_without_a_manifest {
-  let img = "\xC3".pe_image([exit_import()]);
+  let img = "\xC3".pe_image([exit_import()], []);
   i64(img.u16_le_at(os_version_at)) == 6 and i64(img.u16_le_at(os_version_at + 2)) == 2
     and i64(img.u16_le_at(subsystem_version_at)) == 6 and i64(img.u16_le_at(subsystem_version_at + 2)) == 2
 }
@@ -252,7 +51,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = imported@compiler/codegen/destination(library: "a.dll", name: "One");
   let two = imported@compiler/codegen/destination(library: "a.dll", name: "Two");
   let functions = [one, two, exit_import()];
-  let img = "\xC3".pe_image(functions);
+  let img = "\xC3".pe_image(functions, []);
   let code_at = i64(img.u32_le_at(entry_at));
   let directory_at = headers_size.rounded_up(file_alignment);
   let first_library_slots = i64(img.u32_le_at(directory_at + first_thunk_at));
@@ -260,7 +59,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let slots = functions.import_addresses();
   let slot_of: fn(imported@compiler/codegen/destination) -> i64 = |f|
     code_at + slots.value_of(to_import@compiler/codegen/destination(function: f).key@compiler/codegen/x86()).unwrap_or(0);
-  img.byte_at(img.len() - file_alignment) == 0xC3
+  img.byte_at(img.len() - 2 * file_alignment) == 0xC3
     and slot_of(one) == first_library_slots and slot_of(two) == first_library_slots + thunk_size
     and slot_of(exit_import()) == second_library_slots
 }

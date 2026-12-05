@@ -1,6 +1,6 @@
 # What an executable says about itself
 
-Status: proposed 6 December 2026, with the form of the declarations decided the same day, nothing built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
+Status: proposed 6 December 2026, with the form of the declarations decided the same day. Step 1 is built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
 
 ## Why the compiler can do it
 
@@ -54,6 +54,6 @@ The compiler reads `name` and `version` from the notes on `main`, and `icon` fro
 
 ## Order of work
 
-1. The general `.rsrc` writer, with the compiler's manifest as its first resource, declaring Windows 10 and 11 as supported. With it, a test of whether Windows loads a program whose header asks for subsystem 10.0 when its manifest says so. A manifest file placed beside the executable did not make it load, but Windows may read only an embedded one. If it loads, the header asks for 10.0 and Windows refuses Windows 8 and 8.1 itself, and the check of the build in the start routine stays for releases of Windows 10 before 1809.
+1. Built: the general `.rsrc` writer in `compiler/codegen/exec/pe/resources.qdx`, with the compiler's manifest, `manifest.xml` beside it, as its first resource, declaring Windows 10 and 11 as supported. The section comes after the code, so it moves nothing the code refers to. It answered whether a manifest lets Windows load a program whose header asks for a subsystem above 6.2. It does not. Build 26300 reads the embedded manifest, since a copy with broken XML fails to start, and still refuses the program with a header of 6.3 or 10.0, as it does without one. The header keeps asking for 6.2, and the check of the build in the start routine stays the only check of the floor.
 2. The `name` and `version` notes on `main`, written as UAPI.8 JSON on both targets and as `VERSIONINFO` on Windows.
 3. The icon, once step 7 of `targets.md` adds the `windows` branch it is declared in.

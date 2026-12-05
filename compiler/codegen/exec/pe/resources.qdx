@@ -1,0 +1,108 @@
+pub record resource { kind: i64, number: i64, data: bytes }
+
+const manifest_kind = 24
+
+const process_manifest = 1
+
+const neutral_language = 0
+
+const directory_header_size = 16
+
+const resource_entry_size = 8
+
+const language_directory_size = directory_header_size + resource_entry_size
+
+const data_entry_size = 16
+
+const subdirectory = 0x80000000
+
+const data_alignment = word_size@core/machine
+
+const manifest = embed("manifest.xml")
+
+pub fn compiler_resources() -> list[resource] {
+  [resource(kind: manifest_kind, number: process_manifest, data: manifest)]
+}
+test compiler_resources_give_the_manifest_where_windows_looks_for_it {
+  let windows_10 = "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}";
+  compiler_resources() == [resource(kind: 24, number: 1, data: manifest)] and manifest.contains(windows_10)
+}
+
+record kind_group { kind: i64, members: list[resource] }
+
+fn by_kind(self: list[resource]) -> list[kind_group] {
+  match self {
+    nil() => [],
+    cons(head, _) => cons(head: kind_group(kind: head.kind, members: self.filtered(|r| r.kind == head.kind)),
+      tail: self.filtered(|r| r.kind != head.kind).by_kind())
+  }
+}
+
+fn directory_header(entries: i64) -> bytes { zeros(directory_header_size - 2) ++ entries.le16() }
+
+fn directory_size(self: kind_group) -> i64 { directory_header_size + self.members.len() * resource_entry_size }
+
+fn kind_entries(self: list[kind_group], at: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => head.kind.le32() ++ (subdirectory | at).le32() ++ tail.kind_entries(at + head.directory_size())
+  }
+}
+
+fn number_entries(self: list[resource], index: i64, languages_at: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => head.number.le32() ++ (subdirectory | (languages_at + index * language_directory_size)).le32()
+      ++ tail.number_entries(index + 1, languages_at)
+  }
+}
+
+fn kind_directories(self: list[kind_group], first: i64, languages_at: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => directory_header(head.members.len()) ++ head.members.number_entries(first, languages_at)
+      ++ tail.kind_directories(first + head.members.len(), languages_at)
+  }
+}
+
+fn language_directories(count: i64, index: i64, entries_at: i64) -> bytes {
+  if index == count { "" }
+  else {
+    directory_header(1) ++ neutral_language.le32() ++ (entries_at + index * data_entry_size).le32()
+      ++ language_directories(count, index + 1, entries_at)
+  }
+}
+
+fn data_entries(self: list[resource], at: i64, address: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => (address + at).le32() ++ head.data.len().le32() ++ 0.le32() ++ 0.le32()
+      ++ tail.data_entries(at + head.data.len().rounded_up(data_alignment), address)
+  }
+}
+
+fn resource_section(self: list[resource], address: i64) -> bytes {
+  let sorted = self.sorted_by(|r| r.kind.to_be_bytes() ++ r.number.to_be_bytes());
+  let groups = sorted.by_kind();
+  let count = sorted.len();
+  let kinds_at = directory_header_size + groups.len() * resource_entry_size;
+  let languages_at = groups.folded(kinds_at, |at, g| at + g.directory_size());
+  let entries_at = languages_at + count * language_directory_size;
+  let data_at = entries_at + count * data_entry_size;
+  directory_header(groups.len()) ++ groups.kind_entries(kinds_at) ++ groups.kind_directories(0, languages_at)
+    ++ language_directories(count, 0, entries_at) ++ sorted.data_entries(data_at, address)
+    ++ sorted.folded("", |done, r| done ++ r.data.padded_to(data_alignment))
+}
+test resource_section_leads_from_kind_and_number_to_the_bytes {
+  let address = 0x5000;
+  let table = [resource(kind: manifest_kind, number: process_manifest, data: "manifest"),
+    resource(kind: 3, number: 2, data: "icon")].resource_section(address);
+  let second_kind = directory_header_size + resource_entry_size;
+  let numbers = i64(table.u32_le_at(second_kind + 4)) - subdirectory;
+  let languages = i64(table.u32_le_at(numbers + directory_header_size + 4)) - subdirectory;
+  let entry = i64(table.u32_le_at(languages + directory_header_size + 4));
+  let data_at = i64(table.u32_le_at(entry)) - address;
+  i64(table.u32_le_at(second_kind)) == manifest_kind
+    and i64(table.u32_le_at(numbers + directory_header_size)) == process_manifest
+    and table.slice(data_at, data_at + i64(table.u32_le_at(entry + 4))) == "manifest"
+}

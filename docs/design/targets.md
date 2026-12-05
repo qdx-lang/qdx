@@ -30,7 +30,7 @@ Each target records in the compiler its minimum OS version and the reason for it
 
 The minimum is enforced where the OS allows it to cost nothing.
 
-- **Windows** reads the subsystem version of the PE header when it loads a program and refuses an older system before any qdx code runs. It was planned to hold the floor, but Windows 8.1 and later refuse to load a program without a manifest that asks for more than 6.2, so the header asks for Windows 8. The start routine reads the build from the PEB and stops with `error: this program needs an x86-64-v3 processor and Windows 10 1809 or later` on an older one, which costs a compare and a jump.
+- **Windows** reads the subsystem version of the PE header when it loads a program and refuses an older system before any qdx code runs. It was planned to hold the floor, but Windows 8.1 and later refuse to load a program that asks for more than 6.2, with or without a manifest that declares Windows 10, so the header asks for Windows 8. The start routine reads the build from the PEB and stops with `error: this program needs an x86-64-v3 processor and Windows 10 1809 or later` on an older one, which costs a compare and a jump.
 - **Linux** ignores such a field in a static program, so the rule `x1` has today stays. A program stops at the first missing system call or instruction with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later`.
 
 The docs state each minimum and its reason, and the check compares them with what the compiler records. The name `x1` goes, since it bundled a processor level and a kernel into one word that a second OS would make mean two things.
