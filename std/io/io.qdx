@@ -12,82 +12,74 @@ pub union io_error {
   other(path: bytes, code: i64)
 }
 
-pub fn io_error_of(path: bytes, kernel_result: i64) -> io_error {
-  let code = -kernel_result;
-  if code == error_no_entry@std/os/linux { not_found(path: path) }
-  else if code == error_access@std/os/linux or code == error_not_permitted@std/os/linux { permission_denied(path: path) }
-  else if code == error_exists@std/os/linux { already_exists(path: path) }
-  else if code == error_not_directory@std/os/linux { not_a_directory(path: path) }
-  else if code == error_is_directory@std/os/linux { is_a_directory(path: path) }
-  else if code == error_no_space@std/os/linux { no_space(path: path) }
-  else { other(path: path, code: code) }
+pub fn io_error_from(path: bytes, failure: fs_failure@std/sys/fs) -> io_error {
+  match failure {
+    no_entry() => not_found(path: path),
+    denied() => permission_denied(path: path),
+    exists() => already_exists(path: path),
+    not_directory() => not_a_directory(path: path),
+    is_directory() => is_a_directory(path: path),
+    no_space() => no_space(path: path),
+    other_failure(code) => other(path: path, code: code)
+  }
 }
-test io_error_of_maps_kernel_codes {
+test io_error_from_names_the_path_with_each_failure {
+  io_error_from("a", no_entry@std/sys/fs()) == not_found(path: "a")
+    and io_error_from("p", denied@std/sys/fs()) == permission_denied(path: "p")
+    and io_error_from("b", exists@std/sys/fs()) == already_exists(path: "b")
+    and io_error_from("n", not_directory@std/sys/fs()) == not_a_directory(path: "n")
+    and io_error_from("d", is_directory@std/sys/fs()) == is_a_directory(path: "d")
+    and io_error_from("s", no_space@std/sys/fs()) == no_space(path: "s")
+    and io_error_from("c", other_failure@std/sys/fs(code: 99)) == other(path: "c", code: 99)
+}
+
+pub fn io_error_of(path: bytes, kernel_result: i64) -> io_error {
+  io_error_from(path, failure_of@std/sys/fs(kernel_result))
+}
+test io_error_of_maps_a_kernel_result_through_its_failure {
   io_error_of("a", -error_no_entry@std/os/linux) == not_found(path: "a")
-    and io_error_of("p", -error_access@std/os/linux) == permission_denied(path: "p")
-    and io_error_of("q", -error_not_permitted@std/os/linux) == permission_denied(path: "q")
-    and io_error_of("b", -error_exists@std/os/linux) == already_exists(path: "b")
-    and io_error_of("n", -error_not_directory@std/os/linux) == not_a_directory(path: "n")
-    and io_error_of("d", -error_is_directory@std/os/linux) == is_a_directory(path: "d")
-    and io_error_of("s", -error_no_space@std/os/linux) == no_space(path: "s")
     and io_error_of("c", -99) == other(path: "c", code: 99)
+}
+
+fn or_io_error[T](self: result[T, fs_failure@std/sys/fs], path: bytes) -> result[T, io_error] {
+  match self {
+    ok(value) => ok(value: value),
+    err(failure) => err(error: io_error_from(path, failure))
+  }
+}
+test or_io_error_keeps_a_value_and_names_the_path_of_a_failure {
+  let kept: result[i64, fs_failure@std/sys/fs] = ok(value: 3);
+  let failed: result[i64, fs_failure@std/sys/fs] = err(error: denied@std/sys/fs());
+  kept.or_io_error("a") == ok(value: 3) and failed.or_io_error("a") == err(error: permission_denied(path: "a"))
 }
 
 pub record file_stat { size: i64, mtime_sec: i64, mtime_nsec: i64 }
 
-fn stat_from_buffer(path: bytes, r: i64, buf: bytes) -> result[file_stat, io_error] {
-  if r < 0 { err(error: io_error_of(path, r)) }
-  else {
-    ok(value: file_stat(
-      size: i64(buf.u64_le_at(stat_file_size_offset@std/os/linux)),
-      mtime_sec: i64(buf.u64_le_at(stat_mtime_sec_offset@std/os/linux)),
-      mtime_nsec: i64(buf.u64_le_at(stat_mtime_nsec_offset@std/os/linux))))
-  }
-}
-test stat_from_buffer_decodes_ok_and_error {
-  let buf = raw_alloc(stat_size@std/os/linux);
-  raw_store(raw_addr(buf) + stat_file_size_offset@std/os/linux, 123);
-  raw_store(raw_addr(buf) + stat_mtime_sec_offset@std/os/linux, 456);
-  raw_store(raw_addr(buf) + stat_mtime_nsec_offset@std/os/linux, 789);
-  stat_from_buffer("a", 0, buf) == ok(value: file_stat(size: 123, mtime_sec: 456, mtime_nsec: 789))
-    and stat_from_buffer("a", -error_no_entry@std/os/linux, buf) == err(error: not_found(path: "a"))
-}
-
 pub fn stat_file(path: bytes) -> result[file_stat, io_error] using (io) {
-  region {
-    let buf = raw_alloc(stat_size@std/os/linux);
-    stat_from_buffer(path, kernel_call@std/os/linux(sys_stat@std/os/linux, raw_addr(path), raw_addr(buf), 0), buf)
-  }
-}
-
-fn done_or_error(path: bytes, r: i64) -> result[(), io_error] {
-  if r < 0 { err(error: io_error_of(path, r)) } else { ok(value: ()) }
-}
-test done_or_error_maps_negative_to_io_error {
-  done_or_error("a", 0) == ok(value: ())
-    and done_or_error("a", -error_exists@std/os/linux) == err(error: already_exists(path: "a"))
+  let entry = entry_at@std/sys/fs(path).or_io_error(path)?;
+  ok(value: file_stat(size: entry.size, mtime_sec: entry.mtime_sec, mtime_nsec: entry.mtime_nsec))
 }
 
 pub fn rename_file(from: bytes, to: bytes) -> result[(), io_error] using (io) {
-  done_or_error(from, kernel_call@std/os/linux(sys_rename@std/os/linux, raw_addr(from), raw_addr(to), 0))
+  renamed@std/sys/fs(from, to).or_io_error(from)
 }
 
-fn opens(path: bytes, flags: i64) -> bool {
-  let fd = kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(path), flags, 0);
-  if fd < 0 { false } else {
-    kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
-    true
+fn opens(opened: result[file@std/sys/fs, fs_failure@std/sys/fs]) -> bool using (io) {
+  match opened {
+    ok(f) => {
+      f.close_file();
+      true
+    },
+    err(_) => false
   }
 }
 
-const open_dir_flags = open_read_only@std/os/linux | open_directory@std/os/linux
-
 pub fn is_directory(path: bytes) -> bool using (io) {
-  opens(path, open_dir_flags)
+  opens(open_directory@std/sys/fs(path))
 }
 
 pub fn is_file(path: bytes) -> bool using (io) {
-  opens(path, open_read_only@std/os/linux) and not is_directory(path)
+  opens(open_reading@std/sys/fs(path)) and not is_directory(path)
 }
 
 pub fn after_last_slash(self: bytes, index: i64) -> i64 {
@@ -105,90 +97,60 @@ test directory_part_keeps_the_trailing_slash {
 }
 
 pub fn read_file(path: bytes) -> result[bytes, io_error] using (io) {
-  let fd = kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(path), open_read_only@std/os/linux, 0);
-  if fd < 0 { err(error: io_error_of(path, fd)) } else if is_directory(path) {
-    kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
+  let f = open_reading@std/sys/fs(path).or_io_error(path)?;
+  if is_directory(path) {
+    f.close_file();
     err(error: is_a_directory(path: path))
   } else {
-    let size = kernel_call@std/os/linux(sys_lseek@std/os/linux, fd, 0, seek_from_end@std/os/linux);
-    if size < 0 {
-      kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
-      err(error: io_error_of(path, size))
-    } else {
-      kernel_call@std/os/linux(sys_lseek@std/os/linux, fd, 0, seek_from_start@std/os/linux);
-      let content = raw_alloc(size);
-      let read_res = read_all(path, fd, raw_addr(content), size);
-      kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
-      read_res?;
-      ok(value: content)
+    match f.file_size() {
+      err(failure) => {
+        f.close_file();
+        err(error: io_error_from(path, failure))
+      },
+      ok(size) => {
+        let content = raw_alloc(size);
+        let read_res = read_all(path, f, raw_addr(content), size);
+        f.close_file();
+        read_res?;
+        ok(value: content)
+      }
     }
   }
 }
 
-const create_file_flags = open_write_only@std/os/linux | open_create@std/os/linux | open_exclusive@std/os/linux
-
-fn fd_or_error(path: bytes, fd: i64) -> result[i64, io_error] {
-  if fd < 0 { err(error: io_error_of(path, fd)) } else { ok(value: fd) }
-}
-test fd_or_error_maps_negative_fd_to_error {
-  fd_or_error("a", 0) == ok(value: 0)
-    and fd_or_error("a", 3) == ok(value: 3)
-    and fd_or_error("a", -error_access@std/os/linux) == err(error: permission_denied(path: "a"))
+fn replaced_file(path: bytes, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
+  file_removed@std/sys/fs(path);
+  create_new@std/sys/fs(path, mode).or_io_error(path)
 }
 
-const write_in_place_flags = open_write_only@std/os/linux | open_truncate@std/os/linux
-
-union existing { nothing(), regular_file(), directory(), special_file() }
-
-fn existing_of(file_type: i64) -> existing {
-  if file_type == file_type_regular@std/os/linux { regular_file() }
-  else if file_type == file_type_directory@std/os/linux { directory() }
-  else { special_file() }
-}
-test existing_of_tells_files_directories_and_devices_apart {
-  let character_device = 0x2000;
-  existing_of(file_type_regular@std/os/linux) == regular_file()
-    and existing_of(file_type_directory@std/os/linux) == directory()
-    and existing_of(character_device) == special_file()
-}
-
-fn existing_at(path: bytes) -> existing {
-  region {
-    let buf = raw_alloc(stat_size@std/os/linux);
-    if kernel_call@std/os/linux(sys_stat@std/os/linux, raw_addr(path), raw_addr(buf), 0) < 0 { nothing() }
-    else { existing_of(i64(buf.u32_le_at(stat_mode_offset@std/os/linux)) & file_type_mask@std/os/linux) }
-  }
-}
-
-fn create_file(path: bytes, mode: i64) -> result[i64, io_error] {
-  match existing_at(path) {
-    directory() => err(error: is_a_directory(path: path)),
-    special_file() => fd_or_error(path, kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(path), write_in_place_flags, 0)),
-    nothing() | regular_file() => {
-      kernel_call@std/os/linux(sys_unlink@std/os/linux, raw_addr(path), 0, 0);
-      fd_or_error(path, kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(path), create_file_flags, mode))
+fn create_file(path: bytes, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
+  match entry_at@std/sys/fs(path) {
+    err(_) => replaced_file(path, mode),
+    ok(entry) => match entry.kind {
+      directory_entry() => err(error: is_a_directory(path: path)),
+      special_entry() => open_rewriting@std/sys/fs(path).or_io_error(path),
+      regular_entry() => replaced_file(path, mode)
     }
   }
 }
 
-fn write_all(path: bytes, fd: i64, from: i64, remaining: i64) -> result[(), io_error] {
+fn write_all(path: bytes, f: file@std/sys/fs, from: i64, remaining: i64) -> result[(), io_error] using (io) {
   if remaining == 0 { ok(value: ()) } else {
-    let written = kernel_call@std/os/linux(sys_write@std/os/linux, fd, from, remaining);
-    if written <= 0 { err(error: io_error_of(path, written)) } else {
-      write_all(path, fd, from + written, remaining - written)
-    }
+    let written = f.write_from(from, remaining).or_io_error(path)?;
+    if written == 0 { err(error: other(path: path, code: 0)) }
+    else { write_all(path, f, from + written, remaining - written) }
   }
 }
 
 pub fn write_file(path: bytes, content: bytes, mode: i64) -> result[(), io_error] using (io) {
-  let fd = create_file(path, mode)?;
-  let written = write_all(path, fd, raw_addr(content), content.len());
-  kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
+  let f = create_file(path, mode)?;
+  let written = write_all(path, f, raw_addr(content), content.len());
+  f.close_file();
   written
 }
 
 pub fn make_directory(path: bytes) -> result[(), io_error] using (io) {
-  done_or_error(path, kernel_call@std/os/linux(sys_mkdir@std/os/linux, raw_addr(path), mode_directory@std/os/linux, 0))
+  directory_made@std/sys/fs(path).or_io_error(path)
 }
 
 pub fn make_directories(path: bytes) -> result[(), io_error] using (io) {
@@ -205,9 +167,9 @@ fn directories_made_from(path: bytes, at: i64) -> result[(), io_error] using (io
 pub fn remove_tree(path: bytes) -> result[(), io_error] using (io) {
   if is_directory(path) {
     entries_removed(path, file_names(path)?)?;
-    done_or_error(path, kernel_call@std/os/linux(sys_rmdir@std/os/linux, raw_addr(path), 0, 0))
+    directory_removed@std/sys/fs(path).or_io_error(path)
   } else if is_file(path) {
-    done_or_error(path, kernel_call@std/os/linux(sys_unlink@std/os/linux, raw_addr(path), 0, 0))
+    file_removed@std/sys/fs(path).or_io_error(path)
   } else { ok(value: ()) }
 }
 
@@ -222,63 +184,17 @@ fn entries_removed(directory: bytes, names: list[bytes]) -> result[(), io_error]
 }
 
 pub fn file_names(directory: bytes) -> result[list[bytes], io_error] using (io) {
-  let fd = fd_or_error(directory, kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(directory), open_dir_flags, 0))?;
-  let names = region { names_in_directory(directory, fd, raw_alloc(page_size@core/machine), []) };
-  kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0);
-  names
+  let f = open_directory@std/sys/fs(directory).or_io_error(directory)?;
+  let names = f.names_in().or_io_error(directory);
+  f.close_file();
+  ok(value: names?.sorted())
 }
 
-fn names_in_directory(directory: bytes, fd: i64, buffer: bytes, names: list[bytes])
-  -> result[list[bytes], io_error] {
-  let filled = kernel_call@std/os/linux(sys_getdents64@std/os/linux, fd, raw_addr(buffer), buffer.len());
-  if filled < 0 { err(error: io_error_of(directory, filled)) }
-  else if filled == 0 { ok(value: names.sorted()) }
-  else {
-    names_in_directory(directory, fd, buffer,
-      names_in_entries(raw_addr(buffer), raw_addr(buffer) + filled, names))
-  }
-}
-
-fn names_in_entries(entry: i64, end: i64, names: list[bytes]) -> list[bytes] {
-  if entry >= end { names } else {
-    let size_at = entry + directory_entry_size_offset@std/os/linux;
-    let entry_size = raw_peek(size_at) | (raw_peek(size_at + 1) << bits_per_byte@core/machine);
-    let name = bytes_from_zero_terminated(entry + directory_entry_name_offset@std/os/linux);
-    if name == "." or name == ".." {
-      names_in_entries(entry + entry_size, end, names)
-    } else {
-      names_in_entries(entry + entry_size, end, cons(head: name, tail: names))
-    }
-  }
-}
-test names_in_entries_reads_records_and_skips_dots {
-  let e1 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x04.\x00\x00\x00\x00";
-  let e2 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x04..\x00\x00\x00";
-  let pad = raw_alloc(240);
-  let e3 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x01\x08hi\x00\x00\x00" ++ pad;
-  let e4 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x08ok\x00\x00\x00";
-  let buf = e1 ++ e2 ++ e3 ++ e4;
-  names_in_entries(raw_addr(buf), raw_addr(buf) + buf.len(), []) == ["ok", "hi"]
-    and names_in_entries(raw_addr(buf), raw_addr(buf), []) == []
-}
-
-fn bytes_from_zero_terminated(from: i64) -> bytes {
-  let count = length_to_zero(from, 0);
-  let out = raw_alloc(count);
-  raw_copy(from, raw_addr(out), count);
-  out
-}
-
-fn length_to_zero(from: i64, counted: i64) -> i64 {
-  if raw_peek(from + counted) == 0 { counted } else { length_to_zero(from, counted + 1) }
-}
-
-fn read_all(path: bytes, fd: i64, to: i64, remaining: i64) -> result[(), io_error] {
+fn read_all(path: bytes, f: file@std/sys/fs, to: i64, remaining: i64) -> result[(), io_error] using (io) {
   if remaining == 0 { ok(value: ()) } else {
-    let got = kernel_call@std/os/linux(sys_read@std/os/linux, fd, to, remaining);
-    if got < 0 { err(error: io_error_of(path, got)) }
-    else if got == 0 { err(error: other(path: path, code: 0)) }
-    else { read_all(path, fd, to + got, remaining - got) }
+    let got = f.read_into(to, remaining).or_io_error(path)?;
+    if got == 0 { err(error: other(path: path, code: 0)) }
+    else { read_all(path, f, to + got, remaining - got) }
   }
 }
 
@@ -289,16 +205,15 @@ test join_chunks_reverses_and_joins {
   join_chunks([]) == "" and join_chunks(["c", "b", "a"]) == "abc"
 }
 
-fn read_chunks(path: bytes, fd: i64, buf: bytes, chunks: list[bytes]) -> result[bytes, io_error] {
-  let got = kernel_call@std/os/linux(sys_read@std/os/linux, fd, raw_addr(buf), buf.len());
-  if got < 0 { err(error: io_error_of(path, got)) }
-  else if got == 0 { ok(value: join_chunks(chunks)) }
-  else { read_chunks(path, fd, buf, cons(head: buf.slice(0, got), tail: chunks)) }
+fn read_chunks(path: bytes, f: file@std/sys/fs, buf: bytes, chunks: list[bytes]) -> result[bytes, io_error] using (io) {
+  let got = f.read_into(raw_addr(buf), buf.len()).or_io_error(path)?;
+  if got == 0 { ok(value: join_chunks(chunks)) }
+  else { read_chunks(path, f, buf, cons(head: buf.slice(0, got), tail: chunks)) }
 }
 
 pub fn read_stdin() -> result[bytes, io_error] using (io) {
   region {
-    read_chunks("<stdin>", fd_stdin@std/os/linux, raw_alloc(page_size@core/machine), [])
+    read_chunks("<stdin>", standard_input@std/sys/fs(), raw_alloc(page_size@core/machine), [])
   }
 }
 
@@ -320,20 +235,20 @@ test line_from_bytes_builds_bytes_from_vec {
   line_from_bytes(empty) == "" and line_from_bytes(v) == "hi"
 }
 
-fn read_line_bytes(path: bytes, fd: i64, buf: bytes, acc: vec[u8]) -> result[maybe[bytes], io_error] {
-  let got = kernel_call@std/os/linux(sys_read@std/os/linux, fd, raw_addr(buf), 1);
-  if got < 0 { err(error: io_error_of(path, got)) }
-  else if got == 0 {
+fn read_line_bytes(path: bytes, f: file@std/sys/fs, buf: bytes, acc: vec[u8]) -> result[maybe[bytes], io_error]
+  using (io) {
+  let got = f.read_into(raw_addr(buf), 1).or_io_error(path)?;
+  if got == 0 {
     if acc.len() == 0 { ok(value: missing()) } else { ok(value: found(value: line_from_bytes(acc))) }
   } else {
     let b = buf.byte_at(0);
     if b == '\n' { ok(value: found(value: line_from_bytes(acc))) }
-    else { read_line_bytes(path, fd, buf, acc.pushed(b)) }
+    else { read_line_bytes(path, f, buf, acc.pushed(b)) }
   }
 }
 
 pub fn read_stdin_line() -> result[maybe[bytes], io_error] using (io) {
   region {
-    read_line_bytes("<stdin>", fd_stdin@std/os/linux, raw_alloc(1), empty_vec())
+    read_line_bytes("<stdin>", standard_input@std/sys/fs(), raw_alloc(1), empty_vec())
   }
 }

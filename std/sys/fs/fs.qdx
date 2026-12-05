@@ -1,0 +1,215 @@
+pub union fs_failure {
+  no_entry(), denied(), exists(), not_directory(), is_directory(), no_space(), other_failure(code: i64)
+}
+
+pub record file { handle: i64 }
+
+pub union entry_kind { regular_entry(), directory_entry(), special_entry() }
+
+pub record entry_info { kind: entry_kind, size: i64, mtime_sec: i64, mtime_nsec: i64 }
+
+target os {
+  linux => {
+    pub fn failure_of(kernel_result: i64) -> fs_failure {
+      let code = -kernel_result;
+      if code == error_no_entry@std/os/linux { no_entry() }
+      else if code == error_access@std/os/linux or code == error_not_permitted@std/os/linux { denied() }
+      else if code == error_exists@std/os/linux { exists() }
+      else if code == error_not_directory@std/os/linux { not_directory() }
+      else if code == error_is_directory@std/os/linux { is_directory() }
+      else if code == error_no_space@std/os/linux { no_space() }
+      else { other_failure(code: code) }
+    }
+    test failure_of_maps_kernel_codes {
+      failure_of(-error_no_entry@std/os/linux) == no_entry()
+        and failure_of(-error_access@std/os/linux) == denied()
+        and failure_of(-error_not_permitted@std/os/linux) == denied()
+        and failure_of(-error_exists@std/os/linux) == exists()
+        and failure_of(-error_not_directory@std/os/linux) == not_directory()
+        and failure_of(-error_is_directory@std/os/linux) == is_directory()
+        and failure_of(-error_no_space@std/os/linux) == no_space()
+        and failure_of(-99) == other_failure(code: 99)
+    }
+
+    fn counted(kernel_result: i64) -> result[i64, fs_failure] {
+      if kernel_result < 0 { err(error: failure_of(kernel_result)) } else { ok(value: kernel_result) }
+    }
+    test counted_keeps_a_count_and_maps_a_failure {
+      counted(0) == ok(value: 0) and counted(7) == ok(value: 7)
+        and counted(-error_access@std/os/linux) == err(error: denied())
+    }
+
+    fn opened(kernel_result: i64) -> result[file, fs_failure] {
+      match counted(kernel_result) {
+        ok(fd) => ok(value: file(handle: fd)),
+        err(e) => err(error: e)
+      }
+    }
+    test opened_wraps_a_descriptor_or_maps_a_failure {
+      opened(3) == ok(value: file(handle: 3)) and opened(-error_no_entry@std/os/linux) == err(error: no_entry())
+    }
+
+    fn done(kernel_result: i64) -> result[(), fs_failure] {
+      match counted(kernel_result) {
+        ok(_) => ok(value: ()),
+        err(e) => err(error: e)
+      }
+    }
+    test done_maps_only_a_failure {
+      done(0) == ok(value: ()) and done(-error_exists@std/os/linux) == err(error: exists())
+    }
+
+    fn opened_with(path: bytes, flags: i64, mode: i64) -> result[file, fs_failure] using (io) {
+      opened(kernel_call@std/os/linux(sys_open@std/os/linux, raw_addr(path), flags, mode))
+    }
+
+    pub fn open_reading(path: bytes) -> result[file, fs_failure] using (io) {
+      opened_with(path, open_read_only@std/os/linux, 0)
+    }
+
+    pub fn open_directory(path: bytes) -> result[file, fs_failure] using (io) {
+      opened_with(path, open_read_only@std/os/linux | open_directory@std/os/linux, 0)
+    }
+
+    pub fn create_new(path: bytes, mode: i64) -> result[file, fs_failure] using (io) {
+      opened_with(path, open_write_only@std/os/linux | open_create@std/os/linux | open_exclusive@std/os/linux, mode)
+    }
+
+    pub fn open_rewriting(path: bytes) -> result[file, fs_failure] using (io) {
+      opened_with(path, open_write_only@std/os/linux | open_truncate@std/os/linux, 0)
+    }
+
+    pub fn close_file(self: file) -> result[(), fs_failure] using (io) {
+      done(kernel_call@std/os/linux(sys_close@std/os/linux, self.handle, 0, 0))
+    }
+
+    pub fn read_into(self: file, to: i64, length: i64) -> result[i64, fs_failure] using (io) {
+      counted(kernel_call@std/os/linux(sys_read@std/os/linux, self.handle, to, length))
+    }
+
+    pub fn write_from(self: file, from: i64, length: i64) -> result[i64, fs_failure] using (io) {
+      counted(kernel_call@std/os/linux(sys_write@std/os/linux, self.handle, from, length))
+    }
+
+    pub fn file_size(self: file) -> result[i64, fs_failure] using (io) {
+      let size = counted(kernel_call@std/os/linux(sys_lseek@std/os/linux, self.handle, 0, seek_from_end@std/os/linux))?;
+      kernel_call@std/os/linux(sys_lseek@std/os/linux, self.handle, 0, seek_from_start@std/os/linux);
+      ok(value: size)
+    }
+
+    pub fn standard_input() -> file { file(handle: fd_stdin@std/os/linux) }
+    test standard_input_is_descriptor_zero {
+      standard_input() == file(handle: 0)
+    }
+
+    pub fn standard_output() -> file { file(handle: fd_stdout@std/os/linux) }
+    test standard_output_is_descriptor_one {
+      standard_output() == file(handle: 1)
+    }
+
+    pub fn standard_error() -> file { file(handle: fd_stderr@std/os/linux) }
+    test standard_error_is_descriptor_two {
+      standard_error() == file(handle: 2)
+    }
+
+    fn kind_of_mode(mode: i64) -> entry_kind {
+      let file_type = mode & file_type_mask@std/os/linux;
+      if file_type == file_type_regular@std/os/linux { regular_entry() }
+      else if file_type == file_type_directory@std/os/linux { directory_entry() }
+      else { special_entry() }
+    }
+    test kind_of_mode_tells_files_directories_and_devices_apart {
+      let character_device = 0x2000;
+      let permissions = 420;
+      kind_of_mode(file_type_regular@std/os/linux | permissions) == regular_entry()
+        and kind_of_mode(file_type_directory@std/os/linux) == directory_entry()
+        and kind_of_mode(character_device) == special_entry()
+    }
+
+    fn entry_from_buffer(kernel_result: i64, buf: bytes) -> result[entry_info, fs_failure] {
+      counted(kernel_result)?;
+      ok(value: entry_info(
+        kind: kind_of_mode(i64(buf.u32_le_at(stat_mode_offset@std/os/linux))),
+        size: i64(buf.u64_le_at(stat_file_size_offset@std/os/linux)),
+        mtime_sec: i64(buf.u64_le_at(stat_mtime_sec_offset@std/os/linux)),
+        mtime_nsec: i64(buf.u64_le_at(stat_mtime_nsec_offset@std/os/linux))))
+    }
+    test entry_from_buffer_decodes_ok_and_error {
+      let buf = raw_alloc(stat_size@std/os/linux);
+      raw_store(raw_addr(buf) + stat_mode_offset@std/os/linux, file_type_directory@std/os/linux);
+      raw_store(raw_addr(buf) + stat_file_size_offset@std/os/linux, 123);
+      raw_store(raw_addr(buf) + stat_mtime_sec_offset@std/os/linux, 456);
+      raw_store(raw_addr(buf) + stat_mtime_nsec_offset@std/os/linux, 789);
+      entry_from_buffer(0, buf)
+        == ok(value: entry_info(kind: directory_entry(), size: 123, mtime_sec: 456, mtime_nsec: 789))
+        and entry_from_buffer(-error_no_entry@std/os/linux, buf) == err(error: no_entry())
+    }
+
+    pub fn entry_at(path: bytes) -> result[entry_info, fs_failure] using (io) {
+      region {
+        let buf = raw_alloc(stat_size@std/os/linux);
+        entry_from_buffer(kernel_call@std/os/linux(sys_stat@std/os/linux, raw_addr(path), raw_addr(buf), 0), buf)
+      }
+    }
+
+    pub fn renamed(from: bytes, to: bytes) -> result[(), fs_failure] using (io) {
+      done(kernel_call@std/os/linux(sys_rename@std/os/linux, raw_addr(from), raw_addr(to), 0))
+    }
+
+    pub fn file_removed(path: bytes) -> result[(), fs_failure] using (io) {
+      done(kernel_call@std/os/linux(sys_unlink@std/os/linux, raw_addr(path), 0, 0))
+    }
+
+    pub fn directory_removed(path: bytes) -> result[(), fs_failure] using (io) {
+      done(kernel_call@std/os/linux(sys_rmdir@std/os/linux, raw_addr(path), 0, 0))
+    }
+
+    pub fn directory_made(path: bytes) -> result[(), fs_failure] using (io) {
+      done(kernel_call@std/os/linux(sys_mkdir@std/os/linux, raw_addr(path), mode_directory@std/os/linux, 0))
+    }
+
+    pub fn names_in(self: file) -> result[list[bytes], fs_failure] using (io) {
+      region { self.names_filled(raw_alloc(page_size@core/machine), []) }
+    }
+
+    fn names_filled(self: file, buffer: bytes, names: list[bytes]) -> result[list[bytes], fs_failure] using (io) {
+      let filled = counted(kernel_call@std/os/linux(sys_getdents64@std/os/linux, self.handle, raw_addr(buffer), buffer.len()))?;
+      if filled == 0 { ok(value: names) }
+      else { self.names_filled(buffer, names_in_entries(raw_addr(buffer), raw_addr(buffer) + filled, names)) }
+    }
+
+    fn names_in_entries(entry: i64, end: i64, names: list[bytes]) -> list[bytes] {
+      if entry >= end { names } else {
+        let size_at = entry + directory_entry_size_offset@std/os/linux;
+        let entry_size = raw_peek(size_at) | (raw_peek(size_at + 1) << bits_per_byte@core/machine);
+        let name = bytes_from_zero_terminated(entry + directory_entry_name_offset@std/os/linux);
+        if name == "." or name == ".." {
+          names_in_entries(entry + entry_size, end, names)
+        } else {
+          names_in_entries(entry + entry_size, end, cons(head: name, tail: names))
+        }
+      }
+    }
+    test names_in_entries_reads_records_and_skips_dots {
+      let e1 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x04.\x00\x00\x00\x00";
+      let e2 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x04..\x00\x00\x00";
+      let pad = raw_alloc(240);
+      let e3 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x01\x08hi\x00\x00\x00" ++ pad;
+      let e4 = "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x18\x00\x08ok\x00\x00\x00";
+      let buf = e1 ++ e2 ++ e3 ++ e4;
+      names_in_entries(raw_addr(buf), raw_addr(buf) + buf.len(), []) == ["ok", "hi"]
+        and names_in_entries(raw_addr(buf), raw_addr(buf), []) == []
+    }
+
+    fn bytes_from_zero_terminated(from: i64) -> bytes {
+      let count = length_to_zero(from, 0);
+      let out = raw_alloc(count);
+      raw_copy(from, raw_addr(out), count);
+      out
+    }
+
+    fn length_to_zero(from: i64, counted_so_far: i64) -> i64 {
+      if raw_peek(from + counted_so_far) == 0 { counted_so_far } else { length_to_zero(from, counted_so_far + 1) }
+    }
+  }
+}

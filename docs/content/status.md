@@ -115,6 +115,8 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
+- Added `std/sys/fs`, the first job of the OS layer: files, directories and the standard streams through a `file` handle, with one portable `fs_failure`, and the Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
+
 - `core/sys` moved whole to `std/os/linux`, since everything left in it was Linux's own, so `core` no longer knows any OS. **Breaking:** a program that names a name with `@core/sys` must write `@std/os/linux`.
 
 - The `io` capability moved from `core/sys` to `core`, so it is written bare, as in `using (io)`. **Breaking:** a program that writes `io@core/sys` must write `io`.
