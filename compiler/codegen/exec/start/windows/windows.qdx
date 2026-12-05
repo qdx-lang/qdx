@@ -1,4 +1,4 @@
-const kernel32 = "kernel32.dll"
+const ntdll = "ntdll.dll"
 
 const word = word_size@core/machine
 
@@ -11,11 +11,13 @@ fn saved_bytes() -> i64 { saved_registers().len() * word }
 
 const shadow_space = 4 * word
 
-const fifth_argument_at = shadow_space
+const most_stack_arguments = 5
 
-const written_at = shadow_space + word
+const scratch_words = 2
 
-const outgoing_bytes = shadow_space + 2 * word
+pub const scratch_at = shadow_space + most_stack_arguments * word
+
+const outgoing_bytes = scratch_at + scratch_words * word
 
 const stack_alignment = 16
 
@@ -23,7 +25,32 @@ const vector_registers = 16
 
 const vector_bytes = 32
 
-const std_error_handle = -12
+pub const current_process = -1
+
+const teb_peb_at = 0x60
+
+const peb_parameters_at = 0x20
+
+const parameters_standard_error_at = 0x30
+
+const status_pending = 0x103
+
+pub fn stack_argument_at(index: i64) -> i64 { shadow_space + index * word }
+
+pub fn cmp_eax(value: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  ("\x3D" ++ value.imm32@compiler/codegen/x86()).raw@compiler/codegen/x86()
+}
+
+pub fn test_eax_eax() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] { "\x85\xC0".raw@compiler/codegen/x86() }
+
+pub fn peb_loaded() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  ("\x65\x48\x8B\x04\x25" ++ teb_peb_at.imm32@compiler/codegen/x86()).raw@compiler/codegen/x86()
+}
+
+fn standard_error_loaded() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  peb_loaded().seq3(loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, peb_parameters_at),
+    loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_rax@compiler/codegen/x86, parameters_standard_error_at))
+}
 
 fn pushed_all(self: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.folded(c_empty(), |done, r| done.seq(pushed@compiler/codegen/x86(r)))
@@ -56,39 +83,50 @@ fn vectors_restored(number: i64) -> code@compiler/codegen/x86[destination@compil
   else { vmovdqu_load_frame@compiler/codegen/x86(number, vector_at(number)).seq(vectors_restored(number + 1)) }
 }
 
-fn kernel32_called(function: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  call_at_rip@compiler/codegen/x86(to_import@compiler/codegen/destination(function: imported@compiler/codegen/destination(library: kernel32, name: function)))
+fn ntdll_called(function: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  call_at_rip@compiler/codegen/x86(to_import@compiler/codegen/destination(function: imported@compiler/codegen/destination(library: ntdll, name: function)))
 }
 
-pub fn windows_called(arguments: code@compiler/codegen/x86[destination@compiler/codegen/destination], function: bytes)
-  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  frame_opened(0).seq4(arguments, kernel32_called(function), frame_closed())
+pub fn windows_called(arguments: code@compiler/codegen/x86[destination@compiler/codegen/destination], function: bytes,
+  results: code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  frame_opened(0).seq5(arguments, ntdll_called(function), results, frame_closed())
 }
 
-pub fn windows_called_keeping_vectors(arguments: code@compiler/codegen/x86[destination@compiler/codegen/destination], function: bytes)
-  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub fn windows_called_keeping_vectors(arguments: code@compiler/codegen/x86[destination@compiler/codegen/destination], function: bytes,
+  results: code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   frame_opened(vector_registers * vector_bytes)
-    .seq6(vectors_saved(0), arguments, kernel32_called(function), vectors_restored(0), frame_closed())
+    .seq7(vectors_saved(0), arguments, ntdll_called(function), results, vectors_restored(0), frame_closed())
+}
+
+fn zeroed(register: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  mov_register_number@compiler/codegen/x86(register, 0)
+}
+
+fn stack_argument_stored(index: i64, register: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  stored@compiler/codegen/x86(register_rsp@compiler/codegen/x86, stack_argument_at(index), register)
 }
 
 pub fn text_written() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let handle = windows_called(mov_ecx_imm32@compiler/codegen/x86(std_error_handle), "GetStdHandle");
-  let arguments = moved@compiler/codegen/x86(register_r8@compiler/codegen/x86, register_rdx@compiler/codegen/x86)
-    .seq7(moved@compiler/codegen/x86(register_rdx@compiler/codegen/x86, register_rsi@compiler/codegen/x86),
-      moved@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86),
-      moved@compiler/codegen/x86(register_r9@compiler/codegen/x86, register_rsp@compiler/codegen/x86),
-      plus_number@compiler/codegen/x86(register_r9@compiler/codegen/x86, written_at),
-      xor_eax_eax@compiler/codegen/x86(),
-      stored@compiler/codegen/x86(register_rsp@compiler/codegen/x86, fifth_argument_at, register_rax@compiler/codegen/x86));
-  handle.seq(windows_called(arguments, "WriteFile"))
+  let rax = register_rax@compiler/codegen/x86;
+  let status_block = moved@compiler/codegen/x86(rax, register_rsp@compiler/codegen/x86)
+    .seq4(plus_number@compiler/codegen/x86(rax, scratch_at), stack_argument_stored(0, rax), zeroed(rax));
+  let arguments = moved@compiler/codegen/x86(register_rcx@compiler/codegen/x86, rax)
+    .seq7(stack_argument_stored(1, register_rsi@compiler/codegen/x86), stack_argument_stored(2, register_rdx@compiler/codegen/x86),
+      status_block, stack_argument_stored(3, rax), stack_argument_stored(4, rax), zeroed(register_rdx@compiler/codegen/x86))
+    .seq3(zeroed(register_r8@compiler/codegen/x86), zeroed(register_r9@compiler/codegen/x86));
+  let written = standard_error_loaded().seq(windows_called(arguments, "NtWriteFile", c_empty()));
+  let waited = standard_error_loaded().seq(windows_called(moved@compiler/codegen/x86(register_rcx@compiler/codegen/x86, rax)
+    .seq3(zeroed(register_rdx@compiler/codegen/x86), zeroed(register_r8@compiler/codegen/x86)), "NtWaitForSingleObject", c_empty()));
+  written.seq4(cmp_eax(status_pending), jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, waited.size()), waited)
 }
 
-fn process_exited() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  windows_called(c_empty(), "ExitProcess")
+fn process_ended() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  windows_called(mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, current_process), "NtTerminateProcess",
+    c_empty())
 }
 
 pub fn runtime_error_code() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  text_written().seq3(mov_ecx_imm32@compiler/codegen/x86(status_failure), process_exited())
+  text_written().seq3(mov_edx_imm32@compiler/codegen/x86(status_failure), process_ended())
 }
 
 pub fn arguments_kept() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
@@ -96,9 +134,9 @@ pub fn arguments_kept() -> code@compiler/codegen/x86[destination@compiler/codege
 }
 
 pub fn exited_with_result() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  mov_rcx_rax@compiler/codegen/x86().seq(process_exited())
+  mov_rdx_rax@compiler/codegen/x86().seq(process_ended())
 }
 
 pub fn exited() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  pop_rcx@compiler/codegen/x86().seq(process_exited())
+  pop_rdx@compiler/codegen/x86().seq(process_ended())
 }

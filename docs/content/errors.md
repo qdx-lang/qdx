@@ -2615,7 +2615,7 @@ Raised when the program needs more heap and the kernel will not give it, for exa
 error: this program needs an x86-64-v3 processor and Linux 5.14 or later
 ```
 
-Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`. A program built for `x86_64-windows` says `Windows 7 SP1` in place of `Linux 5.14`, and stops with it when the processor, or a Windows 7 without SP1, cannot run an AVX instruction.
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`. A program built for `x86_64-windows` says `Windows 10 1809` in place of `Linux 5.14`, and stops with it when it starts on an older Windows build, or when the processor cannot run an AVX instruction.
 
 ### unknown target
 
