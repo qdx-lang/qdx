@@ -1,6 +1,6 @@
 # Accumulating ambients and more capabilities (`C1`)
 
-Status: partly built. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io@core/sys` capability are built and documented under Ambients and `let mut` in `docs/content/language.md`, with the reasons under Reasons for the rules in `docs/content/internals.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. How `main` and tests get capabilities is changing in `targets.md`, and this design builds on that version.
+Status: partly built. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io` capability are built and documented under Ambients and `let mut` in `docs/content/language.md`, with the reasons under Reasons for the rules in `docs/content/internals.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. How `main` and tests get capabilities is changing in `targets.md`, and this design builds on that version.
 
 ## Accumulators
 

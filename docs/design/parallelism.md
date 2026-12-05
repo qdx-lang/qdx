@@ -27,7 +27,7 @@ User code sees only deterministic fork-join, never raw threads or channels:
 
 ### Purity / side-effect boundary
 
-- `join` branches must not perform conflicting external I/O or depend on evaluation order. The `io@core/sys` ambient capability check (`compiler/check/ambient/ambient.qdx`) is already built, so `join` refuses `io` inside its branches (as `ambient.md` specifies).
+- `join` branches must not perform conflicting external I/O or depend on evaluation order. The `io` ambient capability check (`compiler/check/ambient/ambient.qdx`) is already built, so `join` refuses `io` inside its branches (as `ambient.md` specifies).
 
 ## Memory model: shared atomic heap chunks
 

@@ -511,7 +511,7 @@ same entries: yes
 
 ## Input and output
 
-Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/stop.qdx`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with.
+Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/stop.qdx`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `core/io.qdx` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -659,8 +659,8 @@ record bench_snap { insns: i64, push_pop: i64, mem: i64, branch: i64, call: i64,
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `chosen_size@std/bench(sizes: list[i64])` | `i64` | Returns the size requested by `qdx bench`, or the first item of `sizes` when the program is run on its own. Uses `io@core/sys`. |
-| `measure@std/bench[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T)` | `T` | Runs `f` through `opaque`, measures its instruction counts and heap use (or wall-clock samples under `--time`) and returns `f`'s result. Uses `io@core/sys`. |
+| `chosen_size@std/bench(sizes: list[i64])` | `i64` | Returns the size requested by `qdx bench`, or the first item of `sizes` when the program is run on its own. Uses `io`. |
+| `measure@std/bench[T](label: bytes, unit: bytes, scale: i64, f: fn() -> T)` | `T` | Runs `f` through `opaque`, measures its instruction counts and heap use (or wall-clock samples under `--time`) and returns `f`'s result. Uses `io`. |
 | `verified@std/bench(right: bool)` | `i64` | Returns 0 when `right` is true, and stops the program with `the benchmark's result is wrong` otherwise. |
 | `pattern_bytes@std/bench(n: i64)` | `bytes` | Deterministic `n`-byte input buffer for benchmarks. |
 | `random_i64_vec@std/bench(n: i64, seed: i64)` | `vec[i64]` | Deterministic `vec[i64]` of `n` pseudo-random numbers from `seed`. |
@@ -718,7 +718,7 @@ fn main() -> i64 { word_bits@core/machine }
 
 ## The system layer
 
-In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `core` or `std`, and only `word_size` from `core/machine`.
+In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `std`, only the `io` capability from `core`, and only `word_size` from `core/machine`.
 
 ```qdx
 fn main() -> i64 {
@@ -734,7 +734,6 @@ written by the kernel
 
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
-- **The IO ambient:** `io: ()`, required by `raw_kernel_call`, `kernel_call` and every standard library function that makes a system call.
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@core/sys`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
