@@ -1831,6 +1831,19 @@ expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after
 
 `pub` goes only before a top-level declaration.
 
+### is declared in core, so the root of std cannot declare it too
+
+```text
+std/stop.qdx
+  pub fn panic(message: bytes) -> never { raw_stop(message) }
+```
+
+```text
+error: 'panic' is declared in core, so the root of std cannot declare it too
+```
+
+A bare name is looked up in `core` before the root of `std`, so a `pub` name there that repeats one in `core` would never be found. Give it another name, or move it into a subdirectory of `std`, where its address keeps it apart.
+
 ## Tests
 
 ### a test follows the function it checks
