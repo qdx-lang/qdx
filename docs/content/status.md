@@ -115,6 +115,8 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
+- The facts about the machine moved from `core/sys` to a new `core/machine`, since they hold on every OS: `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `cache_line_size`, `byte_values` and the `counted_..._word` slots. `core/sys` keeps the Linux numbers. **Breaking:** a program that names one of them with `@core/sys` must write `@core/machine`.
+
 - Added `target os` blocks. A file can declare items per operating system in `target os { linux => { ... } }`, where every OS the compiler builds for has a branch and `_` is refused, as in a `match`. Linux is the only OS today, so a block has one branch. A block sits at the top level of a file, and a branch holds declarations only.
 
 **30 November 2026**

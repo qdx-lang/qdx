@@ -3,10 +3,10 @@ title: Library
 weight: 5
 ---
 
-This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the system layer in `core/sys/`, and the standard libraries under `std/`.
+This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, the system layer in `core/sys/`, and the standard libraries under `std/`.
 
 - **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
-- **`std/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/sys`. They are loaded only when a program addresses them.
+- **`std/`, `core/machine/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
 
 What a library's files declare without `pub` is private to its directory.
 
@@ -700,9 +700,24 @@ fn main() -> i64 { print(65.one_byte() ++ "\n") }
 A
 ```
 
+## The machine
+
+In `core/machine/`, a directory of its own. A program writes each of these names with the address `@core/machine`. They hold on every OS qdx targets.
+
+```qdx
+fn main() -> i64 { word_bits@core/machine }
+```
+
+```status
+64
+```
+
+- **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, how many words below the address `raw_args()` gives each count of `--count-instructions` is kept, which the code generator writes and `std/bench` reads.
+
 ## The system layer
 
-In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `core` or `std`.
+In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `core` or `std`, and only `word_size` from `core/machine`.
 
 ```qdx
 fn main() -> i64 {
@@ -733,8 +748,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
 - **Permissions:** `mode_directory`.
 - **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
-- **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values`, `cache_line_size`, the bytes the processor's caches move as one line, and `longest_path`, the most bytes the kernel accepts in a path.
-- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, how many words below the address `raw_args()` gives each count of `--count-instructions` is kept, which the code generator writes and `std/bench` reads.
+- **Paths:** `longest_path`, the most bytes the kernel accepts in a path.
 
 One helper passes this program's environment to a program it starts.
 
