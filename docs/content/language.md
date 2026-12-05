@@ -97,7 +97,7 @@ A directory is a module. All the `.qdx` files in it share their names, with no i
 
 A name is written in one of two ways.
 
-- **Bare**, as `parts.joined(", ")`. It is looked up in the directory of the file and then in `core`, and the directory wins. So a program can declare its own `sorted` or `found`, and a name added to `core` later can never break it.
+- **Bare**, as `parts.joined(", ")`. It is looked up in the directory of the file, then in `core`, then in the root of `std`, the files directly in `std/`, and the first place that declares it wins. So a program can declare its own `sorted` or `found`, and a name added to `core` or `std` later can never break it. The root of `std` is read only when a bare name is found in neither the file's directory nor `core`, and a `pub` name there may not repeat one in `core`, so a bare name has one meaning.
 - **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
 
 A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `ambient`, `component`, `world` and `trait`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
@@ -121,7 +121,7 @@ arena/                 a program
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
 - The facts about the machine are in `core/machine` and the Linux numbers and raw-address helpers in `core/sys`, each a directory of its own written with its address, as in `page_size@core/machine` and `sys_write@core/sys`. The [library]({{< relref "library#the-machine" >}}) lists them.
 
-To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`. A bare name after a dot is searched for in the directory of the value's type before either, and with its type, as `fn size(self: point`.
+To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`, then the files directly in `std/`. A bare name after a dot is searched for in the directory of the value's type before either, and with its type, as `fn size(self: point`.
 
 ### Opaque types
 
