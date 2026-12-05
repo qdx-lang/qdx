@@ -1,6 +1,6 @@
 # Targets
 
-Status: decided 27 November 2026, steps 1 and 3 built. qdx will run on Windows as well as Linux. Today Linux is assumed in `core/sys`, `std` and `codegen/exec`, and nothing marks where in source. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
+Status: decided 27 November 2026, steps 1 to 3 built. qdx will run on Windows as well as Linux. Today Linux is assumed in `core/sys`, `std` and `codegen/exec`, and nothing marks where in source. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
 
 ## What is wrong today
 
@@ -108,9 +108,9 @@ The compiler has no `target os` block, since it reaches its host only through `s
 ## Order of work
 
 1. Built: the target in the compiler, in `compiler/codegen/target`, with `--target` on `qdx build` and `qdx run`, the minimums in `core/sys` that the new message for an older machine is made from, and `x1` replaced in the docs and messages. `qdx test` and `qdx bench` build for the machine they run on and take `--target` when a second target can run there, as under WSL. The check that compares the minimums the docs state with `core/sys` is still to come.
-2. `target os` blocks, with every OS named and every branch checked on every build, while the list holds only `linux`.
+2. Built: `target os` blocks in `compiler/parse/target_os.qdx`, with every OS named, `_`, an unknown OS, a second branch for one OS and a block inside a branch refused, and the declarations of a branch added to the program, while the list holds only `linux`. With one OS a block has one branch, and that branch is always the target's, so the rules that compare branches cannot be broken by any program yet and wait for step 7. The list of OSes sits in the parser, its one user, until step 7 gives the target its OS from it.
 3. Built: the jobs in `codegen/exec`, `start`, `memory`, `machine`, `profile` and `elf`, each with its `linux` module where it has one, gathering the system calls out of `compiler/codegen` with no change to the code it produces, which is step 3 of `layout.md`. `profile` has no `linux` module, since it writes through the routines `start` provides. Signal handlers are installed by `memory/linux`, which `machine/linux` uses for its own handler. `raw_kernel_call` still emits `syscall` from `codegen/`, until step 5 refuses it on other OSes.
 4. The root of `std` as the prelude, `print` moved there, `core/machine` for the portable part of `core/sys`, `std/sys` grouped by job with its `linux` branches, `std/os/linux` for what only Linux has, and `std/io` and `std/process` written once on `std/sys`.
 5. Capabilities on portable functions.
 6. `extern` blocks and `codegen/exec/pe`.
-7. The Windows module of each job, which settles the Windows minimum, then `windows` added to the list of OSes and every block and `match` it reports filled in.
+7. The Windows module of each job, which settles the Windows minimum, then `windows` added to the list of OSes and every block and `match` it reports filled in. Adding it also builds what step 2 left. Each declaration of a branch records its OS, every branch is checked and only the target's goes on to code generation, a name declared in more than one branch has the same signature in each, and a name declared only for some OSes is used only from their branches.

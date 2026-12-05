@@ -8,7 +8,7 @@ Everything qdx has, on one page. Each rule comes with a program, and the status 
 ## Programs
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "#modules" >}}).
-- A file contains nothing but declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, components, worlds, traits and impls, and they can appear in any order and in any file.
+- A file contains nothing but declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, components, worlds, traits and impls, and of [`target os` blocks](#code-for-each-os) that hold them, and they can appear in any order and in any file.
 - Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> result[i64, E]` where `E` has `shown` (or is `never`). When `main` gives `i64` or `ok(value: status)`, that number is the exit status; when it gives `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -142,6 +142,28 @@ Two values of an opaque type can hold the same thing in different layouts, so co
 `f` is a function of the same directory, with no constraints and the same type parameters as the type, taking one value of the type. Its result must be comparable, or ordered for `ordered as`. The meaning holds everywhere, inside the type's own directory too. A record or list that holds an opaque value compares that field through `f` as well. The values `f` makes for a comparison are given back as soon as it ends.
 
 `opaque`, `compared`, `ordered` and `as` are not reserved: they mean this only in these places.
+
+## Code for each OS
+
+A `target os` block declares what differs between the operating systems the compiler can build for. It has a branch for each OS, and each branch holds declarations.
+
+```qdx
+target os {
+  linux => {
+    const path_separator = "/"
+  }
+}
+
+fn main() -> i64 { path_separator.len() }
+```
+
+```status
+1
+```
+
+- Every OS has a branch, and there is no `_` branch, for the reason a `match` has none. The compiler builds only for Linux today, so a block has one branch, `linux`. When it gains a second OS, it refuses every block without a branch for that OS, and the refusals list what is left to write.
+- A branch holds declarations written as at the top level of a file, with `pub`, notes and tests as anywhere else. A name declared in a branch belongs to its directory like any other, used bare there and with its address elsewhere.
+- A block sits at the top level of a file, never inside a branch or a function. A function whose body differs per OS calls a function that the block declares, so every OS's version is in one place.
 
 ## Functions
 
@@ -1202,8 +1224,11 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
-program     = { notes [ "pub" ] ( function | constant | ambient | record | union | component | world | trait )
-              | notes "pub" "opaque" ( record | union ) | impl } ;
+program     = { declaration | target-os } ;
+declaration = notes [ "pub" ] ( function | constant | ambient | record | union | component | world | trait )
+            | notes "pub" "opaque" ( record | union ) | impl ;
+target-os   = "target" "os" "{" [ os-branch { "," os-branch } ] "}" ;
+os-branch   = name "=>" "{" { declaration } "}" ;
 notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] ;
 trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
@@ -1282,6 +1307,6 @@ region         = "region" block ;
 - With nothing between the parentheses, `point()` makes a record or union case if `point` is one, and calls a function otherwise.
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
-- `trait`, `impl` and `for` are words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
+- `trait`, `impl`, `for`, `target` and `os` are words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
 - `fold` and `build` start an expression only when a name follows them, and `derived` and `needs` only after a trait function's result type. `with` starts a record update only right after an `access` expression. In a type, `field.type` names the type of the field a `build` is making.
 - An address is one token: no space comes between the name, the `@` and the path.

@@ -185,7 +185,8 @@ Common forms and their causes:
 | `expected '->' but found '{'` | A function without a result type. |
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
 | `a statement that starts with 'if' ends at its block, so put it in parentheses to use its value with an operator, ...` | An `if`, `match`, `with`, `region` or block at the start of a line followed by an operator. |
-| `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file. |
+| `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file or in a branch of a `target os` block. |
+| `expected 'os' after 'target' but found ...` | `target` at the start of an item without `os` after it, as in `target arch`. |
 
 ### a statement ending in a block must be ()
 
@@ -2398,6 +2399,104 @@ values of type 'u8x32' do not support '*'
 ```
 
 `*` works on 16-bit and 32-bit SIMD vectors, and shifts work on 16-, 32- and 64-bit SIMD vectors; `/` and `%` are not defined on SIMD vectors.
+
+## Code for each OS
+
+### a 'target os' block has no branch for ...
+
+```qdx
+target os { }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+a 'target os' block has no branch for linux: give a branch for every OS
+```
+
+A [`target os` block]({{< relref "language#code-for-each-os" >}}) has a branch for each OS the compiler builds for, and the message names the ones it lacks. Add a branch for each, holding that OS's version of the declarations.
+
+### a 'target os' block has no catch-all branch
+
+```qdx
+target os {
+  _ => {
+    const path_separator = "/"
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+a 'target os' block has no catch-all branch: give a branch for every OS
+```
+
+A branch for any other OS would hide the OSes that need code of their own. Name each OS.
+
+### no OS named ...
+
+```qdx
+target os {
+  linux => {
+    const path_separator = "/"
+  },
+  macos => {
+    const path_separator = "/"
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+no OS named 'macos': the compiler targets linux
+```
+
+The branch names an OS the compiler cannot build for. Remove it, or check the spelling against the OSes the message lists.
+
+### has two branches in this 'target os' block
+
+```qdx
+target os {
+  linux => {
+    const path_separator = "/"
+  },
+  linux => {
+    const line_end = "\n"
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'linux' has two branches in this 'target os' block
+```
+
+Each OS has one branch in a block. Put the declarations of both into one branch.
+
+### a 'target os' block sits at the top level of a file
+
+```qdx
+target os {
+  linux => {
+    target os {
+      linux => {
+        const path_separator = "/"
+      }
+    }
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+a 'target os' block sits at the top level of a file, not inside another
+```
+
+A branch already holds the declarations of one OS. Move the inner block's declarations into the branch.
 
 ## From a running program
 
