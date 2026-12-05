@@ -44,6 +44,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.compare_with(y)` | `i64` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
 | `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
+| `raw_arg_count()`, `raw_arg(index: i64)` | `i64`, `bytes` | The same as `arg_count` and `arg`, under the names they take once those become library functions that need the `arguments` capability. | |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
