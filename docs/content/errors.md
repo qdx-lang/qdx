@@ -2303,7 +2303,37 @@ fn main() -> i64 { depth }
 'main' uses ambient 'depth' which is not bound by any 'with'
 ```
 
-Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient mut`) around the call. A `test` gets the same error for any ambient it uses without binding it, including `io`.
+Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient mut`) around the call. A `test` gets the same error for any ambient it uses without binding it, apart from a capability, which has its own message below.
+
+### uses the capability ..., which a test is not given
+
+```qdx
+fn greet() -> i64 { print("hi\n") }
+
+test greet_writes_nothing_back { greet() == 0 }
+
+fn main() -> i64 { greet() }
+```
+
+```error
+test 'greet_writes_nothing_back' uses the capability 'io', which a test is not given
+```
+
+A test reaches the OS through its subject, here through `print`, which asks for `io`. A test runs in a known state, so test the part of the subject that works on values, and keep the part that reads or writes in a function that `main` calls.
+
+### is a capability that only main is given, so 'with' cannot bind it
+
+```qdx
+fn shout() -> i64 { with io = () { print("granted\n") } }
+
+fn main() -> i64 { shout() }
+```
+
+```error
+'io' is a capability that only main is given, so 'with' cannot bind it
+```
+
+A capability such as `io` is a permission, so no code can grant it to itself. Declare it in `using` on a `pub fn` and let the call reach it from `main`, which holds every capability.
 
 ### pub fn ... uses ambient ... without declaring 'using (...)'
 

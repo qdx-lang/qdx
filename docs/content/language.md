@@ -309,6 +309,7 @@ fn main() -> i64 { round_score(1, 2) }
 - **The claim** is made of comparisons and calls joined with `and`, with no parentheses around any group of them, and any call may follow `not`. It cannot contain `or`, `if` or `match`, so write one test for each case and put any other work in a `let` or a function. `expect` cannot be used in a test.
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
 - **Arguments:** a test cannot use `arg`, `arg_count` or `raw_args`, directly or through any function it calls, so its result never depends on the command line.
+- **Capabilities:** a test is given no [capability](#ambients-and-let-mut), so one that reaches `print`, a file or another program is refused.
 
 A test that checks that its subject stops the program writes `stops` and the message, the text after `error:` in what the program writes:
 
@@ -535,7 +536,7 @@ A private function needs no list of the ambients it uses, since the compiler wor
 
 Calls, tuples and records work out their parts from left to right, which is part of the language rather than a choice of the compiler, so a program that updates an `ambient mut` inside call arguments gets the same result in every build. A closure that reads an ambient captures its value where the closure is made, as it captures any other name, so calling it later under another `with` still sees the first value. A closure cannot mutate an `ambient mut`, and a named function that uses an ambient cannot be taken as a function value.
 
-An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission. `raw_kernel_call` needs `io`, `main` is given it, and a test is not, so a test that reaches an OS call is refused.
+An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` is given every capability and a test none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, so a test that reaches them is refused. The compiler checks no built-in, so `raw_kernel_call` needs no capability, and code that calls it directly reaches the OS on purpose, as code that calls `raw_poke` writes memory on purpose.
 
 ```qdx
 ambient mut next: i64
