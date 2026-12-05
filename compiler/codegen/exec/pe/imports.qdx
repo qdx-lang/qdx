@@ -1,0 +1,84 @@
+const import_entry_size = 20
+
+const thunk_size = word_size@core/machine
+
+const hint_size = 2
+
+record library_imports { library: bytes, names: list[bytes] }
+
+fn by_library(self: list[imported@compiler/codegen/destination]) -> list[library_imports] {
+  match self {
+    nil() => [],
+    cons(head, _) => cons(
+      head: library_imports(library: head.library,
+        names: self.filtered(|f| f.library == head.library).mapped(|f| f.name)),
+      tail: self.filtered(|f| f.library != head.library).by_library())
+  }
+}
+
+fn thunk_words(self: library_imports) -> i64 { self.names.len() + 1 }
+
+fn hint_entry(name: bytes) -> bytes { (0.le16() ++ name ++ "\x00").padded_to(hint_size) }
+
+record imports_layout { addresses_at: i64, lookups_at: i64, hints_at: i64, libraries_at: i64, size: i64 }
+
+fn layout_of(self: list[library_imports]) -> imports_layout {
+  let thunks = self.folded(0, |size, l| size + l.thunk_words() * thunk_size);
+  let hints = self.folded(0, |size, l| l.names.folded(size, |s, n| s + hint_entry(n).len()));
+  let libraries = self.folded(0, |size, l| size + l.library.len() + 1);
+  let addresses_at = (self.len() + 1) * import_entry_size;
+  let hints_at = addresses_at + 2 * thunks;
+  imports_layout(addresses_at: addresses_at, lookups_at: addresses_at + thunks, hints_at: hints_at,
+    libraries_at: hints_at + hints, size: hints_at + hints + libraries)
+}
+
+record hint_words { text: bytes, next: i64 }
+
+fn with_hint(self: hint_words, name: bytes) -> hint_words {
+  hint_words(text: self.text ++ (imports_address + self.next).le64(), next: self.next + hint_entry(name).len())
+}
+
+fn thunks(self: list[library_imports], hint_at: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => {
+      let words = head.names.folded(hint_words(text: "", next: hint_at), |done, n| done.with_hint(n));
+      words.text ++ 0.le64() ++ tail.thunks(words.next)
+    }
+  }
+}
+
+fn directory(self: list[library_imports], layout: imports_layout, thunk_at: i64, library_at: i64) -> bytes {
+  match self {
+    nil() => zeros(import_entry_size),
+    cons(head, tail) =>
+      (imports_address + layout.lookups_at + thunk_at).le32() ++ 0.le32() ++ 0.le32()
+        ++ (imports_address + library_at).le32() ++ (imports_address + layout.addresses_at + thunk_at).le32()
+        ++ tail.directory(layout, thunk_at + head.thunk_words() * thunk_size, library_at + head.library.len() + 1)
+  }
+}
+
+fn imports_section(self: list[library_imports], layout: imports_layout) -> bytes {
+  let thunk_words = self.thunks(layout.hints_at);
+  self.directory(layout, 0, layout.libraries_at) ++ thunk_words ++ thunk_words
+    ++ self.folded("", |done, l| l.names.folded(done, |d, n| d ++ hint_entry(n)))
+    ++ self.folded("", |done, l| done ++ l.library ++ "\x00")
+}
+
+fn code_address(self: imports_layout) -> i64 { imports_address + self.size.rounded_up(section_alignment) }
+
+fn names_placed(self: list[bytes], library: bytes, at: i64, table: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => table,
+    cons(head, tail) => tail.names_placed(library, at + thunk_size, table.with_entry(
+      to_import@compiler/codegen/destination(function: imported@compiler/codegen/destination(library: library, name: head)).key@compiler/codegen/x86(), at))
+  }
+}
+
+fn slot_addresses(self: list[library_imports], at: i64, table: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => table,
+    cons(head, tail) =>
+      tail.slot_addresses(at + head.thunk_words() * thunk_size, head.names.names_placed(head.library, at, table))
+  }
+}

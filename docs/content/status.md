@@ -116,6 +116,8 @@ Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
 
+- A Windows program now carries a resource section, with a manifest that declares it written for Windows 10 and 11, so Windows applies none of the compatibility workarounds it keeps for older programs. The writer takes any list of resources, ready for a program's own version information and icon.
+
 - A Windows program now calls the Native API in `ntdll.dll` in place of `kernel32.dll`, and reads its standard error handle and the Windows build from the PEB. Its floor is now Windows 10 version 1809, build 17763. The PE header asks for Windows 8, the newest the loader accepts from a program without a manifest, and the program checks the build when it starts.
 
 - Added the target `x86_64-windows`. `qdx build --target x86_64-windows` writes a PE executable that imports what its runtime calls from `kernel32.dll`, grows its heap with `VirtualAlloc`, runs `main` on a 1 GiB stack and stops with the target's message on an older machine. Windows 7 SP1 is its floor. `qdx run --target x86_64-windows` runs the program under WSL from a file in `build/run/` and removes it when the program ends, since Windows starts programs only from files. `raw_kernel_call` is refused on it, and `raw_arg_count` and `raw_arg` are refused until a Windows program can read its arguments. Linux programs compile to the same bytes as before.

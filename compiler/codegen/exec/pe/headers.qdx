@@ -1,0 +1,124 @@
+const dos_magic = "MZ"
+
+const dos_header_size = 64
+
+const new_header_offset_at = 60
+
+const signature = "PE\x00\x00"
+
+const signature_size = 4
+
+const file_header_size = 20
+
+const optional_header_at = dos_header_size + signature_size + file_header_size
+
+const optional_header_size = 240
+
+const section_header_size = 40
+
+const section_count = 3
+
+const headers_size = optional_header_at + optional_header_size + section_count * section_header_size
+
+const file_alignment = 512
+
+const section_alignment = page_size@core/machine
+
+const image_base = 0x140000000
+
+const imports_address = section_alignment
+
+const machine_x86_64 = 0x8664
+
+const executable_image = 0x0002
+
+const large_address_aware = 0x0020
+
+const pe32_plus = 0x20B
+
+const subsystem_console = 3
+
+const high_entropy_addresses = 0x0020
+
+const dynamic_base = 0x0040
+
+const no_execute_compatible = 0x0100
+
+const terminal_server_aware = 0x8000
+
+const stack_commit = page_size@core/machine
+
+const process_heap_reserve = 1 << 20
+
+const process_heap_commit = page_size@core/machine
+
+const directory_count = 16
+
+const directory_entry_size = 8
+
+const import_directory = 1
+
+const resource_directory = 2
+
+const import_address_directory = 12
+
+const contains_code = 0x00000020
+
+const contains_initialized_data = 0x00000040
+
+const memory_execute = 0x20000000
+
+const memory_read = 0x40000000
+
+const highest_loaded_major = 6
+
+const highest_loaded_minor = 2
+
+const section_name_size = 8
+
+record section { name: bytes, address: i64, size: i64, file_at: i64, file_size: i64, flags: i64 }
+
+record data_directory { index: i64, address: i64, size: i64 }
+
+fn file_header() -> bytes {
+  machine_x86_64.le16() ++ section_count.le16() ++ 0.le32() ++ 0.le32() ++ 0.le32()
+    ++ optional_header_size.le16() ++ (executable_image | large_address_aware).le16()
+}
+
+fn data_directories(self: list[data_directory], index: i64) -> bytes {
+  if index == directory_count { "" }
+  else {
+    let entry = match self.first_where(|d| d.index == index) {
+      found(d) => d.address.le32() ++ d.size.le32(),
+      missing() => zeros(directory_entry_size)
+    };
+    entry ++ self.data_directories(index + 1)
+  }
+}
+
+fn section_header(self: section) -> bytes {
+  self.name ++ zeros(section_name_size - self.name.len()) ++ self.size.le32() ++ self.address.le32()
+    ++ self.file_size.le32() ++ self.file_at.le32() ++ 0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16() ++ self.flags.le32()
+}
+
+fn windows_version() -> bytes { highest_loaded_major.le16() ++ highest_loaded_minor.le16() }
+
+fn optional_header(code: section, data_size: i64, image_size: i64, directories: list[data_directory]) -> bytes {
+  pe32_plus.le16() ++ 0.le16() ++ code.file_size.le32() ++ data_size.le32() ++ 0.le32()
+    ++ code.address.le32() ++ code.address.le32() ++ image_base.le64()
+    ++ section_alignment.le32() ++ file_alignment.le32()
+    ++ windows_version() ++ 0.le32() ++ windows_version() ++ 0.le32()
+    ++ image_size.le32() ++ headers_size.rounded_up(file_alignment).le32() ++ 0.le32()
+    ++ subsystem_console.le16()
+    ++ (high_entropy_addresses | dynamic_base | no_execute_compatible | terminal_server_aware).le16()
+    ++ main_stack_reserve@compiler/codegen/exec/memory/windows.le64() ++ stack_commit.le64()
+    ++ process_heap_reserve.le64() ++ process_heap_commit.le64()
+    ++ 0.le32() ++ directory_count.le32() ++ directories.data_directories(0)
+}
+
+fn headers(code: section, sections: list[section], image_size: i64, directories: list[data_directory]) -> bytes {
+  let data_size = sections.filtered(|s| (s.flags & contains_initialized_data) != 0).folded(0, |size, s| size + s.file_size);
+  (dos_magic ++ zeros(new_header_offset_at - dos_magic.len()) ++ dos_header_size.le32() ++ signature
+    ++ file_header() ++ optional_header(code, data_size, image_size, directories)
+    ++ sections.folded("", |done, s| done ++ s.section_header())).padded_to(file_alignment)
+}
