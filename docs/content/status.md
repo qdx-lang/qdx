@@ -115,6 +115,8 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
+- Added `std/sys/clock` with `monotonic_nanoseconds`, and `pinned_to_cpu@std/sys/process`. `std/bench`, `std/cli`, `tasks` and `print` now reach the OS only through `std/sys`, and `print_error` writes to standard error. `print` costs about 25 more instructions a call, as `--count-instructions` shows. **Breaking:** `write_fully`, which took a Linux file descriptor, is gone, so write standard error with `print_error`, or use `write_whole@std/sys/fs` on a `file`.
+
 - Added `std/sys/process`, the OS layer's job for other programs. It starts a program or an image, waits for it with or without a time limit, and measures what it used, with its Linux calls in its `target os` block. `std/process` is written once on it and keeps its functions. The failure type of the OS layer is now `os_failure`, since starting a program fails the same ways as opening a file, and `or_io_error@std/io` names a path in one. An error from `own_image@std/process` or `own_path@std/process` names `<own executable>`, and `image_of@std/process` reports a failed write where it stopped the program. **Breaking:** `io_error_of@std/io` and `pointer_array@std/process` are gone, and `status_of_signal_base` moved from `std/os/linux` to `std/sys/process`.
 
 - Added `std/sys/fs`, the first job of the OS layer. It works on files, directories and the standard streams through a `file` handle, reports one portable `os_failure`, and keeps its Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
