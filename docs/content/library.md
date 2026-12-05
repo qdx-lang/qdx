@@ -3,7 +3,7 @@ title: Library
 weight: 5
 ---
 
-This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, and the standard libraries in `std/` and under it, with Linux's own calls and numbers in `std/os/linux/`.
+This page lists the functions and types qdx comes with. Some are provided by the compiler. The language's vocabulary is in `core/` and the facts about the machine in `core/machine/`, while the standard libraries are in `std/` and under it, with Linux's own calls and numbers in `std/os/linux/`.
 
 - **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
 - **The root of `std/`**, the files directly in it, holds everyday names that need the OS, such as `print`. Its `pub` names are written bare, like `core`'s, and it is read only when a program names one of them.
@@ -706,7 +706,7 @@ A
 
 `std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself.
 
-`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `fs_failure`: `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` or `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
+`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `fs_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

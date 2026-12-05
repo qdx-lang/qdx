@@ -115,7 +115,7 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
-- Added `std/sys/fs`, the first job of the OS layer: files, directories and the standard streams through a `file` handle, with one portable `fs_failure`, and the Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
+- Added `std/sys/fs`, the first job of the OS layer. It works on files, directories and the standard streams through a `file` handle, reports one portable `fs_failure`, and keeps its Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
 
 - `core/sys` moved whole to `std/os/linux`, since everything left in it was Linux's own, so `core` no longer knows any OS. **Breaking:** a program that names a name with `@core/sys` must write `@std/os/linux`.
 
@@ -123,7 +123,7 @@ Newest first. A change that can break an existing program is marked.
 
 - A bare name that is found neither in its directory nor in `core` is now looked up in the root of `std`, the files directly in `std/`, which the compiler reads only when a program needs it. A `pub` name there may not repeat one in `core`. `print`, `put` and `write_fully` moved there from `core`, which no longer reaches the OS, and are still written bare. `panic` and `status_failure` stay in `core`. A message names a function of the root of `std` bare, as it does one of `core`.
 
-- The facts about the machine moved from `core/sys` to a new `core/machine`, since they hold on every OS: `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `cache_line_size`, `byte_values` and the `counted_..._word` slots. `core/sys` keeps the Linux numbers. **Breaking:** a program that names one of them with `@core/sys` must write `@core/machine`.
+- The facts about the machine moved from `core/sys` to a new `core/machine`, since they hold on every OS. They are `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `cache_line_size`, `byte_values` and the `counted_..._word` slots. `core/sys` keeps the Linux numbers. **Breaking:** a program that names one of them with `@core/sys` must write `@core/machine`.
 
 - Added `target os` blocks. A file can declare items per operating system in `target os { linux => { ... } }`, where every OS the compiler builds for has a branch and `_` is refused, as in a `match`. Linux is the only OS today, so a block has one branch. A block sits at the top level of a file, and a branch holds declarations only.
 
