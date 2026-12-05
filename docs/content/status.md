@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 5 December 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 6 December 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -36,8 +36,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The toolchain**
 
-- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly (`--target`, `--layout-seed`, `--symbols`).
-- Compile-and-run from memory, with arguments (`qdx run`), and workspace output cleanup (`qdx clean`).
+- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly (`--target`, `--layout-seed`, `--symbols`), and Windows x86-64 executables of programs that reach no OS call of the library and no arguments (`--target x86_64-windows`).
+- Compile-and-run from memory, with arguments (`qdx run`), and workspace output cleanup (`qdx clean`). A Windows program runs under WSL from a file in `build/run/` that is removed when it ends.
 - Cached test execution (`qdx test`, `--no-cache`), mutation testing (`--mutants`) and static test/OS-reachability coverage (`--coverage`).
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
@@ -75,7 +75,8 @@ These are intended, and nothing below works today.
 - Pinned libraries in `build/libs/` with `qdx.lock`.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
-- Any target other than `x86_64-linux`. On it, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
+- Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
+- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files or read its arguments, since the library reaches the OS only through Linux branches, and its stack does not grow past the 1 GiB it reserves. `extern` blocks, a `windows` branch in `target os` blocks and `--symbols` for Windows are not built. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 
@@ -112,6 +113,12 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**6 December 2026**
+
+- Added the target `x86_64-windows`. `qdx build --target x86_64-windows` writes a PE executable that imports what its runtime calls from `kernel32.dll`, grows its heap with `VirtualAlloc`, runs `main` on a 1 GiB stack and stops with the target's message on an older machine. Windows 7 SP1 is its floor. `qdx run --target x86_64-windows` runs the program under WSL from a file in `build/run/` and removes it when the program ends, since Windows starts programs only from files. `raw_kernel_call` is refused on it, and `raw_arg_count` and `raw_arg` are refused until a Windows program can read its arguments. Linux programs compile to the same bytes as before.
+
+- Added `own_id@std/process` and `own_id@std/sys/process`, the program's process id, over the new `sys_getpid@std/os/linux`.
 
 **5 December 2026**
 

@@ -11,7 +11,7 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <int>] [--target <target>]
 ```
 
-Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The one target today is `x86_64-linux`, so the option only spells out the default, and `qdx test` and `qdx bench` build for the machine they run on. `--layout-seed <int>` places functions in a deterministic order and padding chosen by the seed, used when measuring whether a timing change is real or only code alignment. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The targets are `x86_64-linux`, the default, and `x86_64-windows`, which writes a Windows executable. `qdx test` and `qdx bench` build for the machine they run on. `--layout-seed <int>` places functions in a deterministic order and padding chosen by the seed, used when measuring whether a timing change is real or only code alignment. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ## Help
 
@@ -30,6 +30,8 @@ bootstrap/qdx run [<program>] [--layout-seed <int>] [--target <target>] [-- <arg
 ```
 
 Compiles the program (default `.`), for the target `--target` names as `qdx build` does, and starts the result at once, from memory, without writing a file. Everything after `--` is given to the program as its arguments. The program sees its own path, as written on the command line, as `arg(0)`. The exit status is the program's own.
+
+Windows starts a program only from a file, so for `x86_64-windows` the result is written to `build/run/`, named after the process id of `qdx`, run from there and removed when it ends. This runs under WSL, where Linux hands a Windows program to Windows. A run that is killed before it ends leaves its file until `qdx clean`.
 
 ## Profile regions
 
