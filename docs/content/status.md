@@ -12,7 +12,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
-- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, and `io@core/sys` capability gating on OS calls (`raw_kernel_call`), implicitly provided in `main` and erased to zero runtime instructions.
+- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, and the `io` capability of `core` gating OS calls (`raw_kernel_call`), implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
@@ -114,6 +114,8 @@ These are intended, and nothing below works today.
 Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
+
+- The `io` capability moved from `core/sys` to `core`, so it is written bare, as in `using (io)`. **Breaking:** a program that writes `io@core/sys` must write `io`.
 
 - A bare name that is found neither in its directory nor in `core` is now looked up in the root of `std`, the files directly in `std/`, which the compiler reads only when a program needs it. A `pub` name there may not repeat one in `core`. `print`, `put` and `write_fully` moved there from `core`, which no longer reaches the OS, and are still written bare. `panic` and `status_failure` stay in `core`. A message names a function of the root of `std` bare, as it does one of `core`.
 

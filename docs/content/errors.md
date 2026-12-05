@@ -2303,7 +2303,7 @@ fn main() -> i64 { depth }
 'main' uses ambient 'depth' which is not bound by any 'with'
 ```
 
-Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient mut`) around the call. A `test` gets the same error for any ambient it uses without binding it, including `io@core/sys`.
+Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient mut`) around the call. A `test` gets the same error for any ambient it uses without binding it, including `io`.
 
 ### pub fn ... uses ambient ... without declaring 'using (...)'
 
