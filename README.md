@@ -28,8 +28,8 @@ bootstrap/qdx build examples/scores -o scores
 | --- | --- |
 | `bootstrap/qdx` | Prebuilt compiler binary used to build the compiler from source. |
 | `compiler/` | Self-hosted qdx compiler, one directory per stage and tool (`source`, `lex`, `parse`, `resolve`, `check`, `ir`, `codegen`, `report`, `workspace`, `test`, `bench`). |
-| `core/` | Core language vocabulary (`bytes`, `cases`, `compare`, `encoded`, `function`, `hashed`, `integer`, `io`, `list`, `map`, `maybe`, `note`, `report`, `result`, `shown`, `simd`, `vec`), with the Linux layer in `core/sys/`. |
-| `std/` | Addressed standard libraries (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/process`, `std/testing`). |
+| `core/` | Core language vocabulary (`bytes`, `cases`, `compare`, `encoded`, `function`, `hashed`, `integer`, `io`, `list`, `map`, `maybe`, `note`, `report`, `result`, `shown`, `simd`, `stop`, `vec`), knowing no OS, with the facts about the machine in `core/machine/`. |
+| `std/` | Standard libraries: output in the root, written bare, and addressed libraries below it (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/testing`). |
 | `engine/` | Engine code (fixed-point arithmetic; worlds and entities are built into the language). |
 | `benches/` | Standalone benchmark programs run with `qdx bench`. |
 | `examples/` | Sample qdx programs. |

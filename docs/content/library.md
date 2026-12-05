@@ -3,11 +3,11 @@ title: Library
 weight: 5
 ---
 
-This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, the system layer in `core/sys/`, and the standard libraries in `std/` and under it.
+This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, and the standard libraries in `std/` and under it, with Linux's own calls and numbers in `std/os/linux/`.
 
 - **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
 - **The root of `std/`**, the files directly in it, holds everyday names that need the OS, such as `print`. Its `pub` names are written bare, like `core`'s, and it is read only when a program names one of them.
-- **The directories under `std/`, `core/machine/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
+- **The directories under `std/` and `core/machine/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
 
 What a library's files declare without `pub` is private to its directory.
 
@@ -716,14 +716,14 @@ fn main() -> i64 { word_bits@core/machine }
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
 - **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, how many words below the address `raw_args()` gives each count of `--count-instructions` is kept, which the code generator writes and `std/bench` reads.
 
-## The system layer
+## Linux
 
-In `core/sys/`, a directory of its own. A program writes each of these names with the address `@core/sys`. It uses nothing from `std`, only the `io` capability from `core`, and only `word_size` from `core/machine`.
+In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from `core` and `word_size` from `core/machine`. A program that calls Linux this way runs only on Linux, so code meant for every OS uses `std/io` and `std/process` instead.
 
 ```qdx
 fn main() -> i64 {
   let message = "written by the kernel\n";
-  kernel_call@core/sys(sys_write@core/sys, fd_stdout@core/sys, raw_addr(message), message.len());
+  kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_addr(message), message.len());
   0
 }
 ```
@@ -736,7 +736,7 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
-- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@core/sys`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Exit statuses:** `status_of_signal_base`.
@@ -754,4 +754,4 @@ One helper passes this program's environment to a program it starts.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `environment_addr@core/sys()` | `i64` | The address of this program's environment, to hand on to a program it starts. |
+| `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. |

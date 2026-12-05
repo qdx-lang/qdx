@@ -113,13 +113,13 @@ arena/                 a program
 
 - An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
 - `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of the integer types, `bool` and `bytes` for [dot calls](#calls-with-self).
-- The standard libraries under `std` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/process`, `std/testing`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
+- The standard libraries under `std` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/testing`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.
 - Two directories can declare the same name without a collision, because every reference from one to the other carries the path.
 - Every function in the program's own directory, and in the directories inside it that the program uses, is checked whether anything calls it or not. A function in any other directory is checked when the program reaches it, from `main`, a test or another function being checked, so a large library costs only what is used.
 - No two directories may depend on each other, directly or through others. A directory depends on another when it uses a name declared there, in a body, a signature or a field. So the directories of a program always form layers, and two functions that call each other belong in one directory.
-- The facts about the machine are in `core/machine` and the Linux numbers and raw-address helpers in `core/sys`, each a directory of its own written with its address, as in `page_size@core/machine` and `sys_write@core/sys`. The [library]({{< relref "library#the-machine" >}}) lists them.
+- The facts about the machine are in `core/machine` and Linux's own calls and numbers in `std/os/linux`, each a directory of its own written with its address, as in `page_size@core/machine` and `sys_write@std/os/linux`. The [library]({{< relref "library#the-machine" >}}) lists them.
 
 To find what a name means, search the directory in its address for `pub fn step`. For a bare name, search the file's own directory, then `core/`, then the files directly in `std/`. A bare name after a dot is searched for in the directory of the value's type before either, and with its type, as `fn size(self: point`.
 

@@ -115,6 +115,8 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
+- `core/sys` moved whole to `std/os/linux`, since everything left in it was Linux's own, so `core` no longer knows any OS. **Breaking:** a program that names a name with `@core/sys` must write `@std/os/linux`.
+
 - The `io` capability moved from `core/sys` to `core`, so it is written bare, as in `using (io)`. **Breaking:** a program that writes `io@core/sys` must write `io`.
 
 - A bare name that is found neither in its directory nor in `core` is now looked up in the root of `std`, the files directly in `std/`, which the compiler reads only when a program needs it. A `pub` name there may not repeat one in `core`. `print`, `put` and `write_fully` moved there from `core`, which no longer reaches the OS, and are still written bare. `panic` and `status_failure` stay in `core`. A message names a function of the root of `std` bare, as it does one of `core`.
