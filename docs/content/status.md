@@ -115,7 +115,9 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
-- Added `std/sys/fs`, the first job of the OS layer. It works on files, directories and the standard streams through a `file` handle, reports one portable `fs_failure`, and keeps its Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
+- Added `std/sys/process`, the OS layer's job for other programs. It starts a program or an image, waits for it with or without a time limit, and measures what it used, with its Linux calls in its `target os` block. `std/process` is written once on it and keeps its functions. The failure type of the OS layer is now `os_failure`, since starting a program fails the same ways as opening a file, and `or_io_error@std/io` names a path in one. An error from `own_image@std/process` or `own_path@std/process` names `<own executable>`, and `image_of@std/process` reports a failed write where it stopped the program. **Breaking:** `io_error_of@std/io` and `pointer_array@std/process` are gone, and `status_of_signal_base` moved from `std/os/linux` to `std/sys/process`.
+
+- Added `std/sys/fs`, the first job of the OS layer. It works on files, directories and the standard streams through a `file` handle, reports one portable `os_failure`, and keeps its Linux calls in its `target os` block. `std/io` is written once on it, and `io_error_from@std/io` names a path in the `io_error` for a failure.
 
 - `core/sys` moved whole to `std/os/linux`, since everything left in it was Linux's own, so `core` no longer knows any OS. **Breaking:** a program that names a name with `@core/sys` must write `@std/os/linux`.
 

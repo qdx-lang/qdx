@@ -542,8 +542,8 @@ pub union io_error {
 | `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
 | `stat_file@std/io(path: bytes)` | `result[file_stat@std/io, io_error@std/io]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
 | `rename_file@std/io(from: bytes, to: bytes)` | `result[(), io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
-| `io_error_from@std/io(path: bytes, failure: fs_failure@std/sys/fs)` | `io_error@std/io` | Names `path` in the `io_error` case that matches an OS failure. |
-| `io_error_of@std/io(path: bytes, kernel_result: i64)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. It stays only until `std/process` is written on `std/sys`. |
+| `io_error_from@std/io(path: bytes, failure: os_failure@std/sys/fs)` | `io_error@std/io` | Names `path` in the `io_error` case that matches an OS failure. |
+| `r.or_io_error@std/io(path: bytes)` | `result[T, io_error@std/io]` | Keeps the value of a `result[T, os_failure@std/sys/fs]`, or names `path` in the `io_error` for its failure. |
 | `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
@@ -597,7 +597,6 @@ In `std/process/process.qdx`. Every name here takes the address `@std/process`.
 | `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
 | `run_image_timeout@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes, timeout_ms: i64)` | `result[timed_outcome@std/process, io_error@std/io]` | Like `run_image`, and kills the child process with `SIGKILL` after `timeout_ms` milliseconds, giving `timed_exited(status)`, `timed_out()` or `timed_interrupted()`. |
 | `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
-| `items.pointer_array@std/process()` | `bytes` | The addresses of the items of a `list[bytes]`, one word each, followed by a zero word: the form the kernel takes for a program's arguments. |
 
 `run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
 
@@ -706,26 +705,41 @@ A
 
 `std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself.
 
-`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `fs_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
+`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `open_reading(path: bytes)` | `result[file, fs_failure]` | Opens a file to read. |
-| `open_directory(path: bytes)` | `result[file, fs_failure]` | Opens a directory to list. |
-| `create_new(path: bytes, mode: i64)` | `result[file, fs_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
-| `open_rewriting(path: bytes)` | `result[file, fs_failure]` | Opens an existing file, such as a device, to write over. |
-| `f.close_file()` | `result[(), fs_failure]` | Closes a handle. |
-| `f.read_into(to: i64, length: i64)` | `result[i64, fs_failure]` | Reads up to `length` bytes to the address `to` and gives how many came, 0 at the end. |
-| `f.write_from(from: i64, length: i64)` | `result[i64, fs_failure]` | Writes up to `length` bytes from the address `from` and gives how many went. |
-| `f.file_size()` | `result[i64, fs_failure]` | The size of an open file, leaving it to be read from the start. |
-| `f.names_in()` | `result[list[bytes], fs_failure]` | The names in an open directory, without `.` and `..`, in no order. |
-| `entry_at(path: bytes)` | `result[entry_info, fs_failure]` | What is at `path`, following links. |
-| `renamed(from: bytes, to: bytes)` | `result[(), fs_failure]` | Moves an entry, replacing one at `to`. |
-| `file_removed(path: bytes)` | `result[(), fs_failure]` | Removes a file. |
-| `directory_removed(path: bytes)` | `result[(), fs_failure]` | Removes an empty directory. |
-| `directory_made(path: bytes)` | `result[(), fs_failure]` | Makes a directory. |
+| `open_reading(path: bytes)` | `result[file, os_failure]` | Opens a file to read. |
+| `open_directory(path: bytes)` | `result[file, os_failure]` | Opens a directory to list. |
+| `create_new(path: bytes, mode: i64)` | `result[file, os_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
+| `open_rewriting(path: bytes)` | `result[file, os_failure]` | Opens an existing file, such as a device, to write over. |
+| `f.close_file()` | `result[(), os_failure]` | Closes a handle. |
+| `f.read_into(to: i64, length: i64)` | `result[i64, os_failure]` | Reads up to `length` bytes to the address `to` and gives how many came, 0 at the end. |
+| `f.write_from(from: i64, length: i64)` | `result[i64, os_failure]` | Writes up to `length` bytes from the address `from` and gives how many went. |
+| `f.write_whole(from: i64, length: i64)` | `result[(), os_failure]` | Writes all `length` bytes from the address `from`, as many times as it takes. Written once for every OS on `write_from`. |
+| `f.file_size()` | `result[i64, os_failure]` | The size of an open file, leaving it to be read from the start. |
+| `f.names_in()` | `result[list[bytes], os_failure]` | The names in an open directory, without `.` and `..`, in no order. |
+| `entry_at(path: bytes)` | `result[entry_info, os_failure]` | What is at `path`, following links. |
+| `renamed(from: bytes, to: bytes)` | `result[(), os_failure]` | Moves an entry, replacing one at `to`. |
+| `file_removed(path: bytes)` | `result[(), os_failure]` | Removes a file. |
+| `directory_removed(path: bytes)` | `result[(), os_failure]` | Removes an empty directory. |
+| `directory_made(path: bytes)` | `result[(), os_failure]` | Makes a directory. |
 | `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. |
-| `failure_of(kernel_result: i64)` | `fs_failure` | On Linux only: the failure a negative Linux error number stands for. |
+| `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
+
+`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[child, spawn_failure]` | Starts a program with this one's environment. |
+| `spawn_image_watched(image: file@std/sys/fs, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `image` inside `directory` with no environment, and watches for this program being interrupted while it runs. |
+| `c.wait_status()` | `result[i64, os_failure@std/sys/fs]` | Waits for a child and gives its status. |
+| `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
+| `w.wait_watched(timeout_ms: maybe[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `image_of(code: bytes)` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | Holds an executable in memory. |
+| `own_image()` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | This program's own executable. |
+| `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
+| `exec_image(image: file@std/sys/fs, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `image`, returning only when that fails. |
 
 ## The machine
 
@@ -765,7 +779,6 @@ Each number is a [constant]({{< relref "language#constants" >}}) holding the val
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
-- **Exit statuses:** `status_of_signal_base`.
 - **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
 - **File metadata from `stat`:** `stat_size`, `stat_mode_offset`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`, and `file_type_mask`, `file_type_regular` and `file_type_directory`, which tell a regular file and a directory apart from a device in the mode.
 - **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
