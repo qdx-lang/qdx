@@ -1,6 +1,6 @@
 # What an executable says about itself
 
-Status: proposed 6 December 2026, nothing built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
+Status: proposed 6 December 2026, with the form of the declarations decided the same day, nothing built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
 
 ## Why the compiler can do it
 
@@ -30,12 +30,21 @@ This is one of the few things only the compiler can do, since no library writes 
 
 Only the program being built declares them, the directory that holds `main`, as Rust allows them only in a binary crate. A library that gave every program using it an icon would be a surprise, so a declaration found anywhere else is refused.
 
-The form is open. Two candidates fit the language.
+The form follows where a thing applies, decided by the owner on 6 December 2026. What every OS keeps is a note on `main`, outside any `target os` block, since it holds on every target. What only one OS keeps is a constant in that OS's branch, beside the rest of that OS's code.
 
-- **A constant the compiler knows by name**, as it knows `main`. The program's directory declares `const package = package(name: "mosaic", version: "1.2.0")`, and a `windows` branch declares `const icon = embed("art/mosaic.ico")`. A constant is worked out while compiling, as `embed` already is, so the compiler reads the values without running anything. This is the recommendation, since it needs no new syntax.
-- **A note on `main`**, as in `#[name = "mosaic", version = "1.2.0"]`. It reads well, but a note has no effect by itself today, and reflection reads it, so it would be the first note the compiler acts on.
+```qdx
+#[name = "mosaic", version = "1.2.0"]
+fn main() -> i64 { 0 }
 
-Whichever is chosen, `package` needs its fields fixed in one place, either a record in `core` that the compiler names, or a shape the compiler checks without naming a type, as it checks `main`'s signature.
+target os {
+  linux => { },
+  windows => {
+    const icon = embed("art/mosaic.ico")
+  }
+}
+```
+
+The compiler reads `name` and `version` from the notes on `main`, and `icon` from a constant of that name in the `windows` branch of the program's directory. Both are worked out while compiling, as `embed` already is, so the compiler reads them without running anything. Other notes on `main` are left to reflection as before, and `language.md`, which says today that notes have no effect by themselves, names these two as the exception once they are built. An `icon` that is not an icon file is refused where it is declared.
 
 ## Rules to settle
 
@@ -46,5 +55,5 @@ Whichever is chosen, `package` needs its fields fixed in one place, either a rec
 ## Order of work
 
 1. The general `.rsrc` writer, with the compiler's manifest as its first resource, declaring Windows 10 and 11 as supported. With it, a test of whether Windows loads a program whose header asks for subsystem 10.0 when its manifest says so. A manifest file placed beside the executable did not make it load, but Windows may read only an embedded one. If it loads, the header asks for 10.0 and Windows refuses Windows 8 and 8.1 itself, and the check of the build in the start routine stays for releases of Windows 10 before 1809.
-2. The portable `package` declaration, written as UAPI.8 JSON on both targets and as `VERSIONINFO` on Windows.
+2. The `name` and `version` notes on `main`, written as UAPI.8 JSON on both targets and as `VERSIONINFO` on Windows.
 3. The icon, once step 7 of `targets.md` adds the `windows` branch it is declared in.
