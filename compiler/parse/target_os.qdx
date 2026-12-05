@@ -1,0 +1,97 @@
+const target_word = "target"
+
+const os_word = "os"
+
+fn target_oses() -> list[bytes] { ["linux"] }
+
+record os_branches { named: list[bytes], done: program@compiler/source }
+
+fn parse_target_os(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/source)
+  -> parsed[program@compiler/source] {
+  let after_target = tokens.after();
+  if not after_target.is_word(os_word) { after_target.expected("'os' after 'target'") };
+  let opened = after_target.after().expect_sym("{");
+  let none_named = os_branches(named: [], done: done);
+  let branches = if opened.is_sym("}") { parsed(value: none_named, rest: opened.after()) }
+    else { self.os_branches_loop(opened, none_named) };
+  let named = branches.value.named;
+  let unnamed = target_oses().filtered(|os| not named.contains(os));
+  if unnamed.len() > 0 {
+    fail@compiler/report(tokens.first().at,
+      "a 'target os' block has no branch for " ++ unnamed.joined(", ") ++ ": give a branch for every OS")
+  };
+  parsed(value: branches.value.done, rest: branches.rest)
+}
+test parse_target_os_adds_a_branch_s_declarations_to_the_program {
+  let tokens = tokenize@compiler/lex("a.qdx", "target os { linux => { pub record r { x: i64 } fn f() -> i64 { 1 } } }");
+  let prog = no_type_names().parse_target_os(tokens, empty_program()).value;
+  prog.funcs.len() == 1 and prog.records.len() == 1 and prog.public.contains("r")
+}
+test parse_target_os_refuses_a_block_without_a_branch_for_linux
+  stops "a 'target os' block has no branch for linux: give a branch for every OS" {
+  no_type_names().parse_target_os(tokenize@compiler/lex("a.qdx", "target os { }"), empty_program())
+}
+test parse_target_os_needs_os_after_target stops "expected 'os' after 'target' but found name 'arch'" {
+  no_type_names().parse_target_os(tokenize@compiler/lex("a.qdx", "target arch { linux => { } }"), empty_program())
+}
+
+fn os_branches_loop(self: type_names, tokens: list[token@compiler/lex], so_far: os_branches)
+  -> parsed[os_branches] {
+  let os = tokens.expect_ident();
+  if os.value == ignored_field@compiler/source {
+    fail@compiler/report(tokens.first().at, "a 'target os' block has no catch-all branch: give a branch for every OS")
+  };
+  if not target_oses().contains(os.value) {
+    fail@compiler/report(tokens.first().at,
+      "no OS named '" ++ os.value ++ "': the compiler targets " ++ target_oses().joined(", "))
+  };
+  if so_far.named.contains(os.value) {
+    fail@compiler/report(tokens.first().at, "'" ++ os.value ++ "' has two branches in this 'target os' block")
+  };
+  let items = self.branch_items(os.rest.expect_sym("=>").expect_sym("{"), so_far.done);
+  let now = os_branches(named: cons(head: os.value, tail: so_far.named), done: items.value);
+  if items.rest.is_sym(",") { self.os_branches_loop(items.rest.after(), now) }
+  else { parsed(value: now, rest: items.rest.expect_sym("}")) }
+}
+test os_branches_loop_names_each_os_and_ends_after_the_block {
+  let after = no_type_names().os_branches_loop(tokenize@compiler/lex("a.qdx", "linux => { } } const c = 1"),
+    os_branches(named: [], done: empty_program()));
+  after.value.named == ["linux"] and after.rest.is_kw("const")
+}
+test os_branches_loop_refuses_a_catch_all_branch
+  stops "a 'target os' block has no catch-all branch: give a branch for every OS" {
+  no_type_names().os_branches_loop(tokenize@compiler/lex("a.qdx", "_ => { } }"),
+    os_branches(named: [], done: empty_program()))
+}
+test os_branches_loop_refuses_an_os_the_compiler_does_not_target
+  stops "no OS named 'macos': the compiler targets linux" {
+  no_type_names().os_branches_loop(tokenize@compiler/lex("a.qdx", "linux => { }, macos => { } }"),
+    os_branches(named: [], done: empty_program()))
+}
+test os_branches_loop_refuses_a_second_branch_for_one_os
+  stops "'linux' has two branches in this 'target os' block" {
+  no_type_names().os_branches_loop(tokenize@compiler/lex("a.qdx", "linux => { }, linux => { } }"),
+    os_branches(named: [], done: empty_program()))
+}
+
+fn branch_items(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/source)
+  -> parsed[program@compiler/source] {
+  if tokens.is_sym("}") { parsed(value: done, rest: tokens.after()) }
+  else {
+    let notes = self.parse_notes(tokens);
+    if notes.rest.is_word(target_word) {
+      fail@compiler/report(notes.rest.first().at, "a 'target os' block sits at the top level of a file, not inside another")
+    };
+    let one = self.parse_declaration(notes, done);
+    self.branch_items(one.rest, one.value)
+  }
+}
+test branch_items_parses_declarations_up_to_the_branch_s_brace {
+  let after = no_type_names().branch_items(tokenize@compiler/lex("a.qdx", "fn f() -> i64 { 1 } const c = 2 } ,"),
+    empty_program());
+  after.value.funcs.len() == 1 and after.value.consts.len() == 1 and after.rest.is_sym(",")
+}
+test branch_items_refuses_a_block_inside_a_branch
+  stops "a 'target os' block sits at the top level of a file, not inside another" {
+  no_type_names().branch_items(tokenize@compiler/lex("a.qdx", "target os { linux => { } } }"), empty_program())
+}

@@ -3,7 +3,7 @@ title: Status
 weight: 11
 ---
 
-What exists, what does not, and what has changed. These pages describe the `main` branch as of 1 December 2026. The language has no version numbers yet.
+What exists, what does not, and what has changed. These pages describe the `main` branch as of 5 December 2026. The language has no version numbers yet.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -29,6 +29,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Components and worlds, declared in the language.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
+- `target os` blocks, which declare what differs per operating system with a branch for every OS the compiler builds for.
 - Errors reported with file, line and column, reporting multiple independent type and signature errors together.
 - A defined runtime error for division by zero.
 - Regions, which give back the memory a block used and keep only its value.
@@ -111,6 +112,10 @@ These are intended, and nothing below works today.
 ## Changes
 
 Newest first. A change that can break an existing program is marked.
+
+**5 December 2026**
+
+- Added `target os` blocks. A file can declare items per operating system in `target os { linux => { ... } }`, where every OS the compiler builds for has a branch and `_` is refused, as in a `match`. Linux is the only OS today, so a block has one branch. A block sits at the top level of a file, and a branch holds declarations only.
 
 **30 November 2026**
 
