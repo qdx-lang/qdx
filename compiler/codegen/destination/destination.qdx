@@ -1,9 +1,11 @@
+pub record imported { library: bytes, name: bytes }
+
 pub union destination {
   to_entry(), to_alloc(), to_new_bytes(), to_runtime_error(), to_function(name: bytes),
   to_fn_desc(name: bytes), to_fn_entry(name: bytes), to_fn_table(name: bytes, entries: list[bytes]),
   to_closure_scan(name: bytes),
   to_copy(type: ty@compiler/source), to_scan(type: ty@compiler/source), to_evacuate(), to_write_text(),
-  to_write_number(), to_bytes_order(), to_stop(message: bytes), to_const(data: bytes)
+  to_write_number(), to_bytes_order(), to_stop(message: bytes), to_const(data: bytes), to_import(function: imported)
 }
 
 pub record code_part { to: destination, body: code@compiler/codegen/x86[destination] }
@@ -27,7 +29,39 @@ impl label@compiler/codegen/x86 for destination {
       to_write_number() => "@write_number",
       to_bytes_order() => "@bytes_order",
       to_stop(message) => "@stop " ++ message,
-      to_const(data) => "@const " ++ data
+      to_const(data) => "@const " ++ data,
+      to_import(function) => "@import " ++ function.library ++ " " ++ function.name
     }
   }
+}
+
+record imports_found { seen: map[bytes, bool], functions: list[imported] }
+
+fn imports_in(self: code@compiler/codegen/x86[destination], acc: imports_found) -> imports_found {
+  match self {
+    c_seq(_, first, second) => second.imports_in(first.imports_in(acc)),
+    c_call(to) | c_branch(_, to) | c_rip(_, to) | c_rel64(to) => match to {
+      to_import(function) =>
+        if acc.seen.contains(to.key@compiler/codegen/x86()) { acc }
+        else { imports_found(seen: acc.seen.with_entry(to.key@compiler/codegen/x86(), true),
+          functions: cons(head: function, tail: acc.functions)) },
+      to_entry() | to_alloc() | to_new_bytes() | to_runtime_error() | to_function(_) | to_fn_desc(_)
+        | to_fn_entry(_) | to_closure_scan(_) | to_fn_table(_, _) | to_copy(_) | to_scan(_) | to_evacuate()
+        | to_write_text() | to_write_number() | to_bytes_order() | to_stop(_) | to_const(_) => acc
+    },
+    c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_relative(_, _)
+      | c_site(_, _, _, _) | c_jump_to_body_start() | c_frame_slot(_) => acc
+  }
+}
+
+pub fn imports_of(self: list[code_part]) -> list[imported] {
+  self.folded(imports_found(seen: empty_map(), functions: []), |acc, part| part.body.imports_in(acc))
+    .functions.sorted_by(|f| f.library ++ "\x00" ++ f.name)
+}
+test imports_of_lists_each_function_once_by_library_then_name {
+  let exit: code@compiler/codegen/x86[destination] = c_rip(prefix: "", to: to_import(function: imported(library: "b.dll", name: "Exit")));
+  let write: code@compiler/codegen/x86[destination] = c_rip(prefix: "", to: to_import(function: imported(library: "a.dll", name: "Write")));
+  let parts = [code_part(to: to_entry(), body: exit.seq(write)),
+    code_part(to: to_alloc(), body: exit.seq(c_call(to: to_new_bytes())))];
+  parts.imports_of() == [imported(library: "a.dll", name: "Write"), imported(library: "b.dll", name: "Exit")]
 }

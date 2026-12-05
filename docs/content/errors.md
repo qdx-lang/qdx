@@ -2524,6 +2524,22 @@ a 'target os' block sits at the top level of a file, not inside another
 
 A branch already holds the declarations of one OS. Move the inner block's declarations into the branch.
 
+### runs a Linux system call, so it cannot be built for ...
+
+```text
+'raw_kernel_call' runs a Linux system call, so it cannot be built for x86_64-windows
+```
+
+Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is the call. Today every function of `std` that reaches the OS, such as `print` or `read_file@std/io`, reaches it through the Linux branch of its `target os` block, so such a program stops here, at a place in `std/os/linux`, until the Windows branches are written.
+
+### is not built for ... yet
+
+```text
+'raw_arg_count' is not built for x86_64-windows yet
+```
+
+Raised when a program built with `--target x86_64-windows` reaches `raw_arg_count` or `raw_arg`, directly or through `arg_count` and `arg`, since a Windows program cannot read its arguments yet. The position is the call.
+
 ## From a running program
 
 A program that stops because of an error writes one line to standard error and exits with status 1.
@@ -2599,13 +2615,13 @@ Raised when the program needs more heap and the kernel will not give it, for exa
 error: this program needs an x86-64-v3 processor and Linux 5.14 or later
 ```
 
-Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`.
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`. A program built for `x86_64-windows` says `Windows 7 SP1` in place of `Linux 5.14`, and stops with it when the processor, or a Windows 7 without SP1, cannot run an AVX instruction.
 
 ### unknown target
 
 ```text
-error: unknown target 'x86_64-windows'
-qdx builds for x86_64-linux
+error: unknown target 'aarch64-linux'
+qdx builds for x86_64-linux, x86_64-windows
 ```
 
 Raised by `qdx build` and `qdx run` when `--target` names a target the compiler cannot build for, with exit status 2. The second line lists the ones it can.

@@ -599,6 +599,7 @@ The rest is in `std/process/process.qdx`. Every name here takes the address `@st
 | `image_of@std/process(code: bytes)` | `result[i64, io_error@std/io]` | Holds the bytes of an executable in memory and gives the file descriptor for it, which `run_image` and `exec_image` take, with no file written to disk. |
 | `own_image@std/process()` | `result[i64, io_error@std/io]` | The file descriptor of this program's own executable, so it can run itself again. |
 | `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
+| `own_id@std/process()` | `i64` | This program's process id, which no other running program shares. |
 | `close_image@std/process(image: i64)` | `result[(), io_error@std/io]` | Closes an image once nothing will run it again. |
 | `exec_image@std/process(image: i64, arguments: list[bytes])` | `io_error@std/io` | Replaces this program with the executable held in `image`, keeping the environment, so `arguments` start with the name the program sees as its own. It returns only when that fails, giving the reason. |
 | `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
@@ -746,6 +747,7 @@ A
 | `image_of(code: bytes)` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | Holds an executable in memory. |
 | `own_image()` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | This program's own executable. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
+| `own_id()` | `i64` | This program's process id. |
 | `exec_image(image: file@std/sys/fs, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `image`, returning only when that fails. |
 | `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
@@ -785,7 +787,7 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.

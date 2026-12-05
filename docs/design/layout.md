@@ -68,7 +68,8 @@ compiler/
       memory/      growing the heap and the stack
       machine/     the check for an older machine
       profile/     writing the region profile
-      elf/         the Linux executable file, and pe/ later for Windows
+      elf/         the Linux executable file
+      pe/          the Windows executable file and its imports
   test/        qdx test: a plain run, mutants or coverage, picked from the command line
     cache/       results kept between runs, under build/test/
     run/         running a program's tests and reading their results
