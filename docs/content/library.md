@@ -518,7 +518,7 @@ Standard output is in `std/output.qdx`, in the root of `std`, and stopping a pro
 | `print(b: bytes)` | `i64` | Writes `b` to standard output. Returns 0. Adds no line end. |
 | `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
-| `write_fully(fd: i64, from: i64, remaining: i64)` | `i64` | Writes `remaining` bytes from the address `from` to a file descriptor, repeating until all are written. Stops the program if the kernel refuses. |
+| `print_error(b: bytes)` | `i64` | Writes `b` to standard error. Returns 0. Adds no line end. |
 
 Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program. Functions that fail return a `result` with `io_error@std/io`:
 
@@ -740,6 +740,9 @@ A
 | `own_image()` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | This program's own executable. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `exec_image(image: file@std/sys/fs, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `image`, returning only when that fails. |
+| `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
+
+`std/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
 
 ## The machine
 
