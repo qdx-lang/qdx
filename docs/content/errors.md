@@ -1965,23 +1965,6 @@ fn main() -> i64 { 0 }
 a test's claim is its value; write the condition as the claim, not inside 'expect'
 ```
 
-### a test cannot read command-line arguments
-
-```qdx
-fn first_length() -> i64 { arg(0).len() }
-
-fn measured() -> i64 { first_length() + 1 }
-test measures { measured() > 0 }
-
-fn main() -> i64 { 0 }
-```
-
-```error
-test 'measures' reaches 'arg' through 'measured'; a test cannot read command-line arguments
-```
-
-A test gives the same result on every run, so nothing it calls may read the command line. When the test uses `arg`, `arg_count` or `raw_args` itself, the message is `test 'x' uses 'arg_count'`. Pass the value the function needs as a parameter instead.
-
 ### ... is a test
 
 ```qdx
@@ -2319,7 +2302,7 @@ fn main() -> i64 { greet() }
 test 'greet_writes_nothing_back' uses the capability 'io', which a test is not given
 ```
 
-A test reaches the OS through its subject, here through `print`, which asks for `io`. A test runs in a known state, so test the part of the subject that works on values, and keep the part that reads or writes in a function that `main` calls.
+A test reaches the OS through its subject, here through `print`, which asks for `io`. A test runs in a known state, so test the part of the subject that works on values, and keep the part that reads or writes in a function that `main` calls. A test that reaches `arg` or `arg_count` gets the same message for the capability `arguments`, since a test gives the same result on every run, so pass the value the function needs as a parameter instead.
 
 ### is a capability that only main is given, so 'with' cannot bind it
 

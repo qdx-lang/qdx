@@ -35,7 +35,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
-| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. | |
+| `raw_arg_count()` | `i64` | The number of command-line arguments, counting the program's own name, with no capability asked. Programs call `arg_count`. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
 | `x.rotate_right(count: i64)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
@@ -43,8 +43,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
 | `x.compare_with(y)` | `i64` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
-| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program if `index` is outside the arguments. | Copies the argument. |
-| `raw_arg_count()`, `raw_arg(index: i64)` | `i64`, `bytes` | The same as `arg_count` and `arg`, under the names they take once those become library functions that need the `arguments` capability. | |
+| `raw_arg(index: i64)` | `bytes` | The argument at `index`, with no capability asked. `raw_arg(0)` is the program's name. Stops the program, naming the place, if `index` is outside the arguments. Programs call `arg`. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
@@ -585,7 +584,14 @@ the sheet is empty
 
 ## Arguments and processes
 
-In `std/process/process.qdx`. Every name here takes the address `@std/process`.
+The arguments a program was started with are in `core/arguments.qdx` and written bare. Both functions use the capability `arguments: ()`, which `main` is given and a test is not.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
+| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
+
+The rest is in `std/process/process.qdx`. Every name here takes the address `@std/process`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

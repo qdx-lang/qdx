@@ -308,8 +308,7 @@ fn main() -> i64 { round_score(1, 2) }
 - **Body:** a block of `let`s, then the claim, which is the block's value and must be a `bool`.
 - **The claim** is made of comparisons and calls joined with `and`, with no parentheses around any group of them, and any call may follow `not`. It cannot contain `or`, `if` or `match`, so write one test for each case and put any other work in a `let` or a function. `expect` cannot be used in a test.
 - **The subject:** the body must call its subject, and the claim must use that call's result, directly or through `let`s. A test that checks only the library or the language is refused.
-- **Arguments:** a test cannot use `arg`, `arg_count` or `raw_args`, directly or through any function it calls, so its result never depends on the command line.
-- **Capabilities:** a test is given no [capability](#ambients-and-let-mut), so one that reaches `print`, a file or another program is refused.
+- **Capabilities:** a test is given no [capability](#ambients-and-let-mut), so one that reaches `print`, a file, another program, `arg` or `arg_count` is refused, and its result never depends on the command line.
 
 A test that checks that its subject stops the program writes `stops` and the message, the text after `error:` in what the program writes:
 
@@ -536,7 +535,7 @@ A private function needs no list of the ambients it uses, since the compiler wor
 
 Calls, tuples and records work out their parts from left to right, which is part of the language rather than a choice of the compiler, so a program that updates an `ambient mut` inside call arguments gets the same result in every build. A closure that reads an ambient captures its value where the closure is made, as it captures any other name, so calling it later under another `with` still sees the first value. A closure cannot mutate an `ambient mut`, and a named function that uses an ambient cannot be taken as a function value.
 
-An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` is given every capability and a test none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, so a test that reaches them is refused. The compiler checks no built-in, so `raw_kernel_call` needs no capability, and code that calls it directly reaches the OS on purpose, as code that calls `raw_poke` writes memory on purpose.
+An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` is given every capability and a test none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, and `arg_count` and `arg` ask for `arguments`, so a test that reaches them is refused. The compiler checks no built-in, so `raw_kernel_call` and `raw_arg` need no capability, and code that calls it directly reaches the OS on purpose, as code that calls `raw_poke` writes memory on purpose.
 
 ```qdx
 ambient mut next: i64
@@ -1168,8 +1167,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `b.byte_at(index: i64)` | `u8` | The byte at `index`, counting from 0. |
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes from `index`, lowest byte first. |
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes from `start` up to, not including, `end`. |
-| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
-| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. |
+| `raw_arg_count()`, `raw_arg(index: i64)` | `i64`, `bytes` | The number of command-line arguments and the one at `index`, with no capability asked. A program calls `arg_count` and `arg` from `core`, which need the `arguments` capability. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. |
 | `x.rotate_right(count: i64)`, `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated by `count` modulo the width of its type, so a `u32` rotates 32 bits. |
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. |
