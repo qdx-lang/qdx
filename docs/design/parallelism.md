@@ -42,7 +42,7 @@ Instead of copying results out of isolated worker heaps on `join`, all threads s
 
 ## Worker runtime and stacks (`stack.md`)
 
-- **Thread creation and parking (`core/sys`):** `sys_clone` (with `CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD`) and `sys_futex` (`FUTEX_WAIT` / `FUTEX_WAKE`) for sleeping idle workers without busy-spinning.
+- **Thread creation and parking (`std/os/linux`):** `sys_clone` (with `CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD`) and `sys_futex` (`FUTEX_WAIT` / `FUTEX_WAKE`) for sleeping idle workers without busy-spinning.
 - **Per-worker `r13` block:** As specified in `stack.md`, each worker gets its own `r13` control block, its own growing stack mapping and its own `sigaltstack` before running any qdx code. `SIGSEGV` stack growth stays per-thread and lock-free.
 - **Work-stealing deque (Chase-Lev):** Each worker pushes the right thunk of `join(left, right)` onto its local deque, runs `left` directly on its own stack, and pops `right` on return. Idle workers steal from the top of other workers' deques, so deep recursion (such as BLAKE3's Merkle tree) incurs almost no synchronization when all cores are busy.
 
@@ -59,7 +59,7 @@ Instead of copying results out of isolated worker heaps on `join`, all threads s
 
 ## Order of work
 
-1. Add `sys_clone`, `sys_futex` and `sys_sched_getaffinity` to `core/sys`.
+1. Add `sys_clone`, `sys_futex` and `sys_sched_getaffinity` to `std/os/linux`.
 2. Build shared atomic heap chunks and per-worker `r13` + growing stack + `sigaltstack` initialization in `compiler/codegen/`.
 3. Implement the work-stealing worker pool and the `join` primitive in the runtime, keeping sequential programs untouched when `join` is unreached.
 4. Add `par_mapped` / `par_folded` to `core` and wire `join` into `std/crypto/blake3` (`tree_cv`) and `tasks/` (`suite.qdx` / `docs.qdx`), measuring scaling from 1 to 24 threads.

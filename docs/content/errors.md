@@ -2586,7 +2586,7 @@ Raised when the program needs more heap and the kernel will not give it, for exa
 error: this program needs an x86-64-v3 processor and Linux 5.14 or later
 ```
 
-Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@core/sys`). The text is `older_machine@core/sys`.
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`.
 
 ### unknown target
 
