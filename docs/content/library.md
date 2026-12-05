@@ -542,7 +542,8 @@ pub union io_error {
 | `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
 | `stat_file@std/io(path: bytes)` | `result[file_stat@std/io, io_error@std/io]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
 | `rename_file@std/io(from: bytes, to: bytes)` | `result[(), io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
-| `io_error_of@std/io(path: bytes, kernel_result: i64)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. |
+| `io_error_from@std/io(path: bytes, failure: fs_failure@std/sys/fs)` | `io_error@std/io` | Names `path` in the `io_error` case that matches an OS failure. |
+| `io_error_of@std/io(path: bytes, kernel_result: i64)` | `io_error@std/io` | Turns a negative Linux error number into the matching `io_error` case for `path`. It stays only until `std/process` is written on `std/sys`. |
 | `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
@@ -700,6 +701,31 @@ fn main() -> i64 { print(65.one_byte() ++ "\n") }
 ```output
 A
 ```
+
+## The OS layer
+
+`std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself.
+
+`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `fs_failure`: `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` or `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `open_reading(path: bytes)` | `result[file, fs_failure]` | Opens a file to read. |
+| `open_directory(path: bytes)` | `result[file, fs_failure]` | Opens a directory to list. |
+| `create_new(path: bytes, mode: i64)` | `result[file, fs_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
+| `open_rewriting(path: bytes)` | `result[file, fs_failure]` | Opens an existing file, such as a device, to write over. |
+| `f.close_file()` | `result[(), fs_failure]` | Closes a handle. |
+| `f.read_into(to: i64, length: i64)` | `result[i64, fs_failure]` | Reads up to `length` bytes to the address `to` and gives how many came, 0 at the end. |
+| `f.write_from(from: i64, length: i64)` | `result[i64, fs_failure]` | Writes up to `length` bytes from the address `from` and gives how many went. |
+| `f.file_size()` | `result[i64, fs_failure]` | The size of an open file, leaving it to be read from the start. |
+| `f.names_in()` | `result[list[bytes], fs_failure]` | The names in an open directory, without `.` and `..`, in no order. |
+| `entry_at(path: bytes)` | `result[entry_info, fs_failure]` | What is at `path`, following links. |
+| `renamed(from: bytes, to: bytes)` | `result[(), fs_failure]` | Moves an entry, replacing one at `to`. |
+| `file_removed(path: bytes)` | `result[(), fs_failure]` | Removes a file. |
+| `directory_removed(path: bytes)` | `result[(), fs_failure]` | Removes an empty directory. |
+| `directory_made(path: bytes)` | `result[(), fs_failure]` | Makes a directory. |
+| `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. |
+| `failure_of(kernel_result: i64)` | `fs_failure` | On Linux only: the failure a negative Linux error number stands for. |
 
 ## The machine
 
