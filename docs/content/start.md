@@ -34,7 +34,7 @@ Or compile and run in one step, leaving no file behind:
 bootstrap/qdx run hello.qdx
 ```
 
-A program is one file, or a directory with all the files in it. `print` comes from `core/`, which the compiler adds by itself. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
+A program is one file, or a directory with all the files in it. `print` comes from the root of `std/`, which the compiler reads by itself when a program names something there. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
 
 ## The exit status
 

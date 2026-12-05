@@ -115,7 +115,7 @@ Newest first. A change that can break an existing program is marked.
 
 **5 December 2026**
 
-- A bare name that is found neither in its directory nor in `core` is now looked up in the root of `std`, the files directly in `std/`, which the compiler reads only when a program needs it. A `pub` name there may not repeat one in `core`. The root of `std` holds nothing yet, and `print` moves there next.
+- A bare name that is found neither in its directory nor in `core` is now looked up in the root of `std`, the files directly in `std/`, which the compiler reads only when a program needs it. A `pub` name there may not repeat one in `core`. `print`, `put` and `write_fully` moved there from `core`, which no longer reaches the OS, and are still written bare. `panic` and `status_failure` stay in `core`. A message names a function of the root of `std` bare, as it does one of `core`.
 
 - The facts about the machine moved from `core/sys` to a new `core/machine`, since they hold on every OS: `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `cache_line_size`, `byte_values` and the `counted_..._word` slots. `core/sys` keeps the Linux numbers. **Breaking:** a program that names one of them with `@core/sys` must write `@core/machine`.
 

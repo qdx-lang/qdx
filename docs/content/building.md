@@ -97,7 +97,7 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 
 Any other kind, such as `sh` or `text`, is not checked. When you change an example, run the build: a page that disagrees with the compiler fails it.
 
-The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/machine/`, `core/sys/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
+The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/machine/`, `core/sys/`, the root of `std/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
 
 ## The documentation site
 

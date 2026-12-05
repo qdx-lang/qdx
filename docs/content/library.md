@@ -3,10 +3,11 @@ title: Library
 weight: 5
 ---
 
-This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, the system layer in `core/sys/`, and the standard libraries under `std/`.
+This page lists the functions and types qdx comes with: the ones the compiler provides, the language's vocabulary in `core/`, the facts about the machine in `core/machine/`, the system layer in `core/sys/`, and the standard libraries in `std/` and under it.
 
 - **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
-- **`std/`, `core/machine/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
+- **The root of `std/`**, the files directly in it, holds everyday names that need the OS, such as `print`. Its `pub` names are written bare, like `core`'s, and it is read only when a program names one of them.
+- **The directories under `std/`, `core/machine/` and `core/sys/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
 
 What a library's files declare without `pub` is private to its directory.
 
@@ -510,7 +511,7 @@ same entries: yes
 
 ## Input and output
 
-Standard output and stopping a program are in `core/io.qdx` and written bare. `status_failure` is the exit status 1 that `panic` ends with.
+Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/stop.qdx`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
