@@ -116,6 +116,8 @@ Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
 
+- `core` declares `raw_arg_count` and `raw_arg` in an `extern qdx` block under `arguments`, and `std/os/linux` declares `raw_kernel_call` and `raw_args` under `io`, so the library reaches them only with the capability. Worlds take their pages from `raw_pages` and stop through `raw_stop`, so they no longer make Linux system calls and build for Windows too, and `std/bench` reads its counts with `raw_counted`. A write through `print` runs one more instruction, which the performance plan records. **Breaking:** `environment_addr@std/os/linux` uses `io`.
+
 - `raw_pages` and `raw_pages_freed` map and give back pages outside the heap on both targets, and `raw_counted` reads one of the counts of `--count-instructions` while the program runs. Worlds and `std/bench` move onto them in a later change, so that they need no system call of their own.
 
 - An `extern qdx` block declares `raw_kernel_call`, `raw_args`, `raw_arg_count` or `raw_arg` with the capability it needs, and every function in it must name one, so a test that reaches such a declaration is refused. These are the primitives whose result can change between two runs, and they can still be called without a block until `core` and `std` declare them in a later change. A function may now take the name of one of these four.
