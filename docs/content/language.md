@@ -539,7 +539,25 @@ A private function needs no list of the ambients it uses, since the compiler wor
 
 Calls, tuples and records work out their parts from left to right, which is part of the language rather than a choice of the compiler, so a program that updates an `ambient mut` inside call arguments gets the same result in every build. A closure that reads an ambient captures its value where the closure is made, as it captures any other name, so calling it later under another `with` still sees the first value. A closure cannot mutate an `ambient mut`, and a named function that uses an ambient cannot be taken as a function value.
 
-An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` is given every capability and a test none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, and `arg_count` and `arg` ask for `arguments`, so a test that reaches them is refused. The compiler checks no built-in, so `raw_kernel_call` and `raw_arg` need no capability, and code that calls it directly reaches the OS on purpose, as code that calls `raw_poke` writes memory on purpose.
+An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` is given every capability and a test none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, and `arg_count` and `arg` ask for `arguments`, so a test that reaches them is refused.
+
+A primitive whose result can change between two runs of the same program, which is `raw_kernel_call`, `raw_args`, `raw_arg_count` or `raw_arg`, is declared in an `extern qdx` block with the capability it needs. The compiler provides its body, and calls to it then ask for that capability like calls to any function, so a test never reaches one.
+
+```qdx
+extern qdx {
+  fn raw_arg_count() -> i64 using (arguments)
+}
+
+fn main() -> i64 { raw_arg_count() - 1 }
+```
+
+```status
+0
+```
+
+- Each function in the block names a capability in `using`, since a test can bind any other ambient itself. It has no body and no type parameters, and it takes `pub` like any function.
+- The block declares only those four primitives, since every other built-in, such as `raw_poke`, computes only from its arguments and the memory the program made.
+- The four primitives can still be called without a block until `core` and `std` declare them, and such a call needs no capability.
 
 ```qdx
 ambient mut next: i64

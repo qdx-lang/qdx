@@ -85,7 +85,9 @@ Two other ways were weighed.
 
 ## Order of work
 
-1. The compiler knows `extern qdx`, the rule, `raw_pages`, `raw_pages_freed` and `raw_counted`, while still providing the old primitives bare, and is reseeded. Cases refuse an `extern` function without a capability, an `extern qdx` block with a wrong signature, and the test of the first section.
+1. The compiler learns the new forms while still providing the old primitives bare, in two reseeded parts.
+   - 1a. Built: `extern qdx` and the rule. The parser makes each function of a block an ordinary function whose body calls the primitive at the address `<qdx>`, such as `raw_args@<qdx>`, which source cannot write, so inference, the refusal of a test and the rule against function values apply to it unchanged, and the inliner removes the call. `reaches_outside` in `compiler/check/builtins` matches every primitive, so a new one must say whether it reaches outside. A declaration may take the name of a primitive that does. Cases run a primitive through a block, refuse a test that reaches one, refuse a value ambient in `using`, and refuse a primitive that does not reach outside.
+   - 1b. `raw_pages`, `raw_pages_freed` and `raw_counted`.
 2. `core`, `std` and the world runtime declare the primitives in `extern qdx` blocks and move off the ones they lose, and the compiler is reseeded.
 3. The compiler provides those primitives only through `extern qdx`, and is reseeded. Renaming the built-ins in step 5 of `targets.md` took the same stages.
 4. `pointer`, with the compiler first and `core`, `std` and the world runtime after, in the same stages.

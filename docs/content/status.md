@@ -116,6 +116,8 @@ Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
 
+- An `extern qdx` block declares `raw_kernel_call`, `raw_args`, `raw_arg_count` or `raw_arg` with the capability it needs, and every function in it must name one, so a test that reaches such a declaration is refused. These are the primitives whose result can change between two runs, and they can still be called without a block until `core` and `std` declare them in a later change. A function may now take the name of one of these four.
+
 - `windows` joins `linux` as an OS a `target os` block names. A build keeps only the branch for the OS it builds for, and checks the whole program once more for every other OS, so building the compiler takes 4.4 s where it took 3.4 s. A name declared only in the branches for some OSes, used from anywhere else, is refused with `is declared only in a branch for linux, so code outside such a branch cannot use it`. `std/sys/fs`, `std/sys/process` and `std/sys/clock` have Windows branches whose functions stop with a message that they are not built for Windows yet, so `print` on Windows now builds and stops while running. **Breaking:** a `target os` block needs a `windows` branch.
 
 - A Windows program now carries the PE checksum, and in place of a timestamp the end of a BLAKE3 hash of the file, marked by a REPRO debug entry as Microsoft's linker marks a reproducible build. Its timestamp was 0 before.
