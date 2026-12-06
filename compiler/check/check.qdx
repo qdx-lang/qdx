@@ -75,7 +75,7 @@ test check_resolved_program_keeps_every_function_main_reaches {
     ++ "impl tag for pair { fn tagged(self: pair) -> i64 { self.a } }\n"
     ++ "fn apply(x: i64, f: fn(i64) -> i64) -> i64 { f(x) }\n"
     ++ "fn main() -> i64 { apply(pair(a: 3).tagged(), |x| x + 1) }\n";
-  let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".");
+  let parsed = [tokenize@compiler/lex("a.qdx", src)].parse_program@compiler/parse(".", linux_os@compiler/source);
   let named = parsed.with_names_resolved@compiler/resolve(".");
   let checked = named.program.check_resolved_program(
     named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "");
@@ -97,40 +97,62 @@ pub fn check_program_for_test(self: program@compiler/source, suggestions: map[by
     self.consts.collect_embed_paths@compiler/check/declare/consts(|at, path| embedded_file@compiler/check/declare/consts(at, path), |path| path.source_directory@compiler/check/declare/consts()), wanted_test)
 }
 
-pub fn check_and_hash(program_path: bytes, root: bytes) -> checked_stage@compiler/check/context using (io) {
-  check_and_hash_for_test(program_path, root, "")
+pub fn check_and_hash(program_path: bytes, root: bytes, os: bytes) -> checked_stage@compiler/check/context using (io) {
+  let source = loaded_program_at@compiler/workspace(program_path, root);
+  let stage = source.named_for(os).checked_stage_of(root, "");
+  source.checked_on(target_oses@compiler/source().filtered(|other| other != os), root);
+  stage
+}
+
+fn checked_on(self: loaded_program@compiler/workspace, oses: list[bytes], root: bytes) -> i64 using (io) {
+  match oses {
+    nil() => 0,
+    cons(head, tail) => {
+      region { self.named_for(head).checked_of(root, ""); 0 };
+      self.checked_on(tail, root)
+    }
+  }
 }
 
 pub record named_source { source: loaded_program@compiler/workspace, named: named@compiler/resolve }
 
-fn named_from(self: loaded_program@compiler/workspace) -> named_source {
-  let parsed = region { self.files.parse_program@compiler/parse(self.module) };
+fn named_from(self: loaded_program@compiler/workspace, os: bytes) -> named_source {
+  let parsed = region { self.files.parse_program@compiler/parse(self.module, os) };
   named_source(source: self, named: region { parsed.with_names_resolved@compiler/resolve(self.module) })
 }
 test named_from_tells_whether_a_bare_name_was_found_nowhere {
   let found_all = loaded_program@compiler/workspace(module: ".", dirs: [], file_paths: [],
     files: [tokenize@compiler/lex("a.qdx", "fn one() -> i64 { 1 }\nfn main() -> i64 { one() }")]);
   let missed_one = found_all with { files: [tokenize@compiler/lex("a.qdx", "fn main() -> i64 { one() }")] };
-  found_all.named_from().named.prelude_missed == false and missed_one.named_from().named.prelude_missed == true
+  found_all.named_from(linux_os@compiler/source).named.prelude_missed == false
+    and missed_one.named_from(linux_os@compiler/source).named.prelude_missed == true
 }
 
-pub fn named_program_at(program_path: bytes, root: bytes) -> named_source using (io) {
-  let source = loaded_program_at@compiler/workspace(program_path, root);
-  let first = source.named_from();
-  if not first.named.prelude_missed or source.holds_prelude() { first }
-  else { source.with_prelude().named_from() }
+fn named_for(self: loaded_program@compiler/workspace, os: bytes) -> named_source {
+  let first = self.named_from(os);
+  if not first.named.prelude_missed or self.holds_prelude() { first }
+  else { self.with_prelude().named_from(os) }
 }
 
-pub fn check_and_hash_for_test(program_path: bytes, root: bytes, wanted_test: bytes) -> checked_stage@compiler/check/context
-  using (io) {
-  let loaded = named_program_at(program_path, root);
-  let source = loaded.source;
-  let named = loaded.named;
+pub fn named_program_at(program_path: bytes, root: bytes, os: bytes) -> named_source using (io) {
+  loaded_program_at@compiler/workspace(program_path, root).named_for(os)
+}
+
+fn checked_of(self: named_source, root: bytes, wanted_test: bytes) -> program@compiler/check/checked {
   let root_name = if root.has_address@compiler/source() {
-    root.address_part@compiler/source().identity_in@compiler/source(source.module, root.bare_name@compiler/source())
+    root.address_part@compiler/source().identity_in@compiler/source(self.source.module, root.bare_name@compiler/source())
   } else { root };
-  let checked = region { named.program.check_program_for_test(named.program.program_suggestions@compiler/resolve(),
-    root_name, source.module, named.layers, wanted_test) };
+  self.named.program.check_program_for_test(self.named.program.program_suggestions@compiler/resolve(),
+    root_name, self.source.module, self.named.layers, wanted_test)
+}
+
+fn checked_stage_of(self: named_source, root: bytes, wanted_test: bytes) -> checked_stage@compiler/check/context {
+  let checked = region { self.checked_of(root, wanted_test) };
   let hashes = region { checked.hash_functions@compiler/check/hash() };
-  checked_stage@compiler/check/context(source: source, checked: checked, hashes: hashes)
+  checked_stage@compiler/check/context(source: self.source, checked: checked, hashes: hashes)
+}
+
+pub fn check_and_hash_for_test(program_path: bytes, root: bytes, wanted_test: bytes, os: bytes)
+  -> checked_stage@compiler/check/context using (io) {
+  named_program_at(program_path, root, os).checked_stage_of(root, wanted_test)
 }

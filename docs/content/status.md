@@ -76,7 +76,7 @@ These are intended, and nothing below works today.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
-- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files or read its arguments, since the library reaches the OS only through Linux branches, and its stack does not grow past the 1 GiB it reserves. `extern` blocks, a `windows` branch in `target os` blocks and `--symbols` for Windows are not built. `qdx test` and `qdx bench` build only for the machine they run on.
+- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files, start programs, read the clock or read its arguments, since the Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `extern` blocks and `--symbols` for Windows are not built. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 
@@ -115,6 +115,8 @@ These are intended, and nothing below works today.
 Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
+
+- `windows` joins `linux` as an OS a `target os` block names. A build keeps only the branch for the OS it builds for, and checks the whole program once more for every other OS, so building the compiler takes 5.2 s where it took 3.4 s. A name declared only in the branches for some OSes, used from anywhere else, is refused with `is declared only in a branch for linux, so code outside such a branch cannot use it`. `std/sys/fs`, `std/sys/process` and `std/sys/clock` have Windows branches whose functions stop with a message that they are not built for Windows yet, so `print` on Windows now builds and stops while running. **Breaking:** a `target os` block needs a `windows` branch.
 
 - A Windows program now carries the PE checksum, and in place of a timestamp the end of a BLAKE3 hash of the file, marked by a REPRO debug entry as Microsoft's linker marks a reproducible build. Its timestamp was 0 before.
 
