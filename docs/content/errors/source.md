@@ -256,7 +256,7 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'. Known types include integers (u8 to i64), bool, bytes, never, entity, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
+unknown type 'float'. Known types include integers (u8 to i64), bool, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
 ```
 
 Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.

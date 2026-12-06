@@ -23,6 +23,15 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_pages(count: i64)` | `i64` | The address of `count` new pages of zeros outside the heap, or 0 when the OS gives no memory. |
 | `raw_pages_freed(at: i64, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
 | `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
+| `raw_addr_p(b: bytes)`, `raw_peek_p(at: pointer)`, `raw_poke_p(at: pointer, value: i64)`, `raw_word_p(at: pointer)`, `raw_store_p(at: pointer, value: i64)`, `raw_copy_p(from: pointer, to: pointer, count: i64)`, `raw_args_p()`, `raw_pages_p(count: i64)`, `raw_pages_freed_p(at: pointer, count: i64)` | `pointer` from `raw_addr_p`, `raw_args_p` and `raw_pages_p`, `i64` from the rest | The function of the same name without `_p`, with a `pointer` for every address. `raw_args_p` is reached only through an `extern qdx` block. They exist while the library moves onto `pointer`, and the plain names take their place once it has. |
+| `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
+| `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. |
+| `raw_pointer_word(at: pointer)` | `pointer` | The 64-bit value at `at`, read as a pointer. |
+| `raw_number_of(at: pointer)` | `i64` | The number of the address, which changes from one run to the next. It is reached only through an `extern qdx` block that names a capability. |
+| `raw_pointer_at(number: i64)` | `pointer` | The address with that number. It is reached only through an `extern qdx` block that names a capability. |
+| `no_pointer()` | `pointer` | The pointer that is no address. `raw_pages_p` gives it when the OS gives no memory, and it ends the lists the kernel reads. |
+
+A `pointer` is an address whose number pure code cannot read, since the OS places memory somewhere new on every run. Two pointers compare with `==` and `!=`, and nothing orders, adds, shows or hashes one, so a result that depends on where memory lies can only come through `raw_number_of`, which needs a capability. In machine code a pointer is one word.
 
 Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.
 
