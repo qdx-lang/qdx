@@ -1,0 +1,71 @@
+# Checking each declaration once (`I1`)
+
+Status: proposed 6 December 2026, deferred. The logic is sound, and a profile shows it does not yet pay for its machinery, so it waits near the end of the order in `roadmap.md`. Revisit it when checking for the other OSes costs more than the IR optimiser, or when a third OS is added.
+
+## What it is for
+
+Since step 7a of `targets.md`, a build checks the program once for its target and once more for every other OS. On 6 December 2026 the compiler built itself in 4.4 s, and timing each phase inside it, over three runs that differed by less than 3%, gave this.
+
+| Phase | Time |
+| --- | --- |
+| Loading the files | 51 ms |
+| Parsing and resolving for the target | 298 ms |
+| Checking for the target | 666 ms |
+| Hashing the function values | 301 ms |
+| Parsing and resolving for the other OS | 267 ms |
+| Checking for the other OS | 586 ms |
+| The IR optimiser | 1631 ms |
+| Code generation | 595 ms |
+
+Of the second check, inferring each function's types took 344 ms, inferring and lowering the ambients of the whole program 114 ms, and making derived functions 68 ms.
+
+Most declarations are the same for both OSes, so most of the second check repeats the first. The hash qdx already has cannot tell which, since it is taken from checked code. It describes what checking produced, so it cannot let a build skip producing it.
+
+## The source hash
+
+A source hash is taken after names are resolved and before anything is inferred, when each name already means one declaration and no type has been worked out. It is written as the hash of checked code is, as `docs/content/internals.md` describes, with names and positions left out, local names counted by position, each node tagged and its variable parts preceded by their length, and declarations that refer to each other hashed as a group.
+
+Each declaration has two such hashes.
+
+- **Its body hash** covers everything it says.
+- **Its interface hash** covers only what checking other declarations reads from it. For a function that is its signature and the capabilities inference found for it, for a record its fields, for a union its cases, for a trait its members, and for a constant its value.
+
+The result of checking a declaration is kept under its own body hash together with the interface hashes of everything it refers to. A change to a function's body that leaves its signature alone gives it a new body hash, so it is checked again, but its interface hash is unchanged, so its callers keep their results. Build systems call this early cutoff.
+
+## What a key must also cover
+
+Some of what checking reads is not named by the declaration itself.
+
+- **Trait calls.** A call through a trait depends on the `impl`s that exist anywhere, so the key includes a hash of the set of `impl`s of each trait the declaration calls through.
+- **Generic copies.** A generic function is checked once for each set of type arguments, so each copy is kept under the generic's body hash and the interface hashes of its type arguments.
+- **Inferred capabilities.** A private function's capabilities come from the bodies of what it calls, and they are part of its interface hash, so a callee that starts to need a capability changes the keys of its callers.
+- **Derived functions** are kept under the body hash of the template and the interface hash of the type.
+- **Embedded files** count by the hash of their contents.
+
+The passes that look at the whole program stay as they are and run on the results they are given. They infer and lower ambients, analyse which closures reach which function values, make the last round of generic copies, and evaluate `refuse`.
+
+## Uses
+
+1. **Within one build.** Checking for each other OS reuses every result whose key matches one from the target's check, so only what depends on a branch is checked again. The table lives in memory and goes when the build ends. By the profile above it can save at most the 412 ms of inference and derived functions, and less where generic copies and `impl` sets make keys coarse.
+2. **Across builds.** Kept on disk with the compiler's hash in each key, the same table checks again only what changed since the last build. This needs a store, a format and a rule for removing old entries, so it waits until a rebuild is slow enough to need it.
+
+## Parsing once comes first
+
+Parsing and resolving for the other OS costs 267 ms, and a source hash cannot save it, since the hash is taken from what parsing produces. The parser can instead keep every branch with its OS, and each OS's program can then be selected from one parse. Resolving depends on the OS, since a name declared only in some branches is refused elsewhere, so it may still run once per OS, and how much of the 267 ms that leaves needs measuring. This needs no hash and can be built at any time.
+
+## Why it waits
+
+- At most about 0.4 s of 4.4 s, while the IR optimiser takes 1.6 s and is the larger target.
+- It brings two hashes per declaration, a table of results, and keys for `impl` sets and generic copies.
+
+## Order of work
+
+1. Parsing once, measured against the 267 ms.
+2. The source hash and the table in memory, used by the check for each other OS.
+3. The table on disk, if a rebuild needs it.
+
+## Sources
+
+- Build systems à la carte, by Andrey Mokhov, Neil Mitchell and Simon Peyton Jones, ICFP 2018, which compares build systems and names early cutoff: <https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/>
+- Salsa, the framework of memoized queries behind rust-analyzer: <https://github.com/salsa-rs/salsa>
+- Shake, a build system with early cutoff: <https://shakebuild.com/>
