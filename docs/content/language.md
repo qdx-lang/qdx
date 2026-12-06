@@ -895,6 +895,15 @@ The shape functions ask about a type, and work in any function, not only a deriv
 
 A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `bytes`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves; reflection reads them as `list[note]` (`core/note.qdx`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
 
+The one exception is `main`, whose notes the compiler reads to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both bytes and given together.
+
+```qdx
+#[name = "mosaic", version = "1.2.0"]
+fn main() -> i64 { 0 }
+```
+
+The name is printable ASCII without `"` or `\`, and the version is one to four numbers between dots, each at most 65,535. On Linux both go into the executable as the package metadata of UAPI.8 ("Package Metadata for Executable Files"), which `systemd-coredump`, `systemd-analyze inspect-elf` and `readelf --notes` show. On Windows they go in as the same metadata, and as the version information that a file's Properties in Explorer shows.
+
 Inside a `derived` body or an `impl`, `refuse(message)` (type `never`) refuses the type at compile time with `message` when it is reachable after constant evaluation of the unrolled body, pointing at the field, case or declaration being expanded. Dead branches eliminated at compile time cost nothing at run time.
 
 ```qdx

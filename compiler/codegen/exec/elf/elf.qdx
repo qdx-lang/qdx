@@ -2,13 +2,13 @@ const elf_file_header_size = 64
 
 const elf_program_header_size = 56
 
-const elf_headers_size = elf_file_header_size + elf_program_header_size
-
-const code_start = (elf_headers_size + cache_line_size@core/machine - 1) / cache_line_size@core/machine * cache_line_size@core/machine
-
 const elf_segment_loadable = 1
 
+const elf_segment_note = 4
+
 const elf_segment_read_execute = 5
+
+const elf_segment_read = 4
 
 fn elf_u16(self: i64) -> bytes { u16(self).to_le_bytes() }
 
@@ -22,48 +22,70 @@ const elf_section_header_size = 64
 
 const elf_symbol_size = 24
 
-fn elf_file_header(sections_at: i64, section_count: i64, names_index: i64) -> bytes {
+fn code_start(program_headers: i64) -> i64 {
+  let line = cache_line_size@core/machine;
+  (elf_file_header_size + program_headers * elf_program_header_size + line - 1) / line * line
+}
+
+fn elf_file_header(program_headers: i64, sections_at: i64, section_count: i64, names_index: i64) -> bytes {
   elf_identification
   ++ "\x03\x00\x3e\x00\x01\x00\x00\x00"
-  ++ code_start.elf_u64()
+  ++ code_start(program_headers).elf_u64()
   ++ elf_file_header_size.elf_u64()
   ++ sections_at.elf_u64()
-  ++ 0.elf_u32() ++ elf_file_header_size.elf_u16() ++ elf_program_header_size.elf_u16() ++ 1.elf_u16()
+  ++ 0.elf_u32() ++ elf_file_header_size.elf_u16() ++ elf_program_header_size.elf_u16() ++ program_headers.elf_u16()
   ++ elf_section_header_size.elf_u16() ++ section_count.elf_u16() ++ names_index.elf_u16()
 }
 
-fn elf_program_header(self: i64) -> bytes {
-  let file_offset = 0;
-  let address = 0;
-  elf_segment_loadable.elf_u32() ++ elf_segment_read_execute.elf_u32()
-    ++ file_offset.elf_u64() ++ address.elf_u64() ++ address.elf_u64()
-    ++ self.elf_u64() ++ self.elf_u64()
-    ++ page_size@core/machine.elf_u64()
+fn program_header(kind: i64, flags: i64, at: i64, size: i64, alignment: i64) -> bytes {
+  kind.elf_u32() ++ flags.elf_u32() ++ at.elf_u64() ++ at.elf_u64() ++ at.elf_u64()
+    ++ size.elf_u64() ++ size.elf_u64() ++ alignment.elf_u64()
 }
 
 fn zeros(count: i64) -> bytes { if count == 0 { "" } else { "\x00" ++ zeros(count - 1) } }
 
 pub record elf_symbol { name: bytes, start: i64, size: i64 }
 
-fn loaded_part(self: bytes) -> bytes {
-  (code_start + self.len()).elf_program_header() ++ zeros(code_start - elf_headers_size) ++ self
+const note_alignment = 4
+
+const package_note_owner = "FDO\x00"
+
+const package_note_type = 0xcafe1a7e
+
+fn rounded_up(self: i64, alignment: i64) -> i64 { (self + alignment - 1) / alignment * alignment }
+
+fn padded_to(self: bytes, alignment: i64) -> bytes { self ++ zeros(self.len().rounded_up(alignment) - self.len()) }
+
+fn package_note(json: bytes) -> bytes {
+  let description = (json ++ "\x00").padded_to(note_alignment);
+  package_note_owner.len().elf_u32() ++ description.len().elf_u32() ++ package_note_type.elf_u32()
+    ++ package_note_owner ++ description
 }
 
-const section_names = "\x00.text\x00.symtab\x00.strtab\x00.shstrtab\x00"
+record loaded { bytes: bytes, code_start: i64, note_at: i64, headers: i64 }
 
-const text_name = 1
-
-const symtab_name = 7
-
-const strtab_name = 15
-
-const shstrtab_name = 23
+fn loaded_part(self: bytes, note: bytes) -> loaded {
+  let headers = if note.len() == 0 { 1 } else { 2 };
+  let start = code_start(headers);
+  let note_at = (start + self.len()).rounded_up(note_alignment);
+  let end = if note.len() == 0 { start + self.len() } else { note_at + note.len() };
+  let load = program_header(elf_segment_loadable, elf_segment_read_execute, 0, end, page_size@core/machine);
+  let note_header = if note.len() == 0 { "" }
+    else { program_header(elf_segment_note, elf_segment_read, note_at, note.len(), note_alignment) };
+  let after_code = if note.len() == 0 { "" } else { zeros(note_at - start - self.len()) ++ note };
+  loaded(bytes: load ++ note_header ++ zeros(start - elf_file_header_size - headers * elf_program_header_size)
+    ++ self ++ after_code, code_start: start, note_at: note_at, headers: headers)
+}
 
 const section_progbits = 1
 
 const section_symtab = 2
 
 const section_strtab = 3
+
+const section_note = 7
+
+const section_alloc = 2
 
 const section_alloc_exec = 6
 
@@ -73,71 +95,102 @@ const global_function = 0x12
 
 const text_section = 1
 
-const strtab_section = 3
-
-const shstrtab_section = 4
-
-const section_count = 5
-
-fn aligned(self: i64) -> i64 { (self + word_alignment - 1) / word_alignment * word_alignment }
+fn aligned(self: i64) -> i64 { self.rounded_up(word_alignment) }
 
 record named_symbols { names: list[bytes], names_len: i64, entries: list[bytes] }
 
-fn symbol_entries(self: list[elf_symbol], done: named_symbols) -> named_symbols {
+fn symbol_entries(self: list[elf_symbol], start: i64, done: named_symbols) -> named_symbols {
   match self {
     nil() => done,
-    cons(head, tail) => tail.symbol_entries(named_symbols(
+    cons(head, tail) => tail.symbol_entries(start, named_symbols(
       names: cons(head: "\x00", tail: cons(head: head.name, tail: done.names)),
       names_len: done.names_len + head.name.len() + 1,
       entries: cons(head: done.names_len.elf_u32() ++ global_function.byte() ++ "\x00"
-        ++ text_section.elf_u16() ++ (code_start + head.start).elf_u64() ++ head.size.elf_u64(),
+        ++ text_section.elf_u16() ++ (start + head.start).elf_u64() ++ head.size.elf_u64(),
         tail: done.entries)))
   }
 }
 
-fn section_header(name: i64, kind: i64, flags: i64, address: i64, offset: i64, size: i64, link: i64,
-  info: i64, alignment: i64, entry_size: i64) -> bytes {
-  name.elf_u32() ++ kind.elf_u32() ++ flags.elf_u64() ++ address.elf_u64() ++ offset.elf_u64()
-    ++ size.elf_u64() ++ link.elf_u32() ++ info.elf_u32() ++ alignment.elf_u64() ++ entry_size.elf_u64()
+record elf_section {
+  name: bytes, kind: i64, flags: i64, address: i64, offset: i64, size: i64, link: i64, info: i64, alignment: i64,
+  entry_size: i64
 }
 
-fn image_with_symbols(self: bytes, symbols: list[elf_symbol]) -> bytes {
-  let named = symbols.symbol_entries(named_symbols(names: ["\x00"], names_len: 1, entries: [zeros(elf_symbol_size)]));
-  let sym_names = named.names.reversed().joined("");
-  let sym_entries = named.entries.reversed().joined("");
-  let strings_at = code_start + self.len();
-  let names_at = strings_at + sym_names.len();
-  let symbols_at = (names_at + section_names.len()).aligned();
-  let headers_at = (symbols_at + sym_entries.len()).aligned();
-  elf_file_header(headers_at, section_count, shstrtab_section) ++ self.loaded_part()
-    ++ sym_names ++ section_names ++ zeros(symbols_at - names_at - section_names.len())
-    ++ sym_entries ++ zeros(headers_at - symbols_at - sym_entries.len())
-    ++ zeros(elf_section_header_size)
-    ++ section_header(text_name, section_progbits, section_alloc_exec, code_start, code_start, self.len(), 0, 0, 1, 0)
-    ++ section_header(symtab_name, section_symtab, 0, 0, symbols_at, sym_entries.len(), strtab_section, 1,
-      word_alignment, elf_symbol_size)
-    ++ section_header(strtab_name, section_strtab, 0, 0, strings_at, sym_names.len(), 0, 0, 1, 0)
-    ++ section_header(shstrtab_name, section_strtab, 0, 0, names_at, section_names.len(), 0, 0, 1, 0)
-}
-pub fn elf_image(self: bytes, symbols: list[elf_symbol]) -> bytes {
-  match symbols {
-    nil() => elf_file_header(0, 0, 0) ++ self.loaded_part(),
-    cons(_, _) => self.image_with_symbols(symbols)
+fn section_headers(self: list[elf_section], name_at: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => name_at.elf_u32() ++ head.kind.elf_u32() ++ head.flags.elf_u64() ++ head.address.elf_u64()
+      ++ head.offset.elf_u64() ++ head.size.elf_u64() ++ head.link.elf_u32() ++ head.info.elf_u32()
+      ++ head.alignment.elf_u64() ++ head.entry_size.elf_u64() ++ tail.section_headers(name_at + head.name.len() + 1)
   }
 }
 
+fn plain_section(name: bytes, kind: i64, flags: i64, at: i64, size: i64, alignment: i64) -> elf_section {
+  elf_section(name: name, kind: kind, flags: flags, address: if flags == 0 { 0 } else { at }, offset: at, size: size,
+    link: 0, info: 0, alignment: alignment, entry_size: 0)
+}
+
+fn image_with_sections(self: bytes, symbols: list[elf_symbol], note: bytes) -> bytes {
+  let part = self.loaded_part(note);
+  let named = symbols.symbol_entries(part.code_start,
+    named_symbols(names: ["\x00"], names_len: 1, entries: [zeros(elf_symbol_size)]));
+  let has_symbols = symbols != [];
+  let sym_names = if has_symbols { named.names.reversed().joined("") } else { "" };
+  let sym_entries = if has_symbols { named.entries.reversed().joined("") } else { "" };
+  let loaded_names = if note.len() == 0 { [".text"] } else { [".text", ".note.package"] };
+  let table_names = if has_symbols { [".symtab", ".strtab"] } else { [] };
+  let names = (loaded_names ++ table_names ++ [".shstrtab"]).folded("\x00", |done, n| done ++ n ++ "\x00");
+  let strings_at = elf_file_header_size + part.bytes.len();
+  let names_at = strings_at + sym_names.len();
+  let symbols_at = (names_at + names.len()).aligned();
+  let headers_at = (symbols_at + sym_entries.len()).aligned();
+  let text = plain_section(".text", section_progbits, section_alloc_exec, part.code_start, self.len(), 1);
+  let notes = if note.len() == 0 { [] }
+    else { [plain_section(".note.package", section_note, section_alloc, part.note_at, note.len(), note_alignment)] };
+  let symbol_tables = if has_symbols {
+    [elf_section(name: ".symtab", kind: section_symtab, flags: 0, address: 0, offset: symbols_at, size: sym_entries.len(),
+      link: loaded_names.len() + 2, info: 1, alignment: word_alignment, entry_size: elf_symbol_size),
+     plain_section(".strtab", section_strtab, 0, strings_at, sym_names.len(), 1)]
+  } else { [] };
+  let placed = [text] ++ notes ++ symbol_tables ++ [plain_section(".shstrtab", section_strtab, 0, names_at, names.len(), 1)];
+  elf_file_header(part.headers, headers_at, placed.len() + 1, placed.len()) ++ part.bytes
+    ++ sym_names ++ names ++ zeros(symbols_at - names_at - names.len())
+    ++ sym_entries ++ zeros(headers_at - symbols_at - sym_entries.len())
+    ++ zeros(elf_section_header_size) ++ placed.section_headers(1)
+}
+pub fn elf_image(self: bytes, symbols: list[elf_symbol], package: maybe[bytes]) -> bytes {
+  let note = match package {
+    missing() => "",
+    found(json) => package_note(json)
+  };
+  if symbols == [] and note.len() == 0 { elf_file_header(1, 0, 0, 0) ++ self.loaded_part("").bytes }
+  else { self.image_with_sections(symbols, note) }
+}
+
 test elf_image_with_symbols_names_each_function_after_the_code {
-  let img = "\xc3\xc3".elf_image([elf_symbol(name: "main", start: 1, size: 1)]);
-  img.slice(code_start, code_start + 2) == "\xc3\xc3"
-    and img.slice(code_start + 2, code_start + 7) == "\x00main"
-    and img.slice(60, 62) == section_count.elf_u16()
-    and "\xc3".elf_image([]).slice(60, 62) == 0.elf_u16()
+  let start = code_start(1);
+  let img = "\xc3\xc3".elf_image([elf_symbol(name: "main", start: 1, size: 1)], missing());
+  img.slice(start, start + 2) == "\xc3\xc3"
+    and img.slice(start + 2, start + 7) == "\x00main"
+    and img.slice(60, 62) == 5.elf_u16()
+    and "\xc3".elf_image([], missing()).slice(60, 62) == 0.elf_u16()
 }
 test elf_image_starts_machine_code_on_a_cache_line {
-  let img = "\xc3".elf_image([]);
-  img.len() == code_start + 1
+  let start = code_start(1);
+  let img = "\xc3".elf_image([], missing());
+  img.len() == start + 1
     and img.starts_at("\x7FELF\x02\x01\x01", 0)
-    and img.slice(24, 32) == code_start.elf_u64()
-    and code_start % cache_line_size@core/machine == 0
-    and img.byte_at(code_start) == 0xc3
+    and img.slice(24, 32) == start.elf_u64()
+    and start % cache_line_size@core/machine == 0
+    and img.byte_at(start) == 0xc3
+}
+test elf_image_loads_the_package_note_where_its_program_header_says {
+  let img = "\xc3".elf_image([], found(value: "{}"));
+  let note_header = elf_file_header_size + elf_program_header_size;
+  let note_at = i64(img.u64_le_at(note_header + 8));
+  i64(img.u16_le_at(56)) == 2
+    and i64(img.u32_le_at(note_header)) == elf_segment_note
+    and i64(img.u32_le_at(note_at + 8)) == package_note_type
+    and img.slice(note_at + 12, note_at + 20) == "FDO\x00{}\x00\x00"
+    and i64(img.u64_le_at(elf_file_header_size + 32)) >= note_at + 20
 }

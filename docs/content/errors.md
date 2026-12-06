@@ -2386,14 +2386,29 @@ Tuple positions count from `.0`. Indexing a non-tuple with `.0` says `cannot ind
 
 ```qdx
 #[flag]
+fn helper() -> i64 { 0 }
+
+fn main() -> i64 { helper() }
+```
+
+```error
+notes can only be attached to main, a record, a union, a union case or a field
+```
+
+`#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`. `refuse(message)` is only allowed inside a derived body or an `impl` (`'refuse' can only be used in a derived body or an impl`), and its message must be known at compile time (`the message of 'refuse' must be known at compile time`).
+
+### notes on main
+
+```qdx
+#[name = "mosaic", version = "1.2.beta"]
 fn main() -> i64 { 0 }
 ```
 
 ```error
-notes can only be attached to a record, a union, a union case or a field
+note 'version' on main is one to four numbers between dots, each at most 65535, as in 1.2.0
 ```
 
-`#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`. `refuse(message)` is only allowed inside a derived body or an `impl` (`'refuse' can only be used in a derived body or an impl`), and its message must be known at compile time (`the message of 'refuse' must be known at compile time`).
+The notes on `main` name the program in its executable, and the compiler reads them. A note there is `name` or `version` (`a note on main is 'name' or 'version'`), each at most once (`'name' is noted twice on main`), both together (`main notes 'name' without 'version': give both`), and each bytes (`note 'name' on main is bytes, as in #[name = "..."]`). A name is printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory names it (`notes on main are read only in the program's own directory`).
 
 ### '?' requires this function to return a result or maybe
 

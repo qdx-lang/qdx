@@ -1,0 +1,126 @@
+const name_note = "name"
+
+const version_note = "version"
+
+const most_version_numbers = 4
+
+const largest_version_number = 65535
+
+const version_number_digits = 5
+
+const decimal_base = 10
+
+const lowest_printable = 0x20
+
+const highest_printable = 0x7E
+
+const quote = 0x22
+
+const backslash = 0x5C
+
+fn text_of(self: note_decl@compiler/source) -> bytes {
+  match self.kind {
+    nk_text(value) => value,
+    nk_flag() | nk_expr(_) | nk_int(_) | nk_bool(_) =>
+      fail@compiler/report(self.at, "note '" ++ self.name ++ "' on main is bytes, as in #[" ++ self.name ++ " = \"...\"]")
+  }
+}
+
+fn checked_notes(self: list[note_decl@compiler/source], program_module: bytes, seen: list[bytes]) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => {
+      if head.at.file.module_of@compiler/source() != program_module {
+        fail@compiler/report(head.at, "notes on main are read only in the program's own directory")
+      };
+      if head.name != name_note and head.name != version_note {
+        fail@compiler/report(head.at, "a note on main is 'name' or 'version'")
+      };
+      if seen.contains(head.name) { fail@compiler/report(head.at, "'" ++ head.name ++ "' is noted twice on main") };
+      tail.checked_notes(program_module, cons(head: head.name, tail: seen))
+    }
+  }
+}
+
+fn plain_from(self: bytes, at: i64) -> bool {
+  if at == self.len() { true }
+  else {
+    let b = i64(self.byte_at(at));
+    b >= lowest_printable and b <= highest_printable and b != quote and b != backslash and self.plain_from(at + 1)
+  }
+}
+
+fn pieces(self: bytes, from: i64) -> list[bytes] {
+  let at = self.index_of_byte('.', from);
+  if at == self.len() { [self.slice(from, at)] }
+  else { cons(head: self.slice(from, at), tail: self.pieces(at + 1)) }
+}
+
+fn digits_from(self: bytes, at: i64) -> bool {
+  at == self.len() or (self.byte_at(at) >= '0' and self.byte_at(at) <= '9' and self.digits_from(at + 1))
+}
+
+fn is_number(self: bytes) -> bool {
+  self.len() > 0 and self.len() <= version_number_digits and self.digits_from(0)
+}
+
+fn number_from(self: bytes, at: i64, so_far: i64) -> i64 {
+  if at == self.len() { so_far }
+  else { self.number_from(at + 1, so_far * decimal_base + i64(self.byte_at(at)) - i64('0')) }
+}
+
+fn number_value(self: bytes) -> i64 { self.number_from(0, 0) }
+
+fn version_numbers(self: bytes) -> list[i64] {
+  let parts = self.pieces(0);
+  if parts.len() > most_version_numbers or parts.any(|p| not p.is_number()) { [] }
+  else {
+    let numbers = parts.mapped(|p| p.number_value());
+    if numbers.any(|n| n > largest_version_number) { [] } else { numbers }
+  }
+}
+test version_numbers_take_one_to_four_numbers_that_fit_in_16_bits {
+  "1.2.0".version_numbers() == [1, 2, 0] and "7".version_numbers() == [7]
+    and "65535.0.0.1".version_numbers() == [65535, 0, 0, 1]
+    and "65536".version_numbers() == [] and "1.2.3.4.5".version_numbers() == []
+    and "1..2".version_numbers() == [] and "1.2-beta".version_numbers() == []
+}
+
+fn noted(self: list[note_decl@compiler/source], wanted: bytes) -> maybe[note_decl@compiler/source] {
+  self.first_where(|n| n.name == wanted)
+}
+
+pub fn package_of(self: list[note_decl@compiler/source], program_module: bytes) -> maybe[package@compiler/check/checked] {
+  self.checked_notes(program_module, []);
+  match self {
+    nil() => missing(),
+    cons(first, _) => {
+      let name = match self.noted(name_note) {
+        found(n) => n,
+        missing() => fail@compiler/report(first.at, "main notes 'version' without 'name': give both")
+      };
+      let version = match self.noted(version_note) {
+        found(n) => n,
+        missing() => fail@compiler/report(first.at, "main notes 'name' without 'version': give both")
+      };
+      let name_text = name.text_of();
+      let version_text = version.text_of();
+      if name_text.len() == 0 or not name_text.plain_from(0) {
+        fail@compiler/report(name.at, "note 'name' on main is printable ASCII, without '\"' or '\\'")
+      };
+      let numbers = version_text.version_numbers();
+      if numbers == [] {
+        fail@compiler/report(version.at,
+          "note 'version' on main is one to four numbers between dots, each at most 65535, as in 1.2.0")
+      };
+      found(value: package@compiler/check/checked(name: name_text, version: version_text, numbers: numbers))
+    }
+  }
+}
+test package_of_reads_the_name_and_version_main_notes {
+  let at = pos@compiler/source(file: "main.qdx", line: 1, col: 3);
+  let notes = [note_decl@compiler/source(at: at, name: "name", kind: nk_text@compiler/source(value: "mosaic")),
+    note_decl@compiler/source(at: at, name: "version", kind: nk_text@compiler/source(value: "1.2.0"))];
+  notes.package_of(".") == found(value: package@compiler/check/checked(name: "mosaic", version: "1.2.0", numbers: [1, 2, 0]))
+    and [].package_of(".") == missing()
+}

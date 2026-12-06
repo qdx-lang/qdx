@@ -1,6 +1,6 @@
 # What an executable says about itself
 
-Status: proposed 6 December 2026, with the form of the declarations decided the same day. Step 1 is built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
+Status: proposed 6 December 2026, with the form of the declarations decided the same day. Steps 1 and 2 are built. A program can state its name and version, and on Windows its icon, in its own source, and the compiler writes them into the executable. No build script or resource compiler runs beside it. The same declaration gives the same result on every OS wherever the OSes have a place for it, and the design says where they do not.
 
 ## Why the compiler can do it
 
@@ -44,16 +44,18 @@ target os {
 }
 ```
 
-The compiler reads `name` and `version` from the notes on `main`, and `icon` from a constant of that name in the `windows` branch of the program's directory. Both are worked out while compiling, as `embed` already is, so the compiler reads them without running anything. Other notes on `main` are left to reflection as before, and `language.md`, which says today that notes have no effect by themselves, names these two as the exception once they are built. An `icon` that is not an icon file is refused where it is declared.
+The compiler reads `name` and `version` from the notes on `main`, and `icon` from a constant of that name in the `windows` branch of the program's directory. Both are worked out while compiling, as `embed` already is, so the compiler reads them without running anything. A note on `main` other than these two is refused, since nothing else reads one, and `language.md` names `main` as the exception to notes having no effect by themselves. An `icon` that is not an icon file is refused where it is declared.
 
-## Rules to settle
+## Rules
 
-- **The version.** `VERSIONINFO` holds a version as four numbers of 16 bits each, and UAPI.8 holds any text. A version written as up to four numbers separated by dots, each at most 65,535, fits both, so anything else is refused with that reason.
-- **The layout of `.pkgnote`** in a PE file, and whether Linux readers need a `PT_NOTE` program header as well as the section, are read from the specification before step 2 is built.
+- **The version.** `VERSIONINFO` holds a version as four numbers of 16 bits each, and UAPI.8 holds any text. A version written as one to four numbers separated by dots, each at most 65,535, fits both, so anything else is refused with that reason.
+- **The name** is printable ASCII without `"` or `\`, so it needs no escaping in JSON and becomes UTF-16 for `VERSIONINFO` byte by byte. A wider name waits for qdx to convert text to UTF-16, which the Windows branches of `std` need anyway.
+- **Both or neither.** A name without a version, or the other way round, is refused, since `VERSIONINFO` needs both.
+- **The layouts.** UAPI.8 puts the JSON, terminated with a NUL and padded to four bytes, in an ELF note owned by `FDO` of type `0xcafe1a7e`, in a 4-byte aligned section that is loaded, and in a PE section `.pkgnote` as the JSON alone, terminated with a NUL. The specification does not say whether Linux readers need a `PT_NOTE` program header, so the ELF writer gives one, which also keeps the note in a core dump.
 - **The keys qdx writes.** `name`, `version` and `architecture` follow from the declaration and the target. `os` and `osVersion` describe a distribution's package, which a qdx program is not, so they are left out.
 
 ## Order of work
 
 1. Built: the general `.rsrc` writer in `compiler/codegen/exec/pe/resources.qdx`, with the compiler's manifest, `manifest.xml` beside it, as its first resource, declaring Windows 10 and 11 as supported. The section comes after the code, so it moves nothing the code refers to. It answered whether a manifest lets Windows load a program whose header asks for a subsystem above 6.2. It does not. Build 26300 reads the embedded manifest, since a copy with broken XML fails to start, and still refuses the program with a header of 6.3 or 10.0, as it does without one. The header keeps asking for 6.2, and the check of the build in the start routine stays the only check of the floor.
-2. The `name` and `version` notes on `main`, written as UAPI.8 JSON on both targets and as `VERSIONINFO` on Windows.
+2. Built: the `name` and `version` notes on `main`, read in `compiler/check/package`, written as UAPI.8 JSON by `compiler/codegen/exec/package` on both targets and as `VERSIONINFO` on Windows. `systemd-analyze inspect-elf` and `readelf --notes` read the Linux note, and Windows reads the version information, as PowerShell's `VersionInfo` shows. A program without the notes compiles to the same bytes as before.
 3. The icon, once step 7 of `targets.md` adds the `windows` branch it is declared in.
