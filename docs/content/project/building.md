@@ -1,9 +1,9 @@
 ---
 title: Building and testing qdx
-weight: 10
+weight: 3
 ---
 
-This page is for working on qdx itself. It covers the build program, the two kinds of test, the checks on the examples in these pages, and the documentation site. Every command here is run from the root of the checkout, and [The qdx command]({{< relref "commands" >}}) describes the `qdx` binary they use.
+This page is for working on qdx itself. It covers the build program, the two kinds of test, the checks on the examples in these pages, and the documentation site. Every command here is run from the root of the checkout, and [The qdx command]({{< relref "/tools/commands" >}}) describes the `qdx` binary they use.
 
 ## The build
 
@@ -17,7 +17,7 @@ bootstrap/qdx run tasks -- check
 2. Stops unless the last two builds are identical, byte for byte.
 3. Runs every test against the last build.
 4. Compiles and runs `examples/scores`, and builds `tasks/` with the last build so that a seed made from it can still run the build program.
-5. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "library" >}}) page names every checked library item and built-in.
+5. Compiles and runs every example on these pages, compares the results, and checks that the [library]({{< relref "/library" >}}) pages name every checked library item and built-in.
 6. Prints how many checks passed and failed, and exits with 0 only if none failed.
 
 `seed` does the same, then replaces `bootstrap/qdx` with the freshly built compiler if everything passed:
@@ -26,9 +26,9 @@ bootstrap/qdx run tasks -- check
 bootstrap/qdx run tasks -- seed
 ```
 
-Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "internals#bootstrapping" >}}) explains why, and the rule for changing the language itself.
+Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `sha256_lists`, `sha256_parameters`, `sha256_records`, `vec`), and are run directly with [`qdx bench`]({{< relref "commands#run-benchmarks" >}}):
+Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `sha256_lists`, `sha256_parameters`, `sha256_records`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
 
 ```sh
 bootstrap/qdx bench benches/
@@ -41,13 +41,13 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/main.qdx` | The choice of task and the count of checks. |
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
-| `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library page. |
+| `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library pages. |
 
 ## The tests
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "language#tests" >}}) next to the functions across the workspace (`core`, `std`, `engine`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
+- **Tests of code** are the [`test` declarations]({{< relref "/language/tests" >}}) next to the functions across the workspace (`core`, `std`, `engine`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.
@@ -85,7 +85,7 @@ To add a case, write the smallest program that shows one rule, write by hand wha
 
 ## Examples on these pages
 
-The build reads every page in `docs/content/` and treats some code blocks as tests. A block's kind is the word after its opening fence.
+The build reads every page in `docs/content/` and the directories under it, and treats some code blocks as tests. A block's kind is the word after its opening fence.
 
 | Kind | Meaning |
 | --- | --- |
@@ -97,11 +97,13 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 
 Any other kind, such as `sh` or `text`, is not checked. Run the build after changing an example, because a page that disagrees with the compiler fails the build.
 
-The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
+The build also fails if the [library]({{< relref "/library" >}}) pages do not name every `pub` function and constant in `core/`, `core/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
 
 ## The documentation site
 
-The pages are Markdown, turned into a site by Hugo with the Hextra theme. This is the one part of the repository that needs tools from outside it. They are pinned in `flake.nix`, so building the site needs Nix and nothing installed by hand.
+The pages are Markdown, turned into a site by Hugo with the templates in `docs/layouts/`. Each directory under `docs/content/` is one group in the sidebar, and its `_index.md` gives the group's title, order and introduction. This is the one part of the repository that needs tools from outside it. They are pinned in `flake.nix`, so building the site needs Nix and nothing installed by hand.
+
+`flake.nix` also lists every page in reading order, which is the order of `qdx.md`, and the build stops if a page is missing from that list, so a new page is added there too.
 
 ```sh
 nix build .#docs

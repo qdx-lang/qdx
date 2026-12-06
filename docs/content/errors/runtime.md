@@ -1,0 +1,115 @@
+---
+title: From a running program
+weight: 14
+---
+
+A program that stops because of an error writes one line to standard error and exits with status 1.
+
+## division by zero
+
+```qdx
+fn average(sum: i64, rounds: i64) -> i64 { sum / rounds }
+
+fn main() -> i64 { average(17, 0) }
+```
+
+```stops
+1:48: error: division by zero
+```
+
+Raised by `/` and `%` when the right side is zero. The position is the operator in the source. Check the divisor before dividing.
+
+## shift count is negative
+
+```qdx
+fn moved(value: i64, by: i64) -> i64 { value << by }
+
+fn main() -> i64 { moved(1, 0 - 3) }
+```
+
+```stops
+1:46: error: shift count is negative
+```
+
+Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of the left operand's bit width or more (8 for `u8`/`i8`, 16 for `u16`/`i16`, 32 for `u32`/`i32`, 64 for `u64`/`i64`) does not stop, and instead gives 0, or -1 for a negative signed value under `>>`.
+
+## outside the bytes, outside the arguments
+
+```qdx
+fn main() -> i64 { i64("abc".byte_at(3)) }
+```
+
+```stops
+1:30: error: byte_at: index is outside the bytes
+```
+
+Raised by the built-ins that take a position or a byte value. The position is the call in the source.
+
+| Message | From |
+| --- | --- |
+| `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
+| `u16_le_at: index is outside the bytes`, and the same for `u32_le_at` and `u64_le_at` | the readers, when the index is negative or the bytes it reads run past the length |
+| `u8x32_le_at: offset is outside the bytes`, and the same for each vector type's reader | the vector readers, when the offset is negative or the 32 bytes they read run past the length |
+| `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
+| `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
+| `at: index is outside the vec`, `with_at: index is outside the vec` | `vec.at` and `vec.with_at`, when the index is negative or not less than the length |
+| `truncated: length is outside the vec` | `vec.truncated`, when the new length is negative or greater than the length |
+| `vec_with_capacity: capacity is negative` | `vec_with_capacity`, when the capacity is below zero |
+| `lane: index is outside the vector` | SIMD `lane`, when the lane index is negative or not less than the vector's lane count |
+| `shift: count is negative` | SIMD shifts, when the shift count is below zero |
+| `expect: the condition is false` | `expect`, when its argument is `false` |
+| `function_at` / `function_hash_at` bounds or closure error | `function_at` or `function_hash_at`, when the index is out of range or `function_at` points at a closure |
+
+Check the index against `len` or `arg_count()` first.
+
+## out of memory
+
+```text
+error: out of memory
+```
+
+Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Wrap temporary work in a [region]({{< relref "/language/regions" >}}) so its memory is given back.
+
+## this program needs an x86-64-v3 processor and Linux 5.14 or later
+
+```text
+error: this program needs an x86-64-v3 processor and Linux 5.14 or later
+```
+
+Raised when the processor executes an x86-64-v3 instruction it does not support (handled via `SIGILL`), or when a library call such as `run_image@std/process` asks for a Linux 5.14+ system call the kernel lacks (`error_no_such_call@std/os/linux`). The text is `older_machine@std/os/linux`. A program built for `x86_64-windows` says `Windows 10 1809` in place of `Linux 5.14`, and stops with it when it starts on an older Windows build, or when the processor cannot run an AVX instruction.
+
+## unknown target
+
+```text
+error: unknown target 'aarch64-linux'
+qdx builds for x86_64-linux, x86_64-windows
+```
+
+Raised by `qdx build` and `qdx run` when `--target` names a target the compiler cannot build for, with exit status 2. The second line lists the ones it can.
+
+## Messages from the library
+
+A library function that cannot do what it was asked calls `panic`. These messages have no position.
+
+| Message | From |
+| --- | --- |
+| `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
+| `unwrap on missing` | `maybe.unwrap` |
+| `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
+| `write failed` | `print` when writing to standard output fails |
+| `sliced: range is outside the vec` | `vec.sliced`, when `start` or `end` is outside `0..len` |
+
+```qdx
+fn main() -> i64 { "12a".parse().unwrap() }
+```
+
+```stops
+unwrap on err: invalid_digit(at: 2)
+```
+
+## Stopping with no message
+
+Two mistakes end a program without a message, because the operating system stops it first.
+
+- **A call chain too deep for the stack.** A function that calls itself other than in last position, a very large number of times. Carry the result in a parameter so the call is last. See [repetition]({{< relref "/language/functions#repetition" >}}).
+- **A wrong address given to a `raw_` function.**

@@ -1,0 +1,94 @@
+---
+title: Bytes and integers
+weight: 2
+---
+
+## Bytes
+
+In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `text.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `text` at position `at`. | |
+| `text.ends_with(ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
+| `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
+| `text.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
+| `text.with_byte_replaced(old: u8, new: u8)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
+| `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
+| `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
+
+```qdx
+fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
+
+fn main() -> i64 {
+  print("hex_of: " ++ "\x01\x02".hex_of() ++ "\n");
+  print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
+  print("slice: " ++ "hello".slice(1, 4) ++ "\n");
+  print("byte_at: " ++ i64("A".byte_at(0)).to_text() ++ "\n");
+  print("byte: " ++ 65.byte() ++ "\n");
+  print("contains: " ++ shown("hello".contains("ell")) ++ "\n");
+  print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
+  print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).to_text() ++ "\n");
+  print("to_text: " ++ (-45).to_text() ++ "\n");
+  print("parse: " ++ ("120".parse().unwrap() + 3).to_text() ++ "\n");
+  print("with_byte_replaced: " ++ "a-b-c".with_byte_replaced('-', '+') ++ "\n")
+}
+```
+
+```output
+hex_of: 0102
+quoted: "a\tb\x01"
+slice: ell
+byte_at: 65
+byte: A
+contains: true
+ends_with: true
+index_of_byte: 1
+to_text: -45
+parse: 123
+with_byte_replaced: a+b+c
+```
+
+## Integers
+
+In `core/integer.qdx`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `largest[T]()`, `smallest[T]()` | `T` | The largest and smallest value of the integer type `T`. | A few instructions. |
+| `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `maybe[T]` | `found` with the result, or `missing()` where the operator would wrap. | One overflow check. |
+| `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
+| `x.try_into()` | `maybe[U]` | `found` with `x` as the integer type `U` its result goes to, or `missing()` when the value does not fit `U`. | Two conversions and two comparisons. |
+| `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
+| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
+| `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
+| `b.u16_be_at(index: i64)`, `b.u32_be_at(index: i64)`, `b.u64_be_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
+| `b.i16_le_at(index: i64)`, `b.i32_le_at(index: i64)`, `b.i64_le_at(index: i64)`, `b.i16_be_at(index: i64)`, `b.i32_be_at(index: i64)`, `b.i64_be_at(index: i64)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
+
+```qdx
+fn main() -> i64 {
+  let small: u8 = 250;
+  let wide: i64 = 300;
+  let fitted: maybe[u8] = wide.try_into();
+  let port: u16 = "8080".parse().unwrap();
+  let word: u32 = 0x01020304;
+  print("largest: " ++ largest[u16]().to_text() ++ "\n");
+  print("checked_add: " ++ small.checked_add(10).show() ++ "\n");
+  print("saturating_add: " ++ small.saturating_add(10).to_text() ++ "\n");
+  print("try_into: " ++ fitted.show() ++ "\n");
+  print("parse: " ++ port.to_text() ++ "\n");
+  print("to_be_bytes: " ++ word.to_be_bytes().hex_of() ++ "\n");
+  print("u32_be_at: " ++ "\x01\x02\x03\x04".u32_be_at(0).to_text() ++ "\n");
+  0
+}
+```
+
+```output
+largest: 65535
+checked_add: missing()
+saturating_add: 255
+try_into: missing()
+parse: 8080
+to_be_bytes: 01020304
+u32_be_at: 16909060
+```

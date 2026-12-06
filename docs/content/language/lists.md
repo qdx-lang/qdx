@@ -1,0 +1,49 @@
+---
+title: Lists and vectors
+weight: 6
+---
+
+## Lists
+
+Every program has this union, declared in `core`:
+
+```text
+union list[T] { nil(), cons(head: T, tail: list[T]) }
+```
+
+`[a, b, c]` is the list of those items, in order: `cons(head: a, tail: cons(head: b, tail: cons(head: c, tail: nil())))`. All items have one type. `[]` is `nil()`, and it takes its item type from where it stands, which can be an argument, a field, a function's result, a `let` with a type, or the other side of `++`. A list is read with `match` on `nil()` and `cons(head, tail)`.
+
+`xs ++ ys` is the items of `xs` followed by those of `ys`. It copies `xs` and shares `ys`, so its cost grows with the length of `xs`. Neither list changes.
+
+```qdx
+fn total(self: list[i64], sum: i64) -> i64 {
+  match self {
+    nil() => sum,
+    cons(head, tail) => tail.total(sum + head)
+  }
+}
+
+fn main() -> i64 {
+  let first = [10, 20];
+  let none: list[i64] = [];
+  (first ++ none ++ [12]).total(0)
+}
+```
+
+```status
+42
+```
+
+`xs.len()` is the number of items in a list, as it is the number of bytes in `bytes`.
+
+The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sorted` changes `sorted`.
+
+## Vectors
+
+`vec[T]` is an immutable contiguous array of values of type `T` with O(1) indexing. Like every other value in qdx, updating a vector produces a new vector and leaves any earlier binding unchanged. When the compiler proves a vector is not read again after `pushed`, `with_at` or `truncated`, it performs the update in place with no runtime reference counting.
+
+A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `core/vec.qdx` provides `at`, `with_at`, `pushed`, `truncated`, `pop` (returning `vec_pop[T]` with `vec_empty()` and `vec_item(value, rest)`), `++` (via `appended`), `sorted_by` and the rest on [the library page]({{< relref "/library/builtin#dynamic-arrays" >}}). `v.len()` gives the number of items, and `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` over its items when `T` does.
+
+## SIMD vectors
+
+The eight 256-bit integer vector types `u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4` and `i64x4` hold fixed-width integer lanes directly in `ymm` registers. `+`, `-`, `&`, `|`, `^`, `~`, `==` and `!=` work on all eight types, `*` works on 16-bit and 32-bit lanes, and `<<`, `>>` and `>>>` work on 16-bit, 32-bit and 64-bit lanes. Lane-wise comparisons (`cmpeq`, `cmpgt`, `movemask`), rotations (`rotate_right`), shuffles (`shuffle_bytes`, `unpack_*`, `permute_*`), zero-cost bitcasts (`as_u8x32`..`as_i64x4`) and unaligned 32-byte `bytes` loads (`u8x32_le_at`..`i64x4_le_at`) are listed under [Built in]({{< relref "/library/builtin" >}}) and [SIMD vectors]({{< relref "/library/builtin#simd-vectors" >}}) on the library page. SIMD vectors are first-class values. They can be stored inline in `record` and `union` fields (including `maybe[V]`, `result[V, E]` with `?`, and `list[V]`), held as 32-byte contiguous elements in `vec[V]`, and evacuated across `region` boundaries. The closed trait `simd` in `core/simd.qdx` covers all eight types and implements `equatable`, `shown`, `hashed` and `reported`. Narrower 128-bit vector types are deferred, and floating-point vector types require a deterministic scalar float type first.

@@ -1,0 +1,204 @@
+---
+title: Functions
+weight: 3
+---
+
+A function names each parameter with its type, and its result type after `->`. The body is a block, and the block's value is the result. There is no `return`. Arguments are passed by position.
+
+```qdx
+fn area(width: i64, height: i64) -> i64 { width * height }
+
+fn main() -> i64 { area(6, 7) }
+```
+
+```status
+42
+```
+
+## Calls with `self`
+
+A function whose first parameter is named `self` is called with a dot, so `value.name(rest)` calls `name` with `value` as its first argument. Every other function is called with its arguments in brackets. Each function has one form, decided by its declaration, and the compiler refuses the other form and shows the right one.
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn moved_right(self: point, by: i64) -> point { point(x: self.x + by, y: self.y) }
+
+fn main() -> i64 {
+  point(x: 1, y: 2)
+    .moved_right(10)
+    .moved_right(30)
+    .x
+}
+```
+
+```status
+41
+```
+
+- **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> i64`.
+- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
+- **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of the integer types, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
+- **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then `core`, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`. If the directory found declares the name for more than one type, nothing gives the value a type, so it needs its address in the same way.
+- **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
+- **Chains** may break before a dot, so a pipeline can put one step on each line and read in the order it runs.
+- **Records and union cases** are not functions, so they are always made as `point(x: 1, y: 2)`.
+
+A function takes `self` when its first parameter is the value it works on, which is the value a reader would name as the subject of the call, as in `items.len()`, `text.slice(0, 4)`, `n.to_text()` and `m.with_entry(key, value)`. It stays a plain call in four cases.
+
+- Its first argument is a message, or a position an error is reported at, as in `panic("negative score")`.
+- Its first argument is a number or a `bool` that selects something, as in `arg(0)` and `largest[u32]()`.
+- It hands its first argument to the system, such as a path, a file descriptor or an address, as in `read_file(path)` and `halt(7)`.
+- Its first arguments are parts of equal standing with no subject among them, as in `area(width, height)` above.
+
+[The library]({{< relref "/library" >}}) shows each function in the form it is called.
+
+## Function values
+
+A function's name written where a value goes gives the function as a value, whose type `fn(A, B) -> R` lists the parameter types and the result. A value of that type is called like a function, and the call is checked against its type.
+
+```qdx
+record rule { name: bytes, apply: fn(i64) -> i64 }
+
+fn double(n: i64) -> i64 { n * 2 }
+
+fn twice(k: i64) -> i64 { k * 2 }
+
+fn run(self: rule, value: i64) -> i64 { (self.apply)(value) }
+
+fn main() -> i64 {
+  let first = rule(name: "a", apply: double);
+  let second = rule(name: "a", apply: twice);
+  print(first.show() ++ " " ++ (first == second).show() ++ " " ++ first.run(21).to_text() ++ "\n")
+}
+```
+
+```output
+rule(name: "a", apply: fn#332ae74088cee6e2) true 42
+```
+
+- **Naming one.** A generic function takes its type arguments, written as `first[i64]` or worked out from the type expected where it is used. A `self` function is named the same way, and when its name belongs to several types the expected type's first parameter chooses, so `let size_of: fn(box) -> i64 = size` picks the `size` for `box`. A name that still matches more than one function is refused. A test cannot be taken as a value.
+- **Calling one.** `f(a, b)` calls the value `f`. A field holding a function is called through brackets, as in `(self.apply)(value)`, because `self.apply(value)` is a dot call, and a dot call finds its function by the type of the value before the dot. A parameter or `let` of a function type hides a function of the same name, as any later name hides an earlier one.
+- **What a value is.** A function value is its code. Two functions with the same parameter types, result and body are the same value whatever they and their parameters are called, which is why `first == second` is true above. Renaming a function never changes its value, while editing its body does. The code is known by its BLAKE3 hash, worked out from the checked body, so the hash is the same in every build and on every machine.
+- **Traits.** Every function type has `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` from `core`, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `unknown_function(hash)` when the program has none, so a saved value never loads as different code. A closure that captures values goes through them as well, after its code, as described below.
+- **Shape functions.** The functions and closures of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_hash_at[F](index)` gives the 32-byte hash at a place, and `f.function_hash()` gives a value's own. `function_at[F](index)` gives the function at a place, and stops the program outside them or at a closure, which cannot be made without its captured values. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold` walks a closure's captured values in order, with no names, and finds none in a plain function, and `build self case` makes the function at that place, or the closure there from the values its body builds.
+- **Where they cannot go.** A world's component holds only integers (`u8` to `u64`, `i8` to `i64`), `bool` and `entity`, so it cannot hold a function.
+
+A closure writes a function where its value is used, as in `|a, b| a * 10 + b`, or `|| 7` for one with no parameters. Its parameter and result types come from the function type expected where it is written, so they are never written on the closure, and a closure with no expected type, as in `let f = |x| x + 1`, is refused with the form that gives it one. The body is an expression, so a longer one is a block, as in `|x| { let y = x * 2; y + 1 }`.
+
+```qdx
+fn twice[T](f: fn(T) -> T, x: T) -> T { f(f(x)) }
+
+fn add_one(n: i64) -> i64 { n + 1 }
+
+fn main() -> i64 {
+  let inc: fn(i64) -> i64 = |x| x + 1;
+  print(twice(|s| s ++ "!", "hi") ++ " " ++ (inc == add_one).show() ++ "\n")
+}
+```
+
+```output
+hi!! true
+```
+
+A closure is a function whose code is its body, so `|x| x + 1` is the same value as `add_one` above, with the same hash. A closure may also use the names of the function around it, such as a `let` or a parameter, and it captures their values when it is made. Values never change, so there is nothing more to choose about how a name is captured.
+
+```qdx
+fn adder(k: i64) -> fn(i64) -> i64 { |x| x + k }
+
+fn main() -> i64 {
+  let five = adder(5);
+  print(five(10).to_text() ++ " " ++ (five == adder(5)).show() ++ " " ++ (five == adder(6)).show() ++ " " ++ five.show() ++ "\n")
+}
+```
+
+```output
+15 true false closure#e3a69cfa5d4a341e(5)
+```
+
+A closure's contents are its code and its captured values, so two closures made apart are equal when both match. `show` gives `closure#`, the first 16 hex digits of the code's hash, and the captured values in the order the body first uses them, never their names. Ordering, hashing and encoding go through the captured values after the code, and decoding rebuilds the closure from them. A trait used on a function type is required on a closure's captured values only where that closure can reach the trait's use, or for every closure of the type when the trait constructs values from outside, as `decode` does. When a captured value lacks the trait, the closure is refused where it is written, naming the captured variable, its type and the place the trait is used. That way, a closure capturing a value with no `==` or `<`, such as a world, can still be called, passed and kept even in a program that compares or shows other closures of the same type.
+
+A trait is the form for behaviour that belongs to a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
+
+## Constants
+
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, while a number constant is untyped. It is computed with exact precision and no wrapping, and each use gives it a type just like a literal written there, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. It is used by its name, without parentheses.
+
+```qdx
+const page = 4096
+
+const word = 8
+
+const words_per_page = page / word
+
+fn main() -> i64 { words_per_page - 500 }
+```
+
+```status
+12
+```
+
+Constants can appear in any order. A constant defined in terms of itself, or one that divides by zero, is a compile error.
+
+`embed(path)` in a constant is the contents of a file, read when the program is compiled, as `bytes`. The path is made of literals and constants, and is relative to the directory of the source file that holds the constant. It may not start with `/` or contain `..`, so it stays inside that directory. A missing file is a compile error. `embed` cannot be used outside a constant.
+
+```text
+const greeting = embed("data/greeting.txt")
+```
+
+## Blocks and let
+
+A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block that is empty or ends with a semicolon produces `()`.
+
+A statement that starts with `if`, `match`, `with`, `region` or `{` ends at its closing brace, as in Rust, so it needs no semicolon when its value is `()`, as `if late { count = count + 1; }` is. Such a statement whose value is not `()` is refused, since nothing would use it, and an operator right after its brace is refused too, since the statement has already ended. Writing it in parentheses makes it an ordinary expression again, as in `(if a { 1 } else { 2 }) + 3`.
+
+`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`. A tuple can be taken apart in a `let`, including nested tuples and `_` to ignore an element: `let (a, _) = pair;`.
+
+```qdx
+fn main() -> i64 {
+  let sum = 2 + 3;
+  let sum = sum * 2;
+  let inner = { let sum = 100; sum + 1 };
+  sum + inner
+}
+```
+
+```status
+111
+```
+
+## if
+
+`if` chooses between blocks and produces the value of the one it runs. The condition is a `bool` and every branch produces the same type. When `else` is omitted, it defaults to `else { () }`, so the `then` branch must produce `()` (or `never`).
+
+```qdx
+fn digits(self: i64) -> i64 {
+  if self < 10 { 1 } else if self < 100 { 2 } else { 3 }
+}
+
+fn main() -> i64 { 5.digits() * 100 + 50.digits() * 10 + 500.digits() }
+```
+
+```status
+123
+```
+
+## Repetition
+
+There are no loops. Repetition is a function that calls itself, with whatever changes passed as a parameter.
+
+A call that is the last thing a function does reuses the caller's stack frame, whichever function it calls, so a function calling itself, or functions calling each other, can repeat without limit. "Last" means the call is the value of the function body, or of an `if` branch, a `match` arm, the final line of a block or the right side of `and` or `or` in that position, since `a or b` is `if a { true } else { b }`. A call inside a `region` is not last, because the region still has the value to copy when the call returns. A function that makes a record or union case directly around the value of its call to itself, such as `cons(head: x, tail: tail.doubled())`, also runs in constant stack by filling the new cell in place.
+
+```qdx
+fn count_down(remaining: i64) -> i64 {
+  if remaining == 0 { 7 } else { count_down(remaining - 1) }
+}
+
+fn main() -> i64 { count_down(10000000) }
+```
+
+```status
+7
+```
+
+Any other call uses stack until it returns. The stack grows as the calls need it, so recursion is limited only by the memory the system gives the program, as the heap is, and when the system has no more, the program writes `error: out of memory` and exits with 1.

@@ -23,7 +23,7 @@ Most declarations are the same for both OSes, so most of the second check repeat
 
 ## The source hash
 
-A source hash is taken after names are resolved and before anything is inferred, when each name already means one declaration and no type has been worked out. It is written as the hash of checked code is, as `docs/content/internals.md` describes, with names and positions left out, local names counted by position, each node tagged and its variable parts preceded by their length, and declarations that refer to each other hashed as a group.
+A source hash is taken after names are resolved and before anything is inferred, when each name already means one declaration and no type has been worked out. It is written as the hash of checked code is, as `docs/content/internals/compiler.md` describes, with names and positions left out, local names counted by position, each node tagged and its variable parts preceded by their length, and declarations that refer to each other hashed as a group.
 
 Each declaration has two such hashes.
 

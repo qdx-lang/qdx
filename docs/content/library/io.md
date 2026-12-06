@@ -1,0 +1,140 @@
+---
+title: Input, output and processes
+weight: 5
+---
+
+## Input and output
+
+Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/stop.qdx`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `core/io.qdx` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `print(b: bytes)` | `i64` | Writes `b` to standard output. Returns 0. Adds no line end. |
+| `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
+| `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
+| `print_error(b: bytes)` | `i64` | Writes `b` to standard error. Returns 0. Adds no line end. |
+
+Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program. Functions that fail return a `result` with `io_error@std/io`:
+
+```text
+pub union io_error {
+  not_found(path: bytes), permission_denied(path: bytes), already_exists(path: bytes),
+  not_a_directory(path: bytes), is_a_directory(path: bytes), no_space(path: bytes),
+  other(path: bytes, code: i64)
+}
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
+| `read_stdin@std/io()` | `result[bytes, io_error@std/io]` | All bytes from standard input until end of input. |
+| `read_stdin_line@std/io()` | `result[maybe[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `missing()` at end of input. |
+| `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `is_a_directory`. |
+| `make_directory@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
+| `make_directories@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
+| `remove_tree@std/io(path: bytes)` | `result[(), io_error@std/io]` | Removes a file, or a directory with everything inside it. A path that does not exist is already removed, so it succeeds. |
+| `file_names@std/io(directory: bytes)` | `result[list[bytes], io_error@std/io]` | The names in a directory, sorted, without `.` and `..`. |
+| `stat_file@std/io(path: bytes)` | `result[file_stat@std/io, io_error@std/io]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
+| `rename_file@std/io(from: bytes, to: bytes)` | `result[(), io_error@std/io]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
+| `io_error_from@std/io(path: bytes, failure: os_failure@std/sys/fs)` | `io_error@std/io` | Names `path` in the `io_error` case that matches an OS failure. |
+| `r.or_io_error@std/io(path: bytes)` | `result[T, io_error@std/io]` | Keeps the value of a `result[T, os_failure@std/sys/fs]`, or names `path` in the `io_error` for its failure. |
+| `is_file@std/io(path: bytes)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
+| `is_directory@std/io(path: bytes)` | `bool` | Whether `path` can be opened as a directory. |
+| `path.directory_part@std/io()` | `bytes` | The bytes `path` up to and including its last `/`. Empty if it has none. |
+| `path.after_last_slash@std/io(index: i64)` | `i64` | The position after the last `/` before `index`. 0 if there is none. |
+
+```qdx
+fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
+
+fn main() -> i64 {
+  let path = "build/tests/library_page_note.txt";
+  write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
+  print(read_file@std/io(path).unwrap());
+  put("!".byte_at(0));
+  print("\n");
+  print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
+  print("is_directory: " ++ shown(is_directory@std/io(path.directory_part@std/io())) ++ "\n");
+  print("directory_part: " ++ path.directory_part@std/io() ++ "\n");
+  print("after_last_slash: " ++ path.slice(path.after_last_slash@std/io(path.len()), path.len()) ++ "\n")
+}
+```
+
+```output
+kept
+!
+is_file: true
+is_directory: true
+directory_part: build/tests/
+after_last_slash: library_page_note.txt
+```
+
+```qdx
+fn main() -> i64 { panic("the sheet is empty") }
+```
+
+```stops
+the sheet is empty
+```
+
+## Arguments and processes
+
+The arguments a program was started with are in `core/arguments.qdx` and written bare. Both functions use the capability `arguments: ()`, which `main` is given and a test is not.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
+| `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
+
+The rest is in `std/process/process.qdx`. Every name here takes the address `@std/process`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[i64, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
+| `image_of@std/process(code: bytes)` | `result[i64, io_error@std/io]` | Holds the bytes of an executable in memory and gives the file descriptor for it, which `run_image` and `exec_image` take, with no file written to disk. |
+| `own_image@std/process()` | `result[i64, io_error@std/io]` | The file descriptor of this program's own executable, so it can run itself again. |
+| `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
+| `own_id@std/process()` | `i64` | This program's process id, which no other running program shares. |
+| `close_image@std/process(image: i64)` | `result[(), io_error@std/io]` | Closes an image once nothing will run it again. |
+| `exec_image@std/process(image: i64, arguments: list[bytes])` | `io_error@std/io` | Replaces this program with the executable held in `image`, keeping the environment, so `arguments` start with the name the program sees as its own. It returns only when that fails, giving the reason. |
+| `run_image@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable held in the file descriptor `image`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
+| `run_image_timeout@std/process(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes, timeout_ms: i64)` | `result[timed_outcome@std/process, io_error@std/io]` | Like `run_image`, and kills the child process with `SIGKILL` after `timeout_ms` milliseconds, giving `timed_exited(status)`, `timed_out()` or `timed_interrupted()`. |
+| `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
+
+`run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs. An empty path leaves that stream where it is.
+
+```text
+union run_outcome { exited(status: i64), interrupted() }
+union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
+record program_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
+```
+
+This program runs itself once more with an argument, and the second run stops with status 7.
+
+```qdx
+fn main() -> i64 {
+  if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "").unwrap() }
+}
+```
+
+```status
+7
+```
+
+## Command lines
+
+In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "/language/generics#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[long = "..."]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
+
+```text
+pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `parsed_command@std/cli[T](program_name: bytes)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
+| `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
+| `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
+| `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
+| `usage_line@std/cli[T](program_name: bytes, command: bytes)` | `bytes` | The `usage:` line of the command named `command`, or of the one command a record declares. |
+| `refused_command_line@std/cli[T](program_name: bytes, command: bytes, problem: bytes, fix: bytes)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |
+
+`status_bad_command_line@std/cli` is 2, the status `parsed_command` exits with on a bad command line, for a program that finds a mistake in a value after parsing.

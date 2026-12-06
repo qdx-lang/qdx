@@ -1,13 +1,13 @@
 ---
 title: Patterns
-weight: 4
+weight: 2
 ---
 
 The usual way to write the things qdx asks you to build yourself. Every program here is complete and can be copied and changed.
 
 ## Walking a list
 
-A function over a [list]({{< relref "language#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
+A function over a [list]({{< relref "/language/lists#lists" >}}) is a `match` with two arms: one for the empty list, and one for an item and the rest.
 
 ```qdx
 fn sum(self: list[i64], total: i64) -> i64 {
@@ -94,11 +94,11 @@ ines has not played
 
 Use `maybe` when a missing value is an ordinary outcome, and `result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
 
-To look values up by a key, keep them in a [map]({{< relref "library#maps" >}}) instead of a list.
+To look values up by a key, keep them in a [map]({{< relref "/library/collections#maps" >}}) instead of a list.
 
 ## More than one result
 
-A function returns one value, which can be a [tuple]({{< relref "language#tuples" >}}) when it has several results, as `(i64, bytes)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
+A function returns one value, which can be a [tuple]({{< relref "/language/types#tuples" >}}) when it has several results, as `(i64, bytes)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
 
 ```qdx
 record halves { before: bytes, after: bytes }
@@ -173,11 +173,11 @@ bootstrap/qdx run game
 - **Names.** The files of one directory share their names, and no other directory sees them unless they are `pub`. Names need no shared prefix because another directory's `round_score` is a different function.
 - **Order.** A file can use something declared in any other file of its directory.
 - **Only one `main`.** Exactly one file of the program's directory declares it.
-- **More than one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "language#modules" >}}).
+- **More than one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "/language/modules#modules" >}}).
 
 ## A program that checks itself
 
-For checks that belong next to a function, write a [`test` declaration]({{< relref "language#tests" >}}) and run it with [`qdx test`]({{< relref "commands#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
+For checks that belong next to a function, write a [`test` declaration]({{< relref "/language/tests" >}}) and run it with [`qdx test`]({{< relref "/tools/commands#run-the-tests" >}}). A standalone test can also be a program whose exit status says whether the code does what you meant. Name each check after the rule it protects.
 
 ```qdx
 fn round_score(first_die: i64, second_die: i64) -> i64 {
@@ -224,4 +224,4 @@ fn main() -> i64 {
 
 To keep code and checks apart, put the code in a directory of its own with `pub` on the declarations to check, and put the checking `main` in a separate file or directory that calls them with their address.
 
-To test that a function stops with the right message, write a `test` with `stops "message"` (see [tests]({{< relref "language#tests" >}})). To test a whole program from outside, run it as another process with `run_program@std/process` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.
+To test that a function stops with the right message, write a `test` with `stops "message"` (see [tests]({{< relref "/language/tests" >}})). To test a whole program from outside, run it as another process with `run_program@std/process` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.

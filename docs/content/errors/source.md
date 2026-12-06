@@ -1,0 +1,274 @@
+---
+title: Reading the source
+weight: 1
+---
+
+## unexpected character
+
+```qdx
+fn main() -> i64 { 1 # 2 }
+```
+
+```error
+unexpected character '#'
+```
+
+The character is not part of the language. Common causes are `!`, `#` and `$`. See [coming from other languages]({{< relref "/guides/differences" >}}).
+
+## '&&' is written 'and'
+
+```qdx
+fn main() -> i64 { if true && false { 1 } else { 0 } }
+```
+
+```error
+'&&' is written 'and'
+```
+
+The boolean operators are words: `and`, `or` and `not`. `||` gives `'||' is written 'or'`. `&` and `|` on their own are [bit operators]({{< relref "/language/operators" >}}) and take two integers of one type.
+
+## a number cannot be followed directly by a letter
+
+```qdx
+fn main() -> i64 { 12abc }
+```
+
+```error
+a number cannot be followed directly by a letter
+```
+
+Put a space or an operator between them. Names cannot start with a digit, and there are no number suffixes. A hexadecimal literal starts with `0x` in lower case, so `0X10` gives this message too.
+
+## 0x must be followed by hexadecimal digits
+
+```qdx
+fn main() -> i64 { 0x }
+```
+
+```error
+0x must be followed by hexadecimal digits (0-9, a-f or A-F)
+```
+
+Write at least one digit after `0x`, as in `0xFF`.
+
+## has more than 16 hexadecimal digits
+
+```qdx
+fn main() -> i64 { 0x10000000000000000 }
+```
+
+```error
+number 0x10000000000000000 has more than 16 hexadecimal digits and does not fit in 64 bits
+```
+
+A hexadecimal literal gives the bits of its integer type (up to 64 bits), so it holds at most 16 digits. Leading zeros count too.
+
+## number does not fit in its integer type
+
+```qdx
+fn main() -> i64 { 9223372036854775808 }
+```
+
+```error
+number 9223372036854775808 does not fit in i64 (-9223372036854775808 to 9223372036854775807)
+```
+
+A decimal literal must fit the range of its integer type (from `-9223372036854775808` to `9223372036854775807` for `i64`, and up to `18446744073709551615` for `u64`). A hexadecimal literal must fit the type's width (`0xFF` for `u8`, up to 16 digits for 64-bit types).
+
+## a bytes literal must end on the line it starts on
+
+```qdx
+fn main() -> i64 { "abc
+".len() }
+```
+
+```error
+a bytes literal must end on the line it starts on
+```
+
+Close the quote on the same line. For a line end inside the text, write `\n`.
+
+## unknown escape
+
+```qdx
+fn main() -> i64 { "a\qb".len() }
+```
+
+```error
+unknown escape '\q'
+```
+
+After a backslash only `n`, `t`, `\`, `x` and the literal's own quote are accepted: `"` in a bytes literal, `'` in a character literal. For a backslash itself, write `\\`.
+
+## a character literal holds exactly one byte
+
+```qdx
+fn main() -> i64 { 'ab' }
+```
+
+```error
+a character literal holds exactly one byte, as in 'a' or '\n'
+```
+
+A character literal is one byte or one escape. For text, use double quotes: `"ab"`. A letter outside ASCII, such as `é`, takes more than one byte, so it has no character literal. Write its bytes with `\x` instead.
+
+## \x must be followed by two hexadecimal digits
+
+```qdx
+fn main() -> i64 { "\x4".len() }
+```
+
+```error
+\x must be followed by two hexadecimal digits (0-9, a-f or A-F)
+```
+
+Write exactly two digits: `\x04`, `\xff`.
+
+## have no order between them
+
+```qdx
+fn main() -> i64 { 1 + 2 & 3 }
+```
+
+```error
+'+' and '&' have no order between them. Write (a + b) & c or a + (b & c)
+```
+
+A bit operator next to arithmetic, or next to a different bit operator, needs parentheses to say which comes first. The message shows both ways. `&`, `|` and `^` can repeat without parentheses, as in `a | b | c`.
+
+## does not chain
+
+```qdx
+fn main() -> i64 { 1 << 2 << 3 }
+```
+
+```error
+'<<' does not chain. Write (a << b) << c or a << (b << c)
+```
+
+A shift takes one shift after another only with parentheses. Usually one shift by the sum is meant: `1 << (2 + 3)`.
+
+## expected ... but found ...
+
+The compiler expected one token and found another. The first part is what it expected.
+
+```qdx
+fn main() -> i64 { 1 + }
+```
+
+```error
+expected an expression but found '}'
+```
+
+Common forms and their causes:
+
+| Message | Usual cause |
+| --- | --- |
+| `expected an expression but found '}'` | An operator with nothing after it. |
+| `expected a name but found ')'` | A comma after the last item of a list. |
+| `expected a name but found number 3` | An arm or a declaration where a name is required. |
+| `expected ')' but found ...` | A missing comma or closing parenthesis. |
+| `expected '->' but found '{'` | A function without a result type. |
+| `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
+| `a statement that starts with 'if' ends at its block, so put it in parentheses to use its value with an operator, ...` | An `if`, `match`, `with`, `region` or block at the start of a line followed by an operator. |
+| `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file or in a branch of a `target os` block. |
+| `expected 'os' after 'target' but found ...` | `target` at the start of an item without `os` after it, as in `target arch`. |
+
+## a statement ending in a block must be ()
+
+```qdx
+fn main() -> i64 {
+  if true { 1 } else { 2 }
+  0
+}
+```
+
+```error
+a statement ending in a block with no ';' must be () but is i64
+```
+
+An `if`, `match`, `with`, `region` or block that starts a line and is not the block's last line is a statement on its own, so its value would be lost. Write `let` before it to keep the value, or end it with `;` to drop it on purpose.
+
+## 'if' without 'else' produces ()
+
+```qdx
+fn main() -> i64 { if true { 1 } }
+```
+
+```error
+'else' branch must be i64 but is ()
+```
+
+An `if` without an `else` has an implicit `else { () }`, so its `then` branch must also produce `()` (or `never`). Add an `else` branch when the `if` produces another type.
+
+## a block ending with ';' produces ()
+
+```qdx
+fn main() -> i64 { let n = 1; }
+```
+
+```error
+result of 'main' must be i64 but is ()
+```
+
+A block that ends with a semicolon produces `()`. Remove the semicolon after the last expression, or add the value the block should produce.
+
+## expected '{' after 'with'
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 { (point(x: 1, y: 2) with x: 3).x }
+```
+
+```error
+expected '{' after 'with', as in value with { field: value }
+```
+
+## a record update must change at least one field
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 { (point(x: 1, y: 2) with {}).x }
+```
+
+```error
+a record update must change at least one field
+```
+
+## use ':' in a record update
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 { (point(x: 1, y: 2) with { x = 3 }).x }
+```
+
+```error
+use ':' in a record update, as in value with { field: value }
+```
+
+## unknown type
+
+```qdx
+fn main() -> float { 1 }
+```
+
+```error
+unknown type 'float'. Known types include integers (u8 to i64), bool, bytes, never, entity, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
+```
+
+Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.
+
+## int is written i64
+
+```qdx
+fn main() -> int { 0 }
+```
+
+```error
+'int' is written 'i64'
+```
+
+`int` means 32 bits in C, Java and C# and 64 in Go and Swift, so qdx writes the width. The same message answers `int(x)` when nothing named `int` is declared.

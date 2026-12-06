@@ -1,14 +1,14 @@
 ---
 title: Engine
-weight: 8
+weight: 3
 ---
 
 The quadx engine is the reason qdx exists, and today it has two parts.
 
 - **Worlds** are part of the language. A world holds entities and their components, and keeps versions of itself that change only one tick at a time.
-- **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `a.fixed_mul@engine(b)`. See [modules]({{< relref "language#modules" >}}).
+- **Fixed-point numbers**, qdx source in `engine/`. It is a root of this workspace, so a program reaches its names with the address `@engine`, as in `a.fixed_mul@engine(b)`. See [modules]({{< relref "/language/modules#modules" >}}).
 
-There is no renderer, no input and no game language on top yet. [Status]({{< relref "status" >}}) lists what exists and what does not.
+There is no renderer, no input and no game language on top yet. [Status]({{< relref "/project/status" >}}) lists what exists and what does not.
 
 It is built to guarantee three things:
 
@@ -126,7 +126,7 @@ fn main() -> i64 { if replay() == replay() { 1 } else { 0 } }
 
 ### A tick loop
 
-World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "language#regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
+World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "/language/regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
 
 ```qdx
 component position { x: i64, y: i64 }

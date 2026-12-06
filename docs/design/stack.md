@@ -1,6 +1,6 @@
 # The stack on Windows and on workers
 
-Status: decided 20 November 2026, partly built. The stack that grows on Linux and every call in last position running in constant stack are built and documented under The stack and Other tail calls in `docs/content/internals.md`, with the rules the code generator keeps under Reasons for the rules there. Left are the stack on Windows, the stacks of worker threads, and the return for more than 8,191 stack arguments.
+Status: decided 20 November 2026, partly built. The stack that grows on Linux and every call in last position running in constant stack are built and documented under The stack and Other tail calls in `docs/content/internals/generated-code.md`, with the rules the code generator keeps in `docs/content/internals/reasons.md`. Left are the stack on Windows, the stacks of worker threads, and the return for more than 8,191 stack arguments.
 
 ## Many stack arguments
 

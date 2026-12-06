@@ -1,6 +1,6 @@
 ---
 title: Start
-weight: 1
+weight: 2
 ---
 
 ## What you need
@@ -34,7 +34,7 @@ Or compile and run in one step, leaving no file behind:
 bootstrap/qdx run hello.qdx
 ```
 
-A program is one file, or a directory with all the files in it. `print` comes from the root of `std/`, which the compiler reads by itself when a program names something there. There is no import statement. See [modules]({{< relref "language#modules" >}}) for programs of several directories.
+A program is one file, or a directory with all the files in it. `print` comes from the root of `std/`, which the compiler reads by itself when a program names something there. There is no import statement. See [modules]({{< relref "/language/modules#modules" >}}) for programs of several directories.
 
 ## The exit status
 
@@ -67,7 +67,7 @@ fn main() -> i64 {
 2:7: error: right operand must be an integer type but is bool
 ```
 
-[Errors]({{< relref "errors" >}}) lists every message with a program that causes it and the fix.
+[Errors]({{< relref "/errors" >}}) lists every message with a program that causes it and the fix.
 
 ## Passing arguments
 
@@ -95,6 +95,6 @@ The last line counts the tests that passed and failed.
 
 ## What to read next
 
-[The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is shorter and lists what differs.
+[The language]({{< relref "/language" >}}) has every rule, one topic to a page. If you already program in another language, [Coming from other languages]({{< relref "/guides/differences" >}}) is shorter and lists what differs.
 
 To see how real programs are written, read the source in the repository. `core/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.
