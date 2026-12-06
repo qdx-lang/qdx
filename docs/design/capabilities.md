@@ -41,9 +41,9 @@ extern qdx {
 
 - **`extern "<library>"`** declares functions a system library exports, as `targets.md` describes.
 - **`extern qdx`** declares primitives the compiler provides whose result can differ between runs. The compiler knows which of its primitives those are, as it knows their types, and it provides them only through such a declaration. A block that names a primitive the compiler does not provide, or gives one a signature other than the compiler's, is refused.
-- **The one rule.** Every function of an `extern` block names a capability, an ambient of type `()`, in `using`. The compiler checks that one is named and never which, so it still names no capability itself. A function without one is refused with `'NtClose' runs code outside the program, so it must name the capability it needs in 'using'`.
+- **What a block is for.** An `extern` block is only for access whose result is not deterministic, and `using` is what marks that access. A primitive that gives the same result on every run stays a built-in and is never put in a block just to give it a declaration in source. Naming a capability on every function is not a rule of its own. Today the compiler refuses a function without one, with `'NtClose' runs code outside the program, so it must name the capability it needs in 'using'`, and checks that one is named but never which, so it still names no capability itself.
 
-Nothing else is new. Inference starts each function with the capabilities it declares and passes them to its callers, a test that reaches one is refused with the message it gets today, a function that uses one cannot be taken as a function value, and `main` is given every one. A library could declare a capability of its own to meet the rule, but a test is given none, so the call still stays out of tests.
+Nothing else is new. Inference starts each function with the capabilities it declares and passes them to its callers, a test that reaches one is refused with the message it gets today, a function that uses one cannot be taken as a function value, and `main` is given every one. A library could declare a capability of its own to pass that check, but a test is given none, so the call still stays out of tests.
 
 ### The primitives behind `extern qdx`
 
