@@ -116,6 +116,8 @@ Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
 
+- A Windows program now carries a load configuration, with a security cookie and the one base relocation it needs, so its header can ask for Windows 10.0 and Windows refuses Windows 8.1 and older itself. The header asked for Windows 8 before, since Windows does not load a program that asks for more without a load configuration.
+
 - A program can name itself with notes on `main`, as in `#[name = "mosaic", version = "1.2.0"]`. The compiler writes them into the executable as UAPI.8 package metadata, in the note `.note.package` on Linux and the section `.pkgnote` on Windows, and on Windows also as the version information Explorer shows. `main` is the only function that can carry notes, and the compiler reads only these two. A program without them compiles to the same bytes as before. **Breaking:** the message for notes on another function now reads `notes can only be attached to main, a record, a union, a union case or a field`.
 
 - A Windows program now carries a resource section, with a manifest that declares it written for Windows 10 and 11, so Windows applies none of the compatibility workarounds it keeps for older programs. The writer takes any list of resources, ready for a program's own version information and icon.
