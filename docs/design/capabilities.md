@@ -1,0 +1,101 @@
+# Capabilities and determinism (`C2`)
+
+Status: proposed 6 December 2026. This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
+
+## What is wrong today
+
+A test's result is cached with a hash of the code it reaches, as `testing.md` describes, and that is sound only if nothing else decides the result. Three things do, and on 6 December 2026 a test passed that reached each of them.
+
+- **The OS.** `raw_kernel_call` needs no capability, so a test that calls `fn written(m: bytes) -> i64 { raw_kernel_call(1, 2, raw_addr(m), m.len(), 0, 0, 0) }` writes to standard error. Linux Landlock was removed on 30 November 2026 because the compiler then refused a test that reached an OS call. Step 5 of `targets.md` removed that check on 5 December and gave the job to the capability check, which no built-in takes part in.
+- **The process's starting state.** `arg_count` and `arg` ask for `arguments`, but the built-ins they wrap, `raw_arg_count` and `raw_arg`, ask for nothing. `raw_args` leads to the arguments, the environment and the random bytes the kernel gives every process.
+- **Addresses.** `raw_addr` gives an integer that changes on every run, since Linux places the heap at a random `brk` and Windows loads the image at a random base. `raw_addr("x")` was 133085664013416 on one run and 140672306494568 on the next.
+
+The world runtime in `compiler/parse/runtime/world.qdx` also calls `raw_kernel_call`, for `mmap`, `munmap` and `write`, from code that is otherwise pure. A world therefore reaches the OS without a capability, and it cannot be built for Windows, where `raw_kernel_call` is refused.
+
+## The principle
+
+A test's result depends only on the code it reaches, which its hash covers, and on the compiler, which the cache key covers too. Anything whose result can differ between two runs of the same code stands behind a capability, and a test is given none.
+
+A test is a claim that holds on every run. A test of something that changes between runs says nothing, so code that reaches the outside is not tested with `test` at all. It is kept thin, with its logic moved into pure functions, as the rule against printed output in `testing.md` already asks, and the cases in `tasks/cases/` run it for real.
+
+Capabilities stay permissions. A capability that carries its operations, as Unison's abilities and Koka's effect handlers do, would let a test bind a fake world. The owner decided against that on 6 December 2026, since a fake makes it comfortable to keep logic tangled with IO, and the thin code at the edge has nothing a fake could check. An ambient that holds a value, such as the seeded `random` and the `clock` that `ambient.md` plans, is code, so it is in the hash, and a test may bind one.
+
+## Declaring what reaches outside
+
+A primitive exists only in the compiler today, so source has nowhere to write its capability, and a rule about primitives could only be a list in the compiler. Instead, every function whose body is not qdx code is declared in source in an `extern` block, with `using` as any function has.
+
+```qdx
+extern "ntdll.dll" {
+  pub fn NtClose(handle: i64) -> u32 using (io)
+}
+```
+
+```qdx
+pub ambient arguments: ()
+
+extern qdx {
+  pub fn raw_arg_count() -> i64 using (arguments)
+  pub fn raw_arg(index: i64) -> bytes using (arguments)
+}
+```
+
+- **`extern "<library>"`** declares functions a system library exports, as `targets.md` describes.
+- **`extern qdx`** declares primitives the compiler provides whose result can differ between runs. The compiler knows which of its primitives those are, as it knows their types, and it provides them only through such a declaration. A block that names a primitive the compiler does not provide, or gives one a signature other than the compiler's, is refused.
+- **The one rule.** Every function of an `extern` block names a capability, an ambient of type `()`, in `using`. The compiler checks that one is named and never which, so it still names no capability itself. A function without one is refused with `'NtClose' runs code outside the program, so it must name the capability it needs in 'using'`.
+
+Nothing else is new. Inference starts each function with the capabilities it declares and passes them to its callers, a test that reaches one is refused with the message it gets today, a function that uses one cannot be taken as a function value, and `main` is given every one. A library could declare a capability of its own to meet the rule, but a test is given none, so the call still stays out of tests.
+
+### The primitives behind `extern qdx`
+
+- `raw_kernel_call`, declared in `std/os/linux` under `io`.
+- `raw_args`, declared in `std/os/linux` under `io`, since the stack it points into is laid out by Linux. `environment_addr` is its one user once `std/bench` stops using it.
+- `raw_arg_count` and `raw_arg`, declared in `core/arguments.qdx` under `arguments`, beside the capability. They stay primitives because each target reads the arguments its own way and `core` knows no OS.
+- `raw_number_of` and `raw_pointer_at`, the two conversions of the next section, declared in `core/io.qdx` under `io`.
+
+Every other built-in computes only from its arguments and from memory the program made, so it stays as it is.
+
+### Uses that move off them
+
+- **The world runtime** gets two primitives that each target provides, `raw_pages(count) -> pointer` and `raw_pages_freed(at: pointer, count: i64)`, written in each OS's module of `codegen/exec/memory`, which already maps memory for the heap. It stops through `raw_stop`. Getting memory decides nothing about a result, so neither needs a capability, and worlds then build for Windows too.
+- **`std/bench`** reads its counters through `raw_counted(slot)`, which gives one of the counter words `core/machine` names. A count depends only on the code and the compiler, so it needs no capability, and `std/bench` no longer needs `raw_args`.
+
+## Pointers
+
+An address becomes a value of a new type, `pointer`, whose number cannot be read.
+
+- `raw_addr(bytes)` gives a `pointer`. `raw_peek` and `raw_word` read through one, `raw_poke` and `raw_store` write through one, and `raw_copy` copies between two.
+- `p.offset(n)` gives the pointer `n` bytes further on, or back for a negative `n`.
+- `==` and `!=` compare two pointers, since both come from the same run, so the answer is the same on every run. There is no ordering, difference, showing, hashing or encoding, since each would depend on where the OS placed memory. A loop over memory counts with an `i64` offset where it compared two pointers before, as `names_in_entries` in `std/sys/fs` does today.
+- `raw_store_pointer(at, p)` and `raw_pointer_word(at)` keep a pointer in memory and read it back as a pointer, which the structures the OS reads need, such as the argument list `execveat` takes. Building one stays pure, and its test still checks it.
+- `raw_number_of(p) -> i64` and `raw_pointer_at(n) -> pointer` convert, under `io`, for code that hands a number to the OS or gets an address back from it.
+- A parameter or result of an `extern "<library>"` function is an integer type or a `pointer`.
+- In machine code a pointer is a word, so the type costs nothing when a program runs.
+- The name is `pointer` because an address in qdx is where a declaration lives, as in `@std/io`.
+
+Two other ways were weighed.
+
+- **A safe way to build `bytes`**, so that pure code never touches raw memory and `raw_addr` could stand behind a capability. That needs a primitive that writes into `bytes` in place, on the path the hashing code depends on for speed, so it is kept as the point of comparison.
+- **Fixed addresses in the runtime**, such as a heap at a constant address. Windows relocates the whole image, so this would mean dropping address randomization on both OSes, and it covers only the addresses the runtime picks. Rejected.
+
+## What stays outside the guarantee
+
+- Code that breaks memory safety on purpose, by reading past what it made or by writing a pointer with `raw_store_pointer` and reading the word back with `raw_word`, can still see what a run decides. This is the risk accepted when Landlock was removed.
+- Running out of memory or stack depends on the machine, but it stops a test and never makes one pass.
+- A test still starts in an empty directory of its own, which now guards nothing that the compiler does not, and it stays because it costs nothing and keeps a failing test's files apart.
+
+## Order of work
+
+1. The compiler knows `extern qdx`, the rule, `raw_pages`, `raw_pages_freed` and `raw_counted`, while still providing the old primitives bare, and is reseeded. Cases refuse an `extern` function without a capability, an `extern qdx` block with a wrong signature, and the test of the first section.
+2. `core`, `std` and the world runtime declare the primitives in `extern qdx` blocks and move off the ones they lose, and the compiler is reseeded.
+3. The compiler provides those primitives only through `extern qdx`, and is reseeded. Renaming the built-ins in step 5 of `targets.md` took the same stages.
+4. `pointer`, with the compiler first and `core`, `std` and the world runtime after, in the same stages.
+5. Step 7b of `targets.md` builds on these, and its `extern "ntdll.dll"` functions name `io`.
+
+The docs change with each step. `language.md` loses the sentence that the compiler checks no built-in, and `testing.md` states the principle where it explains why a cached result is sound.
+
+## Sources
+
+- Unison abilities: <https://www.unison-lang.org/docs/fundamentals/abilities/>
+- Koka effect handlers: <https://koka-lang.github.io/koka/doc/book.html>
+- Rust's unsafe operations, which include calling into `extern` blocks: <https://doc.rust-lang.org/reference/unsafety.html>
+- Safe Haskell, which marks the modules trusted to use unsafe features: <https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/safe_haskell.html>
