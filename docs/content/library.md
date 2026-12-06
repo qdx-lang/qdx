@@ -691,7 +691,11 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_copy(from: i64, to: i64, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
 | `raw_kernel_call(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. |
 | `raw_args()` | `i64` | The address of the argument count the kernel left on the stack. The argument pointers follow it. |
-Memory is given back only by a [region]({{< relref "language#regions" >}}). To see how much is in use, call `heap_size()`.
+| `raw_pages(count: i64)` | `i64` | The address of `count` new pages of zeros outside the heap, or 0 when the OS gives no memory. |
+| `raw_pages_freed(at: i64, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
+| `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
+
+Memory on the heap is given back only by a [region]({{< relref "language#regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.
 
 This is how the library makes one byte:
 
@@ -766,7 +770,7 @@ fn main() -> i64 { word_bits@core/machine }
 ```
 
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
-- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, how many words below the address `raw_args()` gives each count of `--count-instructions` is kept, which the code generator writes and `std/bench` reads.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--count-instructions` that the code generator writes and `raw_counted` reads.
 
 ## Linux
 
