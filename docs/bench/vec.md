@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in `f5b7d34`; re-run `qdx bench` to refresh).
+Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

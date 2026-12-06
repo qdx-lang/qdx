@@ -5,7 +5,7 @@ weight: 5
 
 This page lists the functions and types qdx comes with. Some are provided by the compiler. The language's vocabulary is in `core/` and the facts about the machine in `core/machine/`, while the standard libraries are in `std/` and under it, with Linux's own calls and numbers in `std/os/linux/`.
 
-- **`core/`** is part of the language: ordinary qdx source added to every program whose `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
+- **`core/`** is part of the language. It is ordinary qdx source added to every program, and its `pub` names are always written bare. A built-in's name cannot be declared again, but a `core` name can, in which case a program's own declaration wins in its directory.
 - **The root of `std/`**, the files directly in it, holds everyday names that need the OS, such as `print`. Its `pub` names are written bare, like `core`'s, and it is read only when a program names one of them.
 - **The directories under `std/` and `core/machine/`** are ordinary modules whose names carry their addresses, such as `read_file@std/io(path)`, `run_program@std/process(...)`, `data.sha256@std/crypto/sha256()` and `page_size@core/machine`. They are loaded only when a program addresses them.
 
@@ -377,9 +377,9 @@ In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`
 | `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sorted()` | `list[T]` | The items stably ordered by `<`, for any [ordered]({{< relref "language#type-parameters" >}}) item type `T`. | Grows as $n \log n$. |
 | `items.sorted_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "language#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
-| `items.mapped(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack; grows with the length. |
-| `items.filtered(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack; grows with the length. |
-| `items.folded(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack; grows with the length. |
+| `items.mapped(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
+| `items.filtered(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack, grows with the length. |
+| `items.folded(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
 | `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
 | `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
 | `items.first_where(holds: fn(T) -> bool)` | `maybe[T]` | `found` with the first item for which `holds` is true, or `missing()`. | Grows with the length. |
@@ -460,9 +460,9 @@ pub record note { name: bytes, value: note_value }
 
 ## Maps
 
-In `core/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes: `with_entry` returns a new map and the old one stays as it was, sharing all but the entries on the path to the changed key.
+In `core/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "language#type-parameters" >}}). A map never changes. `with_entry` returns a new map and leaves the old one unchanged, sharing all entries except those on the path to the changed key.
 
-`map[K, V]` is an [opaque type]({{< relref "language#opaque-types" >}}): no program outside `core` can see or build its tree, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
+`map[K, V]` is an [opaque type]({{< relref "language#opaque-types" >}}). No program outside `core` can inspect or construct its tree directly, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
 
 ```text
 pub record map_entry[K, V] { key: K, value: V }
@@ -628,7 +628,7 @@ fn main() -> i64 {
 
 ## Command lines
 
-In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command) annotated with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[long = "..."]`, `#[default = ...]` and `#[value = "name"]`, which names an option's value in the usage line and the help, as in `--save <name>`, where the field's own name is shown otherwise.
+In `std/cli/cli.qdx`. Declares the `command_line` trait (over `cli_field`, `cli_option_value` and `cli_scalar`) to derive argument parsing, `--help` output, three-line error messages with exit status 2, and compile-time declaration checks from an ordinary union (one case per subcommand) or record (single command). Fields and cases are configured with [notes]({{< relref "language#notes-and-refusals" >}}): `#[about = "..."]`, `#[help = "..."]`, `#[positional]`, `#[at_least_one]`, `#[after_dash]`, `#[short = "o"]`, `#[long = "..."]`, `#[default = ...]` and `#[value = "name"]` (which overrides the option's placeholder in usage and help text, such as `--save <name>`, instead of using the field name).
 
 ```text
 pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
@@ -636,8 +636,8 @@ pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `parsed_command@std/cli[T](program_name: bytes)` | `T` | Parses `arg(1)` onward into `T`; prints `--help` and exits with 0, or prints an error and exits with 2. |
-| `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools; returns the parsed command or `cli_help` / `cli_error`. |
+| `parsed_command@std/cli[T](program_name: bytes)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
+| `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
 | `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
 | `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
 | `usage_line@std/cli[T](program_name: bytes, command: bytes)` | `bytes` | The `usage:` line of the command named `command`, or of the one command a record declares. |
@@ -715,7 +715,7 @@ A
 
 ## The OS layer
 
-`std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches are not written yet, and each of their functions stops with a message that names it, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches are not written yet, and each of their functions stops with a message that names it, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
 
 `std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
@@ -726,8 +726,8 @@ A
 | `create_new(path: bytes, mode: i64)` | `result[file, os_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
 | `open_rewriting(path: bytes)` | `result[file, os_failure]` | Opens an existing file, such as a device, to write over. |
 | `f.close_file()` | `result[(), os_failure]` | Closes a handle. |
-| `f.read_into(to: i64, length: i64)` | `result[i64, os_failure]` | Reads up to `length` bytes to the address `to` and gives how many came, 0 at the end. |
-| `f.write_from(from: i64, length: i64)` | `result[i64, os_failure]` | Writes up to `length` bytes from the address `from` and gives how many went. |
+| `f.read_into(to: i64, length: i64)` | `result[i64, os_failure]` | Reads up to `length` bytes to the address `to` and returns how many bytes were read, or 0 at end of file. |
+| `f.write_from(from: i64, length: i64)` | `result[i64, os_failure]` | Writes up to `length` bytes from the address `from` and returns how many bytes were written. |
 | `f.write_whole(from: i64, length: i64)` | `result[(), os_failure]` | Writes all `length` bytes from the address `from`, as many times as it takes. Written once for every OS on `write_from`. |
 | `f.file_size()` | `result[i64, os_failure]` | The size of an open file, leaving it to be read from the start. |
 | `f.names_in()` | `result[list[bytes], os_failure]` | The names in an open directory, without `.` and `..`, in no order. |
@@ -791,7 +791,7 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
-- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`, so a call through `@std/os/linux` needs the capability where the bare built-in does not.
+- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.

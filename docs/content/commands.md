@@ -47,7 +47,7 @@ game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
 game.qdx:16:14: region runs 1, bytes used 2464, most at once 2464, kept 56
 ```
 
-The position is the `region` keyword. What an inner region keeps stays on the outer heap and counts toward the outer one's use; what it freed does not. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
+The position is the `region` keyword. What an inner region keeps stays on the outer heap and counts toward the outer region's use, while what it freed does not. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.
 
 A region whose "kept" is close to its "bytes used" copies most of what it makes, and may not be worth having. A region whose kept values stay outside every other region adds to memory on each run.
 
@@ -104,7 +104,7 @@ Run with a test's name, it runs that test alone:
 
 ### Values in reports
 
-A report's size depends on what differs, not on how large the values are. No length limit decides this; the shape of the values does.
+A report's size depends on what differs, not on how large the values are. The shape of the values decides how they are formatted rather than a fixed length limit.
 
 - **Flat values** are a number, a truth value, a world version, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
 
@@ -129,7 +129,7 @@ A report's size depends on what differs, not on how large the values are. No len
   - **Values that show the same** but are not equal, such as two worlds with the same tick and entity count but different contents, print `differs only in parts a report cannot show`, and no files.
 - **An unknown name** stops with `no test named` and the name.
 
-The runner below builds this executable itself; it is shown here because its reports are what the runner prints.
+The runner below builds this executable itself. It is shown here because its reports are what the runner prints.
 
 ## Run the tests
 
@@ -137,15 +137,15 @@ The runner below builds this executable itself; it is shown here because its rep
 bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants] [--coverage]
 ```
 
-Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/` (keyed by the compiler binary's BLAKE3 hash, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory); failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
+Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/`, keyed by the compiler binary's BLAKE3 hash, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory. Failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
 
-With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted), skips equivalent mutants via Trivial Compiler Equivalence (identical post-optimisation machine code) and condition-proven non-zero boundary checks, runs each function's tests against each remaining mutant (caching both passing and killed outcomes by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and killing infinite-loop mutants on timeout), prints each surviving mutant with its source position, and exits with 0 only when every mutant is killed.
+With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted). It skips equivalent mutants whose post-optimisation machine code is identical, along with condition-proven non-zero boundary checks, then runs each function's tests against the remaining mutants. Both passing and killed outcomes are cached by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and infinite-loop mutants are killed on timeout. Each surviving mutant is printed with its source position, and the command exits with 0 only when every mutant is killed.
 
 With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints a summary line for every directory that holds a `.qdx` file, whether or not it has tests, and then the workspace total, so code no test reaches is never left out.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 
-- **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A test cannot reach the file system or any other operating system call, since the compiler refuses a test that does, so the directory holds only what the runner leaves. A passing test's directory is deleted; a failing test's is kept, and the report ends with `files:` and its path when the test or its report left anything in it.
+- **Its own process and directory.** Each test runs in a process of its own, in an empty directory `build/test/<program>/<test>/`, with no environment and no arguments. A test cannot reach the file system or any other operating system call, since the compiler refuses a test that does, so the directory holds only what the runner leaves. A passing test's directory is deleted. A failing test's directory is kept, and the report ends with `files:` and its path when the test or its report left anything in it.
 - **Passing.** A value test passes when it exits with 0. A `stops` test passes when the program stops with status 1 and the first line it wrote to standard error carries the expected message, which is the text after `error: ` for a runtime error or the whole line that `panic` wrote.
 - **Output.** Nothing is printed for a passing test. Each failure prints its report, in source order. A test that stopped on its own prints how it stopped, either the line it wrote or the signal that ended it. The last line counts the tests, as in `12 passed` or `2 failed, 10 passed`.
 - **Exit status.** 0 when every test passed, 1 otherwise.
@@ -177,9 +177,9 @@ fn main() -> i64 {
 
 `qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
 
-- **Default (counted mode):** compiles with exact instruction and `P1a` class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither work the body out while compiling nor remove it, subtracts what calling an empty closure costs, and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
-- **Baselines (`--save` / `--compare` / `--fail-on-regression`):** saves deterministic baselines to `build/bench/<name>.bench` (or timed binaries to `build/bench/<name>.bins/<stem>.bin` with `--time --save <name>`), reports percentage deltas against a saved baseline, and in counted mode exits with 1 if any benchmark regresses in instructions or heap bytes (`--fail-on-regression` is ignored with `--time`).
-- **Wall-clock timing (`--time`):** compiles without instruction-counting instrumentation, pins execution to the CPU core `--pin-cpu` names, which `--time` requires because on a machine with performance and efficiency cores no one core is right for every machine, auto-scales fast workloads to at least 10 ms per sample, and reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
+- **Default (counted mode).** Compiles with exact instruction and instruction-class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither evaluate the body while compiling nor remove it. It subtracts the cost of calling an empty closure and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
+- **Baselines (`--save` / `--compare` / `--fail-on-regression`).** Saves deterministic baselines to `build/bench/<name>.bench` (or timed binaries to `build/bench/<name>.bins/<stem>.bin` with `--time --save <name>`), reports percentage deltas against a saved baseline, and in counted mode exits with 1 if any benchmark regresses in instructions or heap bytes (`--fail-on-regression` is ignored with `--time`).
+- **Wall-clock timing (`--time`).** Compiles without instruction-counting instrumentation and pins execution to the CPU core named by `--pin-cpu`. `--pin-cpu` is required because hybrid CPUs have performance and efficiency cores, so no single default core works across machines. Fast workloads are auto-scaled to at least 10 ms per sample, and the runner reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, it runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
 
 ## Clean
 
@@ -199,8 +199,8 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/process`, `std/testing`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
 
 ## What it writes
 
-One static, position-independent 64-bit executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables. It needs no other file to run. It holds `main` and only the code `main` can reach, so functions nothing calls and every [test]({{< relref "language#tests" >}}) are checked but left out.
+On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "language#tests" >}}) are checked but left out.

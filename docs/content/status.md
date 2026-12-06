@@ -12,10 +12,10 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
-- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, and the `io` capability of `core` gating OS calls (`raw_kernel_call`), implicitly provided in `main` and erased to zero runtime instructions.
+- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS and argument primitives under capabilities, and the `io` and `arguments` capabilities of `core`, implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
-- Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
+- Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
 - The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
@@ -41,7 +41,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Cached test execution (`qdx test`, `--no-cache`), mutation testing (`--mutants`) and static test/OS-reachability coverage (`--coverage`).
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
-- Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/bench` and `chosen_size@std/bench`, exact instruction/`P1a`/heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
+- Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/bench` and `chosen_size@std/bench`, exact instruction, instruction-class and heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -58,7 +58,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 - Fixed-point arithmetic.
 - Worlds of entities and components, with handles that detect stale references.
-- Versions of a world that never change, share memory, and can be gone back to.
+- Versions of a world that never change, share memory, and can be restored.
 - A step that applies a list of changes in order and counts the ones it skipped.
 
 ## Not there yet
@@ -76,7 +76,7 @@ These are intended, and nothing below works today.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
-- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files, start programs, read the clock or read its arguments, since the Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `extern` blocks and `--symbols` for Windows are not built. `qdx test` and `qdx bench` build only for the machine they run on.
+- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files, start programs, read the clock or read its arguments, since the Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `extern` blocks for Windows system libraries and `--symbols` for Windows are not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 
@@ -118,7 +118,7 @@ Newest first. A change that can break an existing program is marked.
 
 - `raw_kernel_call`, `raw_args`, `raw_arg_count` and `raw_arg` are reached only through an `extern qdx` block, so a test can no longer reach the OS or the arguments through them, and its cached result depends only on its code. **Breaking:** a bare call is an unknown function. Call `raw_kernel_call@std/os/linux` or `raw_args@std/os/linux`, use `arg_count` and `arg`, or declare the primitive in an `extern qdx` block with a capability.
 
-- `core` declares `raw_arg_count` and `raw_arg` in an `extern qdx` block under `arguments`, and `std/os/linux` declares `raw_kernel_call` and `raw_args` under `io`, so the library reaches them only with the capability. Worlds take their pages from `raw_pages` and stop through `raw_stop`, so they no longer make Linux system calls and build for Windows too, and `std/bench` reads its counts with `raw_counted`. A write through `print` runs one more instruction, which the performance plan records. **Breaking:** `environment_addr@std/os/linux` uses `io`.
+- `core` declares `raw_arg_count` and `raw_arg` in an `extern qdx` block under `arguments`, and `std/os/linux` declares `raw_kernel_call` and `raw_args` under `io`, so the library reaches them only with the capability. Worlds take their pages from `raw_pages` and stop through `raw_stop`, so they no longer make Linux system calls and build for Windows too, and `std/bench` reads its counts with `raw_counted`. A write through `print` runs one more instruction. **Breaking:** `environment_addr@std/os/linux` uses `io`.
 
 - `raw_pages` and `raw_pages_freed` map and give back pages outside the heap on both targets, and `raw_counted` reads one of the counts of `--count-instructions` while the program runs. Worlds and `std/bench` move onto them in a later change, so that they need no system call of their own.
 
@@ -144,7 +144,7 @@ Newest first. A change that can break an existing program is marked.
 
 - The arguments a program was started with are a second capability, `arguments`. `arg_count` and `arg` are now functions in `core` that use it, over the built-ins `raw_arg_count` and `raw_arg`, which ask for nothing. A test that reaches them is refused as one that reaches `io` is, and the compiler no longer scans tests for `arg`, `arg_count` or `raw_args`. An `arg` outside the arguments now stops with `arg: index is outside the arguments` alone, since the library cannot name the caller's place. **Breaking:** a `pub fn` that reaches `arg` or `arg_count` must declare `using (arguments)`, and `parsed_command@std/cli`, `measure@std/bench`, `chosen_size@std/bench` and `run_tests@std/testing` now do.
 
-- `io` is now a capability in full. `main` is given every ambient of type `()` and a test none, and a function asks for one by naming it in `using`, so its callers need it too, even when its own body reaches no OS call. The compiler no longer gates `raw_kernel_call`, so code that calls it directly reaches the OS on purpose. A test that reaches `print` or a file is refused with `uses the capability 'io', which a test is not given`. **Breaking:** `with` no longer binds an ambient of type `()`, so no code can grant itself `io`.
+- `io` is now a capability in full. `main` is given every ambient of type `()` and a test none, and a function asks for one by naming it in `using`, so its callers need it too, even when its own body reaches no OS call. The compiler no longer gates `raw_kernel_call`, so code that calls it directly reaches the OS on purpose. A test that reaches `print` or a file is refused with `uses the capability 'io', which is not available in tests`. **Breaking:** `with` no longer binds an ambient of type `()`, so no code can grant itself `io`.
 
 - Added `std/sys/clock` with `monotonic_nanoseconds`, and `pinned_to_cpu@std/sys/process`. `std/bench`, `std/cli`, `tasks` and `print` now reach the OS only through `std/sys`, and `print_error` writes to standard error. `print` costs about 25 more instructions a call, as `--count-instructions` shows. **Breaking:** `write_fully`, which took a Linux file descriptor, is gone, so write standard error with `print_error`, or use `write_whole@std/sys/fs` on a `file`.
 

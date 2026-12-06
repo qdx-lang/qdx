@@ -1,8 +1,8 @@
 # Nested union patterns
 
-Status: deferred, 24 November 2026. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language.md` and under Generated code and Reasons for the rules in `docs/content/internals.md`. What is left is nested union patterns (`U3`), recounted after `G1` and `F1b`: 118 arms across the workspace (69 `cons`, 31 `found`, 18 other; 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`found(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`. Deferred (`R1`, notes and refusals, was prioritised and built first).
+Status: deferred, 24 November 2026. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language.md` and under Generated code and Reasons for the rules in `docs/content/internals.md`. What is left is nested union patterns (`U3`), recounted after `G1` and `F1b` at 118 arms across the workspace (69 `cons`, 31 `found`, 18 other, with 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`found(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`. Deferred (`R1`, notes and refusals, was prioritised and built first).
 
-When an arm of a `match` only opens a second `match` on a field it bound, the code repeats the outer case and indents the real work a level deeper. The count taken before `U2` found 106 such arms across `compiler/`, `core/`, `std/`, `engine/` and `tasks/`, where 54 open a `match` on `cons`, 33 on `found` and 19 on other union cases. Many of the `cons` ones will become list functions once `F1b` adds closures, and `G1` changes how code around `found` is written, so the count has to be taken again before this design is built.
+When an arm of a `match` only opens a second `match` on a field it bound, the code repeats the outer case and indents the real work a level deeper. The initial count before `U2` found 106 such arms across `compiler/`, `core/`, `std/`, `engine/` and `tasks/`, where 54 opened a `match` on `cons`, 33 on `found` and 19 on other union cases. After `F1b` and `G1` landed, the 24 November 2026 recount found 118 arms as noted above.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ match self.declared_named(name) {
 
 Every compiler step ends with `bootstrap/qdx run tasks -- check`, `bootstrap/qdx bench benches/ --compare before --fail-on-regression` and a reseed (`bootstrap/qdx run tasks -- seed`).
 
-1. **Done (24 November 2026):** Recounted nested `match` blocks after `G1` and `F1b` (118 arms; see Status above).
+1. **Done (24 November 2026):** Recounted nested `match` blocks after `G1` and `F1b` (118 arms, see Status above).
 2. **Build `U3` (if revisited).** Extend `pattern` with nested patterns, write the usefulness check and the lowering to a decision tree in `compiler/check/`, and add `.case` files and docs. Reseed.
 3. **Use it.** Rewrite the nested matches left in the workspace, reseed again, and delete this file.
 

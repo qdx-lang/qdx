@@ -6,12 +6,12 @@ Status: proposed 30 November 2026.
 
 qdx enforces one form for each construct (`docs/content/internals.md`), has no comments, and forbids trailing commas except in a one-element tuple such as `(i64,)`, where the comma is required. That makes canonical formatting unusually clean, since there is no comment-attachment trivia to preserve and no optional comma to decide on.
 
-At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself should hold only a tiny, rock-solid bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/testing`.
+At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself holds only a small, stable bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/testing`.
 
 ## Requirements
 
 1. **Zero configuration, one canonical form.** No config file and no style flags. Every valid qdx file has one canonical formatting, so human and agent edits produce minimal, consistent diffs.
-2. **Rock-solid compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose 7 token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
+2. **Minimal compiler bridge.** The compiler piece (`compiler/fmt/`) depends only on `workspace`, `lex`, `parse` and `source`, never on `resolve`, `check`, `ir` or `codegen`. It exposes only the flat token stream from `compiler/lex` (whose 7 token kinds rarely change). Adding new language syntax does not require editing the compiler bridge.
 3. **Live-editable `std/fmt` with fast cached runs.** Editing `std/fmt` takes effect on the next `qdx fmt` run without rebuilding `bootstrap/qdx`, while steady-state runs execute in milliseconds with zero compilation.
 4. **Safety and idempotence.**
    - Syntactically invalid files are refused before any file is modified.
@@ -41,7 +41,7 @@ Because the bridge only hands over the 7 primitive `token_kind` variants (`tk_in
 - **Canonical qdx style (matching the existing codebase):**
   - 2-space indentation, LF line endings, single trailing newline.
   - Target line width justified from the measured line-length distribution of `compiler/`, `core/` and `std/` (around 100 columns).
-  - `test` declarations attached directly below their `fn` with no blank line; one blank line separating all other top-level declarations.
+  - `test` declarations attached directly below their `fn` with no blank line, and one blank line separating all other top-level declarations.
   - Broken binary chains (`and`, `or`, `++`) and dot chains (`.method(...)`) place the operator or `.` at the start of the continuation line.
   - Literal spellings (`'a'`, `0xFF`, `1_000_000`, string escapes) preserved verbatim from each token's `written` field.
 

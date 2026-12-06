@@ -19,7 +19,7 @@ Status: active roadmap (revised 27 November 2026). Completed passes are document
 
 ## Roadmap
 
-**Priority rule:** General-purpose optimisations (**Stage 1**) always take priority as long as concrete general-purpose headroom remains (identified via `qdx bench` and `--symbols` disassembly). Once qdx-specific whole-program superpowers (**Stage 2**: IPRA, closure devirtualisation, automatic SoA/auto-vectorisation, fork-join parallelism) land, apples-to-apples comparisons against reference compilers (`gcc -O2`, Rust) lose their baseline meaning and we would mostly be racing ourselves. Squeeze Stage 1 dry first, then unlock Stage 2.
+**Priority rule:** General-purpose optimisations (**Stage 1**) take priority while concrete general-purpose headroom remains (identified via `qdx bench` and `--symbols` disassembly). Once qdx-specific whole-program passes (**Stage 2**: IPRA, closure devirtualisation, automatic SoA/auto-vectorisation, fork-join parallelism) land, apples-to-apples comparisons against reference compilers (`gcc -O2`, Rust) lose their baseline meaning. Finish Stage 1 first, then start Stage 2.
 
 None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `using (ffi)` isolates the ABI boundary via thin trampolines while keeping internal calls unconstrained.
 
@@ -34,7 +34,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 2. **`P10f`, tail-loop rotation, memory-operand ALU fusion and in-place induction increment.**
    - Rotate self-tail-recursive loops (`if cond { base } else { body; self(...) }`) so the hot back-edge is a single conditional branch (`jge exit; top: ...; cmp; jl top`, halving loop branches).
    - Fuse unchecked `vec`/`bytes` loads into memory-operand ALU instructions (`add reg, [base + idx*8 + 16]`) and update tail-call induction variables in place (`add $1, reg` instead of `lea 1(reg), tmp; mov tmp, reg`).
-   - *Target:* `vec/sum` `7.0 → 4.0 insns/op` (`-43%`, ~8–9 Gops/s scalar), `-50%` loop branches across `vec/*`, `allocation`, and crypto loops.
+   - *Target:* `vec/sum` `7.0 → 4.0 insns/op` (`-43%`, ~8 to 9 Gops/s scalar), `-50%` loop branches across `vec/*`, `allocation`, and crypto loops.
 3. **`P10g`, parity between records and flattened parameters (`sha256_records` against `sha256_parameters`).**
    - Inspect disassembly of `sha256_records` (`58.7/B`, `5.3 KB` heap) vs `sha256_parameters` (`53.7/B`, `48 B` heap) and close the remaining 5 insns/B and 5.3 KB heap gap via general-purpose IR/codegen passes (Requirement 1).
 4. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
@@ -52,17 +52,17 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 
 Start only after Stage 1 general-purpose opportunities are exhausted:
 
-6. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers; pass 8–12 arguments and return multi-word values directly in registers across internal calls.
-   - *Target:* 15–25% fewer instructions/spills across non-inlined hot calls and self-compilation.
+6. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers, pass 8 to 12 arguments in registers, and return multi-word values directly in registers across internal calls.
+   - *Target:* 15 to 25% fewer instructions/spills across non-inlined hot calls and self-compilation.
    - *Measured on 30 November 2026:* loads and stores relative to `rbp` were 83.8 million of the 570 million instructions the compiler ran to build `tasks` (14.7%), half of all its memory accesses. Every value register is lost at a call, so a value live across one lives in a frame slot, and that is the main source of this traffic and the ceiling for this pass. An extra call into `compress_words` in `blake3` costs about 28 instructions, 5 of them memory accesses.
    - *Design notes:* derive what a function writes from its emitted code, one instruction per `c_raw`, with a decoder that knows the destination of each instruction the emitter writes and treats anything else, any call, any indirect jump and any `rep` instruction as writing every register, so a gap in the decoder can only lose the gain and never corrupt a value. The allocator already loses a set of registers at a point (`partly_lost_at`), so a direct call loses the callee's set, plus the argument registers the caller fills and `rax`, after the arguments are read. The `ymm` allocator ignores partial losses, so a function with vector values keeps losing everything at a call. Generating leaves first is enough for a first step, and callees before callers in post-order over the call graph for the rest, with a call into a cycle losing everything.
-7. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1–2 target `v_call_indirect` sites into direct `v_call` + inlining.
-   - *Target:* Zero-overhead `mapped`/`folded`/`sorted_by` matching hand-written loops.
+7. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1 to 2 target `v_call_indirect` sites into direct `v_call` + inlining.
+   - *Target:* `mapped`/`folded`/`sorted_by` matching hand-written loops with no indirect-call overhead.
 8. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
-    - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15–20 Gops/s, 3–4× faster than scalar C).
+    - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15 to 20 Gops/s, 3 to 4× faster than scalar C).
 9. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
-    - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10–15 GB/s` (multi-core RAM ceiling).
-10. **`P15`, automatic region insertion for non-escaping allocations (deferred).** Because qdx is pure with no global mutable state, temporary heap allocations inside discarded expressions (`f();`), functions whose return type carries no heap pointers (flat scalars/records), and tail-loop iterations whose temporary allocations do not escape into the accumulator cannot survive past the boundary. Inserting a `region` automatically at those boundaries (only when the body can allocate) removes the manual-`region` footgun without adding a garbage collector, leaving explicit `region` as an optional fine-grained control.
+    - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10 to 15 GB/s` (multi-core RAM ceiling).
+10. **`P15`, automatic region insertion for non-escaping allocations (deferred).** Because qdx is pure with no global mutable state, temporary heap allocations inside discarded expressions (`f();`), functions whose return type carries no heap pointers (flat scalars/records), and tail-loop iterations whose temporary allocations do not escape into the accumulator cannot survive past the boundary. Inserting a `region` automatically at those boundaries (only when the body can allocate) avoids forgotten `region` wrappers without adding a garbage collector, leaving explicit `region` as an optional fine-grained control.
     - *Target:* Zero leaked scratch pages in pure loops and discarded calls without requiring manual `region` wrappers.
 
 ## Rejected

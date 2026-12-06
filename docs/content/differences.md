@@ -59,7 +59,7 @@ fn main() -> i64 { player(name: "mira", points: 10, rounds: 1).after_round(7).po
 
 ## A comment
 
-There are none: no `//`, no `#`, no `/* */`. Use a name instead. A number that needs explaining becomes a [constant]({{< relref "language#constants" >}}) or a function.
+qdx has no comment syntax (`//`, `#` or `/* */`). Use descriptive names instead, and turn any number that needs explaining into a [constant]({{< relref "language#constants" >}}) or a function.
 
 ```qdx
 const points_for_a_double = 2
@@ -73,7 +73,7 @@ fn main() -> i64 { 6 * points_for_a_double }
 
 ## Comparing objects by identity
 
-`==` never asks whether two values are the same object in memory. It compares contents: two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
+`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
 
 ```qdx
 record player { name: bytes, points: i64 }
@@ -89,7 +89,7 @@ fn main() -> i64 {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. Join bytes with `++`, as in Haskell, and a list of them with `joined`. A number never turns into text by itself: use `to_text`. There is no string formatting or interpolation.
+`+` is for numbers. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Numbers never turn into text automatically, so convert them with `to_text`. There is no string formatting or interpolation.
 
 ```qdx
 fn main() -> i64 {
@@ -229,7 +229,7 @@ fn main() -> i64 { 40.plus(1).plus(1) }
 
 ## An interface
 
-There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so there is no value whose type is a trait: a function that takes any type with the trait has a type parameter, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "language#traits" >}}).
+There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so a trait cannot be used as a value's type. A function that takes any type with the trait uses a type parameter instead, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "language#traits" >}}).
 
 ## Returning several values
 
@@ -263,7 +263,7 @@ fn main() -> i64 { i64("abc".byte_at(1) - 'a') + "abc".len() }
 
 ## && || !
 
-The words are `and`, `or` and `not`. `a < b < c` is not accepted either: write `a < b and b < c`.
+The words are `and`, `or` and `not`. Chained comparisons like `a < b < c` are not accepted either, so write `a < b and b < c`.
 
 ## Bit operators and their order
 

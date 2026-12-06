@@ -13,7 +13,7 @@ file.qdx:2:7: error: right operand must be an integer type but is bool
 
 On this page the file name is left out of each message.
 
-A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory or `core` has none.
+A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory, `core`, or the root of `std` has none.
 
 ## Reading the source
 
@@ -124,7 +124,7 @@ fn main() -> i64 { 'ab' }
 a character literal holds exactly one byte, as in 'a' or '\n'
 ```
 
-A character literal is one byte or one escape. For text, use double quotes: `"ab"`. A letter outside ASCII, such as `é`, takes more than one byte, so it has no character literal; write its bytes with `\x`.
+A character literal is one byte or one escape. For text, use double quotes: `"ab"`. A letter outside ASCII, such as `é`, takes more than one byte, so it has no character literal. Write its bytes with `\x` instead.
 
 ### \x must be followed by two hexadecimal digits
 
@@ -145,7 +145,7 @@ fn main() -> i64 { 1 + 2 & 3 }
 ```
 
 ```error
-'+' and '&' have no order between them: write (a + b) & c or a + (b & c)
+'+' and '&' have no order between them. Write (a + b) & c or a + (b & c)
 ```
 
 A bit operator next to arithmetic, or next to a different bit operator, needs parentheses to say which comes first. The message shows both ways. `&`, `|` and `^` can repeat without parentheses, as in `a | b | c`.
@@ -157,7 +157,7 @@ fn main() -> i64 { 1 << 2 << 3 }
 ```
 
 ```error
-'<<' does not chain: write (a << b) << c or a << (b << c)
+'<<' does not chain. Write (a << b) << c or a << (b << c)
 ```
 
 A shift takes one shift after another only with parentheses. Usually one shift by the sum is meant: `1 << (2 + 3)`.
@@ -270,10 +270,10 @@ fn main() -> float { 1 }
 ```
 
 ```error
-unknown type 'float'; the known types are the integer types such as u8 and i64, bool, bytes, never, entity, vec[T], the vector types such as u32x8, tuples such as () and (i64, bytes), function types such as fn(i64) -> bool, and the records, unions and worlds a program declares
+unknown type 'float'. Known types include integers (u8 to i64), bool, bytes, never, entity, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
 ```
 
-Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'; did you mean point@shapes?`.
+Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.
 
 ### int is written i64
 
@@ -282,7 +282,7 @@ fn main() -> int { 0 }
 ```
 
 ```error
-'int' is written 'i64', which says its width
+'int' is written 'i64'
 ```
 
 `int` means 32 bits in C, Java and C# and 64 in Go and Swift, so qdx writes the width. The same message answers `int(x)` when nothing named `int` is declared.
@@ -353,7 +353,7 @@ fn main() -> i64 { nowhere(1) }
 unknown function 'nowhere'
 ```
 
-Nothing with that name is declared in the file's own directory or `pub` in `core`. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `did you mean step@engine/physics?`.
+Nothing with that name is declared in the file's own directory, `pub` in `core`, or `pub` in the root of `std`. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `Did you mean step@engine/physics?`.
 
 ### unknown record or union case
 
@@ -377,7 +377,7 @@ fn helper() -> i64 { 1 }
 ```
 
 ```error
-no 'main' function (expected: fn main() -> i64)
+no 'main' function, expected fn main() -> i64
 ```
 
 This message has no position. Declare `main` in the program's directory or file.
@@ -418,7 +418,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`). A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have; with a left side that has neither it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`). A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 
 ### operand of 'not' or '-' must be ...
 
@@ -430,16 +430,16 @@ fn main() -> i64 { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, `-` before a value takes an integer type, and `~` takes an integer or SIMD vector type; on a `bool`, `~` says `'~' works on i64, not bool: for truth values write 'not'`.
+`not` takes a `bool`, `-` before a value takes an integer type, and `~` takes an integer or SIMD vector type. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
 
-### works on i64, not bool
+### works on integers, not bool
 
 ```qdx
 fn main() -> i64 { if true & false { 1 } else { 0 } }
 ```
 
 ```error
-'&' works on i64, not bool: for truth values write 'and'
+'&' works on integers, not bool. For truth values write 'and'
 ```
 
 The bit operators take integers or SIMD vectors of one type. For two `bool`s, `&` is `and`, `|` is `or`, and `^` is `!=`. `and` and `or` also skip their right side when the left decides the result.
@@ -455,7 +455,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-values of type 'box[T]' cannot be compared with '==' or '!='; declare it as 'T: equatable'
+values of type 'box[T]' cannot be compared with '==' or '!='. Declare it as 'T: equatable'
 ```
 
 `==` and `!=` on a record or union call its `equals`, which the trait `equatable` derives from the fields when there is no `impl`. They work on every type except a type parameter without `equatable` or `ordered`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
@@ -590,7 +590,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'area' takes self of type 'square', which has a field named 'area'
+'area' takes self of type 'square', which already has a field named 'area'
 ```
 
 Otherwise `s.area` and `s.area()` would both be written for one `square` and mean different things. Rename the function or the field.
@@ -665,7 +665,7 @@ fn main() -> result[i64, second_error] { ok(value: step()?) }
 ```
 
 ```error
-'?' cannot turn 'first_error' into 'second_error': add a case with one 'first_error' field to 'second_error'
+'?' cannot turn 'first_error' into 'second_error'. Add a case with one 'first_error' field to 'second_error'
 ```
 
 When `?` passes on a different error type, the enclosing function's error union must have a single case whose only field has that inner error's type.
@@ -680,7 +680,7 @@ fn main() -> result[i64, bytes] {
 ```
 
 ```error
-'?' on 'maybe[i64]' cannot be used in a function returning 'result[i64, bytes]': turn it into a result with '.ok_or(...)' first
+'?' on 'maybe[i64]' cannot be used in a function returning 'result[i64, bytes]'. Turn it into a result with '.ok_or(...)' first
 ```
 
 Call `.ok_or(error)` to attach an error before applying `?`.
@@ -710,7 +710,7 @@ fn main() -> i64 { 1.point(x: 1, y: 2).x }
 ```
 
 ```error
-'point' is made with its fields named, as point(field: value), so it takes no value before a dot
+'point' is a constructor and cannot be called with a dot. Write point(field: value)
 ```
 
 A record or union case is constructed directly as `point(x: 1, y: 2)`, never after a dot.
@@ -830,7 +830,7 @@ fn main() -> i64 { (point(x: 1, y: 2) with { x: 3, y: 4 }).x }
 ```
 
 ```error
-all fields of 'point' are updated; write point(...) instead
+all fields of 'point' are updated. Write point(...) instead
 ```
 
 When every field changes, make the record by its name instead of `with`.
@@ -942,7 +942,7 @@ fn main() -> i64 {
 ```
 
 ```error
-a match has no catch-all arm: give an arm for every case
+a match has no catch-all arm. Give an arm for every case
 ```
 
 Write an arm for each case, here `green() => 0`. Then adding a case to the union shows every `match` that needs a new arm.
@@ -957,7 +957,7 @@ fn main() -> i64 {
 ```
 
 ```error
-'_' is not a name: it only stands for a field a pattern ignores
+'_' is not a name. It only stands for an ignored field in a pattern
 ```
 
 To run an expression only for what it does, write it as a line of its own ending in `;`, without `let`.
@@ -1036,7 +1036,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'others' cannot be combined with '|'; write it as its own arm at the end of the match
+'others' cannot be combined with '|'. Write it as its own arm at the end of the match
 ```
 
 ### arm must be ...
@@ -1072,7 +1072,7 @@ fn main() -> i64 {
 ```
 
 ```error
-type parameter 'T' of 'done' is not known here; write it in brackets after 'done'
+type parameter 'T' of 'done' is not known here. Write it in brackets after 'done'
 ```
 
 Nothing around `done()` says what its `T` is. Write `done[i64]()`, or give the `let` a type: `let nothing: seq[i64] = done();`.
@@ -1129,7 +1129,7 @@ fn main() -> i64 {
 ```
 
 ```error
-the type of [] is not known here; give the let a type, as in let items: list[i64] = []
+the type of [] is not known here. Give the let a type, as in let items: list[i64] = []
 ```
 
 An empty list takes its item type from where it stands. Here nothing says what it holds.
@@ -1160,7 +1160,7 @@ fn main() -> i64 { deeper(1) }
 ```
 
 ```error
-'deeper' calls itself with type arguments that are not smaller; pass its type parameters on unchanged, or a part of them
+'deeper' calls itself with type arguments that are not smaller. Pass its type parameters unchanged, or a part of them
 ```
 
 Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[seq[i64]]`, which would need `deeper[seq[seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: shown] shown for list[T]` does when it shows each item of a `list[list[i64]]` as a `list[i64]`.
@@ -1174,7 +1174,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'box' cannot put a constraint on a type parameter: only a function can
+'box' cannot put a constraint on a type parameter. Only a function can
 ```
 
 A record or union only holds its values. The functions that compare them ask for `ordered` or `equatable`.
@@ -1206,7 +1206,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'shown' is a trait, not a type; a generic function asks for it as [T: shown]
+'shown' is a trait, not a type. Use it as a constraint like [T: shown]
 ```
 
 A value always has one concrete type. Take any type that has the trait with a type parameter, as in `fn twice[T: shown](value: T)`.
@@ -1244,7 +1244,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'show' needs 'self' to have 'shown'; declare it as 'T: shown'
+'show' needs 'self' to have 'shown'. Declare it as 'T: shown'
 ```
 
 A generic function uses a trait function on its type parameter, so the parameter needs the trait as a constraint.
@@ -1416,7 +1416,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-an impl takes no 'pub': it is visible wherever its trait and type are
+an impl takes no 'pub'. It is visible wherever its trait and type are
 ```
 
 ### A function with an untyped 'self' needs a derived body
@@ -1469,7 +1469,7 @@ fn main() -> i64 { tag(label: true, size: 1).show().len() }
 
 A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Other reasons are an opaque type that gives no view, and `build self`, which makes only records, on a union.
 
-### ... needs each field to have ...; write 'derived needs ...'
+### ... needs each field to have .... Write 'derived needs ...'
 
 ```qdx
 trait shown {
@@ -1486,7 +1486,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'show' needs each field to have 'shown'; write 'derived needs shown'
+'show' needs each field to have 'shown'. Write 'derived needs shown'
 ```
 
 A field in a derived body is known to have only the trait being derived. Name the others it needs after `derived needs`.
@@ -1507,7 +1507,7 @@ fn main() -> i64 {
 this closure captures 's', a 'secret' with no 'equatable', and 'equatable' is used on 'fn(i64) -> i64' at
 ```
 
-A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Give the captured type the trait, or capture a value that has it, as `let v = s.value;` before the closure lets it use `v` instead of `s`, or keep such closures out of values that reach the trait, since calling, passing and keeping one needs nothing of what it captures.
+A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
 
 ### ... takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
 
@@ -1540,7 +1540,7 @@ fn main() -> i64 { 5.count() }
 ```
 
 ```error
-'fold' and 'build' take apart a record, a union or a function value, and 'i64' is none of them
+'fold' and 'build' only work on records, unions and function values, not 'i64'
 ```
 
 An integer, `bool` or `bytes` has no fields to walk, so its `impl` reads the value itself.
@@ -1917,7 +1917,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'or' cannot join the parts of a claim; write one test for each case
+'or' cannot join the parts of a claim. Write one test for each case
 ```
 
 A claim that holds one way or another does not pin a rule. Each case gets its own test and name.
@@ -1932,7 +1932,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a claim is comparisons and calls joined with 'and'; move anything else into a let or a function
+a claim is comparisons and calls joined with 'and'. Move anything else into a let or a function
 ```
 
 The claim has one shape so a failure can be reported part by part. Branches and other work go in a `let` before it, or in a function.
@@ -1947,7 +1947,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a claim's parts are joined by 'and' without parentheses; remove the parentheses
+a claim's parts are joined by 'and' without parentheses. Remove the parentheses
 ```
 
 The parts of a claim are what stands between its `and`s, as written. Parentheses around some of them would make that group one part, and a failure inside it could not say which comparison failed. `and` gives the same result however it is grouped, so the parentheses add nothing.
@@ -1962,7 +1962,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a test's claim is its value; write the condition as the claim, not inside 'expect'
+a test's claim is its value. Write the condition as the claim, not inside 'expect'
 ```
 
 ### ... is a test
@@ -1975,7 +1975,7 @@ fn main() -> i64 { if doubles_one() { 1 } else { 0 } }
 ```
 
 ```error
-'doubles_one' is a test; tests are run by the test runner, not called
+'doubles_one' is a test. Tests are run by the test runner, not called
 ```
 
 ## Opaque types
@@ -2040,7 +2040,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'compared as' is only for an opaque type; a plain type is compared by its fields
+'compared as' is only for opaque types. Plain types are compared by their fields
 ```
 
 ### 'opaque' needs 'pub'
@@ -2052,7 +2052,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'opaque' needs 'pub' before it: a private type is already hidden outside its directory
+'opaque' needs 'pub' before it. A private type is already hidden outside its directory
 ```
 
 ## Constants
@@ -2119,7 +2119,7 @@ fn main() -> i64 { moved }
 constant 'moved' shifts by a negative count
 ```
 
-`<<`, `>>` and `>>>` take a count of 0 or more. Constants are computed with arbitrary precision: `<<` computes exact results up to a shift count of 4096 and stops with `constant '...' shifts by too large a count` above that (for a non-zero left side); `>>` gives 0 or -1 once the count reaches the number's own bit length; and `>>>` on a negative constant stops with `constant '...' cannot use '>>>' on a negative number, because a constant has no width`.
+`<<`, `>>` and `>>>` take a count of 0 or more. Constants are computed with arbitrary precision. `<<` computes exact results up to a shift count of 4096 and stops with `constant '...' shifts by too large a count` above that (for a non-zero left side). `>>` gives 0 or -1 once the count reaches the number's own bit length, and `>>>` on a negative constant stops with `constant '...' cannot use '>>>' on a negative number, because a constant has no width`.
 
 ### cannot embed ...
 
@@ -2158,7 +2158,7 @@ fn main() -> i64 { page.len() }
 ```
 
 ```error
-embed takes one bytes value made of literals and constants: the file's path
+embed takes one constant bytes path made of literals and constants
 ```
 
 ### embed can only be used in a constant
@@ -2175,7 +2175,7 @@ A file is read once, when the program is compiled. Name its contents with a `con
 
 ## Worlds
 
-### field ... of component ... is ...; a component holds i64, bool and entity
+### field ... of component ... is .... A component holds integers, bool and entity
 
 ```qdx
 component tag { name: bytes }
@@ -2184,7 +2184,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-field 'name' of component 'tag' is bytes; a component holds i64, bool and entity
+field 'name' of component 'tag' is bytes. A component holds integers, bool and entity
 ```
 
 Keep text and other records outside the world, and store an integer (`u8` to `u64`, `i8` to `i64`), `bool` or `entity` that leads to them.
@@ -2267,7 +2267,7 @@ fn main() -> i64 {
 ```
 
 ```error
-'w' is a world; make one with w_new()
+'w' is a world. Make one with w_new()
 ```
 
 A world has no fields to fill in. `w_new()` makes an empty one.
@@ -2299,12 +2299,12 @@ fn main() -> i64 { greet() }
 ```
 
 ```error
-test 'greet_writes_nothing_back' uses the capability 'io', which a test is not given
+test 'greet_writes_nothing_back' uses the capability 'io', which is not available in tests
 ```
 
-A test reaches the OS through its subject, here through `print`, which asks for `io`. A test runs in a known state, so test the part of the subject that works on values, and keep the part that reads or writes in a function that `main` calls. A test that reaches `arg` or `arg_count` gets the same message for the capability `arguments`, since a test gives the same result on every run, so pass the value the function needs as a parameter instead.
+A test reaches the OS through its subject, here through `print`, which asks for `io`. A test runs in a known state, so test the part of the subject that works on values, and keep the part that reads or writes in a function that `main` calls. A test that reaches `arg` or `arg_count` gets the same message for the `arguments` capability because tests must produce the same result on every run. Pass the value the function needs as a parameter instead.
 
-### is a capability that only main is given, so 'with' cannot bind it
+### is a capability and cannot be bound with 'with'
 
 ```qdx
 fn shout() -> i64 { with io = () { print("granted\n") } }
@@ -2313,7 +2313,7 @@ fn main() -> i64 { shout() }
 ```
 
 ```error
-'io' is a capability that only main is given, so 'with' cannot bind it
+'io' is a capability and cannot be bound with 'with'
 ```
 
 A capability such as `io` is a permission, so no code can grant it to itself. Declare it in `using` on a `pub fn` and let the call reach it from `main`, which holds every capability.
@@ -2379,14 +2379,14 @@ fn main() -> i64 {
 ```
 
 ```error
-cannot assign to immutable binding 'x'; declare it with 'let mut'
+cannot assign to immutable binding 'x'. Declare it with 'let mut'
 ```
 
 Only `let mut` bindings and `ambient mut` declarations can be assigned with `=`. Assigning to a read-only `ambient` says `cannot assign to read-only ambient '...'`, binding an `ambient mut` with plain `with` says `mutable ambient '...' must be bound with 'with mut'` (and the reverse for a read-only ambient), and capturing a `let mut` variable in a closure says `a closure cannot capture mutable variable '...'`.
 
 ## Closures, tuples, notes, `?`, `refuse` and SIMD
 
-### a closure takes its parameter and result types from the function type expected
+### closure needs an expected function type
 
 ```qdx
 fn main() -> i64 {
@@ -2396,7 +2396,7 @@ fn main() -> i64 {
 ```
 
 ```error
-a closure takes its parameter and result types from the function type expected where it is written
+closure needs an expected function type, as in 'let f: fn(i64) -> i64 = |x| x + 1'
 ```
 
 Give the `let` a function type, such as `let f: fn(i64) -> i64 = |x| x + 1;`, or pass the closure directly to a function parameter whose type is known. Calling a non-function value says `cannot call a value of type '...'`, and calling a function value with the wrong number of arguments says `function of type '...' takes ... argument(s) but was given ...`.
@@ -2439,10 +2439,10 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-note 'version' on main is one to four numbers between dots, each at most 65535, as in 1.2.0
+note 'version' on main must be one to four dot-separated numbers, each at most 65535, as in 1.2.0
 ```
 
-The notes on `main` name the program in its executable, and the compiler reads them. A note there is `name` or `version` (`a note on main is 'name' or 'version'`), each at most once (`'name' is noted twice on main`), both together (`main notes 'name' without 'version': give both`), and each bytes (`note 'name' on main is bytes, as in #[name = "..."]`). A name is printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory names it (`notes on main are read only in the program's own directory`).
+The notes on `main` name the program in its executable, and the compiler reads them. Only `name` and `version` are allowed (`a note on main is 'name' or 'version'`), each at most once (`duplicate note 'name' on main`), both together (`main notes 'name' without 'version'. Give both`), and both must be `bytes` values (`note 'name' on main is bytes, as in #[name = "..."]`). The `name` value must be printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory can set them (`notes on main are read only in the program's own directory`).
 
 ### '?' requires this function to return a result or maybe
 
@@ -2473,7 +2473,7 @@ fn main() -> i64 {
 values of type 'u8x32' do not support '*'
 ```
 
-`*` works on 16-bit and 32-bit SIMD vectors, and shifts work on 16-, 32- and 64-bit SIMD vectors; `/` and `%` are not defined on SIMD vectors.
+`*` works on 16-bit and 32-bit SIMD vectors, and shifts work on 16-, 32- and 64-bit SIMD vectors. `/` and `%` are not defined on SIMD vectors.
 
 ## Code for each OS
 
@@ -2486,7 +2486,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'target os' block has no branch for linux, windows: give a branch for every OS
+a 'target os' block has no branch for linux, windows. Give a branch for every OS
 ```
 
 A [`target os` block]({{< relref "language#code-for-each-os" >}}) has a branch for each OS the compiler builds for, and the message names the ones it lacks. Add a branch for each, holding that OS's version of the declarations.
@@ -2504,7 +2504,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'target os' block has no catch-all branch: give a branch for every OS
+a 'target os' block has no catch-all branch. Give a branch for every OS
 ```
 
 A branch for any other OS would hide the OSes that need code of their own. Name each OS.
@@ -2525,7 +2525,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-no OS named 'macos': the compiler targets linux, windows
+no OS named 'macos'. The compiler targets linux, windows
 ```
 
 The branch names an OS the compiler cannot build for. Remove it, or check the spelling against the OSes the message lists.
@@ -2638,7 +2638,7 @@ fn main() -> i64 { moved(1, 0 - 3) }
 1:46: error: shift count is negative
 ```
 
-Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of the left operand's bit width or more (8 for `u8`/`i8`, 16 for `u16`/`i16`, 32 for `u32`/`i32`, 64 for `u64`/`i64`) does not stop: it gives 0, or -1 for a negative signed value under `>>`.
+Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of the left operand's bit width or more (8 for `u8`/`i8`, 16 for `u16`/`i16`, 32 for `u32`/`i32`, 64 for `u64`/`i64`) does not stop, and instead gives 0, or -1 for a negative signed value under `>>`.
 
 ### outside the bytes, outside the arguments
 
@@ -2675,7 +2675,7 @@ Check the index against `len` or `arg_count()` first.
 error: out of memory
 ```
 
-Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Keep less: wrap work in a [region]({{< relref "language#regions" >}}) so its memory is given back.
+Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Wrap temporary work in a [region]({{< relref "language#regions" >}}) so its memory is given back.
 
 ### this program needs an x86-64-v3 processor and Linux 5.14 or later
 

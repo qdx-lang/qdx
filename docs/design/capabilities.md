@@ -1,16 +1,16 @@
 # Capabilities and determinism (`C2`)
 
-Status: proposed 6 December 2026. This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
+Status: partially built as of 6 December 2026 (steps 1 to 3 built; step 4 `pointer` remains). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
 
-## What is wrong today
+## What was wrong
 
-A test's result is cached with a hash of the code it reaches, as `testing.md` describes, and that is sound only if nothing else decides the result. Three things do, and on 6 December 2026 a test passed that reached each of them.
+A test's result is cached with a hash of the code it reaches, as `testing.md` describes, and that is sound only if nothing else decides the result. Before steps 1 to 3 landed on 6 December 2026, three things broke that guarantee.
 
-- **The OS.** `raw_kernel_call` needs no capability, so a test that calls `fn written(m: bytes) -> i64 { raw_kernel_call(1, 2, raw_addr(m), m.len(), 0, 0, 0) }` writes to standard error. Linux Landlock was removed on 30 November 2026 because the compiler then refused a test that reached an OS call. Step 5 of `targets.md` removed that check on 5 December and gave the job to the capability check, which no built-in takes part in.
-- **The process's starting state.** `arg_count` and `arg` ask for `arguments`, but the built-ins they wrap, `raw_arg_count` and `raw_arg`, ask for nothing. `raw_args` leads to the arguments, the environment and the random bytes the kernel gives every process.
-- **Addresses.** `raw_addr` gives an integer that changes on every run, since Linux places the heap at a random `brk` and Windows loads the image at a random base. `raw_addr("x")` was 133085664013416 on one run and 140672306494568 on the next.
+- **The OS (fixed in steps 1 to 3).** `raw_kernel_call` needed no capability, so a test calling it directly could write to standard error. Linux Landlock was removed on 30 November 2026 because the compiler then refused a test that reached an OS call. Step 5 of `targets.md` removed that check on 5 December and gave the job to the capability check, which built-ins did not participate in until `extern qdx` landed.
+- **The process's starting state (fixed in steps 1 to 3).** `arg_count` and `arg` asked for `arguments`, but `raw_arg_count`, `raw_arg` and `raw_args` were bare built-ins that asked for nothing. They are now reached only through `extern qdx` blocks under `arguments` or `io`.
+- **Addresses (remaining, step 4).** `raw_addr` still gives an integer that changes on every run, since Linux places the heap at a random `brk` and Windows loads the image at a random base. `raw_addr("x")` was 133085664013416 on one run and 140672306494568 on the next.
 
-The world runtime in `compiler/parse/runtime/world.qdx` also calls `raw_kernel_call`, for `mmap`, `munmap` and `write`, from code that is otherwise pure. A world therefore reaches the OS without a capability, and it cannot be built for Windows, where `raw_kernel_call` is refused.
+The world runtime in `compiler/parse/runtime/world.qdx` also called `raw_kernel_call` for `mmap`, `munmap` and `write`, which prevented worlds from building on Windows. Step 2 moved it to `raw_pages`, `raw_pages_freed` and `raw_stop`.
 
 ## The principle
 

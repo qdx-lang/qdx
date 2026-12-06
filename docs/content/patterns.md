@@ -138,11 +138,11 @@ players: ines, mira, tomas
 rounds: 4, best: 24
 ```
 
-One chain of `++` copies each piece once. Growing a text one piece at a time in a function that calls itself is different: each step makes a new text and copies the long part again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you reach it and build nothing.
+One chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes new bytes and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
 
 ## Carrying state
 
-Because repetition is written as a function calling itself, a running value is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops. (When a value only needs to be updated across local branches, use `let mut`; when many calls in a row share changing state, use `ambient mut`.)
+Because repetition is written as a function calling itself, a running value is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops. When a value only needs to be updated across local branches, use `let mut`. When many calls in a row share changing state, use `ambient mut`.
 
 ```qdx
 fn highest(self: bytes, index: i64, best: u8) -> u8 {
@@ -170,7 +170,7 @@ Say the directory `game` holds `dice.qdx`, which declares `fn round_score(first_
 bootstrap/qdx run game
 ```
 
-- **Names.** The files of one directory share their names, and no other directory sees them unless they are `pub`. Names need no common first word: another directory's `round_score` is a different function.
+- **Names.** The files of one directory share their names, and no other directory sees them unless they are `pub`. Names need no shared prefix because another directory's `round_score` is a different function.
 - **Order.** A file can use something declared in any other file of its directory.
 - **Only one `main`.** Exactly one file of the program's directory declares it.
 - **More than one directory.** Put a part of the program in a subdirectory, mark what the rest needs as `pub`, and write those names with their address: `round_score@game/dice(3, 4)`. See [modules]({{< relref "language#modules" >}}).

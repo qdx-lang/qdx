@@ -55,7 +55,7 @@ echo $?
 
 ## Compile errors
 
-Each error is reported as a file, a line, a column and a sentence. Syntax and resolution errors stop at the first mistake; the type checker reports every independent type or signature error it finds together.
+Each error is reported as a file, a line, a column and a sentence. Syntax and resolution errors stop at the first mistake, while the type checker reports every independent type or signature error it finds together.
 
 ```qdx
 fn main() -> i64 {
@@ -97,4 +97,4 @@ The last line counts the tests that passed and failed.
 
 [The language]({{< relref "language" >}}) has every rule on one page. If you already program in another language, [Coming from other languages]({{< relref "differences" >}}) is shorter and lists what differs.
 
-To see how real programs are written, read the source in the repository. `core/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program. `compiler/parse/` is a larger one: it turns tokens into a syntax tree.
+To see how real programs are written, read the source in the repository. `core/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.

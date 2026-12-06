@@ -54,7 +54,7 @@ To add a test, first decide which it is. A rule about what a library function re
 
 ### Cases
 
-A case is a `.case` file. It is not qdx source, so it is never part of a program. That is the point of the format. Many cases are invalid programs, or programs with tests that fail on purpose, and as `.qdx` files they would sit where the module system expects modules: every tool that works across the workspace, `qdx test` with no program first among them, would need a way to skip them. As data, they leave every `.qdx` file in the workspace real code. qdx has no comments, so a case cannot carry its expectation inside the program, as Go's and Rust's compiler suites do. It carries the program inside the expectation instead, in the text archive form Go uses for its own tool tests. It starts with a header of two or three lines, then the files of the case, each after a line `-- path --`:
+A case is a `.case` file. It is not qdx source, so it is never part of a program. That is the point of the format. Many cases are invalid programs, or programs with tests that fail on purpose, and as `.qdx` files they would sit where the module system expects modules. Every tool that walks the workspace, starting with `qdx test` with no program, would then need a way to skip them. As data, they leave every `.qdx` file in the workspace real code. qdx has no comments, so a case cannot carry its expectation inside the program, as Go's and Rust's compiler suites do. It carries the program inside the expectation instead, in the text archive form Go uses for its own tool tests. It starts with a header of two or three lines, then the files of the case, each after a line `-- path --`:
 
 ```text
 qdx run main.qdx
@@ -95,9 +95,9 @@ The build reads every page in `docs/content/` and treats some code blocks as tes
 | `error` | Follows a program. The compiler must refuse the program with a message containing each line. |
 | `stops` | Follows a program. The program must exit with status 1 after writing each line to standard error. |
 
-Any other kind, such as `sh` or `text`, is not checked. When you change an example, run the build: a page that disagrees with the compiler fails it.
+Any other kind, such as `sh` or `text`, is not checked. Run the build after changing an example, because a page that disagrees with the compiler fails the build.
 
-The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/machine/`, the root of `std/`, `std/os/linux/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
+The build also fails if the [library]({{< relref "library" >}}) page does not name every `pub` function and constant in `core/`, `core/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
 
 ## The documentation site
 
