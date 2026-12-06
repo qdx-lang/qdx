@@ -557,7 +557,7 @@ fn main() -> i64 { raw_arg_count() - 1 }
 
 - Each function in the block names a capability in `using`, since a test can bind any other ambient itself. It has no body and no type parameters, and it takes `pub` like any function.
 - The block declares only those four primitives, since every other built-in, such as `raw_poke`, computes only from its arguments and the memory the program made.
-- The four primitives can still be called without a block until `core` and `std` declare them, and such a call needs no capability.
+- `core` declares `raw_arg_count` and `raw_arg` for `arg_count` and `arg`, and `std/os/linux` declares `raw_kernel_call` and `raw_args`. The four can still be called without a block until the compiler stops providing them that way, and such a call needs no capability.
 
 ```qdx
 ambient mut next: i64

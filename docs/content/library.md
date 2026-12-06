@@ -791,6 +791,7 @@ written by the kernel
 Each number is a [constant]({{< relref "language#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
+- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`, so a call through `@std/os/linux` needs the capability where the bare built-in does not.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
@@ -809,4 +810,4 @@ One helper passes this program's environment to a program it starts.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. |
+| `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. Uses `io`. |
