@@ -25,7 +25,7 @@ A function that calls itself last, as this one does, runs in constant stack. See
 
 ## Changing a variable
 
-A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [ambients and `let mut`]({{< relref "/language/ambients" >}}).
+A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [`let mut`]({{< relref "/language/functions#let-mut" >}}).
 
 ```qdx
 fn main() -> i64 {

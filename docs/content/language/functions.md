@@ -152,7 +152,7 @@ A block is a sequence in braces. Every line but the last ends with a semicolon a
 
 A statement that starts with `if`, `match`, `with`, `region` or `{` ends at its closing brace, as in Rust, so it needs no semicolon when its value is `()`, as `if late { count = count + 1; }` is. Such a statement whose value is not `()` is refused, since nothing would use it, and an operator right after its brace is refused too, since the statement has already ended. Writing it in parentheses makes it an ordinary expression again, as in `(if a { 1 } else { 2 }) + 3`.
 
-`let` names a value from the next line to the end of its block. The name cannot be assigned again, but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`. A tuple can be taken apart in a `let`, including nested tuples and `_` to ignore an element: `let (a, _) = pair;`.
+`let` names a value from the next line to the end of its block. The name cannot be assigned again unless it is declared with [`let mut`](#let-mut), but a later `let` can reuse it. A type may be written after the name: `let total: i64 = 0;`. A tuple can be taken apart in a `let`, including nested tuples and `_` to ignore an element: `let (a, _) = pair;`.
 
 ```qdx
 fn main() -> i64 {
@@ -166,6 +166,58 @@ fn main() -> i64 {
 ```status
 111
 ```
+
+## `let mut`
+
+`let mut` declares a name that can be given a new value with `name = expr`. The rest of the block sees the new value, including after an `if`, a `match` arm or a block that assigned it.
+
+```qdx
+fn score(rolls: i64, doubled: bool) -> i64 {
+  let mut total = rolls * 10;
+  if doubled { total = total * 2; }
+  total = total + 1;
+  total
+}
+
+fn main() -> i64 {
+  print(score(3, false).to_text() ++ " " ++ score(3, true).to_text() ++ "\n")
+}
+```
+
+```output
+31 61
+```
+
+- **Type.** The name keeps the type it was declared with, so every value assigned to it must have that type.
+- **Updating.** There is no `+=`, `-=` or `++`, so an update is written out in full, as in `total = total + 1`.
+- **Calls.** Passing the name to a function passes its value at that moment. No function can assign a name its caller declared, so a change stays inside the function that declared it.
+- **Closures.** A closure cannot capture a `let mut` name, because a closure keeps the values it captures and this one may still change.
+
+```qdx
+fn main() -> i64 {
+  let mut total = 1;
+  total = true;
+  total
+}
+```
+
+```error
+3:11: error: assigned value for 'total' must be i64 but is bool
+```
+
+```qdx
+fn main() -> i64 {
+  let mut total = 1;
+  let add: fn(i64) -> i64 = |x| x + total;
+  add(1)
+}
+```
+
+```error
+3:29: error: a closure cannot capture mutable variable 'total'
+```
+
+A value that changes as calls go down and come back, such as a counter the whole program shares, is an [`ambient mut`]({{< relref "/language/ambients" >}}) instead.
 
 ## if
 
