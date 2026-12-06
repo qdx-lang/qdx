@@ -35,7 +35,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
-| `raw_arg_count()` | `i64` | The number of command-line arguments, counting the program's own name, with no capability asked. Programs call `arg_count`. | |
+| `raw_arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. It is reached only through an `extern qdx` block that names a capability, as `core` declares it under `arguments` for `arg_count`, which programs call. | |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "engine#worlds" >}}). | |
 | `x.rotate_right(count: i64)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
@@ -43,7 +43,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
 | `x.compare_with(y)` | `i64` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
-| `raw_arg(index: i64)` | `bytes` | The argument at `index`, with no capability asked. `raw_arg(0)` is the program's name. Stops the program, naming the place, if `index` is outside the arguments. Programs call `arg`. | Copies the argument. |
+| `raw_arg(index: i64)` | `bytes` | The argument at `index`. `raw_arg(0)` is the program's name. Stops the program, naming the place, if `index` is outside the arguments. It is reached only through an `extern qdx` block, as `core` declares it for `arg`, which programs call. | Copies the argument. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "language#constants" >}}). | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
@@ -689,8 +689,8 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_word(address: i64)` | `i64` | The 64-bit value at that address. |
 | `raw_store(address: i64, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
 | `raw_copy(from: i64, to: i64, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
-| `raw_kernel_call(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. |
-| `raw_args()` | `i64` | The address of the argument count the kernel left on the stack. The argument pointers follow it. |
+| `raw_kernel_call@std/os/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
+| `raw_args@std/os/linux()` | `i64` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `i64` | The address of `count` new pages of zeros outside the heap, or 0 when the OS gives no memory. |
 | `raw_pages_freed(at: i64, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
 | `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
