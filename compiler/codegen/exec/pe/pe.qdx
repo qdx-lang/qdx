@@ -10,58 +10,55 @@ const os_version_at = optional_header_at + 40
 
 const subsystem_version_at = optional_header_at + 48
 
-const resource_directory_at = optional_header_at + 112 + resource_directory * directory_entry_size
-
 const first_thunk_at = 16
+
+const read_only_data = contains_initialized_data | memory_read
 
 fn exit_import() -> imported@compiler/codegen/destination {
   imported@compiler/codegen/destination(library: "ntdll.dll", name: "NtTerminateProcess")
+}
+
+fn end_address(self: section) -> i64 { self.address + self.size.rounded_up(section_alignment) }
+
+fn next_section(self: section, name: bytes, size: i64, flags: i64) -> section {
+  section(name: name, address: self.end_address(), size: size,
+    file_at: self.file_at + self.file_size, file_size: size.rounded_up(file_alignment), flags: flags)
 }
 
 pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination], resources: list[resource],
   package: maybe[bytes]) -> bytes {
   let libraries = imports.by_library();
   let layout = libraries.layout_of();
-  let headers_end = headers_size.rounded_up(file_alignment);
-  let import_bytes = libraries.imports_section(layout).padded_to(file_alignment);
-  let code_bytes = self.padded_to(file_alignment);
-  let import_section = section(name: ".idata", address: imports_address, size: layout.size, file_at: headers_end,
-    file_size: import_bytes.len(), flags: contains_initialized_data | memory_read);
-  let code_section = section(name: ".text", address: layout.code_address(), size: self.len(),
-    file_at: headers_end + import_bytes.len(), file_size: code_bytes.len(), flags: contains_code | memory_execute | memory_read);
-  let resources_address = code_section.address + self.len().rounded_up(section_alignment);
+  let import_section = section(name: ".idata", address: imports_address, size: layout.size,
+    file_at: headers_size.rounded_up(file_alignment), file_size: layout.size.rounded_up(file_alignment), flags: read_only_data);
+  let code_section = import_section.next_section(".text", self.len(), contains_code | memory_execute | memory_read);
+  let resources_address = code_section.end_address();
   let resource_table = resources.resource_section(resources_address);
-  let resource_bytes = resource_table.padded_to(file_alignment);
-  let resource_section = section(name: ".rsrc", address: resources_address, size: resource_table.len(),
-    file_at: code_section.file_at + code_bytes.len(), file_size: resource_bytes.len(),
-    flags: contains_initialized_data | memory_read);
-  let config_address = resources_address + resource_table.len().rounded_up(section_alignment);
-  let config_table = load_config_section(config_address);
-  let config_bytes = config_table.padded_to(file_alignment);
-  let config_section = section(name: ".rdata", address: config_address, size: config_table.len(),
-    file_at: resource_section.file_at + resource_bytes.len(), file_size: config_bytes.len(),
-    flags: contains_initialized_data | memory_read);
-  let directories = [data_directory(index: import_directory, address: imports_address, size: layout.addresses_at),
-    data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
-    data_directory(index: base_relocation_directory, address: config_address + cookie_relocations_at,
-      size: cookie_relocations_size),
-    data_directory(index: load_config_directory, address: config_address, size: load_config_size),
-    data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
-      size: layout.lookups_at - layout.addresses_at)];
-  let package_address = config_address + config_table.len().rounded_up(section_alignment);
+  let resource_section = code_section.next_section(".rsrc", resource_table.len(), read_only_data);
+  let config_section = resource_section.next_section(".rdata", load_config_size, read_only_data);
+  let data_section = config_section.next_section(".data", cookie_size, read_only_data | memory_write);
+  let relocation_section = data_section.next_section(".reloc", cookie_relocations_size, read_only_data | memory_discardable);
   let package_text = match package {
     missing() => "",
     found(json) => json ++ "\x00"
   };
-  let package_bytes = package_text.padded_to(file_alignment);
-  let package_sections = if package_text.len() == 0 { [] } else {
-    [section(name: ".pkgnote", address: package_address, size: package_text.len(),
-      file_at: config_section.file_at + config_bytes.len(), file_size: package_bytes.len(),
-      flags: contains_initialized_data | memory_read)]
-  };
-  let image_size = package_address + package_text.len().rounded_up(section_alignment);
-  headers(code_section, [import_section, code_section, resource_section, config_section] ++ package_sections, image_size,
-    directories) ++ import_bytes ++ code_bytes ++ resource_bytes ++ config_bytes ++ package_bytes
+  let package_sections = if package_text.len() == 0 { [] }
+    else { [relocation_section.next_section(".pkgnote", package_text.len(), read_only_data)] };
+  let sections = [import_section, code_section, resource_section, config_section, data_section, relocation_section]
+    ++ package_sections;
+  let directories = [data_directory(index: import_directory, address: imports_address, size: layout.addresses_at),
+    data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
+    data_directory(index: base_relocation_directory, address: relocation_section.address, size: cookie_relocations_size),
+    data_directory(index: load_config_directory, address: config_section.address, size: load_config_size),
+    data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
+      size: layout.lookups_at - layout.addresses_at)];
+  headers(code_section, sections, sections.folded(0, |end, s| s.end_address()), directories)
+    ++ libraries.imports_section(layout).padded_to(file_alignment) ++ self.padded_to(file_alignment)
+    ++ resource_table.padded_to(file_alignment)
+    ++ load_config_table(data_section.address).padded_to(file_alignment)
+    ++ cookie_data().padded_to(file_alignment)
+    ++ cookie_relocations(config_section.address).padded_to(file_alignment)
+    ++ package_text.padded_to(file_alignment)
 }
 test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
   let img = "\xC3".pe_image([exit_import()], [], missing());
@@ -82,7 +79,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let slots = functions.import_addresses();
   let slot_of: fn(imported@compiler/codegen/destination) -> i64 = |f|
     code_at + slots.value_of(to_import@compiler/codegen/destination(function: f).key@compiler/codegen/x86()).unwrap_or(0);
-  img.byte_at(img.len() - 3 * file_alignment) == 0xC3
+  img.byte_at(directory_at + file_alignment) == 0xC3
     and slot_of(one) == first_library_slots and slot_of(two) == first_library_slots + thunk_size
     and slot_of(exit_import()) == second_library_slots
 }
