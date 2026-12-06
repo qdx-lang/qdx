@@ -2318,6 +2318,40 @@ fn main() -> i64 { shout() }
 
 A capability such as `io` is a permission, so no code can grant it to itself. Declare it in `using` on a `pub fn` and let the call reach it from `main`, which holds every capability.
 
+### runs code outside the program, so the ambient it names in 'using' must be a capability of type ()
+
+```qdx
+ambient depth: i64
+
+extern qdx {
+  fn raw_args() -> i64 using (depth)
+}
+
+fn main() -> i64 { with depth = 1 { raw_args() } }
+```
+
+```error
+'raw_args' runs code outside the program, so the ambient it names in 'using' must be a capability of type ()
+```
+
+A function in an [`extern qdx` block]({{< relref "language#ambients-and-let-mut" >}}) gives a result that can change between two runs of the same program, so it has to stand behind a capability, which a test is never given. A test can bind an ambient such as `depth` itself, so naming one does not keep the call out of tests. Name a capability such as `io` or `arguments` instead. A function that names nothing in `using` is refused while parsing, with `'raw_args' runs code outside the program, so it must name the capability it needs in 'using'`, and so is one with a body or type parameters, since the compiler provides the body.
+
+### is in an 'extern qdx' block, but the compiler provides no such primitive
+
+```qdx
+extern qdx {
+  fn raw_poke(at: i64, value: i64) -> i64 using (io)
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'raw_poke' is in an 'extern qdx' block, but the compiler provides no such primitive
+```
+
+An `extern qdx` block declares only the primitives whose result can change between runs, which are `raw_kernel_call`, `raw_args`, `raw_arg_count` and `raw_arg`. Every other built-in, `raw_poke` among them, computes only from its arguments and the memory the program made, so it needs no capability and is called directly.
+
 ### pub fn ... uses ambient ... without declaring 'using (...)'
 
 ```qdx
