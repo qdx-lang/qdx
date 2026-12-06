@@ -4,7 +4,7 @@ Status: proposed 30 November 2026.
 
 ## Motivation
 
-qdx enforces one form for each construct (`docs/content/internals.md`), has no comments, and forbids trailing commas except in a one-element tuple such as `(i64,)`, where the comma is required. That makes canonical formatting unusually clean, since there is no comment-attachment trivia to preserve and no optional comma to decide on.
+qdx enforces one form for each construct (`docs/content/internals/reasons.md`), has no comments, and forbids trailing commas except in a one-element tuple such as `(i64,)`, where the comma is required. That makes canonical formatting unusually clean, since there is no comment-attachment trivia to preserve and no optional comma to decide on.
 
 At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself holds only a small, stable bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/testing`.
 
@@ -53,7 +53,7 @@ qdx fmt --check [<path>...]   # exit 0 if formatted, exit 1 listing unformatted 
 qdx fmt --stdin               # read source from stdin, write formatted source to stdout (editors)
 ```
 
-Exit status follows `docs/content/commands.md`: `0` on success, `1` on syntax error or `--check` mismatch, `2` on invalid command-line usage.
+Exit status follows `docs/content/tools/commands.md`: `0` on success, `1` on syntax error or `--check` mismatch, `2` on invalid command-line usage.
 
 ## Phased Implementation Plan
 

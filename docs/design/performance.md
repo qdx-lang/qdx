@@ -1,6 +1,6 @@
 # Performance
 
-Status: active roadmap (revised 27 November 2026). Completed passes are documented in `docs/content/internals.md`, benchmark commands in `docs/content/commands.md`, and current numbers in `docs/bench/`.
+Status: active roadmap (revised 27 November 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 
 ### Stage 1, general-purpose passes that match and beat `gcc -O2`
 
-`P10a` to `P10d` are built and documented under Generated code in `docs/content/internals.md`.
+`P10a` to `P10d` are built and documented in `docs/content/internals/generated-code.md`.
 
 1. **`P10e`, register-keeping in-place `vec` ops, SIB store, `len - 1` BCE and local CSE.**
    - Mark `m_vec_truncated_in_place` and `m_vec_with_at_in_place` register-keeping (direct register args, no `push/pop` or caller spills), emit single-instruction SIB stores `mov [base + idx*8 + 16], val`, and isolate `m_vec_pushed_in_place`'s cold growth path so the fast path (`len < cap`) keeps live loop variables in registers.

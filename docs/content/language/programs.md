@@ -1,0 +1,43 @@
+---
+title: Programs
+weight: 1
+---
+
+- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "/language/modules#modules" >}}).
+- A file contains declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, components, worlds, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
+- Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> result[i64, E]` where `E` has `shown` (or is `never`). When `main` returns `i64` or `ok(value: status)`, that number is the exit status. When it returns `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
+- There are no comments.
+
+```qdx
+fn main() -> i64 { 42 }
+```
+
+```status
+42
+```
+
+## How a program runs
+
+**Order.** Evaluation is strict and left to right, so operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
+
+**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `i64` divided by -1 gives the smallest `i64`.
+
+```qdx
+fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
+
+fn main() -> i64 {
+  count(-7 / 2 == -3) + count(-7 % 2 == -1) + count(9223372036854775807 + 1 < 0)
+}
+```
+
+```status
+3
+```
+
+**Values.** Every scalar value is one 64-bit word. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. An `entity` and a world version are numbers looked up in the world's storage, which lives outside the heap. Bytes, records, union values, `vec`s and closures are the address of a block of memory, so passing one to a function copies nothing. The eight SIMD vector types are 256-bit (32-byte) values kept in `ymm` registers and stored inline in records, unions and `vec`s.
+
+**Memory.** Blocks come from one heap, which grows as values are made. A [region]({{< relref "/language/regions" >}}) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
+
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[i64, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
+
+**The executable.** On `x86_64-linux`, the compiler writes one static, position-independent ELF executable with no shared libraries and no C library. It runs on an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on a supported Linux machine pays nothing for the check. On `x86_64-windows`, the compiler writes a 64-bit PE executable that imports only `ntdll.dll` and requires an x86-64-v3 processor with Windows 10 version 1809 or later.

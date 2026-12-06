@@ -1,0 +1,176 @@
+---
+title: Comparing, hashing, showing and encoding
+weight: 3
+---
+
+## Comparison
+
+In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+
+```text
+pub trait equatable {
+  fn equals(self, other: self) -> bool derived { ... }
+}
+
+pub trait ordered {
+  fn order(self, other: self) -> i64 derived { ... }
+}
+```
+
+## Hashing
+
+In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without choosing an algorithm, and the trait `hashed` feeds any value into any `H: hasher`.
+
+```text
+pub trait hasher {
+  fn mixed(self, value: i64) -> self
+  fn mixed_bytes(self, data: bytes) -> self
+}
+
+pub trait hashed {
+  fn hash[H: hasher](self, state: H) -> H derived { ... }
+}
+```
+
+Every integer type, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+
+In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `data.sha256@std/crypto/sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
+| `sha256_start@std/crypto/sha256()` | `digest@std/crypto/sha256` | A SHA-256 hash state that has taken nothing yet. | |
+| `d.mixed(value: i64)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
+| `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
+
+A digest is compared with a published one as hexadecimal text:
+
+```qdx
+fn main() -> i64 {
+  print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
+}
+```
+
+```output
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+```
+
+Any `hashed` value feeds into a chosen algorithm the same way:
+
+```qdx
+fn main() -> i64 {
+  let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finished();
+  let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finished();
+  if a != b and found(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
+      == found(value: "a").hash(sha256_start@std/crypto/sha256()).finished() { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+In `std/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `hasher` interface with a 32-byte digest and a `digest@std/crypto/blake3` state:
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `data.blake3@std/crypto/blake3()` | `bytes` | The 32-byte BLAKE3 digest of the bytes `data`. | Proportional to the length of `data`. |
+| `blake3_start@std/crypto/blake3()` | `digest@std/crypto/blake3` | A BLAKE3 hash state that has taken nothing yet. | |
+| `d.mixed(value: i64)` | `digest@std/crypto/blake3` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
+| `d.finished()` | `bytes` | The 32-byte BLAKE3 of everything `d` took. | |
+
+```qdx
+fn main() -> i64 {
+  print("abc".blake3@std/crypto/blake3().hex_of() ++ "\n")
+}
+```
+
+```output
+6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
+```
+
+## Showing
+
+In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+
+```text
+pub trait shown {
+  fn show(self) -> bytes derived { ... }
+}
+```
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 {
+  print([found(value: point(x: 1, y: -2)), missing()].show() ++ " " ++ "tab\t".show() ++ "\n")
+}
+```
+
+```output
+[found(value: point(x: 1, y: -2)), missing()] "tab\t"
+```
+
+## Encoding
+
+In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+
+```text
+pub trait encoded {
+  fn encode(self, out: bytes) -> bytes derived { ... }
+}
+
+pub trait decoded {
+  fn decode(input: bytes) -> result[part[self, bytes], decode_error] derived { ... }
+}
+```
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
+| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
+
+A `decode_error` is `unexpected_end()` when the bytes run out, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
+
+```qdx
+union move { step(dx: i64, dy: i64), wait() }
+
+fn main() -> i64 {
+  let moves = [step(dx: 1, dy: -1), wait()];
+  if moves.encoded_value().decoded_value[list[move]]() == ok(value: moves) { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+## Function values
+
+In `core/function.qdx`. The record `function` stands for every function type in an `impl`, so `impl shown for function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "/language/functions#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.
+
+| Trait | For a function value or closure |
+| --- | --- |
+| `equatable`, `ordered` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
+| `hashed` | Mixes the 32-byte hash of the code, then hashes any captured values in order. |
+| `shown` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#332ae74088cee6e2`, or `closure#` with the hash and captured values in parentheses for a closure. |
+| `encoded`, `decoded` | Writes the 32-byte hash followed by any captured values. Reading finds the function or closure with that hash by a binary search over the program's functions of that type, rebuilds any captures, and gives `unknown_function(hash)` when there is none. |
+| `reported` | Reports differences by code hash and captured values, treating a plain function as flat and walking a closure's captures when they differ. |
+
+```qdx
+fn double(n: i64) -> i64 { n * 2 }
+
+fn main() -> i64 {
+  let saved = double.encoded_value();
+  match saved.decoded_value[fn(i64) -> i64]() {
+    ok(f) => f(21),
+    err(_) => 0
+  }
+}
+```
+
+```status
+42
+```

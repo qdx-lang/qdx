@@ -1,6 +1,6 @@
 # Accumulating ambients and more capabilities (`C1`)
 
-Status: partly built. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io` and `arguments` capabilities are built and documented under Ambients and `let mut` in `docs/content/language.md`, with the reasons under Reasons for the rules in `docs/content/internals.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. This design builds on the capability rules built in `targets.md` step 5 and `capabilities.md` steps 1 to 3.
+Status: partly built. Read-only ambients, `ambient mut`, `let mut`, `with`, `using` and the `io` and `arguments` capabilities are built and documented in `docs/content/language/ambients.md`, with the reasons in `docs/content/internals/reasons.md`. What remains depends on `P11` (`parallelism.md`) and on the seeded random numbers of `E1`. This design builds on the capability rules built in `targets.md` step 5 and `capabilities.md` steps 1 to 3.
 
 ## Accumulators
 

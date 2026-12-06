@@ -1,0 +1,142 @@
+---
+title: System layers
+weight: 7
+---
+
+## The raw layer
+
+Provided by the compiler. These work on memory addresses and the operating system directly, and nothing checks their arguments. A wrong address or length ends the program without a message, or corrupts it.
+
+The standard library uses them only to talk to the kernel, passing a buffer or a path to a system call and reading what the kernel filled in. Text, lists and everything else are built on the safe built-ins. Use the raw functions only to reach something the kernel offers that the library does not, and keep them behind a function with an ordinary name.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `raw_alloc(length: i64)` | `bytes` | New bytes of that length, all zero. A zero byte follows the last one, so the address can be given to the kernel as a C string. |
+| `raw_addr(b: bytes)` | `i64` | The address of the first byte of `b`. |
+| `raw_peek(address: i64)` | `i64` | The byte at that address, 0 to 255. |
+| `raw_poke(address: i64, value: i64)` | `i64` | Writes the lowest eight bits of `value` at that address. Returns `value`. |
+| `raw_word(address: i64)` | `i64` | The 64-bit value at that address. |
+| `raw_store(address: i64, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
+| `raw_copy(from: i64, to: i64, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
+| `raw_kernel_call@std/os/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
+| `raw_args@std/os/linux()` | `i64` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
+| `raw_pages(count: i64)` | `i64` | The address of `count` new pages of zeros outside the heap, or 0 when the OS gives no memory. |
+| `raw_pages_freed(at: i64, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
+| `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
+
+Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.
+
+This is how the library makes one byte:
+
+```qdx
+fn one_byte(self: i64) -> bytes {
+  let out = raw_alloc(1);
+  raw_poke(raw_addr(out), self);
+  out
+}
+
+fn main() -> i64 { print(65.one_byte() ++ "\n") }
+```
+
+```output
+A
+```
+
+## The OS layer
+
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches are not written yet, and each of their functions stops with a message that names it, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
+
+`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `open_reading(path: bytes)` | `result[file, os_failure]` | Opens a file to read. |
+| `open_directory(path: bytes)` | `result[file, os_failure]` | Opens a directory to list. |
+| `create_new(path: bytes, mode: i64)` | `result[file, os_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
+| `open_rewriting(path: bytes)` | `result[file, os_failure]` | Opens an existing file, such as a device, to write over. |
+| `f.close_file()` | `result[(), os_failure]` | Closes a handle. |
+| `f.read_into(to: i64, length: i64)` | `result[i64, os_failure]` | Reads up to `length` bytes to the address `to` and returns how many bytes were read, or 0 at end of file. |
+| `f.write_from(from: i64, length: i64)` | `result[i64, os_failure]` | Writes up to `length` bytes from the address `from` and returns how many bytes were written. |
+| `f.write_whole(from: i64, length: i64)` | `result[(), os_failure]` | Writes all `length` bytes from the address `from`, as many times as it takes. Written once for every OS on `write_from`. |
+| `f.file_size()` | `result[i64, os_failure]` | The size of an open file, leaving it to be read from the start. |
+| `f.names_in()` | `result[list[bytes], os_failure]` | The names in an open directory, without `.` and `..`, in no order. |
+| `entry_at(path: bytes)` | `result[entry_info, os_failure]` | What is at `path`, following links. |
+| `renamed(from: bytes, to: bytes)` | `result[(), os_failure]` | Moves an entry, replacing one at `to`. |
+| `file_removed(path: bytes)` | `result[(), os_failure]` | Removes a file. |
+| `directory_removed(path: bytes)` | `result[(), os_failure]` | Removes an empty directory. |
+| `directory_made(path: bytes)` | `result[(), os_failure]` | Makes a directory. |
+| `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. |
+| `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
+
+`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[child, spawn_failure]` | Starts a program with this one's environment. |
+| `spawn_image_watched(image: file@std/sys/fs, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `image` inside `directory` with no environment, and watches for this program being interrupted while it runs. |
+| `c.wait_status()` | `result[i64, os_failure@std/sys/fs]` | Waits for a child and gives its status. |
+| `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
+| `w.wait_watched(timeout_ms: maybe[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `image_of(code: bytes)` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | Holds an executable in memory. |
+| `own_image()` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | This program's own executable. |
+| `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
+| `own_id()` | `i64` | This program's process id. |
+| `exec_image(image: file@std/sys/fs, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `image`, returning only when that fails. |
+| `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
+
+`std/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
+
+## The machine
+
+In `core/machine/`, a directory of its own. A program writes each of these names with the address `@core/machine`. They hold on every OS qdx targets.
+
+```qdx
+fn main() -> i64 { word_bits@core/machine }
+```
+
+```status
+64
+```
+
+- **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--count-instructions` that the code generator writes and `raw_counted` reads.
+
+## Linux
+
+In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from `core` and `word_size` from `core/machine`. A program that calls Linux this way runs only on Linux, so code meant for every OS uses `std/io` and `std/process` instead.
+
+```qdx
+fn main() -> i64 {
+  let message = "written by the kernel\n";
+  kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_addr(message), message.len());
+  0
+}
+```
+
+```output
+written by the kernel
+```
+
+Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Linux uses on x86-64.
+
+- **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
+- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
+- **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
+- **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
+- **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_minor_faults_offset`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
+- **File metadata from `stat`:** `stat_size`, `stat_mode_offset`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`, and `file_type_mask`, `file_type_regular` and `file_type_directory`, which tell a regular file and a directory apart from a device in the mode.
+- **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
+- **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_truncate`, `open_directory`, `open_close_on_exec`, `at_empty_path`.
+- **Seeking:** `seek_from_start`, `seek_from_end`.
+- **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
+- **Permissions:** `mode_directory`.
+- **Directory entries:** `directory_entry_size_offset`, `directory_entry_name_offset`.
+- **Paths:** `longest_path`, the most bytes the kernel accepts in a path.
+
+One helper passes this program's environment to a program it starts.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. Uses `io`. |

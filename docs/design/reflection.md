@@ -1,6 +1,6 @@
 # Reflection and traits
 
-Status: mostly built, 24 November 2026. Traits, `impl`, constraints, coherence, derived functions with `fold`, `build` and `part`, the `others` arm, shape functions, compile-time notes (`#[key = value, flag]`, `core/note.qdx`, `field.notes`, `type_notes`, `case_notes_at`, `case_notes`), compile-time refusals (`refuse(message)`) and `command_line` in `std/cli` are built and documented in [traits](../content/language.md#traits), [derived functions](../content/language.md#derived-functions), [notes and refusals](../content/language.md#notes-and-refusals) and [command lines](../content/library.md#command-lines). Only reflection over declarations (`R2`) remains.
+Status: mostly built, 24 November 2026. Traits, `impl`, constraints, coherence, derived functions with `fold`, `build` and `part`, the `others` arm, shape functions, compile-time notes (`#[key = value, flag]`, `core/note.qdx`, `field.notes`, `type_notes`, `case_notes_at`, `case_notes`), compile-time refusals (`refuse(message)`) and `command_line` in `std/cli` are built and documented in [traits](../content/language/generics.md#traits), [derived functions](../content/language/generics.md#derived-functions), [notes and refusals](../content/language/generics.md#notes-and-refusals) and [command lines](../content/library/io.md#command-lines). Only reflection over declarations (`R2`) remains.
 
 Notes and refusals are built (powering `command_line` in `std/cli`). Only the third primitive, seeing declarations and not only the fields of values (`R2`), remains deferred because no planned work needs it now. All three are general primitives, so every library gets them, and none teaches the compiler anything about command lines or tests.
 
@@ -20,7 +20,7 @@ The requirements apply to both sides, the agent writing generic code and the age
 10. **Readable by people.**
 11. **The cost of building it** in the compiler and the language, which never justifies weakening a requirement above it.
 
-The usual project constraints still hold outside this ranking, so everything is built here, no number is picked by feel, and the compiler enforces the rules. Above all of them stands the rule that the compiler knows only primitives (Reasons for the rules in `docs/content/internals.md`), so a need is met by a general primitive that libraries build on, never by teaching the compiler one library's feature.
+The usual project constraints still hold outside this ranking, so everything is built here, no number is picked by feel, and the compiler enforces the rules. Above all of them stands the rule that the compiler knows only primitives (`docs/content/internals/reasons.md`), so a need is met by a general primitive that libraries build on, never by teaching the compiler one library's feature.
 
 ## Primitives
 

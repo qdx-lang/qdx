@@ -1,6 +1,6 @@
 ---
 title: Coming from other languages
-weight: 3
+weight: 1
 ---
 
 qdx leaves out many features that other languages have. This page lists them, each with what to write instead. These are the usual mistakes when qdx is written like another language.
@@ -21,11 +21,11 @@ fn main() -> i64 { sum_to(10, 1, 0) }
 55
 ```
 
-A function that calls itself last, as this one does, runs in constant stack. See [repetition]({{< relref "language#repetition" >}}).
+A function that calls itself last, as this one does, runs in constant stack. See [repetition]({{< relref "/language/functions#repetition" >}}).
 
 ## Changing a variable
 
-A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [ambients and `let mut`]({{< relref "language#ambients-and-let-mut" >}}).
+A `let` binding cannot be assigned to, and `x += 1` and `x++` do not exist. Give the new value a name with another `let`, which may reuse the same name, or declare the binding `let mut` when a local variable needs `x = x + 1` across branches. See [ambients and `let mut`]({{< relref "/language/ambients" >}}).
 
 ```qdx
 fn main() -> i64 {
@@ -59,7 +59,7 @@ fn main() -> i64 { player(name: "mira", points: 10, rounds: 1).after_round(7).po
 
 ## A comment
 
-qdx has no comment syntax (`//`, `#` or `/* */`). Use descriptive names instead, and turn any number that needs explaining into a [constant]({{< relref "language#constants" >}}) or a function.
+qdx has no comment syntax (`//`, `#` or `/* */`). Use descriptive names instead, and turn any number that needs explaining into a [constant]({{< relref "/language/functions#constants" >}}) or a function.
 
 ```qdx
 const points_for_a_double = 2
@@ -73,7 +73,7 @@ fn main() -> i64 { 6 * points_for_a_double }
 
 ## Comparing objects by identity
 
-`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "language#comparing-values" >}}).
+`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
 ```qdx
 record player { name: bytes, points: i64 }
@@ -178,11 +178,11 @@ Write a union whose cases have no fields, as `light` above. Each case still take
 
 ## null, None or nil
 
-There is no value that means "nothing". A function that may have nothing to return says so with a union. See [a value that may be missing]({{< relref "patterns#a-value-that-may-be-missing" >}}).
+There is no value that means "nothing". A function that may have nothing to return says so with a union. See [a value that may be missing]({{< relref "/guides/patterns#a-value-that-may-be-missing" >}}).
 
 ## Exceptions
 
-There is no `try`, `catch` or `throw`. For a failure the caller should handle, return `result[T, E]` (or a union of your own) and propagate errors with `?`. See [errors and `?`]({{< relref "language#errors-and-" >}}). For a failure that means the program cannot go on, call `panic`, which writes a message and stops.
+There is no `try`, `catch` or `throw`. For a failure the caller should handle, return `result[T, E]` (or a union of your own) and propagate errors with `?`. See [errors and `?`]({{< relref "/language/records#errors-and-" >}}). For a failure that means the program cannot go on, call `panic`, which writes a message and stops.
 
 ```qdx
 fn main() -> i64 { panic("the score sheet is empty") }
@@ -194,11 +194,11 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "language#lists" >}}), [vectors]({{< relref "language#vectors" >}}) and [walking a list]({{< relref "patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "language#type-parameters" >}}) key type. See [maps]({{< relref "library#maps" >}}).
+There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "/language/lists#lists" >}}), [vectors]({{< relref "/language/lists#vectors" >}}) and [walking a list]({{< relref "/guides/patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) key type. See [maps]({{< relref "/library/collections#maps" >}}).
 
 ## Passing a function
 
-A named function or a closure written as `|a, b| a + b` is a value that can be passed, kept and called. There is one function type, `fn(A) -> B`, with no separate kinds for closures, and a closure captures the values it uses rather than references to them. See [function values]({{< relref "language#function-values" >}}).
+A named function or a closure written as `|a, b| a + b` is a value that can be passed, kept and called. There is one function type, `fn(A) -> B`, with no separate kinds for closures, and a closure captures the values it uses rather than references to them. See [function values]({{< relref "/language/functions#function-values" >}}).
 
 ```qdx
 fn applied(f: fn(i64, i64) -> i64, a: i64, b: i64) -> i64 { f(a, b) }
@@ -215,7 +215,7 @@ fn main() -> i64 {
 
 ## A method
 
-There are no classes and no methods inside a type. A function whose first parameter is named `self` is called with a dot, as a method is in Rust, Python or JavaScript, and it is still an ordinary `fn` found by searching for `fn name(`. Only such a function takes the dot. D, Nim and Koka let `x.f(y)` stand for `f(x, y)` for any function, but then every call has two spellings, and qdx keeps one form for each. See [calls with `self`]({{< relref "language#calls-with-self" >}}).
+There are no classes and no methods inside a type. A function whose first parameter is named `self` is called with a dot, as a method is in Rust, Python or JavaScript, and it is still an ordinary `fn` found by searching for `fn name(`. Only such a function takes the dot. D, Nim and Koka let `x.f(y)` stand for `f(x, y)` for any function, but then every call has two spellings, and qdx keeps one form for each. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
 
 ```qdx
 fn plus(self: i64, n: i64) -> i64 { self + n }
@@ -229,15 +229,15 @@ fn main() -> i64 { 40.plus(1).plus(1) }
 
 ## An interface
 
-There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so a trait cannot be used as a value's type. A function that takes any type with the trait uses a type parameter instead, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "language#traits" >}}).
+There are no interfaces, abstract classes or virtual calls. A trait names functions, and an `impl` gives one type its version, as in Rust. Every call is settled when the program is compiled, so a trait cannot be used as a value's type. A function that takes any type with the trait uses a type parameter instead, as in `fn twice[T: shown](value: T)`. See [traits]({{< relref "/language/generics#traits" >}}).
 
 ## Returning several values
 
-Return a [tuple]({{< relref "language#tuples" >}}), as in `-> (i64, bytes)`, and take it apart with `let (count, rest) = ...;`. When the values need names to be understood, declare a record instead. See [more than one result]({{< relref "patterns#more-than-one-result" >}}).
+Return a [tuple]({{< relref "/language/types#tuples" >}}), as in `-> (i64, bytes)`, and take it apart with `let (count, rest) = ...;`. When the values need names to be understood, declare a record instead. See [more than one result]({{< relref "/guides/patterns#more-than-one-result" >}}).
 
 ## A constant or a global
 
-There are no global variables. A fixed value known when the program is compiled is declared with `const`, as described under [constants]({{< relref "language#constants" >}}). A value that changes during a run is passed as a parameter, or declared as an [ambient]({{< relref "language#ambients-and-let-mut" >}}) when many calls in a row need it, which the compiler then passes for you.
+There are no global variables. A fixed value known when the program is compiled is declared with `const`, as described under [constants]({{< relref "/language/functions#constants" >}}). A value that changes during a run is passed as a parameter, or declared as an [ambient]({{< relref "/language/ambients" >}}) when many calls in a row need it, which the compiler then passes for you.
 
 ```qdx
 const dice_sides = 6
@@ -271,11 +271,11 @@ The words are `and`, `or` and `not`. Chained comparisons like `a < b < c` are no
 
 ## Hexadecimal, fractions and digit separators
 
-Numbers are whole numbers, written in decimal or as `0xFF`, with `_` allowed between digits as in `1_000` or `0xff_00`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5` and no `0b101`. Fractions in the engine are [fixed-point numbers]({{< relref "engine#fixed-point-numbers" >}}).
+Numbers are whole numbers, written in decimal or as `0xFF`, with `_` allowed between digits as in `1_000` or `0xff_00`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5` and no `0b101`. Fractions in the engine are [fixed-point numbers]({{< relref "/guides/engine#fixed-point-numbers" >}}).
 
 ## import, modules and private
 
-There is no `import`. A directory is a module, and its files share their names. A name from another directory is written with that directory's path after it, as in `step@engine/physics(w)`, and must be `pub` there. Everything else is private to its directory. See [modules]({{< relref "language#modules" >}}).
+There is no `import`. A directory is a module, and its files share their names. A name from another directory is written with that directory's path after it, as in `step@engine/physics(w)`, and must be `pub` there. Everything else is private to its directory. See [modules]({{< relref "/language/modules#modules" >}}).
 
 ## Positional fields
 

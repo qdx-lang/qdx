@@ -1,0 +1,104 @@
+---
+title: Types
+weight: 2
+---
+
+| Type | Values |
+| --- | --- |
+| `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
+| `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
+| `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 32, 16, 8 or 4 integer lanes. |
+| `bool` | `true` and `false`. |
+| `bytes` | A fixed run of bytes, usually text. |
+| `never` | No values. The type of an expression that does not finish. |
+| `entity` | A handle to one entity of a world. It can be compared with `==` and `!=`, and has no arithmetic. |
+| a record | One value for each declared field. |
+| `(A, B, ...)` | A [tuple]({{< relref "/language/types#tuples" >}}) holding values by position (`()` for zero elements, `(T,)` for one). |
+| a union | One of its declared cases, with that case's fields. |
+| `name[type, ...]` | A record or union with [type parameters]({{< relref "/language/generics#type-parameters" >}}), given its type arguments. |
+| `list[T]` | A [list]({{< relref "/language/lists#lists" >}}) of values of type `T`. |
+| `vec[T]` | A [vector]({{< relref "/language/lists#vectors" >}}) (contiguous growable array) of values of type `T`. |
+| `fn(A, B) -> R` | A [function value]({{< relref "/language/functions#function-values" >}}) taking an `A` and a `B` and giving an `R`. |
+| a world | One version of that world. See [the engine]({{< relref "/guides/engine#worlds" >}}). |
+
+Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
+
+## Integer types
+
+Arithmetic on every integer type wraps around past either end in every build. Code that needs overflow detection uses `checked_add`, `saturating_add` and the rest on [the library page]({{< relref "/library/bytes#integers" >}}), which cost a check only where they are called. Two integer types never mix, so `+`, `==` and every other operator require two values of the same type, and an error names both.
+
+A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `missing()` instead when the value does not fit the type its result goes to.
+
+```qdx
+fn main() -> i64 {
+  let small: u8 = 200;
+  let wrapped: u8 = small + 100;
+  let fitted: maybe[i8] = small.try_into();
+  if wrapped == 44 and i8(small) == -56 and fitted == missing() { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+A number with no written type takes its type from how it is used across the function, so `let x = 5` followed by a use that needs a `u32` makes `x` a `u32`. If nothing constrains its type, a number defaults to `i64`. Before a dot, it takes the integer type that declares the called function, so `65.byte()` is a `u8`. Counts and positions, such as `len()`, `slice` and `arg_count()`, stay `i64`.
+
+## Literals
+
+A number literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
+
+```qdx
+fn main() -> i64 { "a\tb\n\\\"\x41".len() }
+```
+
+```status
+7
+```
+
+A character literal is one byte between single quotes, and it is a number literal with the value of that byte: `'a'` is 97, so `b.byte_at(i) == 'a'` compares two `u8`s. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
+
+```qdx
+fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
+```
+
+```status
+1
+```
+
+## Tuples
+
+A tuple groups unnamed values of any types in order. `()` is the empty tuple, `(T,)` holds one value and needs the trailing comma so it is not read as a value in parentheses, and `(A, B, ...)` holds any number of values. The same forms write a tuple's type and its value, and the values are worked out left to right.
+
+An element is read by its position from 0, as in `t.0` and `t.1`, and a position past the end is refused when the program is compiled, naming the tuple's type and its size. A `let` takes a tuple apart with as many names as it has elements, as in `let (a, b) = t;`. `_` skips an element, a name can itself be a tuple of names, as in `let ((a, b), c) = t;`, and a type may follow the names, as in `let (a, b): (i64, bytes) = t;`. A `let` with the wrong number of names is refused.
+
+A tuple has every [derived function]({{< relref "/language/generics#derived-functions" >}}) its element types have, including `==`, `<`, `show`, hashing, encoding and test reports, and reflection sees its elements as fields named `0`, `1` and so on. `show` writes it as it is written in source, so `(1, "hi")` shows as `(1, "hi")`.
+
+```qdx
+fn swap[A, B](p: (A, B)) -> (B, A) { (p.1, p.0) }
+
+fn main() -> i64 {
+  let (a, b) = swap((10, 32));
+  a + b
+}
+```
+
+```status
+42
+```
+
+## never
+
+A function that does not come back is declared to return `never`. The built-in `halt` is one, and the library's `panic` is another. Because `never` is accepted as any type, a branch that stops the program can sit next to a branch that produces a value.
+
+```qdx
+fn checked(self: i64) -> i64 {
+  if self < 0 { halt(9) } else { self }
+}
+
+fn main() -> i64 { (-1).checked() }
+```
+
+```status
+9
+```

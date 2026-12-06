@@ -1,9 +1,9 @@
 ---
 title: The qdx command
-weight: 7
+weight: 1
 ---
 
-The whole toolchain is one file, `bootstrap/qdx`, together with the source next to it. Every command here is run from the root of the checkout. [Building and testing qdx]({{< relref "building" >}}) covers the build program and the tests of qdx itself.
+The whole toolchain is one file, `bootstrap/qdx`, together with the source next to it. Every command here is run from the root of the checkout. [Building and testing qdx]({{< relref "/project/building" >}}) covers the build program and the tests of qdx itself.
 
 ## Compile
 
@@ -11,7 +11,7 @@ The whole toolchain is one file, `bootstrap/qdx`, together with the source next 
 bootstrap/qdx build [<program>] [-o <output>] [--layout-seed <int>] [--target <target>]
 ```
 
-Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The targets are `x86_64-linux`, the default, and `x86_64-windows`, which writes a Windows executable. `qdx test` and `qdx bench` build for the machine they run on. `--layout-seed <int>` places functions in a deterministic order and padding chosen by the seed, used when measuring whether a timing change is real or only code alignment. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "language#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
+Compiles one program and writes an executable to `output` (default `build/out`, creating any missing parent directories). It builds for the machine `qdx` runs on, and `--target` names the target to build for instead, written as a processor family and an OS. The targets are `x86_64-linux`, the default, and `x86_64-windows`, which writes a Windows executable. `qdx test` and `qdx bench` build for the machine they run on. `--layout-seed <int>` places functions in a deterministic order and padding chosen by the seed, used when measuring whether a timing change is real or only code alignment. When `<program>` is omitted it defaults to `.` (the current directory). Options and `<program>` may appear in any order. The program is a directory, which means every `.qdx` file in it, or one `.qdx` file. Its path is written from the workspace, the directory the command runs in, because [addresses]({{< relref "/language/modules#modules" >}}) in the source are paths from there. The compiler also reads every directory the program's addresses reach. An existing file at `output` is replaced.
 
 ## Help
 
@@ -40,7 +40,7 @@ bootstrap/qdx build <program> [-o <output>] --profile-regions
 bootstrap/qdx run <program> --profile-regions [-- <argument>...]
 ```
 
-`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "language#regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
+`--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "/language/regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
 
 ```text
 game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
@@ -177,7 +177,7 @@ fn main() -> i64 {
 
 `qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
 
-- **Default (counted mode).** Compiles with exact instruction and instruction-class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "library" >}}), so the compiler can neither evaluate the body while compiling nor remove it. It subtracts the cost of calling an empty closure and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
+- **Default (counted mode).** Compiles with exact instruction and instruction-class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "/library" >}}), so the compiler can neither evaluate the body while compiling nor remove it. It subtracts the cost of calling an empty closure and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
 - **Baselines (`--save` / `--compare` / `--fail-on-regression`).** Saves deterministic baselines to `build/bench/<name>.bench` (or timed binaries to `build/bench/<name>.bins/<stem>.bin` with `--time --save <name>`), reports percentage deltas against a saved baseline, and in counted mode exits with 1 if any benchmark regresses in instructions or heap bytes (`--fail-on-regression` is ignored with `--time`).
 - **Wall-clock timing (`--time`).** Compiles without instruction-counting instrumentation and pins execution to the CPU core named by `--pin-cpu`. `--pin-cpu` is required because hybrid CPUs have performance and efficiency cores, so no single default core works across machines. Fast workloads are auto-scaled to at least 10 ms per sample, and the runner reports median time, IQR, throughput (`MB/s` or `Mops/s`), and a `[noisy]` warning when `IQR / median > 5%`. With `--compare <name> --time [--layout-seeds <K>]`, it runs 30 interleaved A/B pairs against the saved timed binary and reports the median ratio with a 95% binomial confidence interval.
 
@@ -203,4 +203,4 @@ The compiler adds `core/` to every program, reading it from beside the directory
 
 ## What it writes
 
-On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "language#tests" >}}) are checked but left out.
+On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "/language/tests" >}}) are checked but left out.

@@ -8,22 +8,22 @@ qdx is the programming language of the quadx game engine. The engine is written 
 
 It is a strict, compiled language. Values never change after they are made, every construct has one accepted form, and the compiler turns source files directly into a native Linux or Windows executable with no external toolchain.
 
-The language is at an early stage. [Status]({{< relref "status" >}}) says exactly what exists today and what does not.
+The language is at an early stage. [Status]({{< relref "/project/status" >}}) says exactly what exists today and what does not.
 
 ## Where to look
 
 | If you want to | Read |
 | --- | --- |
-| Compile and run a first program | [Start]({{< relref "start" >}}) |
-| Know every rule of the language | [The language]({{< relref "language" >}}) |
-| Write something you know from another language | [Coming from other languages]({{< relref "differences" >}}) |
-| See the usual way to build a list, a lookup or a test | [Patterns]({{< relref "patterns" >}}) |
-| Find a function | [Library]({{< relref "library" >}}) |
-| Understand a message from the compiler | [Errors]({{< relref "errors" >}}) |
-| Compile, run and test a program | [The qdx command]({{< relref "commands" >}}) |
-| Use the engine | [Engine]({{< relref "engine" >}}) |
-| Work on the compiler itself | [Internals]({{< relref "internals" >}}) |
-| Build qdx, run its tests or add one | [Building and testing qdx]({{< relref "building" >}}) |
+| Compile and run a first program | [Start]({{< relref "/learn/start" >}}) |
+| Know every rule of the language | [The language]({{< relref "/language" >}}) |
+| Write something you know from another language | [Coming from other languages]({{< relref "/guides/differences" >}}) |
+| See the usual way to build a list, a lookup or a test | [Patterns]({{< relref "/guides/patterns" >}}) |
+| Find a function | [Library]({{< relref "/library" >}}) |
+| Understand a message from the compiler | [Errors]({{< relref "/errors" >}}) |
+| Compile, run and test a program | [The qdx command]({{< relref "/tools/commands" >}}) |
+| Use the engine | [Engine]({{< relref "/guides/engine" >}}) |
+| Work on the compiler itself | [Internals]({{< relref "/internals" >}}) |
+| Build qdx, run its tests or add one | [Building and testing qdx]({{< relref "/project/building" >}}) |
 
 ## Checked examples
 

@@ -14,33 +14,65 @@
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      docsThemes =
-        pkgs:
-        pkgs.linkFarm "qdx-docs-themes" [
-          {
-            name = "hextra";
-            path = pkgs.fetchFromGitHub {
-              owner = "imfing";
-              repo = "hextra";
-              rev = "v0.13.0";
-              hash = "sha256-7wS2xUnpSkWfc0aJ9YBc7VasXZDS0m/xX3F0+cbZzeA=";
-            };
-          }
-        ];
-
       docsPagesInReadingOrder = [
         "_index"
-        "start"
-        "language"
-        "differences"
-        "patterns"
-        "library"
-        "errors"
-        "commands"
-        "engine"
-        "internals"
-        "building"
-        "status"
+        "learn/_index"
+        "learn/tour"
+        "learn/start"
+        "guides/_index"
+        "guides/differences"
+        "guides/patterns"
+        "guides/engine"
+        "language/_index"
+        "language/programs"
+        "language/types"
+        "language/functions"
+        "language/operators"
+        "language/records"
+        "language/lists"
+        "language/modules"
+        "language/tests"
+        "language/generics"
+        "language/ambients"
+        "language/regions"
+        "language/builtins"
+        "language/grammar"
+        "library/_index"
+        "library/builtin"
+        "library/bytes"
+        "library/traits"
+        "library/collections"
+        "library/io"
+        "library/testing"
+        "library/system"
+        "errors/_index"
+        "errors/source"
+        "errors/names"
+        "errors/types"
+        "errors/records"
+        "errors/type-parameters"
+        "errors/modules"
+        "errors/tests"
+        "errors/opaque-types"
+        "errors/constants"
+        "errors/worlds"
+        "errors/ambients"
+        "errors/closures"
+        "errors/os"
+        "errors/runtime"
+        "tools/_index"
+        "tools/commands"
+        "internals/_index"
+        "internals/compiler"
+        "internals/generated-code"
+        "internals/bootstrapping"
+        "internals/adding-tests"
+        "internals/reasons"
+        "internals/numbers"
+        "project/_index"
+        "project/status"
+        "project/changelog"
+        "project/building"
       ];
 
       docsSite =
@@ -48,7 +80,7 @@
         pkgs.runCommand "qdx-docs" { nativeBuildInputs = [ pkgs.hugo ]; } ''
           cp -r ${./docs} $TMPDIR/docs
           chmod -R u+w $TMPDIR/docs
-          hugo --source $TMPDIR/docs --themesDir ${docsThemes pkgs} \
+          hugo --source $TMPDIR/docs \
             --cacheDir $TMPDIR/hugo-cache --destination $out --minify --panicOnWarning
           for page in ${toString docsPagesInReadingOrder}; do
             test -f $TMPDIR/docs/content/$page.md
@@ -59,7 +91,7 @@
               | sed -E 's/\(\{\{< relref "([^"]*)" >\}\}\)/(\1)/g'
             echo
           done > $out/qdx.md
-          test "$(ls $TMPDIR/docs/content | wc -l)" = "${toString (builtins.length docsPagesInReadingOrder)}"
+          test "$(find $TMPDIR/docs/content -name '*.md' | wc -l)" = "${toString (builtins.length docsPagesInReadingOrder)}"
         '';
     in
     {
@@ -70,7 +102,6 @@
       devShells = forEachSystem (pkgs: {
         default = pkgs.mkShell {
           packages = [ pkgs.hugo ];
-          HUGO_THEMESDIR = docsThemes pkgs;
         };
       });
     };
