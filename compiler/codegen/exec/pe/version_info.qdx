@@ -1,0 +1,95 @@
+const version_kind = 16
+
+const version_number = 1
+
+const block_alignment = 4
+
+const length_size = 2
+
+const binary_value = 0
+
+const text_value = 1
+
+const fixed_info_signature = 0xFEEF04BD
+
+const fixed_info_version = 0x00010000
+
+const all_file_flags = 0x3F
+
+const windows_nt_32 = 0x00040004
+
+const application_file = 1
+
+const english_us = 0x0409
+
+const unicode_code_page = 0x04B0
+
+const string_table_key = "040904B0"
+
+const half_word_bits = 16
+
+const fixed_info_at = 40
+
+fn utf16(self: bytes) -> bytes { self.folded_ascii(0) }
+
+fn folded_ascii(self: bytes, at: i64) -> bytes {
+  if at == self.len() { "" } else { self.slice(at, at + 1) ++ "\x00" ++ self.folded_ascii(at + 1) }
+}
+
+fn aligned_after_length(self: bytes) -> bytes {
+  self ++ zeros((length_size + self.len()).rounded_up(block_alignment) - length_size - self.len())
+}
+
+fn joined_aligned(self: list[bytes]) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => match tail {
+      nil() => head,
+      cons(_, _) => head.padded_to(block_alignment) ++ tail.joined_aligned()
+    }
+  }
+}
+
+fn block(key: bytes, kind: i64, value: bytes, value_length: i64, children: list[bytes]) -> bytes {
+  let with_key = (value_length.le16() ++ kind.le16() ++ (key ++ "\x00").utf16()).aligned_after_length();
+  let content = if children == [] { with_key ++ value }
+    else { (with_key ++ value).aligned_after_length() ++ children.joined_aligned() };
+  (length_size + content.len()).le16() ++ content
+}
+
+fn text_block(key: bytes, text: bytes) -> bytes {
+  block(key, text_value, (text ++ "\x00").utf16(), text.len() + 1, [])
+}
+
+fn number_at(self: list[i64], index: i64) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => if index == 0 { head } else { tail.number_at(index - 1) }
+  }
+}
+
+fn fixed_info(numbers: list[i64]) -> bytes {
+  let high = (numbers.number_at(0) << half_word_bits) | numbers.number_at(1);
+  let low = (numbers.number_at(2) << half_word_bits) | numbers.number_at(3);
+  fixed_info_signature.le32() ++ fixed_info_version.le32() ++ high.le32() ++ low.le32() ++ high.le32() ++ low.le32()
+    ++ all_file_flags.le32() ++ 0.le32() ++ windows_nt_32.le32() ++ application_file.le32() ++ 0.le32()
+    ++ 0.le32() ++ 0.le32()
+}
+
+pub fn version_resources(self: package@compiler/check/checked) -> list[resource] {
+  let strings = block(string_table_key, text_value, "", 0, [text_block("FileDescription", self.name),
+    text_block("FileVersion", self.version), text_block("ProductName", self.name), text_block("ProductVersion", self.version)]);
+  let translation = english_us.le16() ++ unicode_code_page.le16();
+  let languages = block("VarFileInfo", text_value, "", 0, [block("Translation", binary_value, translation, translation.len(), [])]);
+  let fixed = fixed_info(self.numbers);
+  [resource(kind: version_kind, number: version_number,
+    data: block("VS_VERSION_INFO", binary_value, fixed, fixed.len(), [block("StringFileInfo", text_value, "", 0, [strings]), languages]))]
+}
+test version_resources_put_the_version_where_windows_reads_its_numbers {
+  let p = package@compiler/check/checked(name: "mosaic", version: "1.2.3.4", numbers: [1, 2, 3, 4]);
+  let data = p.version_resources().mapped(|r| r.data).joined("");
+  p.version_resources().mapped(|r| r.kind) == [version_kind] and i64(data.u16_le_at(0)) == data.len()
+    and i64(data.u32_le_at(fixed_info_at)) == fixed_info_signature
+    and i64(data.u32_le_at(fixed_info_at + 8)) == (1 << half_word_bits) | 2
+    and i64(data.u32_le_at(fixed_info_at + 12)) == (3 << half_word_bits) | 4
+}

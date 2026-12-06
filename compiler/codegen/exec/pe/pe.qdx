@@ -18,7 +18,8 @@ fn exit_import() -> imported@compiler/codegen/destination {
   imported@compiler/codegen/destination(library: "ntdll.dll", name: "NtTerminateProcess")
 }
 
-pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination], resources: list[resource]) -> bytes {
+pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination], resources: list[resource],
+  package: maybe[bytes]) -> bytes {
   let libraries = imports.by_library();
   let layout = libraries.layout_of();
   let headers_end = headers_size.rounded_up(file_alignment);
@@ -38,12 +39,23 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
     data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
     data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
       size: layout.lookups_at - layout.addresses_at)];
-  let image_size = resources_address + resource_table.len().rounded_up(section_alignment);
-  headers(code_section, [import_section, code_section, resource_section], image_size, directories)
-    ++ import_bytes ++ code_bytes ++ resource_bytes
+  let package_address = resources_address + resource_table.len().rounded_up(section_alignment);
+  let package_text = match package {
+    missing() => "",
+    found(json) => json ++ "\x00"
+  };
+  let package_bytes = package_text.padded_to(file_alignment);
+  let package_sections = if package_text.len() == 0 { [] } else {
+    [section(name: ".pkgnote", address: package_address, size: package_text.len(),
+      file_at: resource_section.file_at + resource_bytes.len(), file_size: package_bytes.len(),
+      flags: contains_initialized_data | memory_read)]
+  };
+  let image_size = package_address + package_text.len().rounded_up(section_alignment);
+  headers(code_section, [import_section, code_section, resource_section] ++ package_sections, image_size, directories)
+    ++ import_bytes ++ code_bytes ++ resource_bytes ++ package_bytes
 }
 test pe_image_asks_for_the_newest_windows_the_loader_accepts_without_a_manifest {
-  let img = "\xC3".pe_image([exit_import()], []);
+  let img = "\xC3".pe_image([exit_import()], [], missing());
   i64(img.u16_le_at(os_version_at)) == 6 and i64(img.u16_le_at(os_version_at + 2)) == 2
     and i64(img.u16_le_at(subsystem_version_at)) == 6 and i64(img.u16_le_at(subsystem_version_at + 2)) == 2
 }
@@ -51,7 +63,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = imported@compiler/codegen/destination(library: "a.dll", name: "One");
   let two = imported@compiler/codegen/destination(library: "a.dll", name: "Two");
   let functions = [one, two, exit_import()];
-  let img = "\xC3".pe_image(functions, []);
+  let img = "\xC3".pe_image(functions, [], missing());
   let code_at = i64(img.u32_le_at(entry_at));
   let directory_at = headers_size.rounded_up(file_alignment);
   let first_library_slots = i64(img.u32_le_at(directory_at + first_thunk_at));
