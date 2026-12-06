@@ -35,11 +35,20 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
   let resource_section = section(name: ".rsrc", address: resources_address, size: resource_table.len(),
     file_at: code_section.file_at + code_bytes.len(), file_size: resource_bytes.len(),
     flags: contains_initialized_data | memory_read);
+  let config_address = resources_address + resource_table.len().rounded_up(section_alignment);
+  let config_table = load_config_section(config_address);
+  let config_bytes = config_table.padded_to(file_alignment);
+  let config_section = section(name: ".rdata", address: config_address, size: config_table.len(),
+    file_at: resource_section.file_at + resource_bytes.len(), file_size: config_bytes.len(),
+    flags: contains_initialized_data | memory_read);
   let directories = [data_directory(index: import_directory, address: imports_address, size: layout.addresses_at),
     data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
+    data_directory(index: base_relocation_directory, address: config_address + cookie_relocations_at,
+      size: cookie_relocations_size),
+    data_directory(index: load_config_directory, address: config_address, size: load_config_size),
     data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
       size: layout.lookups_at - layout.addresses_at)];
-  let package_address = resources_address + resource_table.len().rounded_up(section_alignment);
+  let package_address = config_address + config_table.len().rounded_up(section_alignment);
   let package_text = match package {
     missing() => "",
     found(json) => json ++ "\x00"
@@ -47,17 +56,19 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
   let package_bytes = package_text.padded_to(file_alignment);
   let package_sections = if package_text.len() == 0 { [] } else {
     [section(name: ".pkgnote", address: package_address, size: package_text.len(),
-      file_at: resource_section.file_at + resource_bytes.len(), file_size: package_bytes.len(),
+      file_at: config_section.file_at + config_bytes.len(), file_size: package_bytes.len(),
       flags: contains_initialized_data | memory_read)]
   };
   let image_size = package_address + package_text.len().rounded_up(section_alignment);
-  headers(code_section, [import_section, code_section, resource_section] ++ package_sections, image_size, directories)
-    ++ import_bytes ++ code_bytes ++ resource_bytes ++ package_bytes
+  headers(code_section, [import_section, code_section, resource_section, config_section] ++ package_sections, image_size,
+    directories) ++ import_bytes ++ code_bytes ++ resource_bytes ++ config_bytes ++ package_bytes
 }
-test pe_image_asks_for_the_newest_windows_the_loader_accepts_without_a_manifest {
+test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
   let img = "\xC3".pe_image([exit_import()], [], missing());
-  i64(img.u16_le_at(os_version_at)) == 6 and i64(img.u16_le_at(os_version_at + 2)) == 2
-    and i64(img.u16_le_at(subsystem_version_at)) == 6 and i64(img.u16_le_at(subsystem_version_at + 2)) == 2
+  let major = windows_minimum_major@compiler/codegen/target;
+  let minor = windows_minimum_minor@compiler/codegen/target;
+  i64(img.u16_le_at(os_version_at)) == major and i64(img.u16_le_at(os_version_at + 2)) == minor
+    and i64(img.u16_le_at(subsystem_version_at)) == major and i64(img.u16_le_at(subsystem_version_at + 2)) == minor
 }
 test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = imported@compiler/codegen/destination(library: "a.dll", name: "One");
@@ -71,7 +82,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let slots = functions.import_addresses();
   let slot_of: fn(imported@compiler/codegen/destination) -> i64 = |f|
     code_at + slots.value_of(to_import@compiler/codegen/destination(function: f).key@compiler/codegen/x86()).unwrap_or(0);
-  img.byte_at(img.len() - 2 * file_alignment) == 0xC3
+  img.byte_at(img.len() - 3 * file_alignment) == 0xC3
     and slot_of(one) == first_library_slots and slot_of(two) == first_library_slots + thunk_size
     and slot_of(exit_import()) == second_library_slots
 }
