@@ -23,7 +23,7 @@ Status: mostly built, 24 November 2026. `test` declarations, tests as library co
 
 ## Later steps
 
-- **Cached results (`T1`, built).** A test's result is kept with a hash of every declaration and embedded file it reaches, and is re-run only when that hash changes. Tests cannot read arguments or their environment, and start in an empty directory, so the hash covers everything that decides the result. The hash is BLAKE3 from `std/crypto/blake3` (`H2`).
+- **Cached results (`T1`, built).** A test's result is kept with a hash of every declaration and embedded file it reaches, and is re-run only when that hash changes. This is sound because a test's result depends only on the code it reaches and the compiler that built it, which the key covers. Anything whose result can change between two runs stands behind a capability, and a test is given none, as `capabilities.md` lays out. Addresses are the one exception left, until its opaque `pointer` is built. The hash is BLAKE3 from `std/crypto/blake3` (`H2`).
 - **Mutation runs (`T2`, built).** `qdx test --mutants <program> <function>` changes one operator, comparison or branch at a time in the checked tree of that function, runs its tests, and lists the changes no test caught. A test's subject says which tests to run. This is the built-in form of the rule "name the change that would make the test fail".
 - **Generated inputs (`T3`, open).** Seeded generated inputs with shrinking, in the style of Hypothesis and deterministic simulation testing, fit the engine's determinism. They need their own design.
 
