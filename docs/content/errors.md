@@ -2452,7 +2452,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'target os' block has no branch for linux: give a branch for every OS
+a 'target os' block has no branch for linux, windows: give a branch for every OS
 ```
 
 A [`target os` block]({{< relref "language#code-for-each-os" >}}) has a branch for each OS the compiler builds for, and the message names the ones it lacks. Add a branch for each, holding that OS's version of the declarations.
@@ -2491,7 +2491,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-no OS named 'macos': the compiler targets linux
+no OS named 'macos': the compiler targets linux, windows
 ```
 
 The branch names an OS the compiler cannot build for. Remove it, or check the spelling against the OSes the message lists.
@@ -2539,13 +2539,32 @@ a 'target os' block sits at the top level of a file, not inside another
 
 A branch already holds the declarations of one OS. Move the inner block's declarations into the branch.
 
+### is declared only in a branch for ...
+
+```qdx
+target os {
+  linux => {
+    fn page_size_hint() -> i64 { 4096 }
+  },
+  windows => { }
+}
+
+fn main() -> i64 { page_size_hint() }
+```
+
+```error
+'page_size_hint' is declared only in a branch for linux, so code outside such a branch cannot use it
+```
+
+Every build checks the program for every OS, so code outside a branch, or in a branch for another OS, can use only what that OS declares too. Declare the name in every branch, or call it only from the branch that declares it.
+
 ### runs a Linux system call, so it cannot be built for ...
 
 ```text
 'raw_kernel_call' runs a Linux system call, so it cannot be built for x86_64-windows
 ```
 
-Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is the call. Today every function of `std` that reaches the OS, such as `print` or `read_file@std/io`, reaches it through the Linux branch of its `target os` block, so such a program stops here, at a place in `std/os/linux`, until the Windows branches are written.
+Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is the call. A function of `std` that reaches the OS, such as `print` or `read_file@std/io`, uses the Windows branch of its `target os` block when built for Windows, so it never meets this. Until that branch is written it stops while running instead, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
 
 ### is not built for ... yet
 

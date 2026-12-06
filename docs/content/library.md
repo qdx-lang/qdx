@@ -711,7 +711,7 @@ A
 
 ## The OS layer
 
-`std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself.
+`std/sys` holds what every OS gives in its own way, grouped by job, with each job's code for every OS beside the others in one [`target os` block]({{< relref "language#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches are not written yet, and each of their functions stops with a message that names it, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
 
 `std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 

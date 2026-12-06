@@ -151,6 +151,9 @@ A `target os` block declares what differs between the operating systems the comp
 target os {
   linux => {
     const path_separator = "/"
+  },
+  windows => {
+    const path_separator = "\\"
   }
 }
 
@@ -161,8 +164,9 @@ fn main() -> i64 { path_separator.len() }
 1
 ```
 
-- Every OS has a branch, and there is no `_` branch, for the reason a `match` has none. The compiler builds only for Linux today, so a block has one branch, `linux`. When it gains a second OS, it refuses every block without a branch for that OS, and the refusals list what is left to write.
+- Every OS has a branch, `linux` and `windows`, and there is no `_` branch, for the reason a `match` has none. A block without a branch for an OS is refused, and the refusals list what is left to write.
 - A branch holds declarations written as at the top level of a file, with `pub`, notes and tests as anywhere else. A name declared in a branch belongs to its directory like any other, used bare there and with its address elsewhere.
+- A build keeps the branch for the OS it builds for, and checks the whole program once more for every other OS, so a mistake in a branch for another OS is found on any machine. A name declared in the branches for only some OSes can be used only from those branches. The checking costs a build its checking time again for each other OS.
 - A block sits at the top level of a file, never inside a branch or a function. A function whose body differs per OS calls a function that the block declares, so every OS's version is in one place.
 
 ## Functions

@@ -2,7 +2,15 @@ record place { module: bytes, public: bool }
 
 record resolver {
   places: map[bytes, place], builtins: map[bytes, bool], module: bytes, program_module: bytes, type_params: list[bytes],
-  case_names: map[bytes, bool]
+  case_names: map[bytes, bool], elsewhere: map[bytes, list[bytes]]
+}
+
+fn refused_elsewhere(self: resolver, at: pos@compiler/source, identity: bytes) -> i64 {
+  match self.elsewhere.value_of(identity) {
+    missing() => 0,
+    found(oses) => fail@compiler/report(at, "'" ++ identity.bare_name@compiler/source() ++ "' is declared only in a branch for "
+      ++ oses.joined(", ") ++ ", so code outside such a branch cannot use it")
+  }
 }
 
 fn with_case_names(self: list[case_decl@compiler/source], names: map[bytes, bool]) -> map[bytes, bool] {
@@ -213,7 +221,10 @@ fn addressed(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
   else {
     let identity = path.identity_in@compiler/source(self.program_module, bare);
     match self.place_in(identity, path) {
-      missing() => fail@compiler/report(at, "'" ++ bare ++ "' is not declared in " ++ path),
+      missing() => {
+        self.refused_elsewhere(at, identity);
+        fail@compiler/report(at, "'" ++ bare ++ "' is not declared in " ++ path)
+      },
       found(value) =>
         if value.public or path == self.module { identity }
         else { fail@compiler/report(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
@@ -249,7 +260,16 @@ test bare_resolved_looks_in_its_directory_then_core_then_the_root_of_std {
 
 fn name_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
   if name.has_address@compiler/source() { self.addressed(at, name) }
-  else { self.bare_resolved(name).unwrap_or(self.module.identity_in@compiler/source(self.program_module, name)) }
+  else {
+    match self.bare_resolved(name) {
+      found(identity) => identity,
+      missing() => {
+        let identity = self.module.identity_in@compiler/source(self.program_module, name);
+        self.refused_elsewhere(at, identity);
+        identity
+      }
+    }
+  }
 }
 
 fn value_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
@@ -262,7 +282,9 @@ fn value_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes
           and not shape_function_names@compiler/check/builtins().contains(name) {
           prelude_missed = true
         };
-        self.module.identity_in@compiler/source(self.program_module, name)
+        let identity = self.module.identity_in@compiler/source(self.program_module, name);
+        self.refused_elsewhere(at, identity);
+        identity
       }
     }
   }
@@ -668,7 +690,7 @@ pub fn program_suggestions(self: program@compiler/source) -> map[bytes, bytes] {
 test program_suggestions_indexes_unique_public_items {
   let a = "pub const k = 1\npub record pt { x: i64 }\npub union opt { yes(), no() }\npub world w keeps 2 { pt }\npub trait tr { fn show(self: self) -> bytes }\npub fn helper() -> i64 { 1 }\npub fn dup() -> i64 { 1 }\nfn secret() -> i64 { 0 }\n";
   let b = "pub fn dup() -> i64 { 2 }\n";
-  let combined = [tokenize@compiler/lex("mod_a/a.qdx", a), tokenize@compiler/lex("mod_b/b.qdx", b)].parse_program@compiler/parse("app");
+  let combined = [tokenize@compiler/lex("mod_a/a.qdx", a), tokenize@compiler/lex("mod_b/b.qdx", b)].parse_program@compiler/parse("app", linux_os@compiler/source);
   let sug = combined.with_names_resolved("app").program.program_suggestions();
   sug.value_of("k") == found(value: "k@mod_a")
     and sug.value_of("pt") == found(value: "pt@mod_a")
@@ -791,7 +813,8 @@ pub fn with_names_resolved(self: program@compiler/source, program_module: bytes)
   let r = resolver(places: self.program_places(),
     builtins: builtin_signatures@compiler/check/builtins([]).builtin_names(empty_map())
       .with_builtin_types(["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"]),
-    module: program_module, program_module: program_module, type_params: [], case_names: self.program_case_names());
+    module: program_module, program_module: program_module, type_params: [], case_names: self.program_case_names(),
+    elsewhere: self.elsewhere);
   region {
     r.check_public_funcs(self, self.funcs);
     r.check_public_records(self, self.records);
@@ -844,11 +867,11 @@ test prelude_repeats_refused_keeps_a_name_only_the_root_of_std_declares {
 
 fn prelude_test_program(core_source: bytes, std_source: bytes, app_source: bytes) -> program@compiler/source {
   [tokenize@compiler/lex("core/c.qdx", core_source), tokenize@compiler/lex("std/s.qdx", std_source),
-    tokenize@compiler/lex("app/a.qdx", app_source)].parse_program@compiler/parse("app")
+    tokenize@compiler/lex("app/a.qdx", app_source)].parse_program@compiler/parse("app", linux_os@compiler/source)
 }
 
 fn prelude_test_resolver(core_source: bytes, std_source: bytes, app_source: bytes) -> resolver {
   let prog = prelude_test_program(core_source, std_source, app_source);
   resolver(places: prog.program_places(), builtins: empty_map(), module: "app", program_module: "app", type_params: [],
-    case_names: prog.program_case_names())
+    case_names: prog.program_case_names(), elsewhere: prog.elsewhere)
 }

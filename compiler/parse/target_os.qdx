@@ -2,7 +2,7 @@ const target_word = "target"
 
 const os_word = "os"
 
-fn target_oses() -> list[bytes] { ["linux"] }
+fn target_oses() -> list[bytes] { target_oses@compiler/source() }
 
 record os_branches { named: list[bytes], done: program@compiler/source }
 
@@ -22,14 +22,17 @@ fn parse_target_os(self: type_names, tokens: list[token@compiler/lex], done: pro
   };
   parsed(value: branches.value.done, rest: branches.rest)
 }
-test parse_target_os_adds_a_branch_s_declarations_to_the_program {
-  let tokens = tokenize@compiler/lex("a.qdx", "target os { linux => { pub record r { x: i64 } fn f() -> i64 { 1 } } }");
-  let prog = no_type_names().parse_target_os(tokens, empty_program()).value;
-  prog.funcs.len() == 1 and prog.records.len() == 1 and prog.public.contains("r")
+test parse_target_os_keeps_the_declarations_of_the_os_it_parses_for {
+  let tokens = tokenize@compiler/lex("a.qdx",
+    "target os { linux => { pub record r { x: i64 } fn f() -> i64 { 1 } }, windows => { fn g() -> i64 { 2 } } }");
+  let linux = no_type_names().parse_target_os(tokens, empty_program()).value;
+  let windows = (no_type_names() with { os: windows_os@compiler/source }).parse_target_os(tokens, empty_program()).value;
+  linux.funcs.mapped(|f| f.name) == ["f"] and linux.records.len() == 1 and linux.public.contains("r")
+    and windows.funcs.mapped(|f| f.name) == ["g"] and windows.records.len() == 0
 }
-test parse_target_os_refuses_a_block_without_a_branch_for_linux
-  stops "a 'target os' block has no branch for linux: give a branch for every OS" {
-  no_type_names().parse_target_os(tokenize@compiler/lex("a.qdx", "target os { }"), empty_program())
+test parse_target_os_refuses_a_block_without_a_branch_for_every_os
+  stops "a 'target os' block has no branch for windows: give a branch for every OS" {
+  no_type_names().parse_target_os(tokenize@compiler/lex("a.qdx", "target os { linux => { } }"), empty_program())
 }
 test parse_target_os_needs_os_after_target stops "expected 'os' after 'target' but found name 'arch'" {
   no_type_names().parse_target_os(tokenize@compiler/lex("a.qdx", "target arch { linux => { } }"), empty_program())
@@ -48,8 +51,11 @@ fn os_branches_loop(self: type_names, tokens: list[token@compiler/lex], so_far: 
   if so_far.named.contains(os.value) {
     fail@compiler/report(tokens.first().at, "'" ++ os.value ++ "' has two branches in this 'target os' block")
   };
-  let items = self.branch_items(os.rest.expect_sym("=>").expect_sym("{"), so_far.done);
-  let now = os_branches(named: cons(head: os.value, tail: so_far.named), done: items.value);
+  let opened = os.rest.expect_sym("=>").expect_sym("{");
+  let items = self.branch_items(opened, if os.value == self.os { so_far.done } else { empty_program() });
+  let kept = if os.value == self.os { items.value }
+    else { so_far.done.with_elsewhere(items.value.declared_names(), os.value) };
+  let now = os_branches(named: cons(head: os.value, tail: so_far.named), done: kept);
   if items.rest.is_sym(",") { self.os_branches_loop(items.rest.after(), now) }
   else { parsed(value: now, rest: items.rest.expect_sym("}")) }
 }
@@ -64,7 +70,7 @@ test os_branches_loop_refuses_a_catch_all_branch
     os_branches(named: [], done: empty_program()))
 }
 test os_branches_loop_refuses_an_os_the_compiler_does_not_target
-  stops "no OS named 'macos': the compiler targets linux" {
+  stops "no OS named 'macos': the compiler targets linux, windows" {
   no_type_names().os_branches_loop(tokenize@compiler/lex("a.qdx", "linux => { }, macos => { } }"),
     os_branches(named: [], done: empty_program()))
 }
