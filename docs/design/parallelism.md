@@ -1,16 +1,16 @@
 # Deterministic fork-join parallelism (`P11`)
 
-Status: decided 24 November 2026, not yet built. Depends on `F1b` (closures, built), `D1` (Linux growing stack, built; worker stacks in `stack.md` land with this track) and shared atomic heap chunking below.
+Status: decided 24 November 2026, not yet built. Depends on `F1b` (closures, built), `D1` (Linux growing stack is built, while worker stacks in `stack.md` land with this track) and shared atomic heap chunking below.
 
 ## Requirements
 
 In order of importance:
 
 1. **Bit-for-bit determinism.** A parallel program produces the exact same value, output and stop behaviour as its sequential equivalent, on any core count and under any thread schedule.
-2. **Data-race freedom by construction.** Values in qdx are immutable; parallelism exposes no shared mutable memory, no locks to user code and no raw thread spawning.
-3. **Zero copy on join.** Returning a large record, list or `bytes` value from a parallel branch copies nothing; only the result word (or words) crosses back to the parent.
+2. **No data races.** Values in qdx are immutable, so parallelism exposes no shared mutable memory, no locks to user code and no raw thread spawning.
+3. **Zero copy on join.** Returning a large record, list or `bytes` value from a parallel branch copies nothing, because only the result word (or words) crosses back to the parent.
 4. **No cost to sequential programs.** A program that never calls a parallel primitive runs with one thread, no worker pool and no atomic instructions on the heap path.
-5. **Library API over minimal primitives.** The compiler and runtime provide one fork-join primitive (`join`); higher-level patterns (`par_map`, `par_fold`, parallel BLAKE3 Merkle hashing, parallel test/case execution) live in `core` and `std`.
+5. **Library API over minimal primitives.** The compiler and runtime provide one fork-join primitive (`join`), while higher-level patterns (`par_map`, `par_fold`, parallel BLAKE3 Merkle hashing, parallel test/case execution) live in `core` and `std`.
 6. **Everything in-house, no arbitrary magic numbers.** Worker count comes from the machine's CPU affinity mask (`sched_getaffinity`), not a hard-coded constant.
 
 ## API model

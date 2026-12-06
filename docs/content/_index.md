@@ -6,7 +6,7 @@ cascade:
 
 qdx is the programming language of the quadx game engine. The engine is written in it, and so are its own compiler, standard library and build program.
 
-It is a strict, compiled language. Values never change after they are made, every construct has exactly one accepted form, and the compiler turns source files directly into a Linux executable with nothing else involved.
+It is a strict, compiled language. Values never change after they are made, every construct has one accepted form, and the compiler turns source files directly into a native Linux or Windows executable with no external toolchain.
 
 The language is at an early stage. [Status]({{< relref "status" >}}) says exactly what exists today and what does not.
 

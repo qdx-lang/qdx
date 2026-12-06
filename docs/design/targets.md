@@ -2,17 +2,19 @@
 
 Status: decided 27 November 2026, steps 1 to 6 and 7a built. qdx will run on Windows as well as Linux. When this was decided, Linux was assumed in `core/sys`, `std` and `codegen/exec`, and nothing marked where in source. This design makes the target a concept of the compiler, gives source one checked way to choose code per OS, and keeps every OS-specific piece in a place named for its OS.
 
-## What is wrong today
+## What was wrong originally
 
-The only way to reach the OS is `raw_kernel_call`, which runs a Linux system call by number. Windows has no stable system call numbers, since they change between Windows builds, and a program is expected to call functions that system DLLs such as `kernel32.dll` export. The primitive everything rests on has no Windows counterpart.
+Before steps 1 to 6 and 7a landed:
 
-`core/sys` holds four kinds of thing in one file. There are facts about the machine, such as `word_size` and `page_size`, numbers from the Linux ABI, such as system call numbers, `open` flags and `stat` offsets, the compiler's own runtime layout, such as the instruction counter slots, and the `io` capability. Only the second kind is Linux's, but nothing separates it.
+The only way to reach the OS was `raw_kernel_call`, which ran a Linux system call by number. Windows has no stable system call numbers, since they change between Windows builds, and a program is expected to call functions exported by system DLLs such as `ntdll.dll` and `kernel32.dll`.
 
-`print` in `core`, and all of `std/io` and `std/process`, call Linux system calls by number, so there is no portable function with a Linux implementation behind it. Source has no way to say that a declaration is for one OS.
+`core/sys` held four kinds of thing in one file: machine constants (`word_size`, `page_size`), Linux ABI numbers (system call numbers, `open` flags, `stat` offsets), runtime counter slots, and the `io` capability. Step 4 split these into `core/machine`, `core/io.qdx`, `std/os/linux` and `std/sys`.
 
-The compiler wrote ELF only, until step 6 added PE. Before step 3 gathered Linux runtime code under `compiler/codegen/exec/` (`start/linux`, `memory/linux`, `machine/linux`, `profile`, `elf`), Linux was spread through the code generator (`halt`/`raw_stop` emitting `exit`/`write`, `brk`, `SIGSEGV` stack growth, `SIGILL` machine checks, region profile output, and Linux startup arguments). `raw_kernel_call` still emits Linux `syscall` directly from `codegen/`.
+`print` in `core`, along with `std/io` and `std/process`, called Linux system calls directly, and source had no way to declare OS-specific code. Steps 2, 4 and 7a added `target os` blocks (`linux` and `windows`) and the portable `std/sys` layer.
 
-The `io` capability gates `raw_kernel_call` itself, a Linux mechanism, instead of the portable functions a program calls. On Windows the gate would have to be built again.
+The compiler wrote ELF only until step 6 added PE, and before step 3 gathered Linux runtime code under `compiler/codegen/exec/` (`start/linux`, `memory/linux`, `machine/linux`, `profile`, `elf`), Linux was spread through the code generator. `raw_kernel_call` still emits Linux `syscall` directly from `codegen/` (now gated by `extern qdx` and `io`).
+
+The `io` capability previously gated `raw_kernel_call` directly instead of the portable functions a program calls. Step 5 and `capabilities.md` steps 1 to 3 replaced that with capability declarations on portable functions and `extern` blocks.
 
 ## Which standards apply
 
@@ -26,7 +28,7 @@ qdx follows a standard only where something outside it reads the result.
 
 A target is a processor family and an OS, `x86_64-linux` or `x86_64-windows`. `qdx build`, `run`, `test` and `bench` build for the machine the compiler runs on, and `--target` names another. The processor level is a separate setting and fixed at `x86-64-v3`, the only level qdx supports, so it needs no flag until a second level arrives.
 
-Each target records in the compiler its minimum OS version and the reason for it, which is the oldest version that has every feature its runtime calls. Linux stays at 5.14, because the growing stack needs `AT_MINSIGSTKSZ`. The Windows minimum is whatever the Windows runtime turns out to need, worked out the same way and not picked in advance. Step 6 first set it at Windows 7 SP1, the first release that keeps the `ymm` registers AVX2 uses. On 6 December 2026 the owner chose to raise it for what a newer release gives: Windows 10 version 1809, build 17763, which has real console handles and `WaitOnAddress` from Windows 8, renaming over an open file with POSIX semantics from version 1607, and is the oldest release Microsoft still supports, as LTSC 2019 until January 2029. With it the runtime calls `ntdll.dll` alone.
+Each target records in the compiler its minimum OS version and the reason for it, which is the oldest version that has every feature its runtime calls. Linux stays at 5.14, because the growing stack needs `AT_MINSIGSTKSZ`. The Windows minimum is whatever the Windows runtime turns out to need, worked out the same way and not picked in advance. Step 6 first set it at Windows 7 SP1, the first release that keeps the `ymm` registers AVX2 uses. On 6 December 2026 the owner raised the Windows floor to Windows 10 version 1809, build 17763, which gives real console handles and `WaitOnAddress` from Windows 8, POSIX rename-over-open semantics from version 1607, and LTSC 2019 support until January 2029. With it the runtime calls `ntdll.dll` alone.
 
 The minimum is enforced where the OS allows it to cost nothing.
 
@@ -91,7 +93,7 @@ The capability belongs on what a program calls, not on how the OS is reached.
 - **The entry binds every ambient whose type is `()`.** Such an ambient carries no value, so it can only mean permission, and `main` holds every capability. Nothing in the compiler names `io` or the module that declares it.
 - **A test gets no ambients.** A test that reaches `read_file` fails with the ordinary error that `io` is not bound, which replaces the name checks on `raw_kernel_call` and `raw_args` in `compiler/check/func/tests.qdx` and `compiler/check/tests/tests.qdx`.
 - **The portable functions declare what they need.** `print`, `read_file` and the rest say `using (io)`, and the arguments a program was started with become a second capability, `arguments`, required by `arg_count` and `arg`, whose builtins become `raw_arg_count` and `raw_arg`.
-- **The compiler names no capability.** `find_io_ambient` and the special case for `raw_kernel_call` in ambient inference are deleted. This step also left `raw_kernel_call` and the functions of `extern` blocks unchecked, which let a test reach the OS, and `capabilities.md` replaces that with one rule: every function whose body is not qdx code is declared in an `extern` block and names a capability, which the compiler checks without knowing which.
+- **The compiler names no capability.** `find_io_ambient` and the special case for `raw_kernel_call` in ambient inference are deleted. That step initially left `raw_kernel_call` and the functions of `extern` blocks unchecked, which let a test reach the OS. `capabilities.md` replaced that with a single rule requiring every function whose body is not qdx code to be declared in an `extern` block with a capability, which the compiler checks without knowing which capability it is.
 - **A declared capability is a requirement.** With nothing in a body reaching `io`, a function asks for it by naming it in `using`, so inference starts each function with the capabilities it declares, its callers inherit them, and a declared capability is never unused. A non-capability ambient still has to be read.
 - **No code grants itself a capability.** `with` refuses to bind an ambient of type `()`, decided on 5 December 2026 when building this step. Without the rule any function, a test among them, could write `with io = () { ... }`, and the static check is all that keeps a test from the file system since Landlock was removed. A test is checked for capabilities before any function value is, so a test that reaches `io` is named itself, not through the list of tests that takes it as a value.
 

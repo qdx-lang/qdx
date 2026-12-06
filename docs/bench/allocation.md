@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in `f5b7d34`; re-run `qdx bench` to refresh).
+Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -25,4 +25,4 @@ Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in 
 
 ## Notes
 
-- Constructs 1,000,000 8-field `cell` records in a tail-recursive loop and sums `c.a`; record unboxing keeps all fields in registers with `0 B` heap allocation.
+- Constructs 1,000,000 8-field `cell` records in a tail-recursive loop and sums `c.a`. Record unboxing keeps all fields in registers with `0 B` heap allocation.

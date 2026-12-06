@@ -5,7 +5,7 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in `f5b7d34`; re-run `qdx bench` to refresh).
+Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -31,5 +31,5 @@ Recorded at `a1fb9f8` (predates the `std/bench` + `opaque` harness migration in 
 
 ## Notes
 
-- Uses 8-way AVX2 (`u32x8`) for inputs `>= 8 KiB` and scalar compression for smaller chunks; constant `48 B` heap is the returned 32-byte digest header + payload.
+- Uses 8-way AVX2 (`u32x8`) for inputs `>= 8 KiB` and scalar compression for smaller chunks. The constant `48 B` heap is the returned 32-byte digest header and payload.
 - Run larger sizes on demand with `bootstrap/qdx bench benches/blake3 --size 1048576 --time --pin-cpu <core>`.

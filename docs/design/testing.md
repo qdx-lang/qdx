@@ -1,6 +1,6 @@
 # Testing
 
-Status: mostly built, 24 November 2026. `test` declarations, tests as library code (`core/report.qdx`, `std/testing`, `program_tests()`), test reports, `qdx test` (tests refused at compile time if they reach an OS call), cached test results (`T1`, two-tier BLAKE3 semantic cache + stat manifest under `build/test/`, with `--no-cache`), mutation runs (`T2`, `qdx test --mutants <program> <function>` over `compiler/check/checked/` with BLAKE3 result/killed caches and timeout protection) and static coverage (`qdx test --coverage`, `compiler/test/coverage/`) are built and documented in `docs/content/language.md` under Tests, `docs/content/library.md` under Testing, `docs/content/commands.md` and `docs/content/internals.md`. Only generated inputs (`T3`) remain below. This is the "Tests" part of "The qdx commands" in `modules.md`.
+Status: mostly built, 24 November 2026. `test` declarations, tests as library code (`core/report.qdx`, `std/testing`, `program_tests()`), test reports, `qdx test` (tests refused at compile time if they reach any capability such as `io` or `arguments`), cached test results (`T1`, two-tier BLAKE3 semantic cache + stat manifest under `build/test/`, with `--no-cache`), mutation runs (`T2`, `qdx test --mutants <program> <function>` over `compiler/check/checked/` with BLAKE3 result/killed caches and timeout protection) and static coverage (`qdx test --coverage`, `compiler/test/coverage/`) are built and documented in `docs/content/language.md` under Tests, `docs/content/library.md` under Testing, `docs/content/commands.md` and `docs/content/internals.md`. Only generated inputs (`T3`) remain below. This is the "Tests" part of "The qdx commands" in `modules.md`.
 
 ## Requirements still to meet
 
@@ -17,7 +17,7 @@ Status: mostly built, 24 November 2026. `test` declarations, tests as library co
 
 ### What stays outside
 
-- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They are the compiler suite's cases in `tasks/cases/`, not `test` declarations. A world's generated functions are the language's own too; a program's tests check its own functions that use a world.
+- **The compiler's own behaviour.** Programs that must compile, be rejected with a message, or stop at an exact position test the language itself. They are the compiler suite's cases in `tasks/cases/`, not `test` declarations. A world's generated functions are part of the language too, so a program's tests check its own functions that use a world.
 - **Doc pages.** The `output`, `status`, `error` and `stops` blocks stay as they are.
 - **Printed output as a claim.** There is none. Code that prints returns its text to a function that prints it, and the test checks that text.
 

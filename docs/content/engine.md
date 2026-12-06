@@ -13,7 +13,7 @@ There is no renderer, no input and no game language on top yet. [Status]({{< rel
 It is built to guarantee three things:
 
 - **The same inputs give the same world.** There are no floating-point numbers, no clocks and no hidden state, so the same changes from the same start always give the same world.
-- **A version of the world never changes.** A tick makes a new version, and any version still kept can be read or gone back to.
+- **A version of the world never changes.** A tick makes a new version, and any version still kept can be read or restored.
 - **Keeping old versions costs almost nothing.** Versions share their memory until one of them changes it.
 
 ## Worlds
@@ -53,7 +53,7 @@ tick 2, x 3
 
 - A component's fields are integers (`u8` to `u64`, `i8` to `i64`), `bool` and `entity` only. Text and other records live outside the world.
 - A component can be listed by several worlds.
-- `entity` is a built-in type: a handle to one entity, compared with `==` and `!=`. `no_entity()` is a handle that matches no entity.
+- `entity` is a built-in handle type for one entity, compared with `==` and `!=`. `no_entity()` is a handle that matches no entity.
 - `keeps` is the number of versions the world keeps readable, from 1 to 110. A world has at most 63 components.
 
 ### What a world declaration makes
@@ -162,7 +162,7 @@ These stop the program with the place of the call:
 | Message | When |
 | --- | --- |
 | `this version is no longer kept` | A version older than the ring is read, stepped or restored. |
-| `only the newest version can be stepped; restore it first` | `arena_step` is given an older version. |
+| `only the newest version can be stepped. Restore it first` | `arena_step` is given an older version. |
 | `the entity has no such component` | `arena_get_...` is asked for a component the entity does not have. |
 | `index is outside this step's spawns` | `arena_spawned` is given an index the step did not spawn. |
 
@@ -177,7 +177,7 @@ Storage errors stop with `qdx: world` instead of a call site:
 
 Floating-point arithmetic can differ slightly between processors, so two runs of the same game can give different results. The engine uses an `i64` that counts in steps of 1/65536.
 
-A fixed-point value is an ordinary `i64`: 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so the program must keep them apart.
+A fixed-point value is an ordinary `i64`, so 1.5 is stored as 98304. The compiler does not tell the two kinds of number apart, so the program must keep them apart.
 
 ```qdx
 fn main() -> i64 {
