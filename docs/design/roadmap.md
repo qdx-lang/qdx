@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 6 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `capabilities.md`, `fmt.md`, `incremental.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `resources.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 6 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `capabilities.md`, `fmt.md`, `incremental.md`, `loops.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `resources.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -18,6 +18,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `T3` | Open | Seeded property tests with shrinking, and deterministic simulation testing (DST) | `testing.md` | `E1` (seeded PRNG) | Automated fuzzing and DST for `engine` and `std` |
 | `D1` | Partial | Growing stacks on Windows and per-worker stacks (Linux growing stack and general tail calls built) | `stack.md` | none | Cross-platform deep recursion, prerequisite for `P11` |
 | `P11` | Open | Deterministic fork-join parallelism (`join(f, g)` over atomic heap chunks and worker stacks) | `parallelism.md` | `D1` worker stacks | Multi-core `world` steps, parallel `tasks -- check`, 10+ GiB/s BLAKE3 |
+| `L3` | Proposal | Loops, as `while` in the language, `while` rewritten into tail recursion, or library helpers such as `counted` and `repeated`, decided by measuring agent turns first | `loops.md` | none | A use for `let mut`, and repetition without a helper function for each loop |
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat O(1) inline buffers without heap indirection |
 | `C1` | Partial | Phase 4: deterministic `ambient collect`/`reduce` with `P11` `join` (Phases 1 to 3 `ambient`, `ambient mut`, `with`, `using`, `io` built) | `ambient.md` | `P11` | Parallel deterministic accumulation without locks |
 | `P10` | Active | Stage 1 general-purpose optimisations (`P10a` to `P10d` built, `P10e` to `P10i` next, ahead of Stage 2 `P12` to `P14`) | `performance.md` | none | Exhausts general-purpose headroom against `gcc -O2` before whole-program qdx passes |
@@ -38,7 +39,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
 8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
 9. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-10. **Proposals & deferred (`A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+10. **Proposals & deferred (`L3`, `A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
@@ -47,6 +48,10 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 Worlds are the largest non-primitive feature still in the compiler (`component`/`world` parsing, `k_world` ops, `compiler/parse/runtime/world.qdx`). Under the primitives rule, worlds belong in `engine/` as ordinary records and library code built on `vec[T]` and reflection.
 
 Before deciding, measure two things: (1) which world operations reflection cannot express today (naming any general primitive needed), and (2) the cost of an `engine/` world benchmark against the compiler's version. Settle this before starting `E1`/`E2`.
+
+### Loops (`L3`)
+
+Tracked in `loops.md`. No code in the repository uses `let mut`, because nothing repeats inside a function for it to change across. The note compares loops in the language, `while` rewritten into tail recursion and library helpers, and starts with measuring how many turns an agent spends in each style.
 
 ### Fixed-size value arrays (`A1`)
 
