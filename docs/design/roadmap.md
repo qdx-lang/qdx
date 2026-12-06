@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `C2` | Partial | Deterministic tests: `extern qdx` blocks with capabilities, `raw_pages`/`raw_counted` and world/bench migration (built), and an opaque `pointer` type (remaining) | `capabilities.md` | none | Sound test cache, `extern` blocks with capabilities for `O1` step 7b, worlds on Windows |
+| `C2` | Partial | Deterministic tests: `extern qdx` blocks with capabilities, `raw_pages`/`raw_counted` and world/bench migration (built), and an opaque `pointer` type (the type and its primitives built, the library's move onto it remaining) | `capabilities.md` | none | Sound test cache, `extern` blocks with capabilities for `O1` step 7b, worlds on Windows |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target`, `codegen/exec` and `target os` blocks with `linux` and `windows` built), one runtime module per OS, `core/sys` split into `core/machine`, the prelude, `std/sys` and `std/os/linux` (built), capabilities on portable functions (built), PE output and the smallest Windows runtime (built), `extern` library blocks, the Windows branches of `std` and the rest of the Windows runtime | `targets.md` | none | Windows, an OS-free vocabulary in `core`, the Windows half of `D1` |
 | `X1` | Partial | What an executable says about itself: a general `.rsrc` writer with the compiler's manifest (built), a portable name and version written as UAPI.8 package metadata on both targets and as `VERSIONINFO` on Windows (built), and a Windows icon | `resources.md` | none (`O1` step 7a built) | Programs that carry their name, version and icon with no build script |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies, prerequisite for `M2` |
@@ -30,7 +30,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Deterministic tests (`C2`).** `extern qdx` and the capability rule are built (steps 1 to 3), so tests can no longer reach the OS or process arguments. Step 4 (`pointer`) remains so `raw_addr` no longer exposes randomized addresses, ahead of step 7b of `targets.md`.
+1. **Deterministic tests (`C2`).** `extern qdx` and the capability rule are built (steps 1 to 3), so tests can no longer reach the OS or process arguments. Step 4a of `pointer` is built. Steps 4b and 4c remain, moving the library onto it so `raw_addr` no longer exposes randomized addresses, ahead of step 7b of `targets.md`.
 2. **Targets (`O1`).** Steps 1 to 6 and 7a of `targets.md` are built. Step 7b onward follows with `extern` library blocks, the Windows branches of `std` and the rest of the Windows runtime. Steps 1 and 2 of `resources.md` (`X1`) are built, and the Windows icon remains.
 3. **Performance Stage 1 (`P10e` to `P10i`).** Finish all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
 4. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.

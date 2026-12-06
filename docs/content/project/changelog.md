@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **6 December 2026**
 
+- A new type, `pointer`, is an address whose number pure code cannot read. Two pointers compare with `==` and `!=`, and nothing orders, adds, shows or hashes one. `raw_offset`, `raw_store_pointer`, `raw_pointer_word` and `no_pointer` work on pointers, and `raw_number_of` and `raw_pointer_at` convert to and from a number through an `extern qdx` block with a capability. `raw_addr_p`, `raw_peek_p`, `raw_poke_p`, `raw_word_p`, `raw_store_p`, `raw_copy_p`, `raw_args_p`, `raw_pages_p` and `raw_pages_freed_p` are the existing primitives with a `pointer` for every address, and they last until the library has moved onto `pointer`. **Breaking:** `pointer` is a built-in type name, so a program can no longer declare one.
+
 - `raw_kernel_call`, `raw_args`, `raw_arg_count` and `raw_arg` are reached only through an `extern qdx` block, so a test can no longer reach the OS or the arguments through them, and its cached result depends only on its code. **Breaking:** a bare call is an unknown function. Call `raw_kernel_call@std/os/linux` or `raw_args@std/os/linux`, use `arg_count` and `arg`, or declare the primitive in an `extern qdx` block with a capability.
 
 - `core` declares `raw_arg_count` and `raw_arg` in an `extern qdx` block under `arguments`, and `std/os/linux` declares `raw_kernel_call` and `raw_args` under `io`, so the library reaches them only with the capability. Worlds take their pages from `raw_pages` and stop through `raw_stop`, so they no longer make Linux system calls and build for Windows too, and `std/bench` reads its counts with `raw_counted`. A write through `print` runs one more instruction. **Breaking:** `environment_addr@std/os/linux` uses `io`.

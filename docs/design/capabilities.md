@@ -1,6 +1,6 @@
 # Capabilities and determinism (`C2`)
 
-Status: partially built as of 6 December 2026 (steps 1 to 3 built; step 4 `pointer` remains). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
+Status: partially built as of 6 December 2026 (steps 1 to 3 and step 4a built; steps 4b and 4c of `pointer` remain). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
 
 ## What was wrong
 
@@ -64,9 +64,10 @@ Every other built-in computes only from its arguments and from memory the progra
 An address becomes a value of a new type, `pointer`, whose number cannot be read.
 
 - `raw_addr(bytes)` gives a `pointer`. `raw_peek` and `raw_word` read through one, `raw_poke` and `raw_store` write through one, and `raw_copy` copies between two.
-- `p.offset(n)` gives the pointer `n` bytes further on, or back for a negative `n`.
+- `p.offset(n)` gives the pointer `n` bytes further on, or back for a negative `n`. `core` writes it over the primitive `raw_offset(p, n)`, since a built-in method holds its name against every plain function of that name in every program, and a name `core` declares can still be reused.
+- `no_pointer()` is the pointer that is no address, as `no_entity()` is the entity that is none. A request for pages the OS refuses gives it, and the lists the OS reads end with it, so pure code can test for either without a number.
 - `==` and `!=` compare two pointers, since both come from the same run, so the answer is the same on every run. There is no ordering, difference, showing, hashing or encoding, since each would depend on where the OS placed memory. A loop over memory counts with an `i64` offset where it compared two pointers before, as `names_in_entries` in `std/sys/fs` does today.
-- `raw_store_pointer(at, p)` and `raw_pointer_word(at)` keep a pointer in memory and read it back as a pointer, which the structures the OS reads need, such as the argument list `execveat` takes. Building one stays pure, and its test still checks it.
+- `raw_store_pointer(at, p)` and `raw_pointer_word(at)` keep a pointer in memory and read it back as a pointer, which the structures the OS reads need, such as the argument list `execveat` takes. Building one stays pure, and its test still checks it. `raw_store_pointer` gives back `p` as a pointer, since the word `raw_store` leaves as its result would be the address's number.
 - `raw_number_of(p) -> i64` and `raw_pointer_at(n) -> pointer` convert, under `io`, for code that hands a number to the OS or gets an address back from it.
 - A parameter or result of an `extern "<library>"` function is an integer type or a `pointer`.
 - In machine code a pointer is a word, so the type costs nothing when a program runs.
@@ -90,7 +91,10 @@ Two other ways were weighed.
    - 1b. Built: `raw_pages`, `raw_pages_freed` and `raw_counted`. A page comes from `mmap` on Linux and `NtAllocateVirtualMemory` on Windows, and a request the OS refuses gives 0 on both, so the caller never sees an OS's error code. Every pass treats the three as it treats `raw_kernel_call`.
 2. Built: `core`, `std` and the world runtime declare the primitives in `extern qdx` blocks and move off the ones they lose, and the compiler is reseeded. `core` keeps its declarations private, since only `arg_count` and `arg` need them. `environment_addr` reads the argument count from the first word at `raw_args()`, so starting a program needs `io` and not `arguments`. Worlds now run on Windows. Declaring `raw_kernel_call` through a block costs a write one more instruction, because inlining binds constant arguments to names, which `performance.md` records under `P10i`.
 3. Built: the compiler provides those primitives only through `extern qdx`, and is reseeded. A bare call is an unknown function, and the message suggests the declaration in `std/os/linux`. The exception that let a declaration take a primitive's name went with the bare names. The test of the first section is now refused, as `test_cannot_reach_raw_kernel_call` shows.
-4. `pointer`, with the compiler first and `core`, `std` and the world runtime after, in the same stages.
+4. `pointer`, in three reseeded stages, since the seed compiles today's `std`, where `raw_addr` gives an `i64`, and no one source can type the same name both ways.
+   - 4a. Built: the type, `raw_offset`, `raw_store_pointer`, `raw_pointer_word`, `no_pointer` and the two conversions, which reach outside, and a twin with a `_p` suffix for every primitive whose address becomes a pointer: `raw_addr`, `raw_peek`, `raw_poke`, `raw_word`, `raw_store`, `raw_copy`, `raw_args`, `raw_pages` and `raw_pages_freed`. A twin shares its original's operation and differs only in its types, so no code generation changed for it. `pointer` takes every arm `entity` takes, except that a component cannot hold one. Nothing in `compiler/`, `core/` or `std/` uses them yet.
+   - 4b. `core`, `std`, the world runtime and the cases move onto the twins, `core` declares the conversions under `io` and `offset` over `raw_offset`, and the compiler gives the plain names their pointer types.
+   - 4c. Everything moves from the twins to the plain names, and the twins are removed.
 5. Step 7b of `targets.md` builds on these, and its `extern "ntdll.dll"` functions name `io`.
 
 The docs change with each step. `language.md` loses the sentence that the compiler checks no built-in, and `testing.md` states the principle where it explains why a cached result is sound.
