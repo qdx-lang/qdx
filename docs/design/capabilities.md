@@ -1,6 +1,6 @@
 # Capabilities and determinism (`C2`)
 
-Status: partially built as of 7 December 2026 (steps 1 to 3, 4a and 4b built; step 4c of `pointer` remains). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
+Status: steps 1 to 4 built as of 7 December 2026. Step 5 belongs to step 7b of `targets.md`. This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
 
 ## What was wrong
 
@@ -107,7 +107,7 @@ The world runtime used to pack the address of a world's store into each version'
 4. `pointer`, in three reseeded stages, since the seed compiles today's `std`, where `raw_addr` gives an `i64`, and no one source can type the same name both ways.
    - 4a. Built: the type, `raw_offset`, `raw_store_pointer`, `raw_pointer_word`, `no_pointer` and the two conversions, which reach outside, and a twin with a `_p` suffix for every primitive whose address becomes a pointer: `raw_addr`, `raw_peek`, `raw_poke`, `raw_word`, `raw_store`, `raw_copy`, `raw_args`, `raw_pages` and `raw_pages_freed`. A twin shares its original's operation and differs only in its types, so no code generation changed for it. `pointer` takes every arm `entity` takes, except that a component cannot hold one. Nothing in `compiler/`, `core/` or `std/` uses them yet.
    - 4b. Built: `core`, `std`, the world runtime and the cases move onto the twins, `core` declares the conversions under `io` and `offset` over `raw_offset`, and the compiler gives the plain names their pointer types. Lowering turns the two conversions into their argument and `raw_offset` into an `add`, since types no longer matter there, which keeps a write through `print` at its 116 instructions. A pointer shows by where it lies through `raw_heap_offset` and `raw_page_offset`, as the next section measures. A world version is its store's `pointer` and its step's number, kept as a vector so it takes no heap, as the section after it explains, and function values learned to carry vectors to make that possible.
-   - 4c. Everything moves from the twins to the plain names, and the twins are removed.
+   - 4c. Built: everything moves from the twins to the plain names, and the twins are removed. The compiler that 4b seeded already gave the plain names their pointer types, so this took no stage of its own.
 5. Step 7b of `targets.md` builds on these, and its `extern "ntdll.dll"` functions name `io`.
 
 The docs change with each step. `language.md` loses the sentence that the compiler checks no built-in, and `testing.md` states the principle where it explains why a cached result is sound.
