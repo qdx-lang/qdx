@@ -5,6 +5,13 @@ weight: 2
 
 Newest first. A change that can break an existing program is marked.
 
+**7 December 2026**
+
+- `core`, `std`, the world runtime and the cases move onto `pointer`, and `raw_addr`, `raw_peek`, `raw_poke`, `raw_word`, `raw_store`, `raw_copy`, `raw_pages` and `raw_pages_freed` take and give a `pointer` for every address. `core` declares `raw_number_of` and `raw_pointer_at` under `io` and `offset` over `raw_offset`, and `std/os/linux` declares `raw_args_p`. The two conversions and `raw_offset` compile to nothing and to one `add`, so a write through `print` runs the same 116 instructions it did before. `std/sys/fs` reads and writes from a `pointer`. **Breaking:** a program that passes a number where a primitive now takes a `pointer` must convert it, and `read_into`, `write_from` and `write_whole` in `std/sys/fs` take a `pointer`.
+- A pointer shows and is reported in a test by where it lies, the same on every run, as `heap+416`, `page+16` or `no_pointer()`, through the new pure primitives `raw_heap_offset` and `raw_page_offset`.
+- A world version is the store it belongs to and the step it was made in, kept in a vector register like the vector types, so the world runtime holds no address as a number. Stepping a world in a region still leaves the heap where it was. A world version now takes 32 bytes in a record, a list or a `vec`.
+- Function values carry vectors and world versions as arguments, results and captured values. A call through a function value takes up to eight of them, and the compiler refuses one that passes more. Until now such a program stopped the compiler with an internal error.
+
 **6 December 2026**
 
 - A new type, `pointer`, is an address whose number pure code cannot read. Two pointers compare with `==` and `!=`, and nothing orders, adds, shows or hashes one. `raw_offset`, `raw_store_pointer`, `raw_pointer_word` and `no_pointer` work on pointers, and `raw_number_of` and `raw_pointer_at` convert to and from a number through an `extern qdx` block with a capability. `raw_addr_p`, `raw_peek_p`, `raw_poke_p`, `raw_word_p`, `raw_store_p`, `raw_copy_p`, `raw_args_p`, `raw_pages_p` and `raw_pages_freed_p` are the existing primitives with a `pointer` for every address, and they last until the library has moved onto `pointer`. **Breaking:** `pointer` is a built-in type name, so a program can no longer declare one.

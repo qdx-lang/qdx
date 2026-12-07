@@ -17,8 +17,8 @@ pub fn descriptor_body(entry: destination@compiler/codegen/destination, case_ind
 
 pub fn plain_block() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] { (0.imm64@compiler/codegen/x86() ++ 0.imm64@compiler/codegen/x86() ++ 0.imm64@compiler/codegen/x86()).inline_data@compiler/codegen/x86() }
 
-pub fn closure_block(name: bytes, captures: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  closure_block_size@compiler/check/checked(captures).imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86()
+pub fn closure_block(name: bytes, block_bytes: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  block_bytes.imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86()
     .seq3(c_rel64(to: to_closure_scan(name: name)), 0.imm64@compiler/codegen/x86().inline_data@compiler/codegen/x86())
 }
 
@@ -48,9 +48,60 @@ pub fn shared_prefix(self: list[i64], other: list[i64]) -> i64 {
 
 pub fn shared_register_count() -> i64 { argument_registers@compiler/codegen/places().shared_prefix(indirect_argument_registers@compiler/codegen/places()) }
 
-pub record closure_shape { explicit: i64, total: i64 }
+pub record ymm_capture { register: i64, disp: i64 }
 
-pub fn capture_disp(self: closure_shape, position: i64) -> i64 { closure_capture_offset@compiler/check/checked(position - self.explicit) }
+pub record closure_shape { explicit: i64, total: i64, capture_disps: list[i64], ymm_captures: list[ymm_capture] }
+
+pub fn capture_disp(self: closure_shape, position: i64) -> i64 { self.capture_disps.int_at@compiler/codegen/places(position - self.explicit) }
+
+fn counted(self: list[bool], wanted: bool) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => (if head == wanted { 1 } else { 0 }) + tail.counted(wanted)
+  }
+}
+
+fn word_capture_disps(flags: list[bool], layout: block_layout@compiler/check/checked, index: i64) -> list[i64] {
+  match flags {
+    nil() => [],
+    cons(in_ymm, tail) => {
+      let rest = word_capture_disps(tail, layout, index + 1);
+      if in_ymm { rest } else { cons(head: layout.field_offset(index), tail: rest) }
+    }
+  }
+}
+
+fn vector_captures(flags: list[bool], layout: block_layout@compiler/check/checked, index: i64, next_register: i64) -> list[ymm_capture] {
+  match flags {
+    nil() => [],
+    cons(in_ymm, tail) =>
+      if not in_ymm { vector_captures(tail, layout, index + 1, next_register) }
+      else if next_register >= ymm_register_count@compiler/codegen/function/regalloc() {
+        panic("a closure passes more than " ++ ymm_register_count@compiler/codegen/function/regalloc().to_text()
+          ++ " vectors and world versions, which a call through a function value cannot carry")
+      } else {
+        cons(head: ymm_capture(register: ymm_argument_registers@compiler/codegen/places().int_at@compiler/codegen/places(next_register),
+          disp: layout.field_offset(index)), tail: vector_captures(tail, layout, index + 1, next_register + 1))
+      }
+  }
+}
+
+pub fn closure_shape_of(explicit_ymm: list[bool], capture_ymm: list[bool], layout: block_layout@compiler/check/checked) -> closure_shape {
+  let explicit = explicit_ymm.counted(false);
+  closure_shape(explicit: explicit, total: explicit + capture_ymm.counted(false),
+    capture_disps: word_capture_disps(capture_ymm, layout, 0),
+    ymm_captures: vector_captures(capture_ymm, layout, 0, explicit_ymm.counted(true)))
+}
+
+fn vector_captures_loaded(self: list[ymm_capture]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    nil() => c_empty(),
+    cons(head, tail) => vmovdqu_load_mem@compiler/codegen/x86[destination@compiler/codegen/destination](head.register, register_rax@compiler/codegen/x86, head.disp)
+      .seq(tail.vector_captures_loaded())
+  }
+}
+
+pub fn word_count(self: list[bool]) -> i64 { self.counted(false) }
 
 pub fn register_at(self: list[i64], position: i64) -> i64 {
   match self {
@@ -86,10 +137,11 @@ pub fn closure_entry_code(name: bytes, shape: closure_shape) -> code@compiler/co
   let in_registers = shape.total.smaller@compiler/codegen/places(register_count@compiler/codegen/places());
   let moved_high = shape.sources_pushed(shared_register_count(), in_registers)
     .seq(registers_popped(shared_register_count(), in_registers));
+  let vectors = shape.ymm_captures.vector_captures_loaded();
   if shape.total <= register_count@compiler/codegen/places() and shape.explicit <= indirect_register_count@compiler/codegen/places() {
-    shape.captures_into_low(0).seq3(moved_high, c_branch(condition: jump_opcode@compiler/codegen/x86, to: to_function(name: name)))
+    vectors.seq4(shape.captures_into_low(0), moved_high, c_branch(condition: jump_opcode@compiler/codegen/x86, to: to_function(name: name)))
   } else {
-    prologue@compiler/codegen/places().seq7(shape.captures_into_low(0), shape.sources_pushed(register_count@compiler/codegen/places(), shape.total), moved_high,
+    vectors.seq(prologue@compiler/codegen/places()).seq7(shape.captures_into_low(0), shape.sources_pushed(register_count@compiler/codegen/places(), shape.total), moved_high,
       c_call(to: to_function(name: name)), mov_rsp_rbp@compiler/codegen/x86(), pop_rbp@compiler/codegen/x86())
       .seq(ret_removing_words@compiler/codegen/places((shape.explicit - indirect_register_count@compiler/codegen/places()).larger@compiler/codegen/places(0)))
   }

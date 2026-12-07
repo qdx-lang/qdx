@@ -1,11 +1,53 @@
-pub fn captures_stored(index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if index == 0 { c_empty() } else { pop_rcx@compiler/codegen/x86().seq3(mov_rax_plus_from_rcx@compiler/codegen/x86(closure_capture_offset@compiler/check/checked(index - 1)), captures_stored(index - 1)) }
+const vector_bytes = simd_words@compiler/codegen/places * word_size@core/machine
+
+fn lives_in_ymm_place(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> bool {
+  match a.atom_name@compiler/codegen/places() {
+    missing() => false,
+    found(name) => match self.place_of@compiler/codegen/places(name) {
+      in_ymm(_) | in_ymm0() | in_ymm_frame(_) => true,
+      in_frame(_) | in_register(_) | in_rax() => false
+    }
+  }
+}
+
+fn capture_set_aside(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if self.lives_in_ymm_place(a) {
+    let src = self.ymm_src_reg@compiler/codegen/places(a, ymm_scratch@compiler/codegen/places);
+    src.load.seq3(sub_rsp_imm32@compiler/codegen/x86(vector_bytes), vmovdqu_store_mem@compiler/codegen/x86(register_rsp@compiler/codegen/x86, 0, src.reg))
+  } else { self.pushed_atom@compiler/codegen/function/operators(a) }
+}
+
+fn captures_set_aside(self: map[bytes, place@compiler/codegen/places], captures: list[atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match captures {
+    nil() => c_empty(),
+    cons(head, tail) => self.capture_set_aside(head).seq(self.captures_set_aside(tail))
+  }
+}
+
+fn captures_stored(in_ymm: list[bool], layout: block_layout@compiler/check/checked, index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if index == 0 { c_empty() } else {
+    let at = layout.field_offset(index - 1);
+    let stored = if in_ymm.bool_at(index - 1) {
+      vmovdqu_load_mem@compiler/codegen/x86[destination@compiler/codegen/destination](ymm_scratch@compiler/codegen/places, register_rsp@compiler/codegen/x86, 0)
+        .seq3(add_rsp_imm8@compiler/codegen/x86(vector_bytes), vmovdqu_store_mem@compiler/codegen/x86(register_rax@compiler/codegen/x86, at, ymm_scratch@compiler/codegen/places))
+    } else { pop_rcx@compiler/codegen/x86().seq(mov_rax_plus_from_rcx@compiler/codegen/x86(at)) };
+    stored.seq(captures_stored(in_ymm, layout, index - 1))
+  }
+}
+
+fn bool_at(self: list[bool], index: i64) -> bool {
+  match self {
+    nil() => panic("a closure capture has no kind"),
+    cons(head, tail) => if index == 0 { head } else { tail.bool_at(index - 1) }
+  }
 }
 
 pub fn emitted_closure(self: map[bytes, place@compiler/codegen/places], label: bytes, captures: list[atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  self.pushed_atoms@compiler/codegen/function/operators(captures)
-    .seq7(mov_eax_imm32@compiler/codegen/x86(closure_block_size@compiler/check/checked(captures.len())), c_call(to: to_alloc()),
-      captures_stored(captures.len()), lea_rcx_to@compiler/codegen/x86(to_fn_desc(name: label)), minus@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+  let in_ymm = captures.mapped(|a| self.lives_in_ymm_place(a));
+  let layout = closure_kinds_layout@compiler/check/checked(in_ymm);
+  self.captures_set_aside(captures)
+    .seq7(mov_eax_imm32@compiler/codegen/x86(layout.size), c_call(to: to_alloc()),
+      captures_stored(in_ymm, layout, captures.len()), lea_rcx_to@compiler/codegen/x86(to_fn_desc(name: label)), minus@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86),
       mov_rax_plus_from_rcx@compiler/codegen/x86(0))
 }
 

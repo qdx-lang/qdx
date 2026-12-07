@@ -69,7 +69,7 @@ A function in an [`extern qdx` block]({{< relref "/language/ambients" >}}) gives
 
 ```qdx
 extern qdx {
-  fn raw_poke(at: i64, value: i64) -> i64 using (io)
+  fn raw_poke(at: pointer, value: i64) -> i64 using (io)
 }
 
 fn main() -> i64 { 0 }
@@ -79,7 +79,7 @@ fn main() -> i64 { 0 }
 'raw_poke' is in an 'extern qdx' block, but the compiler provides no such primitive
 ```
 
-An `extern qdx` block declares only the primitives whose result can change between runs, which are `raw_kernel_call`, `raw_args`, `raw_arg_count` and `raw_arg`. Every other built-in, `raw_poke` among them, computes only from its arguments and the memory the program made, so it needs no capability and is called directly.
+An `extern qdx` block declares only the primitives whose result can change between runs, which are `raw_kernel_call`, `raw_args`, `raw_arg_count`, `raw_arg`, `raw_number_of` and `raw_pointer_at`. Every other built-in, `raw_poke` among them, computes only from its arguments and the memory the program made, so it needs no capability and is called directly.
 
 ## pub fn ... uses ambient ... without declaring 'using (...)'
 
