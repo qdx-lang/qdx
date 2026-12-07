@@ -48,7 +48,7 @@ fn find_try(self: expr@compiler/check/checked) -> maybe[try_shape@compiler/check
       }
     },
     k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) => args.find_try_exprs(),
-    k_call_indirect(callee, args) => cons(head: callee, tail: args).find_try_exprs(),
+    k_call_indirect(callee, args, _) => cons(head: callee, tail: args).find_try_exprs(),
     k_make(_, _, fields) => fields.find_try_placed(),
     k_block(body) | k_region(body, _) => body.find_try_block(),
     k_switch(scrutinee, arms, _) => match scrutinee.find_try() {
@@ -151,7 +151,7 @@ fn plain_atom(self: expr@compiler/check/checked, hashes: function_hashes@compile
       cons(_, _) => missing()
     },
     k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _)
-      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
+      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
       | k_block(_) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _)
       | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_) | k_with(_, _) | k_set(_, _, _) => missing()
   }
@@ -193,7 +193,7 @@ fn field_info_in(fields: list[field_layout@compiler/check/checked], index: i64) 
   match fields {
     nil() => panic("field index out of range during lowering"),
     cons(head, tail) =>
-      if head.index == index { got_field_info(offset: head.offset, ymm: head.type.is_simd_type()) }
+      if head.index == index { got_field_info(offset: head.offset, ymm: head.type.lives_in_ymm()) }
       else { field_info_in(tail, index) }
   }
 }
@@ -225,7 +225,7 @@ fn field_offsets(self: list[field_layout@compiler/check/checked]) -> list[i64] {
 fn field_ymms(self: list[field_layout@compiler/check/checked]) -> list[bool] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: head.type.is_simd_type(), tail: tail.field_ymms())
+    cons(head, tail) => cons(head: head.type.lives_in_ymm(), tail: tail.field_ymms())
   }
 }
 
@@ -374,9 +374,9 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
     },
     k_call(name, type_args, args) =>
       self.valued(v_call@compiler/ir/tree(name: name, type_args: type_args, args: args.lower_atoms(env))),
-    k_call_indirect(callee, args) => {
+    k_call_indirect(callee, args, ret) => {
       let c = callee.lower_atom(env);
-      self.valued(v_call_indirect@compiler/ir/tree(callee: c, args: args.lower_atoms(env)))
+      self.valued(v_call_indirect@compiler/ir/tree(callee: c, args: args.lower_atoms(env), ret_ymm: ret.lives_in_ymm()))
     },
     k_builtin(which, args) => match which {
       m_function_count(table) =>
@@ -392,8 +392,20 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
         self.valued(v_builtin@compiler/ir/tree(which: m_function_hash_at(table: table, entries: env.hashes.table_entries(table)),
           args: args.lower_atoms(env))),
       m_closure(_) => panic("a closure reached lowering as a machine operation"),
-      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
-        | m_raw_kernel_call() | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy() | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at() | m_heap_size() | m_byte() | m_opaque(_)
+      m_raw_number_of() | m_raw_pointer_at() => match args.lower_atoms(env) {
+        cons(only, _) => self.valued(v_atom@compiler/ir/tree(a: only)),
+        nil() => panic("a conversion between a pointer and its number reached lowering with nothing to convert")
+      },
+      m_raw_offset() => match args.lower_atoms(env) {
+        cons(at, rest) => match rest {
+          cons(by, _) => self.valued(v_binary@compiler/ir/tree(op: arith_add@compiler/check/checked(), kind: ik_i64@compiler/source(),
+            shift_signed: false, left: at, right: by)),
+          nil() => panic("'raw_offset' reached lowering with no distance to move by")
+        },
+        nil() => panic("'raw_offset' reached lowering with no pointer to move")
+      },
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke() | m_raw_word()
+        | m_raw_kernel_call() | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy() | m_heap_size() | m_byte() | m_opaque(_)
         | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_no_pointer() | m_expect() | m_rotate_right(_)
         | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_compared_int(_)
         | m_compared_bytes() | m_function_hash() | m_fn_case_index()
@@ -494,7 +506,7 @@ fn is_already_wrapped(self: value@compiler/ir/tree) -> bool {
   match self.kind {
     v_if(_, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) => true,
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_get(_, _, _, _) => false
   }
 }
@@ -510,7 +522,7 @@ fn finish_wrapped(result: value@compiler/ir/tree, wrap_ok: maybe[try_shape@compi
             result: value@compiler/ir/tree(at: result.at, kind: v_make@compiler/ir/tree(tagged: true, case_index: sh.ok_index,
               fields: [placed_atom@compiler/ir/tree(slot: 0, value: a)]))),
           v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
-            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+            | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
             | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => {
             let val_name = fresh_lower_name();
             term@compiler/ir/tree(steps: [st_let@compiler/ir/tree(name: val_name, made: true, value: result)],
@@ -554,9 +566,9 @@ fn finish_term(raw: list[raw_step], result: value@compiler/ir/tree, wrap_ok: may
         let ok_res = finish_term(tail, result, wrap_ok);
         let err_name = if shape.has_error { fresh_lower_name() } else { "" };
         let err_res = try_err_term(at, shape, err_name);
-        let ok_ymm = shape.ok_type.is_simd_type();
+        let ok_ymm = shape.ok_type.lives_in_ymm();
         let ok_off = if ok_ymm { 32 } else { union_tag_bytes@compiler/check/checked };
-        let err_ymm = shape.error_type.is_simd_type();
+        let err_ymm = shape.error_type.lives_in_ymm();
         let err_off = if err_ymm { 32 } else { union_tag_bytes@compiler/check/checked };
         let err_binders: list[bytes] = if shape.has_error { [err_name] } else { [] };
         let err_offsets: list[i64] = if shape.has_error { [err_off] } else { [] };
@@ -611,14 +623,14 @@ fn lower_block(self: block@compiler/check/checked, env: lower_env,
 fn types_are_ymm(self: list[ty@compiler/source]) -> list[bool] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: head.is_simd_type(), tail: tail.types_are_ymm())
+    cons(head, tail) => cons(head: head.lives_in_ymm(), tail: tail.types_are_ymm())
   }
 }
 
 fn lower_func(self: func@compiler/check/checked, env: lower_env) -> ir_func@compiler/ir/tree {
   let body = with mut lower_next = 0 { self.body.lower_block(env, missing()) };
   ir_func@compiler/ir/tree(name: self.name, params: self.params, param_ymm: self.concrete_param_types().types_are_ymm(),
-    ret_ymm: self.concrete_ret().is_simd_type(), body: body)
+    ret_ymm: self.concrete_ret().lives_in_ymm(), body: body)
 }
 
 fn lower_funcs(self: list[func@compiler/check/checked], env: lower_env) -> list[ir_func@compiler/ir/tree] {

@@ -60,13 +60,14 @@ pub fn ymm_layout() -> type_layout {
 pub fn layout_of(self: shapes, t: ty@compiler/source) -> type_layout {
   match t {
     t_param(_) => panic("a type parameter reached layout"),
-    t_simd(_) => ymm_layout(),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_)
+    t_simd(_) | t_world(_) => ymm_layout(),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer()
       | t_record(_, _) | t_union(_, _) | t_fn(_, _) | t_vec(_) | t_tuple(_) => gpr_layout()
   }
 }
-test layout_of_puts_a_vector_in_a_ymm_register {
+test layout_of_puts_a_vector_and_a_world_version_in_a_ymm_register {
   no_shapes().layout_of(t_simd@compiler/source(elem: ik_u32@compiler/source())) == ymm_layout()
+    and no_shapes().layout_of(t_world@compiler/source(name: "w")) == ymm_layout()
 }
 
 pub const loose_words_most = 11
@@ -246,6 +247,36 @@ pub fn closure_block_layout(self: shapes, captures: list[ty@compiler/source]) ->
 }
 test closure_block_layout_places_captures_after_the_header {
   no_shapes().closure_block_layout(scalar_types(1)).field_offset(0) == closure_header_bytes
+}
+
+pub fn closure_kinds_layout(in_ymm: list[bool]) -> block_layout {
+  let specs = in_ymm.mapped(|y| field_spec(type: t_i64@compiler/source(), layout: if y { ymm_layout() } else { gpr_layout() }));
+  layout_from_specs(specs, closure_header_bytes, word_size@core/machine)
+}
+test closure_kinds_layout_places_captures_where_the_typed_layout_does {
+  let captures = [t_bytes@compiler/source(), t_simd@compiler/source(elem: ik_u8@compiler/source()), t_i64@compiler/source()];
+  let typed = no_shapes().closure_block_layout(captures);
+  let kinds = closure_kinds_layout([false, true, false]);
+  kinds.size == typed.size and kinds.field_offset(0) == typed.field_offset(0)
+    and kinds.field_offset(1) == typed.field_offset(1) and kinds.field_offset(2) == typed.field_offset(2)
+}
+
+fn closure_header_slots(count: i64) -> list[ty@compiler/source] {
+  if count == 0 { [] } else { cons(head: t_i64@compiler/source(), tail: closure_header_slots(count - 1)) }
+}
+
+pub fn closure_read_type(captures: list[ty@compiler/source]) -> ty@compiler/source {
+  t_tuple@compiler/source(items: closure_header_slots(closure_header_words) ++ captures)
+}
+test closure_read_type_places_each_capture_where_the_closure_block_does {
+  let captures = [t_i64@compiler/source(), t_simd@compiler/source(elem: ik_u8@compiler/source()), t_i64@compiler/source()];
+  let block = no_shapes().closure_block_layout(captures);
+  let items = closure_header_slots(closure_header_words) ++ captures;
+  let read = no_shapes().tuple_block_layout(items);
+  closure_read_type(captures) == t_tuple@compiler/source(items: items)
+    and read.field_offset(closure_header_words) == block.field_offset(0)
+    and read.field_offset(closure_header_words + 1) == block.field_offset(1)
+    and read.field_offset(closure_header_words + 2) == block.field_offset(2)
 }
 
 fn offset_in(fields: list[field_layout], index: i64) -> i64 {

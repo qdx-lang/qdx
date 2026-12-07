@@ -61,7 +61,7 @@ fn facts_in(self: value@compiler/ir/tree, params: list[bytes], facts: param_fact
   match self.kind {
     v_call(name, type_args, args) =>
       facts with { passes: args.passes_of(params, name.call_label@compiler/ir/tree(type_args), 0, facts.passes) },
-    v_call_indirect(callee, args) => {
+    v_call_indirect(callee, args, _) => {
       let with_args = args.facts_in(params, facts);
       match callee.kind {
         a_var(name) => {
@@ -229,7 +229,7 @@ fn closures_after_step(self: map[bytes, local_closure], s: step@compiler/ir/tree
       match bound.kind {
         v_builtin(which, args) => match which {
           m_closure(target) => cleared.with_entry(name, local_closure(target: target, caps: args)),
-          m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+          m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke() | m_raw_word()
             | m_raw_kernel_call() | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy() | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at() | m_heap_size() | m_byte() | m_opaque(_)
             | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_no_pointer() | m_expect()
             | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
@@ -246,7 +246,7 @@ fn closures_after_step(self: map[bytes, local_closure], s: step@compiler/ir/tree
             | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => cleared
         },
         v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-          | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+          | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_world(_, _, _, _, _)
           | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => cleared
       }
     },
@@ -363,6 +363,28 @@ fn extra_closure_params(self: list[known_arg]) -> list[bytes] {
   }
 }
 
+fn last_flags(self: list[bool], count: i64) -> list[bool] {
+  if self.len() <= count { self } else {
+    match self {
+      nil() => [],
+      cons(_, tail) => tail.last_flags(count)
+    }
+  }
+}
+
+fn extra_closure_ymm(self: list[known_arg], table: map[bytes, ir_func@compiler/ir/tree]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.kind {
+      kk_fn(_) => tail.extra_closure_ymm(table),
+      kk_closure(target, count) => match table.value_of(target) {
+        found(f) => f.param_ymm.last_flags(count) ++ tail.extra_closure_ymm(table),
+        missing() => panic("a known closure names no function")
+      }
+    }
+  }
+}
+
 fn known_fn_params(self: list[known_arg], params: list[bytes], table: map[bytes, bytes]) -> map[bytes, bytes] {
   match self {
     nil() => table,
@@ -405,7 +427,7 @@ fn request_of(self: value@compiler/ir/tree, rules: known_rules, closures: map[by
       }
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
   }
 }
@@ -449,7 +471,7 @@ fn is_closure_value(self: value@compiler/ir/tree) -> bool {
   match self.kind {
     v_builtin(which, _) => match which {
       m_closure(_) => true,
-      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_raw_poke() | m_raw_word()
+      m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke() | m_raw_word()
         | m_raw_kernel_call() | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy() | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at() | m_heap_size() | m_byte() | m_opaque(_)
         | m_byte_at() | m_byte_at_unchecked() | m_slice() | m_arg_count() | m_arg() | m_no_entity() | m_no_pointer() | m_expect()
         | m_vec_empty() | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
@@ -466,7 +488,7 @@ fn is_closure_value(self: value@compiler/ir/tree) -> bool {
         | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128() => false
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _) | v_world(_, _, _, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_world(_, _, _, _, _)
       | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
   }
 }
@@ -544,15 +566,15 @@ fn fns_known(self: atom@compiler/ir/tree, known: map[bytes, bytes], closures: ma
 
 fn fns_known(self: value@compiler/ir/tree, known: map[bytes, bytes], closures: map[bytes, local_closure]) -> value@compiler/ir/tree {
   match self.kind {
-    v_call_indirect(callee, args) => {
+    v_call_indirect(callee, args, ret_ymm) => {
       let replaced_args = args.fns_known(known, closures);
       self with { kind: match callee.known_atom(known).kind {
         a_fn(target) => v_call@compiler/ir/tree(name: target, type_args: [], args: replaced_args),
         a_var(name) => match closures.value_of(name) {
           found(lc) => v_call@compiler/ir/tree(name: lc.target, type_args: [], args: replaced_args ++ lc.caps),
-          missing() => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args)
+          missing() => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
         },
-        a_int(_) | a_bool(_) | a_bytes(_) => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args)
+        a_int(_) | a_bool(_) | a_bytes(_) => v_call_indirect@compiler/ir/tree(callee: callee, args: replaced_args, ret_ymm: ret_ymm)
       } }
     },
     others => derived self.fns_known(known, closures)
@@ -575,7 +597,7 @@ fn copies_made(self: list[copy_request], table: map[bytes, ir_func@compiler/ir/t
             let extra_params = head.known.extra_closure_params();
             let copy = ir_func@compiler/ir/tree(name: head.key,
               params: f.params.without_known_params(head.known, 0) ++ extra_params,
-              param_ymm: f.param_ymm.without_known_bools(head.known, 0) ++ extra_params.all_false_bools(),
+              param_ymm: f.param_ymm.without_known_bools(head.known, 0) ++ head.known.extra_closure_ymm(table),
               ret_ymm: f.ret_ymm,
               body: body.calls_redirected(rules, cl_map));
             body.requests(rules, cl_map, tail)
@@ -583,13 +605,6 @@ fn copies_made(self: list[copy_request], table: map[bytes, ir_func@compiler/ir/t
           }
         }
       }
-  }
-}
-
-fn all_false_bools(self: list[bytes]) -> list[bool] {
-  match self {
-    nil() => [],
-    cons(_, tail) => cons(head: false, tail: tail.all_false_bools())
   }
 }
 

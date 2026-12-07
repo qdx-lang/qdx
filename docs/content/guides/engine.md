@@ -126,7 +126,7 @@ fn main() -> i64 { if replay() == replay() { 1 } else { 0 } }
 
 ### A tick loop
 
-World storage is outside the heap and a version is one word, so a tick can run inside a [region]({{< relref "/language/regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
+World storage is outside the heap and a version never lives on the heap, so a tick can run inside a [region]({{< relref "/language/regions" >}}). The changes a tick makes are freed when it ends, and the loop holds only the newest version:
 
 ```qdx
 component position { x: i64, y: i64 }

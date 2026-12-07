@@ -1,6 +1,6 @@
 # Capabilities and determinism (`C2`)
 
-Status: partially built as of 6 December 2026 (steps 1 to 3 and step 4a built; steps 4b and 4c of `pointer` remain). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
+Status: partially built as of 7 December 2026 (steps 1 to 3, 4a and 4b built; step 4c of `pointer` remains). This design builds on the capabilities of `targets.md` and the ambients of `ambient.md`. It comes before step 7b of `targets.md`, whose `extern` blocks it gives a capability.
 
 ## What was wrong
 
@@ -66,7 +66,8 @@ An address becomes a value of a new type, `pointer`, whose number cannot be read
 - `raw_addr(bytes)` gives a `pointer`. `raw_peek` and `raw_word` read through one, `raw_poke` and `raw_store` write through one, and `raw_copy` copies between two.
 - `p.offset(n)` gives the pointer `n` bytes further on, or back for a negative `n`. `core` writes it over the primitive `raw_offset(p, n)`, since a built-in method holds its name against every plain function of that name in every program, and a name `core` declares can still be reused.
 - `no_pointer()` is the pointer that is no address, as `no_entity()` is the entity that is none. A request for pages the OS refuses gives it, and the lists the OS reads end with it, so pure code can test for either without a number.
-- `==` and `!=` compare two pointers, since both come from the same run, so the answer is the same on every run. There is no ordering, difference, showing, hashing or encoding, since each would depend on where the OS placed memory. A loop over memory counts with an `i64` offset where it compared two pointers before, as `names_in_entries` in `std/sys/fs` does today.
+- `==` and `!=` compare two pointers, since both come from the same run, so the answer is the same on every run. There is no ordering, difference, hashing or encoding, since each would depend on where the OS placed memory. A loop over memory counts with an `i64` offset where it compared two pointers before, as `names_in_entries` in `std/sys/fs` does today.
+- A pointer shows, and a test reports it, by where it lies, which is the same on every run. An address `n` bytes past the start of the heap shows as `heap+n`, any other address as `page+n` by its place in its page, and the pointer that is no address as `no_pointer()`. Every comparable value has a report that is the same on every run, as a function value is reported by its hash, so a test never has to leave a value out. The description is worked out only when something shows the pointer, so it costs nothing until then.
 - `raw_store_pointer(at, p)` and `raw_pointer_word(at)` keep a pointer in memory and read it back as a pointer, which the structures the OS reads need, such as the argument list `execveat` takes. Building one stays pure, and its test still checks it. `raw_store_pointer` gives back `p` as a pointer, since the word `raw_store` leaves as its result would be the address's number.
 - `raw_number_of(p) -> i64` and `raw_pointer_at(n) -> pointer` convert, under `io`, for code that hands a number to the OS or gets an address back from it.
 - A parameter or result of an `extern "<library>"` function is an integer type or a `pointer`.
@@ -77,6 +78,18 @@ Two other ways were weighed.
 
 - **A safe way to build `bytes`**, so that pure code never touches raw memory and `raw_addr` could stand behind a capability. That needs a primitive that writes into `bytes` in place, on the path the hashing code depends on for speed, so it is kept as the point of comparison.
 - **Fixed addresses in the runtime**, such as a heap at a constant address. Windows relocates the whole image, so this would mean dropping address randomization on both OSes, and it covers only the addresses the runtime picks. Rejected.
+
+### What is the same on every run, measured
+
+Measured on 7 December 2026 over 200 runs on Linux and 30 to 40 on Windows.
+
+- Raw addresses differed on every run on both OSes. Offsets within the image and within the heap were the same on every run on both. Offsets between two mappings from `raw_pages` were the same on Linux and differed in about one Windows run in six, but a mapping's place within its page never changed.
+- The order between areas was heap, pages, image on Linux and pages, heap, image on Windows, so a raw `<` would answer differently on the two OSes, and the distance from the heap to the image was random.
+- Ordering and hashing by area and offset, worked out on each use, ran 4.9 and 2.8 times the instructions of the raw operation in a loop over 10,000 pointers. Inside one area the raw `<` is already the same on every run and a hash needs one subtraction, so both would cost almost nothing if every pointer pure code can reach lay in one reservation. On Windows a reservation of 1 GiB next to the image succeeded in 29 runs of 30 and one of 64 GiB in none, so the image cannot share it. The literals would have to be copied into it at the start, 71 KB in 19 µs for the compiler, and every use of a literal would run one more instruction, 0.59% of the instructions the compiler runs to build `tasks`. Nothing orders or hashes pointers today, so that cost would fall on every program for no user, and ordering and hashing stay out until something needs them.
+
+### World versions
+
+The world runtime used to pack the address of a world's store into each version's number. A version is now two words, the store's `pointer` and the number of the step that made it, kept in a vector register the way the vector types are, so it takes no heap and a stale version still stops with `this version is no longer kept`. One word cannot hold both without a number or memory per step: a version made on the heap grew it by 32 bytes on every step in a region, which `world_ticks_in_regions_leave_the_heap_where_it_was` refuses, and a step number kept in the low bits of the store's address would let a version from long ago pass for a newer one. A version takes 32 bytes in a record, a list or a `vec`, and each world operation splits and rebuilds it in a few instructions. Function values could not carry a vector at all, and a program that tried stopped the compiler, so they now carry vectors and versions as arguments, results and captured values, up to eight in a call through a value.
 
 ## What stays outside the guarantee
 
@@ -93,7 +106,7 @@ Two other ways were weighed.
 3. Built: the compiler provides those primitives only through `extern qdx`, and is reseeded. A bare call is an unknown function, and the message suggests the declaration in `std/os/linux`. The exception that let a declaration take a primitive's name went with the bare names. The test of the first section is now refused, as `test_cannot_reach_raw_kernel_call` shows.
 4. `pointer`, in three reseeded stages, since the seed compiles today's `std`, where `raw_addr` gives an `i64`, and no one source can type the same name both ways.
    - 4a. Built: the type, `raw_offset`, `raw_store_pointer`, `raw_pointer_word`, `no_pointer` and the two conversions, which reach outside, and a twin with a `_p` suffix for every primitive whose address becomes a pointer: `raw_addr`, `raw_peek`, `raw_poke`, `raw_word`, `raw_store`, `raw_copy`, `raw_args`, `raw_pages` and `raw_pages_freed`. A twin shares its original's operation and differs only in its types, so no code generation changed for it. `pointer` takes every arm `entity` takes, except that a component cannot hold one. Nothing in `compiler/`, `core/` or `std/` uses them yet.
-   - 4b. `core`, `std`, the world runtime and the cases move onto the twins, `core` declares the conversions under `io` and `offset` over `raw_offset`, and the compiler gives the plain names their pointer types.
+   - 4b. Built: `core`, `std`, the world runtime and the cases move onto the twins, `core` declares the conversions under `io` and `offset` over `raw_offset`, and the compiler gives the plain names their pointer types. Lowering turns the two conversions into their argument and `raw_offset` into an `add`, since types no longer matter there, which keeps a write through `print` at its 116 instructions. A pointer shows by where it lies through `raw_heap_offset` and `raw_page_offset`, as the next section measures. A world version is its store's `pointer` and its step's number, kept as a vector so it takes no heap, as the section after it explains, and function values learned to carry vectors to make that possible.
    - 4c. Everything moves from the twins to the plain names, and the twins are removed.
 5. Step 7b of `targets.md` builds on these, and its `extern "ntdll.dll"` functions name `io`.
 
