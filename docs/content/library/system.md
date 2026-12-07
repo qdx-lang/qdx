@@ -19,11 +19,10 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_store(at: pointer, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
 | `raw_copy(from: pointer, to: pointer, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
 | `raw_kernel_call@std/os/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
-| `raw_args_p@std/os/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
+| `raw_args@std/os/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
 | `raw_pages_freed(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
 | `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
-| `raw_addr_p(b: bytes)`, `raw_peek_p(at: pointer)`, `raw_poke_p(at: pointer, value: i64)`, `raw_word_p(at: pointer)`, `raw_store_p(at: pointer, value: i64)`, `raw_copy_p(from: pointer, to: pointer, count: i64)`, `raw_args_p()`, `raw_pages_p(count: i64)`, `raw_pages_freed_p(at: pointer, count: i64)` | `pointer` from `raw_addr_p`, `raw_args_p` and `raw_pages_p`, `i64` from the rest | The function of the same name without `_p`, with the same types. `raw_args_p`, like `raw_args()`, is reached only through an `extern qdx` block. The library uses them because the compiler that builds it still gives the plain names an `i64` for every address, and the plain names take their place once that compiler is replaced. |
 | `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
 | `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `core/pointer.qdx`. |
 | `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. |
@@ -132,7 +131,7 @@ written by the kernel
 Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
-- **The primitives under them:** `raw_kernel_call` and `raw_args_p`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
+- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.

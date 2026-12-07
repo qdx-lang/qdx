@@ -8,7 +8,6 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `C2` | Partial | Deterministic tests: `extern qdx` blocks with capabilities, `raw_pages`/`raw_counted` and world/bench migration (built), and an opaque `pointer` type (the type, its primitives and the library's move onto it built, with world versions as two words and vectors in function values, and the move from the `_p` names back to the plain ones remaining) | `capabilities.md` | none | Sound test cache, `extern` blocks with capabilities for `O1` step 7b, worlds on Windows |
 | `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target`, `codegen/exec` and `target os` blocks with `linux` and `windows` built), one runtime module per OS, `core/sys` split into `core/machine`, the prelude, `std/sys` and `std/os/linux` (built), capabilities on portable functions (built), PE output and the smallest Windows runtime (built), `extern` library blocks, the Windows branches of `std` and the rest of the Windows runtime | `targets.md` | none | Windows, an OS-free vocabulary in `core`, the Windows half of `D1` |
 | `X1` | Partial | What an executable says about itself: a general `.rsrc` writer with the compiler's manifest (built), a portable name and version written as UAPI.8 package metadata on both targets and as `VERSIONINFO` on Windows (built), and a Windows icon | `resources.md` | none (`O1` step 7a built) | Programs that carry their name, version and icon with no build script |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies, prerequisite for `M2` |
@@ -30,16 +29,15 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Deterministic tests (`C2`).** `extern qdx` and the capability rule are built (steps 1 to 3), so tests can no longer reach the OS or process arguments. Steps 4a and 4b of `pointer` are built, so `raw_addr` no longer exposes randomized addresses. Step 4c remains, moving everything from the `_p` names back to the plain ones, ahead of step 7b of `targets.md`.
-2. **Targets (`O1`).** Steps 1 to 6 and 7a of `targets.md` are built. Step 7b onward follows with `extern` library blocks, the Windows branches of `std` and the rest of the Windows runtime. Steps 1 and 2 of `resources.md` (`X1`) are built, and the Windows icon remains.
-3. **Performance Stage 1 (`P10e` to `P10i`).** Finish all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
-4. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
-5. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
-6. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
-9. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-10. **Proposals & deferred (`L3`, `A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+1. **Targets (`O1`).** Steps 1 to 6 and 7a of `targets.md` are built, and so is the deterministic-tests work of `capabilities.md` that step 7b builds on. Step 7b onward follows with `extern` library blocks, the Windows branches of `std` and the rest of the Windows runtime. Steps 1 and 2 of `resources.md` (`X1`) are built, and the Windows icon remains.
+2. **Performance Stage 1 (`P10e` to `P10i`).** Finish all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
+3. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
+4. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+5. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
+6. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+7. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
+8. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
+9. **Proposals & deferred (`L3`, `A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 
