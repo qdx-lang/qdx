@@ -3,7 +3,7 @@ title: Status
 weight: 1
 ---
 
-What exists and what does not. These pages describe the `main` branch as of 6 December 2026. The language has no version numbers yet, and the [changelog]({{< relref "/project/changelog" >}}) lists what has changed.
+What exists and what does not. These pages describe the `main` branch as of 8 December 2026. The language has no version numbers yet, and the [changelog]({{< relref "/project/changelog" >}}) lists what has changed.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -12,7 +12,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
-- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS and argument primitives under capabilities, and the `io` and `arguments` capabilities of `core`, implicitly provided in `main` and erased to zero runtime instructions.
+- Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS and argument primitives under capabilities, `extern "<library>"` blocks through which a Windows program calls a system library such as `ntdll.dll`, and the `io` and `arguments` capabilities of `core`, implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
@@ -76,7 +76,7 @@ These are intended, and nothing below works today.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
-- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files, start programs, read the clock or read its arguments, since the Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `extern` blocks for Windows system libraries and `--symbols` for Windows are not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
+- Most of a Windows program. A program built for `x86_64-windows` cannot print, read files, start programs, read the clock or read its arguments, since the Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `--symbols` for Windows is not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 

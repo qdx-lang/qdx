@@ -5,6 +5,10 @@ weight: 2
 
 Newest first. A change that can break an existing program is marked.
 
+**8 December 2026**
+
+- An `extern` block named after a library file, as in `extern "ntdll.dll" { ... }`, declares functions that the library exports, and a Windows program calls them directly with the Windows calling convention. A parameter and the result are integer types or a `pointer`, a function that returns nothing leaves out `->`, and each function names a capability in `using`, so a test never reaches one. A Linux build that reaches such a call is refused. The library itself does not use these blocks yet.
+
 **7 December 2026**
 
 - The `_p` names are gone, and `core`, `std` and the world runtime use the plain names, which take and give a `pointer`. `std/os/linux` declares `raw_args` again in place of `raw_args_p`. **Breaking:** a program that calls `raw_addr_p`, `raw_peek_p`, `raw_poke_p`, `raw_word_p`, `raw_store_p`, `raw_copy_p`, `raw_args_p`, `raw_pages_p` or `raw_pages_freed_p` must drop the `_p`.

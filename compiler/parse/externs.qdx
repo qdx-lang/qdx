@@ -2,46 +2,80 @@ const extern_word = "extern"
 
 const primitives_word = "qdx"
 
+const library_extension_mark = '.'
+
 fn parse_extern(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/source)
   -> parsed[program@compiler/source] {
   let source = tokens.after();
-  if not source.is_word(primitives_word) {
-    fail@compiler/report(source.first().at, "'extern' only supports 'qdx', as in extern qdx { ... }")
-  };
-  self.extern_funcs(source.after().expect_sym("{"), done)
+  let library = if source.is_word(primitives_word) { missing() } else { found(value: source.library_named()) };
+  self.extern_funcs(source.after().expect_sym("{"), library, done)
 }
 test parse_extern_turns_each_function_into_a_call_of_its_primitive {
   let tokens = tokenize@compiler/lex("a.qdx", "extern qdx { pub fn raw_args() -> i64 using (io) }");
   let prog = no_type_names().parse_extern(tokens, empty_program()).value;
   prog.funcs.mapped(|f| f.name) == ["raw_args"] and prog.externs == ["raw_args"] and prog.public.contains("raw_args")
-    and prog.funcs.mapped(|f| f.ambients) == [["io"]]
+    and prog.funcs.mapped(|f| f.ambients) == [["io"]] and prog.library_funcs == []
     and prog.funcs.mapped(|f| f.body.result.kind)
       == [e_call(name: "raw_args@<qdx>", type_args: [], args: [], dotted: false, lookup: by_address())]
 }
-test parse_extern_refuses_a_library_until_library_blocks_are_built
-  stops "'extern' only supports 'qdx', as in extern qdx { ... }" {
-  no_type_names().parse_extern(tokenize@compiler/lex("a.qdx", "extern \"ntdll.dll\" { }"), empty_program())
+test parse_extern_turns_each_library_function_into_a_call_at_its_library {
+  let tokens = tokenize@compiler/lex("a.qdx", "extern \"ntdll.dll\" { fn NtClose(handle: i64) -> u32 using (io) }");
+  let prog = no_type_names().parse_extern(tokens, empty_program()).value;
+  let at = tokens.after().after().after().first().at;
+  prog.externs == ["NtClose"]
+    and prog.library_funcs == [library_func@compiler/source(at: at, library: "ntdll.dll", name: "NtClose",
+      params: [t_i64@compiler/source()], ret: t_int@compiler/source(kind: ik_u32@compiler/source()))]
+    and prog.funcs.mapped(|f| f.body.result.kind) == [e_call(name: "NtClose@<ntdll.dll>", type_args: [],
+      args: [expr@compiler/source(at: at, kind: e_var(name: "handle"))], dotted: false, lookup: by_address())]
 }
 
-fn extern_funcs(self: type_names, tokens: list[token@compiler/lex], done: program@compiler/source)
+fn library_named(self: list[token@compiler/lex]) -> bytes {
+  let at = self.first().at;
+  match self.first().kind {
+    tk_bytes(text) =>
+      if text.index_of_byte(library_extension_mark, 0) < text.len() { text }
+      else {
+        fail@compiler/report(at, "'" ++ text ++ "' is not the file name of a library, so write the name with its extension, as in \"ntdll.dll\"")
+      },
+    tk_int(_, _, _) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_address(_) | tk_end() =>
+      fail@compiler/report(at, "'extern' takes 'qdx' or the file name of a library, as in extern \"ntdll.dll\" { ... }")
+  }
+}
+test library_named_refuses_a_name_that_is_not_a_library_file
+  stops "'qdx' is not the file name of a library, so write the name with its extension, as in \"ntdll.dll\"" {
+  tokenize@compiler/lex("a.qdx", "\"qdx\"").library_named()
+}
+test library_named_refuses_anything_but_qdx_or_a_library
+  stops "'extern' takes 'qdx' or the file name of a library, as in extern \"ntdll.dll\" { ... }" {
+  tokenize@compiler/lex("a.qdx", "ntdll").library_named()
+}
+
+fn extern_funcs(self: type_names, tokens: list[token@compiler/lex], library: maybe[bytes], done: program@compiler/source)
   -> parsed[program@compiler/source] {
   if tokens.is_sym("}") { parsed(value: done, rest: tokens.after()) }
   else {
     let public = tokens.is_kw("pub");
     let fn_tokens = if public { tokens.after() } else { tokens };
     if not fn_tokens.is_kw("fn") { fn_tokens.expected("'fn' or '}' in an 'extern' block") };
-    let one = self.extern_func(fn_tokens, public);
-    self.extern_funcs(one.rest, done.with_extern(one.value).marked_public(one.value.name, public))
+    let one = self.extern_func(fn_tokens, public, library);
+    let with_func = done.with_extern(one.value).marked_public(one.value.name, public);
+    self.extern_funcs(one.rest, library, match library {
+      missing() => with_func,
+      found(name) => with_func.with_library_func(library_func@compiler/source(at: one.value.at, library: name,
+        name: one.value.name.bare_name@compiler/source(), params: one.value.params.mapped(|p| p.type), ret: one.value.ret))
+    })
   }
 }
 
-fn extern_func(self: type_names, tokens: list[token@compiler/lex], public: bool) -> parsed[func@compiler/source] {
+fn extern_func(self: type_names, tokens: list[token@compiler/lex], public: bool, library: maybe[bytes])
+  -> parsed[func@compiler/source] {
   let at = tokens.first().at;
   let head = self.func_params(tokens, false);
   if head.type_params.values.len() > 0 {
     fail@compiler/report(at, "'" ++ head.name ++ "' is in an 'extern' block, so it takes no type parameters")
   };
-  let ret = head.inner.parse_type(head.params.rest.expect_sym("->"));
+  let ret = if head.params.rest.is_sym("->") { head.inner.parse_type(head.params.rest.after()) }
+    else { parsed(value: t_tuple@compiler/source(items: []), rest: head.params.rest) };
   let using_list = ret.rest.parse_using();
   if using_list.value.len() == 0 {
     fail@compiler/report(at, "'" ++ head.name ++ "' runs code outside the program, so it must name the capability it needs in 'using'")
@@ -49,17 +83,57 @@ fn extern_func(self: type_names, tokens: list[token@compiler/lex], public: bool)
   if using_list.rest.is_sym("{") {
     fail@compiler/report(at, "'" ++ head.name ++ "' is in an 'extern' block and cannot have a body")
   };
+  let callee = match library {
+    missing() => head.name.primitive_identity@compiler/source(),
+    found(name) => {
+      check_library_types(at, head.name, name, head.params.value, ret.value);
+      head.name.library_identity@compiler/source(name)
+    }
+  };
   let args = head.params.value.mapped(|p| expr@compiler/source(at: at, kind: e_var(name: p.name)));
-  let call = expr@compiler/source(at: at, kind: e_call(name: head.name.primitive_identity@compiler/source(), type_args: [],
-    args: args, dotted: false, lookup: by_address()));
+  let call = expr@compiler/source(at: at, kind: e_call(name: callee, type_args: [], args: args, dotted: false, lookup: by_address()));
   parsed(value: func(at: at, name: self.identity_here(head.name, public), type_params: [], constraints: [],
     params: head.params.value, ret: ret.value, ambients: using_list.value,
     body: block@compiler/source(stmts: [], result: call), test: missing(), impl_of: missing()), rest: using_list.rest)
 }
 test extern_func_refuses_a_function_without_a_capability
   stops "'raw_args' runs code outside the program, so it must name the capability it needs in 'using'" {
-  no_type_names().extern_func(tokenize@compiler/lex("a.qdx", "fn raw_args() -> i64 }"), false)
+  no_type_names().extern_func(tokenize@compiler/lex("a.qdx", "fn raw_args() -> i64 }"), false, missing())
 }
 test extern_func_refuses_a_body stops "'raw_args' is in an 'extern' block and cannot have a body" {
-  no_type_names().extern_func(tokenize@compiler/lex("a.qdx", "fn raw_args() -> i64 using (io) { 1 } }"), false)
+  no_type_names().extern_func(tokenize@compiler/lex("a.qdx", "fn raw_args() -> i64 using (io) { 1 } }"), false, missing())
 }
+test extern_func_gives_a_library_function_without_a_result_the_type_unit {
+  no_type_names().extern_func(tokenize@compiler/lex("a.qdx", "fn RtlExitUserThread(status: u32) using (io) }"), false,
+    found(value: "ntdll.dll")).value.ret == t_tuple@compiler/source(items: [])
+}
+
+fn crosses_to_a_library(self: ty@compiler/source) -> bool {
+  match self {
+    t_int(_) | t_pointer() => true,
+    t_bool() | t_bytes() | t_never() | t_entity() | t_record(_, _) | t_union(_, _) | t_world(_) | t_param(_)
+      | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+  }
+}
+
+fn check_library_types(at: pos@compiler/source, function: bytes, library: bytes, params: list[param@compiler/source],
+  ret: ty@compiler/source) -> i64 {
+  let calls = "'" ++ function ++ "' calls into " ++ library;
+  params.folded(0, |done, p|
+    if p.type.crosses_to_a_library() { done }
+    else { fail@compiler/report(at, calls ++ ", so its parameter '" ++ p.name ++ "' must be an integer or a pointer") });
+  if ret.crosses_to_a_library() or ret == t_tuple@compiler/source(items: []) { 0 }
+  else { fail@compiler/report(at, calls ++ ", so it must return an integer, a pointer or nothing") }
+}
+test check_library_types_refuses_a_parameter_a_library_cannot_take
+  stops "'NtClose' calls into ntdll.dll, so its parameter 'handle' must be an integer or a pointer" {
+  check_library_types(test_at(), "NtClose", "ntdll.dll", [plain_param@compiler/source("handle", t_bytes@compiler/source())],
+    t_tuple@compiler/source(items: []))
+}
+test check_library_types_refuses_a_result_a_library_cannot_give
+  stops "'NtClose' calls into ntdll.dll, so it must return an integer, a pointer or nothing" {
+  check_library_types(test_at(), "NtClose", "ntdll.dll", [plain_param@compiler/source("handle", t_pointer@compiler/source())],
+    t_bool@compiler/source())
+}
+
+fn test_at() -> pos@compiler/source { pos@compiler/source(file: "a.qdx", line: 1, col: 1) }
