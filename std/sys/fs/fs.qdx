@@ -16,6 +16,26 @@ pub fn write_whole(self: file, from: pointer, length: i64) -> result[(), os_fail
   }
 }
 
+fn counted_by_windows(status: u32, information: i64) -> result[i64, os_failure] {
+  if status == u32(status_success@std/os/windows) { ok(value: information) }
+  else if status == u32(status_end_of_file@std/os/windows) or status == u32(status_pipe_broken@std/os/windows) { ok(value: 0) }
+  else { err(error: other_failure(code: i64(status))) }
+}
+test counted_by_windows_counts_an_ended_stream_as_zero_bytes {
+  let access_denied = 0xC0000022;
+  counted_by_windows(u32(status_success@std/os/windows), 7) == ok(value: 7)
+    and counted_by_windows(u32(status_end_of_file@std/os/windows), 7) == ok(value: 0)
+    and counted_by_windows(u32(status_pipe_broken@std/os/windows), 7) == ok(value: 0)
+    and counted_by_windows(u32(access_denied), 7) == err(error: other_failure(code: access_denied))
+}
+
+fn transfer_length(length: i64) -> u32 {
+  if length > longest_transfer@std/os/windows { u32(longest_transfer@std/os/windows) } else { u32(length) }
+}
+test transfer_length_asks_for_at_most_what_one_call_can_move {
+  transfer_length(5) == u32(5) and transfer_length(longest_transfer@std/os/windows + 1) == u32(longest_transfer@std/os/windows)
+}
+
 target os {
   linux => {
     pub fn failure_of(kernel_result: i64) -> os_failure {
@@ -235,17 +255,43 @@ target os {
 
     pub fn close_file(self: file) -> result[(), os_failure] using (io) { not_built("close_file") }
 
-    pub fn read_into(self: file, to: pointer, length: i64) -> result[i64, os_failure] using (io) { not_built("read_into") }
+    fn transferred(self: file, status: u32, status_block: pointer) -> result[i64, os_failure] using (io) {
+      let settled = if status == u32(status_pending@std/os/windows) {
+        NtWaitForSingleObject@std/os/windows(self.handle, u8(0), no_pointer());
+        u32(raw_word(status_block))
+      } else { status };
+      counted_by_windows(settled, raw_word(status_block.offset(io_status_information_at@std/os/windows)))
+    }
 
-    pub fn write_from(self: file, from: pointer, length: i64) -> result[i64, os_failure] using (io) { not_built("write_from") }
+    pub fn read_into(self: file, to: pointer, length: i64) -> result[i64, os_failure] using (io) {
+      region {
+        let status_block = raw_addr(raw_alloc(io_status_block_size@std/os/windows));
+        self.transferred(NtReadFile@std/os/windows(self.handle, 0, 0, 0, status_block, to, transfer_length(length),
+          no_pointer(), no_pointer()), status_block)
+      }
+    }
+
+    pub fn write_from(self: file, from: pointer, length: i64) -> result[i64, os_failure] using (io) {
+      region {
+        let status_block = raw_addr(raw_alloc(io_status_block_size@std/os/windows));
+        self.transferred(NtWriteFile@std/os/windows(self.handle, 0, 0, 0, status_block, from, transfer_length(length),
+          no_pointer(), no_pointer()), status_block)
+      }
+    }
 
     pub fn file_size(self: file) -> result[i64, os_failure] using (io) { not_built("file_size") }
 
-    pub fn standard_input() -> file { not_built("standard_input") }
+    pub fn standard_input() -> file using (io) {
+      file(handle: standard_handle@std/os/windows(parameters_standard_input_at@std/os/windows))
+    }
 
-    pub fn standard_output() -> file { not_built("standard_output") }
+    pub fn standard_output() -> file using (io) {
+      file(handle: standard_handle@std/os/windows(parameters_standard_output_at@std/os/windows))
+    }
 
-    pub fn standard_error() -> file { not_built("standard_error") }
+    pub fn standard_error() -> file using (io) {
+      file(handle: standard_handle@std/os/windows(parameters_standard_error_at@std/os/windows))
+    }
 
     pub fn entry_at(path: bytes) -> result[entry_info, os_failure] using (io) { not_built("entry_at") }
 

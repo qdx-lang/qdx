@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **8 December 2026**
 
+- A Windows program prints, writes to standard error, reads its standard input and reads the monotonic clock. `std/os/windows` declares the functions of `ntdll.dll` that these need, with their statuses and the places of the standard handles. A read at the end of a file or a pipe counts zero bytes as on Linux, and every other failure is `other_failure`. **Breaking:** on Windows, `standard_input`, `standard_output` and `standard_error` of `std/sys/fs` use `io`.
+
 - An `extern` block named after a library file, as in `extern "ntdll.dll" { ... }`, declares functions that the library exports, and a Windows program calls them directly with the Windows calling convention. A parameter and the result are integer types or a `pointer`, a function that returns nothing leaves out `->`, and each function names a capability in `using`, so a test never reaches one. A Linux build that reaches such a call is refused. The library itself does not use these blocks yet.
 
 **7 December 2026**
