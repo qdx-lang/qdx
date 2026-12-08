@@ -86,3 +86,36 @@ fn main() -> i64 { path_separator.len() }
 - A branch holds declarations written as at the top level of a file, with `pub`, notes and tests as anywhere else. A name declared in a branch belongs to its directory like any other, used bare there and with its address elsewhere.
 - A build keeps the branch for the OS it builds for, and checks the whole program again for every other OS, so a mistake in another OS's branch is caught on any machine. A name declared in the branches for only some OSes can be used only from those branches. This adds one extra type-checking pass per additional OS.
 - A block sits at the top level of a file, never inside a branch or a function. A function whose body differs per OS calls a function that the block declares, so every OS's version is in one place.
+
+## Calling a system library
+
+An `extern` block named after a library file declares functions that the library exports, and a Windows program calls them directly. The block usually sits in the `windows` branch of a `target os` block, since only a Windows build can make the call.
+
+```qdx
+target os {
+  linux => {
+    fn closes_nothing() -> bool { true }
+  },
+  windows => {
+    extern "ntdll.dll" {
+      fn NtClose(handle: i64) -> u32 using (io)
+    }
+
+    const status_invalid_handle = 0xC0000008
+
+    fn closes_nothing() -> bool using (io) { NtClose(0) == u32(status_invalid_handle) }
+  }
+}
+
+fn main() -> i64 { if closes_nothing() { 0 } else { 1 } }
+```
+
+```status
+0
+```
+
+- Each function is named exactly as the library exports it and has no body and no type parameters. It takes `pub` like any function.
+- A parameter is an integer type or a `pointer`, and so is the result. A function that returns nothing leaves out `->` and its result is `()`. A status that Windows returns is a `u32`, written in hex as Microsoft writes it.
+- Each function names the capability it needs in `using`, as every function outside the program does, so a test never reaches one.
+- The library is written as its file is named, with its extension, as in `"ntdll.dll"`. Two directories may declare the same function, but only with the same types.
+- A Linux build that reaches a call to one of these functions is refused, as a Windows build refuses `raw_kernel_call`.

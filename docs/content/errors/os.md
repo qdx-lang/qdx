@@ -124,7 +124,80 @@ Every build checks the program for every OS, so code outside a branch, or in a b
 'raw_kernel_call' runs a Linux system call, so it cannot be built for x86_64-windows
 ```
 
-Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is the call. A function of `std` that reaches the OS, such as `print` or `read_file@std/io`, uses the Windows branch of its `target os` block when built for Windows, so it never meets this. Until that branch is written it stops while running instead, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
+Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is its declaration in the `extern qdx` block. A function of `std` that reaches the OS, such as `print` or `read_file@std/io`, uses the Windows branch of its `target os` block when built for Windows, so it never meets this. Until that branch is written it stops while running instead, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
+
+## calls into ..., so it cannot be built for ...
+
+```qdx
+extern "ntdll.dll" {
+  fn NtClose(handle: i64) -> u32 using (io)
+}
+
+fn main() -> i64 { i64(NtClose(0)) }
+```
+
+```error
+'NtClose' calls into ntdll.dll, so it cannot be built for x86_64-linux
+```
+
+Raised when a Linux build reaches a function of an [`extern` block for a library]({{< relref "/language/modules#calling-a-system-library" >}}), which only a Windows program can call. The position is its declaration in the block. Put the block in the `windows` branch of a `target os` block and give the `linux` branch its own version of the function that calls it.
+
+## is not the file name of a library
+
+```qdx
+extern "qdx" {
+  fn raw_args() -> pointer using (io)
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'qdx' is not the file name of a library, so write the name with its extension, as in "ntdll.dll"
+```
+
+An `extern` block names a library as its file is named, extension included. The primitives of the compiler are declared with the bare word, as in `extern qdx { ... }`. A block that names neither, such as `extern ntdll { ... }`, is refused with `'extern' takes 'qdx' or the file name of a library, as in extern "ntdll.dll" { ... }`.
+
+## must be an integer or a pointer
+
+```qdx
+extern "ntdll.dll" {
+  fn NtClose(handle: bytes) -> u32 using (io)
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'NtClose' calls into ntdll.dll, so its parameter 'handle' must be an integer or a pointer
+```
+
+A call into a library passes each argument in one register, so it carries only an integer type or a `pointer`. Pass the address of a value with `raw_addr` and its length as a number. A result other than an integer, a `pointer` or nothing is refused in the same way, with `'NtClose' calls into ntdll.dll, so it must return an integer, a pointer or nothing`.
+
+## is declared again with different types
+
+```qdx
+extern "ntdll.dll" {
+  fn NtClose(handle: i64) -> u32 using (io)
+}
+
+target os {
+  linux => { },
+  windows => {
+    extern "ntdll.dll" {
+      fn NtClose(handle: pointer) -> u32 using (io)
+    }
+  }
+}
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'NtClose' in ntdll.dll is declared again with different types, but a library exports only one function by that name
+```
+
+A function of a library is one function wherever it is declared, so every declaration of it, in any directory or branch, must agree on its types. Declare it once, or give each declaration the types the library gives it.
 
 ## is not built for ... yet
 

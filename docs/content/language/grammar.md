@@ -16,13 +16,13 @@ character = "'" ( any byte except "'", "\" and line end | character-escape ) "'"
 character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
-program     = { declaration | target-os | extern-qdx } ;
+program     = { declaration | target-os | extern } ;
 declaration = notes [ "pub" ] ( function | constant | ambient | record | union | component | world | trait )
             | notes "pub" "opaque" ( record | union ) | impl ;
 target-os   = "target" "os" "{" [ os-branch { "," os-branch } ] "}" ;
-os-branch   = name "=>" "{" { declaration } "}" ;
-extern-qdx  = "extern" "qdx" "{" { extern-fn } "}" ;
-extern-fn   = [ "pub" ] "fn" name "(" [ typed-names ] ")" "->" type using ;
+os-branch   = name "=>" "{" { declaration | extern } "}" ;
+extern      = "extern" ( "qdx" | bytes ) "{" { extern-fn } "}" ;
+extern-fn   = [ "pub" ] "fn" name "(" [ typed-names ] ")" [ "->" type ] using ;
 notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] ;
 trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
