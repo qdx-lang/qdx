@@ -76,7 +76,7 @@ These are intended, and nothing below works today.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
-- Most of a Windows program. A program built for `x86_64-windows` prints, reads its standard input and reads the clock, but cannot open files, start programs or read its arguments, since those Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `--symbols` for Windows is not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
+- Most of a Windows program. A program built for `x86_64-windows` prints, reads its standard input, reads the clock and works with files and directories, but cannot start programs or read its arguments, since those Windows branches of `std/sys` only stop with a message that they are not built yet, and its stack does not grow past the 1 GiB it reserves. `--symbols` for Windows is not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 

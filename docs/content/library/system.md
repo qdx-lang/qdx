@@ -55,7 +55,7 @@ A
 
 ## The OS layer
 
-`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give the standard streams, reading and writing through a `file`, and the clock. Every other Windows function stops with a message that names it, as in `std/sys/fs: 'open_reading' is not built for Windows yet`.
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give all of `std/sys/fs` and the clock. Every function of `std/sys/process` on Windows stops with a message that names it, as in `std/sys/process: 'spawn_program' is not built for Windows yet`.
 
 `std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
@@ -63,7 +63,7 @@ A
 | --- | --- | --- |
 | `open_reading(path: bytes)` | `result[file, os_failure]` | Opens a file to read. |
 | `open_directory(path: bytes)` | `result[file, os_failure]` | Opens a directory to list. |
-| `create_new(path: bytes, mode: i64)` | `result[file, os_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. |
+| `create_new(path: bytes, mode: i64)` | `result[file, os_failure]` | Creates a file that must not exist yet, with the permissions `mode`, and opens it to write. Windows has no such permissions, so it ignores `mode`. |
 | `open_rewriting(path: bytes)` | `result[file, os_failure]` | Opens an existing file, such as a device, to write over. |
 | `f.close_file()` | `result[(), os_failure]` | Closes a handle. |
 | `f.read_into(to: pointer, length: i64)` | `result[i64, os_failure]` | Reads up to `length` bytes to the address `to` and returns how many bytes were read, or 0 at end of file. |
@@ -175,11 +175,20 @@ fn main() -> i64 { output_handle() }
 
 Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Windows uses on x86-64, and each status is written in hex as Microsoft writes it.
 
-- **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)` and `NtQueryPerformanceCounter(counter, frequency)`. Each status is a `u32`.
-- **Statuses:** `status_success`, `status_pending`, `status_end_of_file`, `status_pipe_broken`.
+- **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)`, `NtQueryPerformanceCounter(counter, frequency)`, `NtCreateFile`, `NtClose`, `NtQueryInformationFile`, `NtSetInformationFile`, `NtQueryFullAttributesFile`, `NtQueryDirectoryFile`, `RtlDosPathNameToNtPathName_U_WithStatus`, `RtlFreeUnicodeString`, `RtlUTF8ToUnicodeN` and `RtlUnicodeToUTF8N`, each with the parameters Microsoft documents. Each status is a `u32`.
+- **Statuses:** `status_success`, `status_pending`, `status_end_of_file`, `status_pipe_broken`, `status_no_more_files`, `status_access_denied`, `status_object_name_not_found`, `status_object_name_collision`, `status_object_path_not_found`, `status_disk_full`, `status_file_is_a_directory`, `status_not_a_directory`.
 - **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, and `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them.
 - **Reading and writing:** `io_status_block_size` and `io_status_information_at`, where the status block holds the bytes moved, and `longest_transfer`, the most bytes one call moves, since the length is a `u32`.
+- **Opening files:** the access rights `access_delete`, `access_synchronize`, `access_list_directory`, `access_generic_read` and `access_generic_write`, `share_all`, which lets other handles read, write and delete, the dispositions `disposition_open`, `disposition_create` and `disposition_overwrite`, and the options `option_directory_file`, `option_synchronous_io` and `option_non_directory_file`.
+- **Attributes:** `file_attribute_normal`, `file_attribute_directory`, `file_attribute_device`.
+- **Information classes and their layouts:** `information_standard` with `standard_information_size` and `standard_end_of_file_at`, `information_rename` with `rename_information_name_length_at` and `rename_information_name_at`, `information_names` with `names_information_next_at`, `names_information_name_length_at` and `names_information_name_at`, `information_disposition` and `information_position`, and the result of `NtQueryFullAttributesFile` with `network_open_information_size`, `network_open_last_write_at`, `network_open_end_of_file_at` and `network_open_attributes_at`.
+- **Names:** `unicode_string_size` and `unicode_string_buffer_at`, and `object_attributes_size`, `object_attributes_name_at`, `object_attributes_flags_at` and `object_case_insensitive`, which names are matched with, as in every Windows program, though a directory that is case sensitive, as a WSL directory is, still tells names apart by case.
+- **Time:** `ticks_per_second` and `nanoseconds_per_tick`, since Windows counts file times in ticks of 100 ns, and `unix_epoch_ticks`, the ticks from 1601 to 1970.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `standard_handle(parameter_at: i64)` | `i64` | The handle at `parameter_at` in this program's process parameters, such as its standard output. Uses `io`. |
+| `wide_text(text: bytes)` | `bytes` | The UTF-16 form of `text` read as UTF-8, ending in a zero unit, as Windows takes names and paths. Uses `io`. |
+| `narrow_text(wide: pointer, wide_bytes: i64)` | `bytes` | The UTF-8 form of the `wide_bytes` bytes of UTF-16 at `wide`. Uses `io`. |
+| `nt_path(path: bytes)` | `result[pointer, u32]` | The NT path of `path`, resolved from this program's directory, as a `UNICODE_STRING` that `RtlFreeUnicodeString` frees, or the status that refused it. Uses `io`. |
+| `object_attributes(name: pointer)` | `pointer` | Object attributes naming `name` case-insensitively, as `NtCreateFile` takes them. |

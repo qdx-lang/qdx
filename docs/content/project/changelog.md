@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **8 December 2026**
 
+- A Windows program opens, creates, reads, writes, renames and removes files, makes, lists and removes directories, and reads what is at a path, through `std/io` as on Linux. Paths and names are UTF-8 in qdx and UTF-16 to Windows, `/` and `\` both separate a path, and a failure keeps its kind, such as `not_found` or `already_exists`. Windows has no permission bits, so `create_new` ignores its mode there.
+
 - A case gives its program a standard input with a `-- stdin --` section, and a case without one reads an empty input instead of whatever the build was given. `run_image_reading@std/process` runs an image with a file as its standard input, and a child that cannot open it fails in the new `input_step()`. **Breaking:** `spawn_image_watched@std/sys/process` takes an `input_path` before `output_path`, and an empty one leaves the input where it is.
 
 - A Windows program prints, writes to standard error, reads its standard input and reads the monotonic clock. `std/os/windows` declares the functions of `ntdll.dll` that these need, with their statuses and the places of the standard handles. A read at the end of a file or a pipe counts zero bytes as on Linux, and every other failure is `other_failure`. **Breaking:** on Windows, `standard_input`, `standard_output` and `standard_error` of `std/sys/fs` use `io`.
