@@ -16,17 +16,69 @@ pub fn write_whole(self: file, from: pointer, length: i64) -> result[(), os_fail
   }
 }
 
+fn failure_of_status(status: u32) -> os_failure {
+  let code = i64(status);
+  if code == status_object_name_not_found@std/os/windows or code == status_object_path_not_found@std/os/windows { no_entry() }
+  else if code == status_access_denied@std/os/windows { denied() }
+  else if code == status_object_name_collision@std/os/windows { exists() }
+  else if code == status_not_a_directory@std/os/windows { not_directory() }
+  else if code == status_file_is_a_directory@std/os/windows { is_directory() }
+  else if code == status_disk_full@std/os/windows { no_space() }
+  else { other_failure(code: code) }
+}
+test failure_of_status_maps_windows_statuses {
+  let sharing_violation = 0xC0000043;
+  failure_of_status(u32(status_object_name_not_found@std/os/windows)) == no_entry()
+    and failure_of_status(u32(status_object_path_not_found@std/os/windows)) == no_entry()
+    and failure_of_status(u32(status_access_denied@std/os/windows)) == denied()
+    and failure_of_status(u32(status_object_name_collision@std/os/windows)) == exists()
+    and failure_of_status(u32(status_not_a_directory@std/os/windows)) == not_directory()
+    and failure_of_status(u32(status_file_is_a_directory@std/os/windows)) == is_directory()
+    and failure_of_status(u32(status_disk_full@std/os/windows)) == no_space()
+    and failure_of_status(u32(sharing_violation)) == other_failure(code: sharing_violation)
+}
+
+fn done_by_windows(status: u32) -> result[(), os_failure] {
+  if status == u32(status_success@std/os/windows) { ok(value: ()) } else { err(error: failure_of_status(status)) }
+}
+test done_by_windows_maps_only_a_failure {
+  done_by_windows(u32(status_success@std/os/windows)) == ok(value: ())
+    and done_by_windows(u32(status_access_denied@std/os/windows)) == err(error: denied())
+}
+
 fn counted_by_windows(status: u32, information: i64) -> result[i64, os_failure] {
-  if status == u32(status_success@std/os/windows) { ok(value: information) }
-  else if status == u32(status_end_of_file@std/os/windows) or status == u32(status_pipe_broken@std/os/windows) { ok(value: 0) }
-  else { err(error: other_failure(code: i64(status))) }
+  if status == u32(status_end_of_file@std/os/windows) or status == u32(status_pipe_broken@std/os/windows) { ok(value: 0) }
+  else { done_by_windows(status)?; ok(value: information) }
 }
 test counted_by_windows_counts_an_ended_stream_as_zero_bytes {
-  let access_denied = 0xC0000022;
   counted_by_windows(u32(status_success@std/os/windows), 7) == ok(value: 7)
     and counted_by_windows(u32(status_end_of_file@std/os/windows), 7) == ok(value: 0)
     and counted_by_windows(u32(status_pipe_broken@std/os/windows), 7) == ok(value: 0)
-    and counted_by_windows(u32(access_denied), 7) == err(error: other_failure(code: access_denied))
+    and counted_by_windows(u32(status_access_denied@std/os/windows), 7) == err(error: denied())
+}
+
+fn kind_of_attributes(attributes: i64) -> entry_kind {
+  if attributes & file_attribute_directory@std/os/windows != 0 { directory_entry() }
+  else if attributes & file_attribute_device@std/os/windows != 0 { special_entry() }
+  else { regular_entry() }
+}
+test kind_of_attributes_tells_files_directories_and_devices_apart {
+  let archive = 0x20;
+  kind_of_attributes(archive) == regular_entry()
+    and kind_of_attributes(file_attribute_directory@std/os/windows | archive) == directory_entry()
+    and kind_of_attributes(file_attribute_device@std/os/windows) == special_entry()
+}
+
+fn entry_of_windows(attributes: i64, size: i64, last_write_ticks: i64) -> entry_info {
+  let since_epoch = last_write_ticks - unix_epoch_ticks@std/os/windows;
+  entry_info(kind: kind_of_attributes(attributes), size: size,
+    mtime_sec: since_epoch / ticks_per_second@std/os/windows,
+    mtime_nsec: since_epoch % ticks_per_second@std/os/windows * nanoseconds_per_tick@std/os/windows)
+}
+test entry_of_windows_counts_the_time_from_the_unix_epoch {
+  let one_second_and_a_tick = ticks_per_second@std/os/windows + 1;
+  entry_of_windows(file_attribute_normal@std/os/windows, 9, unix_epoch_ticks@std/os/windows + one_second_and_a_tick)
+    == entry_info(kind: regular_entry(), size: 9, mtime_sec: 1, mtime_nsec: nanoseconds_per_tick@std/os/windows)
 }
 
 fn transfer_length(length: i64) -> u32 {
@@ -243,17 +295,55 @@ target os {
     }
   },
   windows => {
-    fn not_built(name: bytes) -> never { panic("std/sys/fs: '" ++ name ++ "' is not built for Windows yet") }
+    const delete_mark = "\x01"
 
-    pub fn open_reading(path: bytes) -> result[file, os_failure] using (io) { not_built("open_reading") }
+    const replace_existing = 1
 
-    pub fn open_directory(path: bytes) -> result[file, os_failure] using (io) { not_built("open_directory") }
+    const file_or_directory = 0
 
-    pub fn create_new(path: bytes, mode: i64) -> result[file, os_failure] using (io) { not_built("create_new") }
+    fn named(path: bytes) -> result[pointer, os_failure] using (io) {
+      match nt_path@std/os/windows(path) {
+        ok(name) => ok(value: name),
+        err(status) => err(error: failure_of_status(status))
+      }
+    }
 
-    pub fn open_rewriting(path: bytes) -> result[file, os_failure] using (io) { not_built("open_rewriting") }
+    fn status_block() -> pointer { raw_addr(raw_alloc(io_status_block_size@std/os/windows)) }
 
-    pub fn close_file(self: file) -> result[(), os_failure] using (io) { not_built("close_file") }
+    fn opened_with(path: bytes, access: i64, disposition: i64, options: i64) -> result[file, os_failure] using (io) {
+      region {
+        let name = named(path)?;
+        let handle_at = raw_addr(raw_alloc(word_size@core/machine));
+        let status = NtCreateFile@std/os/windows(handle_at, u32(access), object_attributes@std/os/windows(name), status_block(),
+          no_pointer(), u32(file_attribute_normal@std/os/windows), u32(share_all@std/os/windows), u32(disposition),
+          u32(options | option_synchronous_io@std/os/windows), no_pointer(), u32(0));
+        RtlFreeUnicodeString@std/os/windows(name);
+        done_by_windows(status)?;
+        ok(value: file(handle: raw_word(handle_at)))
+      }
+    }
+
+    pub fn open_reading(path: bytes) -> result[file, os_failure] using (io) {
+      opened_with(path, access_generic_read@std/os/windows, disposition_open@std/os/windows,
+        option_non_directory_file@std/os/windows)
+    }
+
+    pub fn open_directory(path: bytes) -> result[file, os_failure] using (io) {
+      opened_with(path, access_list_directory@std/os/windows | access_synchronize@std/os/windows,
+        disposition_open@std/os/windows, option_directory_file@std/os/windows)
+    }
+
+    pub fn create_new(path: bytes, mode: i64) -> result[file, os_failure] using (io) {
+      opened_with(path, access_generic_write@std/os/windows, disposition_create@std/os/windows,
+        option_non_directory_file@std/os/windows)
+    }
+
+    pub fn open_rewriting(path: bytes) -> result[file, os_failure] using (io) {
+      opened_with(path, access_generic_write@std/os/windows, disposition_overwrite@std/os/windows,
+        option_non_directory_file@std/os/windows)
+    }
+
+    pub fn close_file(self: file) -> result[(), os_failure] using (io) { done_by_windows(NtClose@std/os/windows(self.handle)) }
 
     fn transferred(self: file, status: u32, status_block: pointer) -> result[i64, os_failure] using (io) {
       let settled = if status == u32(status_pending@std/os/windows) {
@@ -279,7 +369,16 @@ target os {
       }
     }
 
-    pub fn file_size(self: file) -> result[i64, os_failure] using (io) { not_built("file_size") }
+    pub fn file_size(self: file) -> result[i64, os_failure] using (io) {
+      region {
+        let information = raw_addr(raw_alloc(standard_information_size@std/os/windows));
+        done_by_windows(NtQueryInformationFile@std/os/windows(self.handle, status_block(), information,
+          u32(standard_information_size@std/os/windows), u32(information_standard@std/os/windows)))?;
+        done_by_windows(NtSetInformationFile@std/os/windows(self.handle, status_block(),
+          raw_addr(raw_alloc(word_size@core/machine)), u32(word_size@core/machine), u32(information_position@std/os/windows)))?;
+        ok(value: raw_word(information.offset(standard_end_of_file_at@std/os/windows)))
+      }
+    }
 
     pub fn standard_input() -> file using (io) {
       file(handle: standard_handle@std/os/windows(parameters_standard_input_at@std/os/windows))
@@ -293,16 +392,79 @@ target os {
       file(handle: standard_handle@std/os/windows(parameters_standard_error_at@std/os/windows))
     }
 
-    pub fn entry_at(path: bytes) -> result[entry_info, os_failure] using (io) { not_built("entry_at") }
+    pub fn entry_at(path: bytes) -> result[entry_info, os_failure] using (io) {
+      region {
+        let name = named(path)?;
+        let information = raw_addr(raw_alloc(network_open_information_size@std/os/windows));
+        let status = NtQueryFullAttributesFile@std/os/windows(object_attributes@std/os/windows(name), information);
+        RtlFreeUnicodeString@std/os/windows(name);
+        done_by_windows(status)?;
+        ok(value: entry_of_windows(i64(u32(raw_word(information.offset(network_open_attributes_at@std/os/windows)))),
+          raw_word(information.offset(network_open_end_of_file_at@std/os/windows)),
+          raw_word(information.offset(network_open_last_write_at@std/os/windows))))
+      }
+    }
 
-    pub fn renamed(from: bytes, to: bytes) -> result[(), os_failure] using (io) { not_built("renamed") }
+    fn changed_once_open(path: bytes, options: i64, class: i64, information: pointer, length: i64)
+      -> result[(), os_failure] using (io) {
+      let opened = opened_with(path, access_delete@std/os/windows | access_synchronize@std/os/windows,
+        disposition_open@std/os/windows, options)?;
+      let status = NtSetInformationFile@std/os/windows(opened.handle, status_block(), information, u32(length), u32(class));
+      NtClose@std/os/windows(opened.handle);
+      done_by_windows(status)
+    }
 
-    pub fn file_removed(path: bytes) -> result[(), os_failure] using (io) { not_built("file_removed") }
+    pub fn renamed(from: bytes, to: bytes) -> result[(), os_failure] using (io) {
+      region {
+        let target = named(to)?;
+        let name_bytes = i64(u16(raw_word(target)));
+        let information = raw_addr(raw_alloc(rename_information_name_at@std/os/windows + name_bytes));
+        raw_poke(information, replace_existing);
+        raw_store(information.offset(rename_information_name_length_at@std/os/windows), name_bytes);
+        raw_copy(raw_pointer_word(target.offset(unicode_string_buffer_at@std/os/windows)),
+          information.offset(rename_information_name_at@std/os/windows), name_bytes);
+        RtlFreeUnicodeString@std/os/windows(target);
+        changed_once_open(from, file_or_directory, information_rename@std/os/windows, information,
+          rename_information_name_at@std/os/windows + name_bytes)
+      }
+    }
 
-    pub fn directory_removed(path: bytes) -> result[(), os_failure] using (io) { not_built("directory_removed") }
+    pub fn file_removed(path: bytes) -> result[(), os_failure] using (io) {
+      changed_once_open(path, option_non_directory_file@std/os/windows, information_disposition@std/os/windows,
+        raw_addr(delete_mark), delete_mark.len())
+    }
 
-    pub fn directory_made(path: bytes) -> result[(), os_failure] using (io) { not_built("directory_made") }
+    pub fn directory_removed(path: bytes) -> result[(), os_failure] using (io) {
+      changed_once_open(path, option_directory_file@std/os/windows, information_disposition@std/os/windows,
+        raw_addr(delete_mark), delete_mark.len())
+    }
 
-    pub fn names_in(self: file) -> result[list[bytes], os_failure] using (io) { not_built("names_in") }
+    pub fn directory_made(path: bytes) -> result[(), os_failure] using (io) {
+      let made = opened_with(path, access_list_directory@std/os/windows | access_synchronize@std/os/windows,
+        disposition_create@std/os/windows, option_directory_file@std/os/windows)?;
+      made.close_file()
+    }
+
+    pub fn names_in(self: file) -> result[list[bytes], os_failure] using (io) {
+      region { self.names_listed(raw_alloc(page_size@core/machine), []) }
+    }
+
+    fn names_listed(self: file, buffer: bytes, names: list[bytes]) -> result[list[bytes], os_failure] using (io) {
+      let status = NtQueryDirectoryFile@std/os/windows(self.handle, 0, 0, 0, status_block(), raw_addr(buffer),
+        u32(buffer.len()), u32(information_names@std/os/windows), u8(0), no_pointer(), u8(0));
+      if status == u32(status_no_more_files@std/os/windows) { ok(value: names) }
+      else {
+        done_by_windows(status)?;
+        self.names_listed(buffer, names_in_records(raw_addr(buffer), names))
+      }
+    }
+
+    fn names_in_records(entry: pointer, names: list[bytes]) -> list[bytes] using (io) {
+      let name = narrow_text@std/os/windows(entry.offset(names_information_name_at@std/os/windows),
+        i64(u32(raw_word(entry.offset(names_information_name_length_at@std/os/windows)))));
+      let kept = if name == "." or name == ".." { names } else { cons(head: name, tail: names) };
+      let next = i64(u32(raw_word(entry.offset(names_information_next_at@std/os/windows))));
+      if next == 0 { kept } else { names_in_records(entry.offset(next), kept) }
+    }
   }
 }
