@@ -55,7 +55,7 @@ A
 
 ## The OS layer
 
-`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches are not written yet, and each of their functions stops with a message that names it, as in `std/sys/fs: 'standard_output' is not built for Windows yet`.
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give the standard streams, reading and writing through a `file`, and the clock. Every other Windows function stops with a message that names it, as in `std/sys/fs: 'open_reading' is not built for Windows yet`.
 
 `std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
@@ -76,7 +76,7 @@ A
 | `file_removed(path: bytes)` | `result[(), os_failure]` | Removes a file. |
 | `directory_removed(path: bytes)` | `result[(), os_failure]` | Removes an empty directory. |
 | `directory_made(path: bytes)` | `result[(), os_failure]` | Makes a directory. |
-| `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. |
+| `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. On Windows each reads its handle from the process parameters and uses `io`. |
 | `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
 
 `std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS.
@@ -151,3 +151,35 @@ One helper passes this program's environment to a program it starts.
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. Uses `io`. |
+
+## Windows
+
+In `std/os/windows/`, a directory of its own, holding what only Windows has. A program writes each of these names with the address `@std/os/windows`. Its functions are those of `ntdll.dll`, declared in an [`extern` block for the library]({{< relref "/language/modules#calling-a-system-library" >}}) under `io`, so a Linux build that reaches one is refused, and code meant for every OS uses `std/io` instead.
+
+```qdx
+target os {
+  linux => {
+    fn output_handle() -> i64 { fd_stdout@std/os/linux }
+  },
+  windows => {
+    fn output_handle() -> i64 using (io) { standard_handle@std/os/windows(parameters_standard_output_at@std/os/windows) }
+  }
+}
+
+fn main() -> i64 { output_handle() }
+```
+
+```status
+1
+```
+
+Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Windows uses on x86-64, and each status is written in hex as Microsoft writes it.
+
+- **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)` and `NtQueryPerformanceCounter(counter, frequency)`. Each status is a `u32`.
+- **Statuses:** `status_success`, `status_pending`, `status_end_of_file`, `status_pipe_broken`.
+- **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, and `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them.
+- **Reading and writing:** `io_status_block_size` and `io_status_information_at`, where the status block holds the bytes moved, and `longest_transfer`, the most bytes one call moves, since the length is a `u32`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `standard_handle(parameter_at: i64)` | `i64` | The handle at `parameter_at` in this program's process parameters, such as its standard output. Uses `io`. |
