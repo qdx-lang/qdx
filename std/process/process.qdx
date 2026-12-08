@@ -8,42 +8,45 @@ const image_label = "image"
 
 const own_executable_label = "<own executable>"
 
-fn step_path(step: child_step@std/sys/process, program: bytes, output_path: bytes, error_path: bytes,
-  directory: bytes) -> bytes {
+record child_paths { program: bytes, input: bytes, output: bytes, error: bytes, directory: bytes }
+
+fn step_path(step: child_step@std/sys/process, paths: child_paths) -> bytes {
   match step {
-    output_step() => output_path,
-    error_step() => error_path,
-    directory_step() => directory,
-    program_step() => program
+    input_step() => paths.input,
+    output_step() => paths.output,
+    error_step() => paths.error,
+    directory_step() => paths.directory,
+    program_step() => paths.program
   }
 }
 test step_path_names_the_path_of_the_failed_step {
-  step_path(output_step@std/sys/process(), "prog", "out", "err", "dir") == "out"
-    and step_path(error_step@std/sys/process(), "prog", "out", "err", "dir") == "err"
-    and step_path(directory_step@std/sys/process(), "prog", "out", "err", "dir") == "dir"
-    and step_path(program_step@std/sys/process(), "prog", "out", "err", "dir") == "prog"
+  let paths = child_paths(program: "prog", input: "in", output: "out", error: "err", directory: "dir");
+  step_path(input_step@std/sys/process(), paths) == "in"
+    and step_path(output_step@std/sys/process(), paths) == "out"
+    and step_path(error_step@std/sys/process(), paths) == "err"
+    and step_path(directory_step@std/sys/process(), paths) == "dir"
+    and step_path(program_step@std/sys/process(), paths) == "prog"
 }
 
-fn or_spawn_error[T](self: result[T, spawn_failure@std/sys/process], program: bytes, output_path: bytes,
-  error_path: bytes, directory: bytes) -> result[T, io_error@std/io] {
+fn or_spawn_error[T](self: result[T, spawn_failure@std/sys/process], paths: child_paths) -> result[T, io_error@std/io] {
   match self {
     ok(value) => ok(value: value),
-    err(failure) => err(error: io_error_from@std/io(
-      step_path(failure.step, program, output_path, error_path, directory), failure.failure))
+    err(failure) => err(error: io_error_from@std/io(step_path(failure.step, paths), failure.failure))
   }
 }
 test or_spawn_error_names_the_path_of_the_failed_step {
+  let paths = child_paths(program: "prog", input: "", output: "out", error: "err", directory: "");
   let started: result[i64, spawn_failure@std/sys/process] = ok(value: 7);
   let failed: result[i64, spawn_failure@std/sys/process] =
     err(error: spawn_failure@std/sys/process(step: error_step@std/sys/process(), failure: no_space@std/sys/fs()));
-  started.or_spawn_error("prog", "out", "err", "") == ok(value: 7)
-    and failed.or_spawn_error("prog", "out", "err", "") == err(error: no_space@std/io(path: "err"))
+  started.or_spawn_error(paths) == ok(value: 7)
+    and failed.or_spawn_error(paths) == err(error: no_space@std/io(path: "err"))
 }
 
 pub fn run_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
   -> result[i64, io_error@std/io] using (io) {
   let started = spawn_program@std/sys/process(path, arguments, output_path, error_path)
-    .or_spawn_error(path, output_path, error_path, "")?;
+    .or_spawn_error(child_paths(program: path, input: "", output: output_path, error: error_path, directory: ""))?;
   started.wait_status().or_io_error@std/io(path)
 }
 
@@ -72,24 +75,39 @@ test run_outcome_of_maps_timed_outcomes {
     and run_outcome_of(timed_out()) == interrupted()
 }
 
-fn run_image_mode(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
-  error_path: bytes, timeout_ms: maybe[i64]) -> result[timed_outcome, io_error@std/io] using (io) {
+fn image_paths(directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes) -> child_paths {
+  child_paths(program: directory, input: input_path, output: output_path, error: error_path, directory: directory)
+}
+test image_paths_blame_the_directory_for_an_image_and_keep_each_stream_s_path {
+  let paths = image_paths("dir", "in", "out", "err");
+  step_path(program_step@std/sys/process(), paths) == "dir" and step_path(input_step@std/sys/process(), paths) == "in"
+    and step_path(output_step@std/sys/process(), paths) == "out" and step_path(error_step@std/sys/process(), paths) == "err"
+}
+
+fn run_image_mode(image: i64, arguments: list[bytes], paths: child_paths, timeout_ms: maybe[i64])
+  -> result[timed_outcome, io_error@std/io] using (io) {
   region {
-    let watching = spawn_image_watched@std/sys/process(file@std/sys/fs(handle: image), arguments, directory,
-      output_path, error_path).or_spawn_error(directory, output_path, error_path, directory)?;
-    let end = watching.wait_watched(timeout_ms).or_io_error@std/io(directory)?;
+    let watching = spawn_image_watched@std/sys/process(file@std/sys/fs(handle: image), arguments, paths.directory,
+      paths.input, paths.output, paths.error).or_spawn_error(paths)?;
+    let end = watching.wait_watched(timeout_ms).or_io_error@std/io(paths.directory)?;
     ok(value: timed_outcome_of(end))
   }
 }
 
 pub fn run_image(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes) -> result[run_outcome, io_error@std/io] using (io) {
-  ok(value: run_outcome_of(run_image_mode(image, arguments, directory, output_path, error_path, missing())?))
+  ok(value: run_outcome_of(run_image_mode(image, arguments, image_paths(directory, "", output_path, error_path), missing())?))
+}
+
+pub fn run_image_reading(image: i64, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes,
+  error_path: bytes) -> result[run_outcome, io_error@std/io] using (io) {
+  ok(value: run_outcome_of(run_image_mode(image, arguments, image_paths(directory, input_path, output_path, error_path),
+    missing())?))
 }
 
 pub fn run_image_timeout(image: i64, arguments: list[bytes], directory: bytes, output_path: bytes,
   error_path: bytes, timeout_ms: i64) -> result[timed_outcome, io_error@std/io] using (io) {
-  run_image_mode(image, arguments, directory, output_path, error_path, found(value: timeout_ms))
+  run_image_mode(image, arguments, image_paths(directory, "", output_path, error_path), found(value: timeout_ms))
 }
 
 pub fn image_of(code: bytes) -> result[i64, io_error@std/io] using (io) {
@@ -119,7 +137,7 @@ pub fn exec_image(image: i64, arguments: list[bytes]) -> io_error@std/io using (
 pub fn run_program_measured(path: bytes, arguments: list[bytes], output_path: bytes,
   error_path: bytes) -> result[program_usage, io_error@std/io] using (io) {
   let started = spawn_program@std/sys/process(path, arguments, output_path, error_path)
-    .or_spawn_error(path, output_path, error_path, "")?;
+    .or_spawn_error(child_paths(program: path, input: "", output: output_path, error: error_path, directory: ""))?;
   let usage = started.wait_usage().or_io_error@std/io(path)?;
   ok(value: program_usage(status: usage.status, cpu_microseconds: usage.cpu_microseconds,
     minor_faults: usage.minor_faults))
