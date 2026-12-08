@@ -1,6 +1,6 @@
 pub const status_of_signal_base = 128
 
-pub union child_step { program_step(), output_step(), error_step(), directory_step() }
+pub union child_step { program_step(), input_step(), output_step(), error_step(), directory_step() }
 
 pub record spawn_failure { step: child_step, failure: os_failure@std/sys/fs }
 
@@ -24,6 +24,8 @@ target os {
 
     const child_target_directory = 3
 
+    const child_target_stdin = 4
+
     const pipe_fd_pair_size = 8
 
     const second_pipe_fd_offset = 4
@@ -40,11 +42,13 @@ target os {
       if target == child_target_stdout { output_step() }
       else if target == child_target_stderr { error_step() }
       else if target == child_target_directory { directory_step() }
+      else if target == child_target_stdin { input_step() }
       else { program_step() }
     }
     test step_of_names_the_failed_child_step {
       step_of(child_target_stdout) == output_step() and step_of(child_target_stderr) == error_step()
         and step_of(child_target_directory) == directory_step() and step_of(child_target_program) == program_step()
+        and step_of(child_target_stdin) == input_step()
     }
 
     fn program_failure(kernel_result: i64) -> spawn_failure {
@@ -182,6 +186,17 @@ target os {
       report_child_error(write_fd, child_target_program, r)
     }
 
+    fn input_redirected(write_fd: i64, path: bytes) -> i64 {
+      if path.len() == 0 { 0 } else {
+        let file = kernel_call@std/os/linux(sys_open@std/os/linux, raw_number_of(raw_addr(path)), open_read_only@std/os/linux, 0);
+        if file < 0 { report_child_error(write_fd, child_target_stdin, file) } else {
+          let duped = kernel_call@std/os/linux(sys_dup2@std/os/linux, file, fd_stdin@std/os/linux, 0);
+          close_fd(file);
+          if duped < 0 { report_child_error(write_fd, child_target_stdin, duped) } else { 0 }
+        }
+      }
+    }
+
     fn redirect(write_fd: i64, fd: i64, path: bytes, target: i64) -> i64 {
       if path.len() == 0 { 0 } else {
         kernel_call@std/os/linux(sys_unlink@std/os/linux, raw_number_of(raw_addr(path)), 0, 0);
@@ -252,7 +267,7 @@ target os {
     }
 
     pub fn spawn_image_watched(image: file@std/sys/fs, arguments: list[bytes], directory: bytes,
-      output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) {
+      input_path: bytes, output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) {
       let mask = watched_signals();
       signal_mask_changed(signal_block@std/os/linux, mask);
       let signals = raw_kernel_call@std/os/linux(sys_signalfd4@std/os/linux, -1, raw_number_of(raw_addr(mask)), signal_set_size, 0, 0, 0);
@@ -279,7 +294,7 @@ target os {
               close_fd(p.read_fd);
               close_fd(signals);
               signal_mask_changed(signal_unblock@std/os/linux, mask);
-              image_as_child(p.write_fd, image.handle, argv, directory, output_path, error_path)
+              image_as_child(p.write_fd, image.handle, argv, directory, input_path, output_path, error_path)
             } else {
               close_fd(p.write_fd);
               match read_child_error(p.read_fd) {
@@ -298,8 +313,9 @@ target os {
       }
     }
 
-    fn image_as_child(write_fd: i64, image: i64, argv: bytes, directory: bytes, output_path: bytes,
+    fn image_as_child(write_fd: i64, image: i64, argv: bytes, directory: bytes, input_path: bytes, output_path: bytes,
       error_path: bytes) -> never {
+      input_redirected(write_fd, input_path);
       redirect(write_fd, fd_stdout@std/os/linux, output_path, child_target_stdout);
       redirect(write_fd, fd_stderr@std/os/linux, error_path, child_target_stderr);
       let changed = kernel_call@std/os/linux(sys_chdir@std/os/linux, raw_number_of(raw_addr(directory)), 0, 0);
@@ -482,7 +498,9 @@ target os {
       -> result[child, spawn_failure] using (io) { not_built("spawn_program") }
 
     pub fn spawn_image_watched(image: file@std/sys/fs, arguments: list[bytes], directory: bytes,
-      output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) { not_built("spawn_image_watched") }
+      input_path: bytes, output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) {
+      not_built("spawn_image_watched")
+    }
 
     pub fn wait_watched(self: watched, timeout_ms: maybe[i64]) -> result[watch_end, os_failure@std/sys/fs] using (io) {
       not_built("wait_watched")

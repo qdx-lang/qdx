@@ -72,6 +72,7 @@ main.qdx:2:7: error: right operand must be an integer type but is bool
 - **A third line** may name shared libraries, as in `uses shapes`. Each is a case file in `tasks/cases/libraries/` holding only files, which are copied in before the case's own.
 - **The files** make up the case's workspace and may be in directories: `-- shapes/shapes.qdx --` makes a module the case addresses as `@shapes`.
 - **`stdout` and `stderr`** are not written into the workspace. They are what the command must print and write, exactly. A missing one must be empty. A missing line end at the very end is not counted, on either side.
+- **`stdin`** is not written into the workspace either. It is what the command reads as its standard input, and a case without one reads an empty input, so no case reads what the build itself was given.
 
 The build writes each case's files into an empty `build/cases/<case>/`, runs the compiler under test there, and compares the exit status and both outputs. The case's directory is its workspace, so its messages name its own files, as `main.qdx:2:7`. A case's name, its path under `tasks/cases/` without `.case`, states the rule it checks.
 
