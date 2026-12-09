@@ -5,20 +5,21 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
+Recorded at `7adc22c`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `blake3/64` | 4,339 | 67.8/B | 1,134 | 171 | 138 | 48 B |
-| `blake3/1024` | 26,808 | 26.2/B | 7,983 | 437 | 153 | 48 B |
-| `blake3/16384` | 100,302 | 6.1/B | 9,313 | 1,378 | 149 | 48 B |
-| `blake3/65536` | 397,344 | 6.1/B | 36,565 | 5,118 | 191 | 48 B |
+| `blake3/64` | 4,331 | 67.7/B | 1,120 | 172 | 139 | 48 B |
+| `blake3/1024` | 26,604 | 26.0/B | 7,774 | 438 | 154 | 48 B |
+| `blake3/16384` | 99,927 | 6.1/B | 8,991 | 1,379 | 150 | 48 B |
+| `blake3/65536` | 395,829 | 6.0/B | 35,277 | 5,119 | 192 | 48 B |
 
 ## History (machine-independent)
 
 | Commit | Change | Metric | Heap |
 | --- | --- | ---: | ---: |
 | `a1fb9f8` | Baseline (region-isolated `--time` harness) | 6.1/B (`64 KiB`) | 48 B |
+| `7adc22c` | Direct loads and copies of temporaries removed (`P10f`) | 6.0/B (`64 KiB`) | 48 B |
 
 ## Wall-clock (`--time`, per machine)
 
