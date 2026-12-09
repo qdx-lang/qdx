@@ -198,11 +198,3 @@ fn main() -> i64 { 0 }
 ```
 
 A function of a library is one function wherever it is declared, so every declaration of it, in any directory or branch, must agree on its types. Declare it once, or give each declaration the types the library gives it.
-
-## is not built for ... yet
-
-```text
-'raw_arg_count' is not built for x86_64-windows yet
-```
-
-Raised when a program built with `--target x86_64-windows` reaches `raw_arg_count` or `raw_arg`, directly or through `arg_count` and `arg`, since a Windows program cannot read its arguments yet. The position is the call.

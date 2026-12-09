@@ -34,8 +34,7 @@ extern "ntdll.dll" {
 pub ambient arguments: ()
 
 extern qdx {
-  pub fn raw_arg_count() -> i64 using (arguments)
-  pub fn raw_arg(index: i64) -> bytes using (arguments)
+  fn raw_args() -> pointer using (arguments)
 }
 ```
 
@@ -48,8 +47,8 @@ Nothing else is new. Inference starts each function with the capabilities it dec
 ### The primitives behind `extern qdx`
 
 - `raw_kernel_call`, declared in `std/os/linux` under `io`.
-- `raw_args`, declared in `std/os/linux` under `io`, since the stack it points into is laid out by Linux. `environment_addr` is its one user once `std/bench` stops using it.
-- `raw_arg_count` and `raw_arg`, declared in `core/arguments.qdx` under `arguments`, beside the capability. They stay primitives because each target reads the arguments its own way and `core` knows no OS.
+- `raw_args`, declared in `std/os/linux` under `io`, since the stack it points into is laid out by Linux. `environment_addr` is its one user there. The Linux branch of `std/sys/arguments` declares it again under `arguments`, since each declaration is a function of its own, so reading the arguments never needs `io`.
+- `raw_arg_count` and `raw_arg` were primitives until 9 December 2026, declared in `core/arguments.qdx` under `arguments`, because each target reads the arguments its own way and `core` knows no OS. A Windows program gets one command line, and splitting it in the start routine would have been machine code that only a Windows case could check. The owner chose to read the arguments in `std/sys/arguments` instead, where the splitting is a pure function whose tests run on any host, so `arg_count` and `arg` moved to the root of `std` and both primitives went. `core/arguments.qdx` keeps only the capability.
 - `raw_number_of` and `raw_pointer_at`, the two conversions of the next section, declared in `core/io.qdx` under `io`.
 
 Every other built-in computes only from its arguments and from memory the program made, so it stays as it is.

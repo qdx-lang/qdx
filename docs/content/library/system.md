@@ -55,7 +55,17 @@ A
 
 ## The OS layer
 
-`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give all of `std/sys/fs` and the clock. Every function of `std/sys/process` on Windows stops with a message that names it, as in `std/sys/process: 'spawn_program' is not built for Windows yet`.
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give all of `std/sys/fs`, the arguments and the clock. Every function of `std/sys/process` on Windows stops with a message that names it, as in `std/sys/process: 'spawn_program' is not built for Windows yet`.
+
+`std/sys/arguments` reads the arguments this program was started with, which `arg_count` and `arg` in the root of `std` are written on. Every name here takes the address `@std/sys/arguments`, and each function that reads the arguments uses `arguments`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `argument_count()` | `i64` | The number of arguments, counting the program's own name. |
+| `argument(index: i64)` | `bytes` | The argument at `index`, which the caller keeps inside the arguments. |
+| `arguments_in_command_line(line: bytes)` | `list[bytes]` | The arguments in a Windows command line, split as the Microsoft C runtime splits them. A blank or tab outside quotes ends an argument, a quote starts or ends a quoted part, a run of backslashes is halved only before a quote, and an odd run escapes that quote. The program's name, which comes first, ends at the first blank outside quotes and takes its backslashes as they are. |
+
+On Linux the arguments are read from the stack the kernel left, through `raw_args` declared under `arguments`. On Windows they are split from the command line in the process parameters on each call, through `RtlGetCurrentPeb` and `RtlUnicodeToUTF8N` declared under `arguments`, so reading them never needs `io`.
 
 `std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
@@ -78,6 +88,7 @@ A
 | `directory_made(path: bytes)` | `result[(), os_failure]` | Makes a directory. |
 | `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. On Windows each reads its handle from the process parameters and uses `io`. |
 | `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
+| `bytes_from_zero_terminated(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
 
 `std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS.
 
@@ -177,7 +188,7 @@ Each number is a [constant]({{< relref "/language/functions#constants" >}}) hold
 
 - **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)`, `NtQueryPerformanceCounter(counter, frequency)`, `NtCreateFile`, `NtClose`, `NtQueryInformationFile`, `NtSetInformationFile`, `NtQueryFullAttributesFile`, `NtQueryDirectoryFile`, `RtlDosPathNameToNtPathName_U_WithStatus`, `RtlFreeUnicodeString`, `RtlUTF8ToUnicodeN` and `RtlUnicodeToUTF8N`, each with the parameters Microsoft documents. Each status is a `u32`.
 - **Statuses:** `status_success`, `status_pending`, `status_end_of_file`, `status_pipe_broken`, `status_no_more_files`, `status_access_denied`, `status_object_name_not_found`, `status_object_name_collision`, `status_object_path_not_found`, `status_disk_full`, `status_file_is_a_directory`, `status_not_a_directory`.
-- **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, and `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them.
+- **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them, and `parameters_command_line_at`, the place of the command line.
 - **Reading and writing:** `io_status_block_size` and `io_status_information_at`, where the status block holds the bytes moved, and `longest_transfer`, the most bytes one call moves, since the length is a `u32`.
 - **Opening files:** the access rights `access_delete`, `access_synchronize`, `access_list_directory`, `access_generic_read` and `access_generic_write`, `share_all`, which lets other handles read, write and delete, the dispositions `disposition_open`, `disposition_create` and `disposition_overwrite`, and the options `option_directory_file`, `option_synchronous_io` and `option_non_directory_file`.
 - **Attributes:** `file_attribute_normal`, `file_attribute_directory`, `file_attribute_device`.
@@ -190,5 +201,6 @@ Each number is a [constant]({{< relref "/language/functions#constants" >}}) hold
 | `standard_handle(parameter_at: i64)` | `i64` | The handle at `parameter_at` in this program's process parameters, such as its standard output. Uses `io`. |
 | `wide_text(text: bytes)` | `bytes` | The UTF-16 form of `text` read as UTF-8, ending in a zero unit, as Windows takes names and paths. Uses `io`. |
 | `narrow_text(wide: pointer, wide_bytes: i64)` | `bytes` | The UTF-8 form of the `wide_bytes` bytes of UTF-16 at `wide`. Uses `io`. |
+| `most_text_bytes(wide_bytes: i64)` | `i64` | The most bytes of UTF-8 that `wide_bytes` bytes of UTF-16 can become, three for each unit. |
 | `nt_path(path: bytes)` | `result[pointer, u32]` | The NT path of `path`, resolved from this program's directory, as a `UNICODE_STRING` that `RtlFreeUnicodeString` frees, or the status that refused it. Uses `io`. |
 | `object_attributes(name: pointer)` | `pointer` | Object attributes naming `name` case-insensitively, as `NtCreateFile` takes them. |

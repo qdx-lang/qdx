@@ -78,7 +78,7 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `core/arguments.qdx` and written bare. Both functions use the capability `arguments: ()`, which `main` is given and a test is not.
+The arguments a program was started with are in `std/arguments.qdx`, in the root of `std`, and written bare. Both functions use the capability `arguments: ()` from `core/arguments.qdx`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

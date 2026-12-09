@@ -13,14 +13,14 @@ Calls, tuples and records work out their parts from left to right, which is part
 
 An ambient of type `()`, such as `io` in `core`, carries no value and stands for a permission, so it is called a capability. `main` has every capability, a test has none, and `with` cannot bind one. A function asks for a capability by naming it in `using`, even when nothing in its body uses it, and its callers then need it too. That is how `print` and `read_file@std/io` ask for `io`, and `arg_count` and `arg` ask for `arguments`, so a test that reaches them is refused.
 
-A primitive whose result can change between two runs of the same program, which is `raw_kernel_call`, `raw_args`, `raw_arg_count` or `raw_arg`, is declared in an `extern qdx` block with the capability it needs. The compiler provides its body, and calls to it then ask for that capability like calls to any function, so a test never reaches one.
+A primitive whose result can change between two runs of the same program, which is `raw_kernel_call`, `raw_args`, `raw_number_of` or `raw_pointer_at`, is declared in an `extern qdx` block with the capability it needs. The compiler provides its body, and calls to it then ask for that capability like calls to any function, so a test never reaches one.
 
 ```qdx
 extern qdx {
-  fn raw_arg_count() -> i64 using (arguments)
+  fn raw_args() -> pointer using (io)
 }
 
-fn main() -> i64 { raw_arg_count() - 1 }
+fn main() -> i64 { raw_word(raw_args()) - 1 }
 ```
 
 ```status
@@ -29,7 +29,7 @@ fn main() -> i64 { raw_arg_count() - 1 }
 
 - Each function in the block names a capability in `using`, since a test can bind any other ambient itself. It has no body and no type parameters, and it takes `pub` like any function.
 - The block declares only those four primitives, since every other built-in, such as `raw_poke`, computes only from its arguments and the memory the program made.
-- The four are reached only through such a block, so no call to one escapes its capability. `core` declares `raw_arg_count` and `raw_arg` for `arg_count` and `arg`, and `std/os/linux` declares `raw_kernel_call` and `raw_args`, which a program calls with the address `@std/os/linux`.
+- The four are reached only through such a block, so no call to one escapes its capability. `core` declares `raw_number_of` and `raw_pointer_at` under `io`, `std/os/linux` declares `raw_kernel_call` and `raw_args` under `io`, which a program calls with the address `@std/os/linux`, and `std/sys/arguments` declares `raw_args` again under `arguments` for `arg_count` and `arg`.
 
 ```qdx
 ambient mut next: i64

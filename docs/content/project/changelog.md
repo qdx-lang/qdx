@@ -5,6 +5,10 @@ weight: 2
 
 Newest first. A change that can break an existing program is marked.
 
+**9 December 2026**
+
+- A Windows program reads its arguments. `arg_count` and `arg` move from `core` to the root of `std`, written on the new `std/sys/arguments`, which reads them from the stack on Linux and splits the command line on Windows the way the Microsoft C runtime does. **Breaking:** the primitives `raw_arg_count` and `raw_arg` are gone, so a program that declares them in an `extern qdx` block calls `arg_count` and `arg` instead.
+
 **8 December 2026**
 
 - A Windows program opens, creates, reads, writes, renames and removes files, makes, lists and removes directories, and reads what is at a path, through `std/io` as on Linux. Paths and names are UTF-8 in qdx and UTF-16 to Windows, `/` and `\` both separate a path, and a failure keeps its kind, such as `not_found` or `already_exists`. Windows has no permission bits, so `create_new` ignores its mode there.
