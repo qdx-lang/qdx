@@ -1,0 +1,95 @@
+const dbi_signature = 0xFFFFFFFF
+
+const dbi_version = 19990903
+
+const dbi_build = 0x8E0B
+
+const machine_x86_64 = 0x8664
+
+const contributions_version = 0xF12EBA2D
+
+const section_header_size = 40
+
+const section_size_at = 8
+
+const section_flags_at = 36
+
+const scn_memory_16_bit = 0x00020000
+
+const scn_memory_execute = 0x20000000
+
+const scn_memory_read = 0x40000000
+
+const scn_memory_write = 0x80000000
+
+const segment_read = 0x1
+
+const segment_write = 0x2
+
+const segment_execute = 0x4
+
+const segment_address_32_bit = 0x8
+
+const segment_selector = 0x100
+
+const segment_absolute = 0x200
+
+const unnamed = 0xFFFF
+
+const all_addresses = 0xFFFFFFFF
+
+const debug_header_slots = 11
+
+const section_headers_slot = 5
+
+fn flag_if(self: i64, bit: i64, flag: i64) -> i64 { if (self & bit) != 0 { flag } else { 0 } }
+
+fn segment_flags(self: i64) -> i64 {
+  self.flag_if(scn_memory_read, segment_read) | self.flag_if(scn_memory_write, segment_write)
+    | self.flag_if(scn_memory_execute, segment_execute)
+    | (if (self & scn_memory_16_bit) == 0 { segment_address_32_bit } else { 0 }) | segment_selector
+}
+
+fn segment_entry(flags: i64, frame: i64, size: i64) -> bytes {
+  flags.le16() ++ 0.le16() ++ 0.le16() ++ frame.le16() ++ unnamed.le16() ++ unnamed.le16() ++ 0.le32() ++ size.le32()
+}
+
+fn segment_entries(self: bytes, at: i64, frame: i64) -> list[bytes] {
+  if at >= self.len() { [] }
+  else {
+    cons(head: segment_entry(i64(self.u32_le_at(at + section_flags_at)).segment_flags(), frame,
+        i64(self.u32_le_at(at + section_size_at))),
+      tail: self.segment_entries(at + section_header_size, frame + 1))
+  }
+}
+
+fn section_map(self: bytes) -> bytes {
+  let count = self.len() / section_header_size + 1;
+  count.le16() ++ count.le16() ++ self.segment_entries(0, 1).joined("")
+    ++ segment_entry(segment_address_32_bit | segment_absolute, count, all_addresses)
+}
+test section_map_gives_each_section_its_frame_and_ends_with_the_absolute_one {
+  let code = ".text\x00\x00\x00" ++ 5.le32() ++ zeros(24) ++ (scn_memory_execute | scn_memory_read).le32();
+  let map = code.section_map();
+  i64(map.u16_le_at(0)) == 2 and i64(map.u16_le_at(4)) == segment_read | segment_execute | segment_address_32_bit | segment_selector
+    and i64(map.u16_le_at(10)) == 1 and i64(map.u32_le_at(20)) == 5
+    and i64(map.u16_le_at(30)) == 2 and i64(map.u32_le_at(40)) == all_addresses
+}
+
+fn debug_header() -> bytes {
+  no_stream.le16().repeated(section_headers_slot) ++ section_headers_stream.le16()
+    ++ no_stream.le16().repeated(debug_header_slots - section_headers_slot - 1)
+}
+
+fn dbi_stream(link: database_link@compiler/codegen/exec/pe) -> bytes {
+  let contributions = contributions_version.le32();
+  let map = link.section_table.section_map();
+  let no_modules = 0.le16() ++ 0.le16();
+  let names = empty_string_table();
+  let header_of_debug = debug_header();
+  dbi_signature.le32() ++ dbi_version.le32() ++ link.age.le32()
+    ++ globals_stream.le16() ++ dbi_build.le16() ++ publics_stream.le16() ++ 0.le16() ++ symbols_stream.le16() ++ 0.le16()
+    ++ 0.le32() ++ contributions.len().le32() ++ map.len().le32() ++ no_modules.len().le32() ++ 0.le32() ++ 0.le32()
+    ++ header_of_debug.len().le32() ++ names.len().le32() ++ 0.le16() ++ machine_x86_64.le16() ++ 0.le32()
+    ++ contributions ++ map ++ no_modules ++ names ++ header_of_debug
+}

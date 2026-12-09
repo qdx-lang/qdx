@@ -75,14 +75,22 @@ The program does the same as without the flag and gives the same output and exit
 bootstrap/qdx build <program> [-o <output>] --symbols
 ```
 
-`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--count-instructions`. The program it makes runs exactly as it would without the flag, and its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
+`--symbols` may appear anywhere before `--`, and cannot be given with `--profile-regions` or `--count-instructions`. The program it makes runs exactly as it would without the flag, and on Linux its file also holds a symbol table that names each function and gives its place and size, such as `main` or `parse_items@compiler/parse[type_names@compiler/parse]`, for each copy a generic function gets. The table is not loaded when the program runs. Tools that read ELF symbols then show those names, as `objdump -t` lists them and callgrind attributes the instructions it counts to each function:
 
 ```sh
 bootstrap/qdx build --symbols compiler -o build/qdx_named
 valgrind --tool=callgrind build/qdx_named build <program> -o <output>
 ```
 
-A build without the flag holds no symbol table, so the committed compiler and every program stay as small as they were.
+On Windows the names go to a program database, the `.pdb` file that WinDbg, Visual Studio and WPA read, written beside the executable. Its name is the executable's with `.exe` replaced by `.pdb`, or with `.pdb` added when the name has no `.exe`. The executable names that file and the GUID it was built with, so a tool finds the database in the same directory and refuses one from another build. The database gives each function's name and place but not its size, so a tool counts the bytes up to the next function as part of it:
+
+```sh
+bootstrap/qdx build --symbols compiler --target x86_64-windows -o build/qdx_named.exe
+```
+
+The same program builds to the same executable and database every time, since the GUID is part of the hash the executable is sealed with.
+
+A build without the flag holds no symbol table and writes no database, so the committed compiler and every program stay as small as they were.
 
 ## Test executables
 
@@ -203,4 +211,4 @@ The compiler adds `core/` to every program, reading it from beside the directory
 
 ## What it writes
 
-On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`, and `CreateProcessW` from `kernel32.dll` when it starts another program. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "/language/tests" >}}) are checked but left out.
+On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`, and `CreateProcessW` from `kernel32.dll` when it starts another program, and with `--symbols` a program database beside it. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "/language/tests" >}}) are checked but left out.

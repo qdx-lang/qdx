@@ -1,0 +1,153 @@
+const public_record_kind = 0x110E
+
+const public_is_function = 2
+
+const record_alignment = 4
+
+const record_length_size = 2
+
+const name_buckets = 4096
+
+const bucket_bits = name_buckets + 1
+
+const bits_per_word = 32
+
+const bitmap_words = (bucket_bits + bits_per_word - 1) / bits_per_word
+
+const hash_table_signature = 0xFFFFFFFF
+
+const hash_table_version = 0xF12F091A
+
+const hash_record_size = 8
+
+const bucket_offset_scale = 12
+
+const symbol_references = 1
+
+record public { name: bytes, at: i64, bucket: i64 }
+
+record bucket_start { bucket: i64, first: i64 }
+
+record publics { records: bytes, stream: bytes }
+
+const upper_a = 0x41
+
+const upper_z = 0x5A
+
+const case_bit = 0x20
+
+const first_non_ascii = 0x80
+
+fn lowered(self: u8) -> i64 {
+  let code = i64(self);
+  if code >= upper_a and code <= upper_z { code | case_bit } else { code }
+}
+
+fn ascii_from(self: bytes, at: i64) -> bool {
+  if at == self.len() { true } else if i64(self.byte_at(at)) >= first_non_ascii { false } else { self.ascii_from(at + 1) }
+}
+
+fn order_ignoring_case(self: bytes, other: bytes, at: i64) -> i64 {
+  if at == self.len() { 0 }
+  else {
+    let by_byte = self.byte_at(at).lowered().compare_with(other.byte_at(at).lowered());
+    if by_byte != 0 { by_byte } else { self.order_ignoring_case(other, at + 1) }
+  }
+}
+
+impl ordered for public {
+  fn order(self: public, other: public) -> i64 { self.searched_order(other) }
+}
+
+fn searched_order(self: public, other: public) -> i64 {
+  if self.bucket != other.bucket { self.bucket.compare_with(other.bucket) }
+  else if self.name.len() != other.name.len() { self.name.len().compare_with(other.name.len()) }
+  else if self.name.ascii_from(0) and other.name.ascii_from(0) { self.name.order_ignoring_case(other.name, 0) }
+  else { self.name.compare_with(other.name) }
+}
+test searched_order_puts_shorter_names_first_then_compares_ascii_ignoring_case_as_microsoft_s_readers_search {
+  let in_bucket: fn(bytes) -> public = |name| public(name: name, at: 0, bucket: 1);
+  public(name: "zz", at: 0, bucket: 0).searched_order(in_bucket("a")) < 0
+    and in_bucket("b").searched_order(in_bucket("a_c")) < 0
+    and in_bucket("a_c").searched_order(in_bucket("ABC")) < 0
+    and in_bucket("\xC3B").searched_order(in_bucket("\xC3b")) < 0
+}
+
+fn read_name(self: bytes) -> bytes { self.slice(0, self.index_of_byte(u8(0), 0)) }
+
+fn public_record(self: symbol@compiler/codegen/exec/symbol, section: i64) -> bytes {
+  let body = public_record_kind.le16() ++ public_is_function.le32() ++ self.start.le32() ++ section.le16()
+    ++ self.name.read_name() ++ "\x00";
+  let padded = body ++ zeros((record_length_size + body.len()).rounded_up(record_alignment) - record_length_size - body.len());
+  padded.len().le16() ++ padded
+}
+
+fn placed_publics(self: list[symbol@compiler/codegen/exec/symbol], section: i64, at: i64) -> list[part[public, bytes]] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let written = head.public_record(section);
+      let name = head.name.read_name();
+      cons(head: part(value: public(name: name, at: at, bucket: name.name_hash() % name_buckets), state: written),
+        tail: tail.placed_publics(section, at + written.len()))
+    }
+  }
+}
+
+fn bucket_starts(self: list[public], index: i64, last: i64) -> list[bucket_start] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.bucket == last { tail.bucket_starts(index + 1, last) }
+      else { cons(head: bucket_start(bucket: head.bucket, first: index), tail: tail.bucket_starts(index + 1, head.bucket)) }
+  }
+}
+
+fn bitmap(self: list[bucket_start], word: i64) -> list[bytes] {
+  if word == bitmap_words { [] }
+  else {
+    let end = (word + 1) * bits_per_word;
+    let bits = self.filtered(|s| s.bucket < end).folded(0, |done, s| done | (1 << (s.bucket - word * bits_per_word)));
+    cons(head: bits.le32(), tail: self.filtered(|s| s.bucket >= end).bitmap(word + 1))
+  }
+}
+
+fn hash_table(self: list[public]) -> bytes {
+  let ordered = self.sorted();
+  let starts = ordered.bucket_starts(0, -1);
+  let buckets = starts.bitmap(0).joined("") ++ starts.mapped(|s| (s.first * bucket_offset_scale).le32()).joined("");
+  hash_table_signature.le32() ++ hash_table_version.le32() ++ (self.len() * hash_record_size).le32() ++ buckets.len().le32()
+    ++ ordered.mapped(|p| (p.at + 1).le32() ++ symbol_references.le32()).joined("") ++ buckets
+}
+test hash_table_marks_each_used_bucket_and_points_it_at_its_first_record {
+  let table = [public(name: "b", at: 12, bucket: 33), public(name: "a", at: 0, bucket: 1), public(name: "c", at: 24, bucket: 33)]
+    .hash_table();
+  let records_at = 16;
+  let bitmap_at = records_at + 3 * hash_record_size;
+  let offsets_at = bitmap_at + bitmap_words * 4;
+  i64(table.u32_le_at(records_at)) == 1 and i64(table.u32_le_at(records_at + hash_record_size)) == 13
+    and i64(table.u32_le_at(bitmap_at)) == 2 and i64(table.u32_le_at(bitmap_at + 4)) == 2
+    and i64(table.u32_le_at(offsets_at)) == 0 and i64(table.u32_le_at(offsets_at + 4)) == bucket_offset_scale
+    and table.len() == offsets_at + 8
+}
+
+fn publics_of(self: list[symbol@compiler/codegen/exec/symbol], section: i64) -> publics {
+  let placed = self.sorted_by(|s| s.start).placed_publics(section, 0);
+  let listed = placed.mapped(|p| p.value);
+  let table = listed.hash_table();
+  let address_map = listed.mapped(|p| p.at.le32()).joined("");
+  let header = table.len().le32() ++ address_map.len().le32() ++ 0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16()
+    ++ 0.le32() ++ 0.le32();
+  publics(records: placed.mapped(|p| p.state).joined(""), stream: header ++ table ++ address_map)
+}
+test publics_of_maps_addresses_in_the_order_of_the_code {
+  let found = [symbol@compiler/codegen/exec/symbol(name: "late", start: 64, size: 1),
+    symbol@compiler/codegen/exec/symbol(name: "main", start: 0, size: 64)].publics_of(2);
+  let address_map_at = found.stream.len() - 8;
+  found.records.slice(14, 19) == "main\x00" and found.records.len() % record_alignment == 0
+    and i64(found.stream.u32_le_at(address_map_at)) == 0 and i64(found.stream.u32_le_at(address_map_at + 4)) == 20
+}
+
+fn empty_hash_table() -> bytes {
+  let none: list[public] = [];
+  none.hash_table()
+}

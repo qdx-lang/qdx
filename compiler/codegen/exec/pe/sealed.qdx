@@ -22,8 +22,8 @@ const hash_length_size = 4
 
 const repro_data_size = hash_length_size + hash_size
 
-fn repro_debug_entry(data_address: i64, data_file_at: i64) -> bytes {
-  0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16() ++ repro_type.le32() ++ repro_data_size.le32()
+fn debug_entry(kind: i64, data_size: i64, data_address: i64, data_file_at: i64) -> bytes {
+  0.le32() ++ 0.le32() ++ 0.le16() ++ 0.le16() ++ kind.le32() ++ data_size.le32()
     ++ data_address.le32() ++ data_file_at.le32()
 }
 
@@ -47,22 +47,48 @@ test checksum_folds_carries_back_in_and_adds_the_length {
   "\x01\x00\x02\x00".checksum() == 3 + 4 and "\xFF\xFF\x02\x00".checksum() == 2 + 4
 }
 
-fn sealed(self: bytes, debug_entry_at: i64, hash_at: i64) -> bytes {
+record seal_places { entries_at: i64, entries: i64, hash_at: i64, guid_at: maybe[i64] }
+
+fn with_entry_stamps(self: bytes, at: i64, entries: i64, stamp: bytes) -> bytes {
+  if entries == 0 { self }
+  else { self.with_bytes_at(at + debug_entry_stamp_at, stamp).with_entry_stamps(at + debug_entry_size, entries - 1, stamp) }
+}
+
+fn with_guid(self: bytes, guid_at: maybe[i64], hash: bytes) -> bytes {
+  match guid_at {
+    missing() => self,
+    found(at) => self.with_bytes_at(at, hash.slice(0, guid_size))
+  }
+}
+
+fn sealed(self: bytes, places: seal_places) -> bytes {
   let hash = self.blake3@std/crypto/blake3();
   let stamp = i64(hash.u32_le_at(hash_size - stamp_size)).le32();
-  let stamped = self.with_bytes_at(hash_at, hash).with_bytes_at(timestamp_at, stamp)
-    .with_bytes_at(debug_entry_at + debug_entry_stamp_at, stamp);
+  let stamped = self.with_bytes_at(places.hash_at, hash).with_bytes_at(timestamp_at, stamp)
+    .with_entry_stamps(places.entries_at, places.entries, stamp).with_guid(places.guid_at, hash);
   stamped.with_bytes_at(checksum_at, stamped.checksum().le32())
 }
 test sealed_stamps_the_image_with_the_end_of_its_own_hash {
-  let image = zeros(optional_header_at + 72) ++ repro_debug_entry(0, 0) ++ repro_data();
+  let image = zeros(optional_header_at + 72) ++ debug_entry(repro_type, repro_data_size, 0, 0) ++ repro_data();
   let entry_at = optional_header_at + 72;
   let hash_at = entry_at + debug_entry_size + hash_length_size;
-  let sealed_image = image.sealed(entry_at, hash_at);
+  let sealed_image = image.sealed(seal_places(entries_at: entry_at, entries: 1, hash_at: hash_at, guid_at: missing()));
   let hash = image.blake3@std/crypto/blake3();
   sealed_image.slice(hash_at, hash_at + hash_size) == hash
     and sealed_image.slice(timestamp_at, timestamp_at + stamp_size) == hash.slice(hash_size - stamp_size, hash_size)
     and sealed_image.slice(entry_at + debug_entry_stamp_at, entry_at + debug_entry_stamp_at + stamp_size)
       == hash.slice(hash_size - stamp_size, hash_size)
     and i64(sealed_image.u32_le_at(checksum_at)) == sealed_image.with_bytes_at(checksum_at, 0.le32()).checksum()
+}
+test sealed_stamps_every_debug_entry_and_names_the_database_by_the_start_of_the_hash {
+  let entry_at = optional_header_at + 72;
+  let guid_at = entry_at + 2 * debug_entry_size + codeview_guid_at;
+  let image = zeros(entry_at) ++ debug_entry(codeview_type, 0, 0, 0) ++ debug_entry(repro_type, repro_data_size, 0, 0)
+    ++ codeview_data("a.pdb") ++ repro_data();
+  let hash_at = image.len() - hash_size;
+  let sealed_image = image.sealed(seal_places(entries_at: entry_at, entries: 2, hash_at: hash_at, guid_at: found(value: guid_at)));
+  let hash = image.blake3@std/crypto/blake3();
+  let second_stamp_at = entry_at + debug_entry_size + debug_entry_stamp_at;
+  sealed_image.slice(second_stamp_at, second_stamp_at + stamp_size) == hash.slice(hash_size - stamp_size, hash_size)
+    and sealed_image.slice(guid_at, guid_at + guid_size) == hash.slice(0, guid_size)
 }

@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 8 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `capabilities.md`, `fmt.md`, `incremental.md`, `loops.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `resources.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 9 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `capabilities.md`, `fmt.md`, `incremental.md`, `loops.md`, `modules.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `resources.md`, `stack.md`, `targets.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
 
@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target`, `codegen/exec` and `target os` blocks with `linux` and `windows` built), one runtime module per OS, `core/sys` split into `core/machine`, the prelude, `std/sys` and `std/os/linux` (built), capabilities on portable functions (built), PE output and the smallest Windows runtime (built), `extern` library blocks and `std/os/windows` with the standard streams and the clock (built), files, the arguments, starting programs and the growing stack on Windows (built), `--symbols` on Windows, and each `std/os` directory limited to its OS's branches | `targets.md` | none | Windows, an OS-free vocabulary in `core` |
+| `O1` | Partial | Targets `x86_64-linux` and `x86_64-windows` (the target, `--target`, `codegen/exec` and `target os` blocks with `linux` and `windows` built), one runtime module per OS, `core/sys` split into `core/machine`, the prelude, `std/sys` and `std/os/linux` (built), capabilities on portable functions (built), PE output and the smallest Windows runtime (built), `extern` library blocks and `std/os/windows` with the standard streams and the clock (built), files, the arguments, starting programs, the growing stack and `--symbols` with a program database on Windows (built), and each `std/os` directory limited to its OS's branches | `targets.md` | none | Windows, an OS-free vocabulary in `core` |
 | `X1` | Partial | What an executable says about itself: a general `.rsrc` writer with the compiler's manifest (built), a portable name and version written as UAPI.8 package metadata on both targets and as `VERSIONINFO` on Windows (built), and a Windows icon | `resources.md` | none (`O1` step 7a built) | Programs that carry their name, version and icon with no build script |
 | `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies, prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx get`, drives streaming byte/hash traits |
@@ -29,7 +29,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Targets (`O1`).** Steps 1 to 6, 7a and 7b of `targets.md` are built, so a Windows program prints, reads its standard input and reads the clock. Step 7c has built files, the arguments, starting programs and the growing stack, and goes on with `--symbols` on Windows, then 7d. Steps 1 and 2 of `resources.md` (`X1`) are built, and the Windows icon remains.
+1. **Targets (`O1`).** Steps 1 to 6 and 7a to 7c of `targets.md` are built, so a Windows program prints, reads its standard input, its arguments and the clock, works with files, starts other programs and grows its stack, and `--symbols` writes a program database beside it. Step 7d remains. Steps 1 and 2 of `resources.md` (`X1`) are built, and the Windows icon remains.
 2. **Performance Stage 1 (`P10e` to `P10i`).** Finish all remaining general-purpose optimisations first (register-keeping in-place `vec`, tail-loop rotation, memory-operand ALU fusion, `sha256_records` parity, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
 3. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
 4. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.

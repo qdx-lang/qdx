@@ -36,7 +36,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The toolchain**
 
-- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly (`--target`, `--layout-seed`, `--symbols`), and Windows x86-64 executables (`--target x86_64-windows`).
+- A compiler written in qdx that compiles itself and produces Linux x86-64 executables directly (`--target`, `--layout-seed`, `--symbols`), and Windows x86-64 executables (`--target x86_64-windows`) with a program database for `--symbols`.
 - Compile-and-run from memory, with arguments (`qdx run`), and workspace output cleanup (`qdx clean`). A Windows program runs under WSL from a file in `build/run/` that is removed when it ends.
 - Cached test execution (`qdx test`, `--no-cache`), mutation testing (`--mutants`) and static test/OS-reachability coverage (`--coverage`).
 - A profile of every region's memory use, with `--profile-regions`.
@@ -76,7 +76,7 @@ These are intended, and nothing below works today.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
-- Part of a Windows program. A program built for `x86_64-windows` prints, reads its standard input and its arguments, reads the clock, works with files and directories, starts other programs and grows its stack as deep as memory allows, but an interrupt ends a program it is watching without `watch_interrupted()`. `--symbols` for Windows is not built yet. `qdx test` and `qdx bench` build only for the machine they run on.
+- Part of a Windows program. A program built for `x86_64-windows` prints, reads its standard input and its arguments, reads the clock, works with files and directories, starts other programs and grows its stack as deep as memory allows, but an interrupt ends a program it is watching without `watch_interrupted()`. `qdx test` and `qdx bench` build only for the machine they run on.
 
 **The standard library**
 

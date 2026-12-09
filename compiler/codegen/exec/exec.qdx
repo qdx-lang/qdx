@@ -18,17 +18,47 @@ pub fn import_addresses(target: target@compiler/codegen/target, imports: list[im
   }
 }
 
-pub fn executable(target: target@compiler/codegen/target, code: bytes, symbols: list[elf_symbol@compiler/codegen/exec/elf],
-  imports: list[imported@compiler/codegen/destination], package: maybe[package@compiler/check/checked]) -> bytes {
+pub record output_file { path: bytes, content: bytes }
+
+pub record executable_files { executable: bytes, beside: list[output_file] }
+
+fn file_part(self: bytes) -> bytes { self.slice(self.directory_part@std/io().len(), self.len()) }
+
+fn database_files(self: maybe[bytes], link: maybe[database_link@compiler/codegen/exec/pe],
+  symbols: list[symbol@compiler/codegen/exec/symbol]) -> list[output_file] {
+  match self {
+    missing() => [],
+    found(path) => match link {
+      missing() => [],
+      found(linked) => [output_file(path: path, content: symbols.program_database@compiler/codegen/exec/pdb(linked))]
+    }
+  }
+}
+
+pub fn executable(target: target@compiler/codegen/target, code: bytes, symbols: list[symbol@compiler/codegen/exec/symbol],
+  imports: list[imported@compiler/codegen/destination], package: maybe[package@compiler/check/checked],
+  symbols_for: maybe[bytes]) -> executable_files {
   let metadata = package.mapped(|p| p.metadata_json@compiler/codegen/exec/package(target));
   match target {
-    x86_64_linux() => code.elf_image@compiler/codegen/exec/elf(symbols, metadata),
+    x86_64_linux() => executable_files(executable: code.elf_image@compiler/codegen/exec/elf(symbols, metadata), beside: []),
     x86_64_windows() => {
       let versions = match package {
         missing() => [],
         found(p) => p.version_resources@compiler/codegen/exec/pe()
       };
-      code.pe_image@compiler/codegen/exec/pe(imports, compiler_resources@compiler/codegen/exec/pe() ++ versions, metadata)
+      let database = symbols_for.mapped(|path| path.database_path@compiler/codegen/exec/pdb());
+      let file = code.pe_image@compiler/codegen/exec/pe(imports, compiler_resources@compiler/codegen/exec/pe() ++ versions,
+        metadata, database.mapped(|path| path.file_part()));
+      executable_files(executable: file.image, beside: database.database_files(file.database, symbols))
     }
   }
+}
+test executable_puts_the_database_beside_a_windows_program_under_the_name_the_program_gives {
+  let main = [symbol@compiler/codegen/exec/symbol(name: "main", start: 0, size: 1)];
+  let exit = [imported@compiler/codegen/destination(library: "ntdll.dll", name: "NtTerminateProcess")];
+  let windows = executable(x86_64_windows@compiler/codegen/target(), "\xC3", main, exit, missing(), found(value: "build/app.exe"));
+  let linux = executable(x86_64_linux@compiler/codegen/target(), "\xC3", main, [], missing(), found(value: "build/app"));
+  windows.beside.mapped(|f| f.path) == ["build/app.pdb"] and windows.executable.contains("app.pdb\x00")
+    and not windows.executable.contains("build/app.pdb") and windows.beside.all(|f| f.content.starts_at("Microsoft C/C++ MSF", 0))
+    and linux.beside == []
 }
