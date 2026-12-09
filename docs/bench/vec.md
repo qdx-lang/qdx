@@ -5,16 +5,16 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `40ceead`. Re-run `qdx bench` to refresh.
+Recorded at `7adc22c`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `vec/push/1000` | 27,768 | 27.8/op | 4,017 | 3,031 | 11 | 16.2 KB |
-| `vec/sum/1000` | 7,019 | 7.0/op | 1,002 | 2,004 | 0 | 0 B |
-| `vec/pop/1000` | 23,062 | 23.1/op | 3,006 | 2,007 | 1 | 7.8 KB |
-| `vec/push/10000` | 321,900 | 32.2/op | 40,025 | 30,047 | 15 | 256.2 KB |
-| `vec/sum/10000` | 70,019 | 7.0/op | 10,002 | 20,004 | 0 | 0 B |
-| `vec/pop/10000` | 230,062 | 23.0/op | 30,006 | 20,007 | 1 | 78.1 KB |
+| `vec/push/1000` | 17,817 | 17.8/op | 4,017 | 2,043 | 11 | 16.2 KB |
+| `vec/sum/1000` | 4,023 | 4.0/op | 1,002 | 1,005 | 0 | 0 B |
+| `vec/pop/1000` | 15,067 | 15.1/op | 3,006 | 1,008 | 1 | 7.8 KB |
+| `vec/push/10000` | 221,965 | 22.2/op | 40,025 | 20,063 | 15 | 256.2 KB |
+| `vec/sum/10000` | 40,023 | 4.0/op | 10,002 | 10,005 | 0 | 0 B |
+| `vec/pop/10000` | 150,067 | 15.0/op | 30,006 | 10,008 | 1 | 78.1 KB |
 
 ## History (machine-independent)
 
@@ -22,6 +22,7 @@ Recorded at `40ceead`. Re-run `qdx bench` to refresh.
 | --- | --- | ---: | ---: |
 | `a1fb9f8` | Baseline (region-isolated `--time` harness) | 39.2/op (`push`), 7.0/op (`sum`), 36.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
 | `40ceead` | In-place updates keep registers, `pop` checks no bounds, `n - 1` worked out once (`P10e`) | 32.2/op (`push`), 7.0/op (`sum`), 23.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
+| `7adc22c` | Loops turned around, arguments made in place, items read by the addition (`P10f`) | 22.2/op (`push`), 4.0/op (`sum`), 15.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
 
 ## Wall-clock (`--time`, per machine)
 

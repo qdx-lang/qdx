@@ -5,17 +5,18 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
+Recorded at `7adc22c`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `allocation/1000000` | 7,000,006 | 7.0/op | 1 | 2,000,001 | 0 | 0 B |
+| `allocation/1000000` | 4,000,015 | 4.0/op | 1 | 1,000,004 | 0 | 0 B |
 
 ## History (machine-independent)
 
 | Commit | Change | Metric | Heap |
 | --- | --- | ---: | ---: |
 | `a1fb9f8` | Baseline (region-isolated `--time` harness) | 7.0/op | 0 B |
+| `7adc22c` | Loop turned around, unread fields no longer keep `self` alive (`P10f`) | 4.0/op | 0 B |
 
 ## Wall-clock (`--time`, per machine)
 
