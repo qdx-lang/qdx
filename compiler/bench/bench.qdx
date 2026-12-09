@@ -622,8 +622,8 @@ fn compile_bench_file(file_path: bytes, counting: bool, layout_seed: maybe[i64])
   compiled@compiler/codegen(file_path, host_target@compiler/codegen/target(), false, counting, false, layout_seed, "main")
 }
 
-fn memfd_for_image(image: bytes) -> i64 using (io) {
-  match image_of@std/process(image) {
+fn held_image(code: bytes) -> image@std/process using (io) {
+  match image_of@std/process(code) {
     ok(held) => held,
     err(_) => panic("cannot hold benchmark executable in memory")
   }
@@ -642,8 +642,8 @@ test sizes_in_reads_the_sizes_line {
   sizes_in(["noise", "__QDX_BENCH_SIZES__\t64,1024"]) == [64, 1024] and sizes_in(["noise"]) == []
 }
 
-fn program_sizes(fd: i64, stem: bytes) -> list[i64] using (io) {
-  let sizes = sizes_in(split_byte(ran_output(fd, stem, [sizes_argument]), '\n', 0, []));
+fn program_sizes(program: image@std/process, stem: bytes) -> list[i64] using (io) {
+  let sizes = sizes_in(split_byte(ran_output(program, stem, [sizes_argument]), '\n', 0, []));
   if sizes == [] {
     fail_program@compiler/report("'" ++ stem ++ "' is not a benchmark, since its main does not call chosen_size@std/bench")
   } else { sizes }
@@ -672,10 +672,10 @@ test outcome_status_extracts_exit_code {
     and outcome_status(interrupted@std/process()) == 130
 }
 
-fn ran_output(fd: i64, stem: bytes, args: list[bytes]) -> bytes using (io) {
+fn ran_output(program: image@std/process, stem: bytes, args: list[bytes]) -> bytes using (io) {
   let out_path = bench_dir ++ "/.run.out";
   let err_path = bench_dir ++ "/.run.err";
-  let status = outcome_status(run_image@std/process(fd, args, ".", out_path, err_path).unwrap());
+  let status = outcome_status(run_image@std/process(program, args, ".", out_path, err_path).unwrap());
   if status != 0 {
     let err_text = read_file@std/io(err_path).unwrap_or("");
     let message = if err_text.ends_with("\n") { err_text.slice(0, err_text.len() - 1) } else { err_text };
@@ -685,14 +685,14 @@ fn ran_output(fd: i64, stem: bytes, args: list[bytes]) -> bytes using (io) {
   read_file@std/io(out_path).unwrap_or("")
 }
 
-fn run_counted_sizes(fd: i64, stem: bytes, sizes: list[i64],
+fn run_counted_sizes(program: image@std/process, stem: bytes, sizes: list[i64],
   acc: list[bench_row]) -> list[bench_row] using (io) {
   match sizes {
     nil() => acc,
     cons(sz, tail) => {
-      let out_text = ran_output(fd, stem, [count_argument, size_argument, sz.to_text()]);
+      let out_text = ran_output(program, stem, [count_argument, size_argument, sz.to_text()]);
       let rows = parse_counted_lines(split_byte(out_text, '\n', 0, []), stem, sz, []);
-      run_counted_sizes(fd, stem, tail, acc ++ rows)
+      run_counted_sizes(program, stem, tail, acc ++ rows)
     }
   }
 }
@@ -702,23 +702,23 @@ fn run_counted_files(files: list[bytes], size_flag: maybe[i64], acc: list[bench_
     nil() => acc,
     cons(file, tail) => {
       let stem = file_stem(file);
-      let fd = memfd_for_image(compile_bench_file(file, true, missing()));
-      let sizes = bench_sizes_to_run(program_sizes(fd, stem), size_flag);
-      let rows = run_counted_sizes(fd, stem, sizes, []);
-      close_image@std/process(fd);
+      let program = held_image(compile_bench_file(file, true, missing()));
+      let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
+      let rows = run_counted_sizes(program, stem, sizes, []);
+      close_image@std/process(program);
       run_counted_files(tail, size_flag, acc ++ rows)
     }
   }
 }
 
-fn run_timed_sizes(fd: i64, stem: bytes, sizes: list[i64],
+fn run_timed_sizes(program: image@std/process, stem: bytes, sizes: list[i64],
   pin_cpu: i64, acc: list[bench_timed_row]) -> list[bench_timed_row] using (io) {
   match sizes {
     nil() => acc,
     cons(sz, tail) => {
-      let out_text = ran_output(fd, stem, [time_argument, "--pin-cpu", pin_cpu.to_text(), size_argument, sz.to_text()]);
+      let out_text = ran_output(program, stem, [time_argument, "--pin-cpu", pin_cpu.to_text(), size_argument, sz.to_text()]);
       let rows = parse_timed_lines(split_byte(out_text, '\n', 0, []), stem, sz, []);
-      run_timed_sizes(fd, stem, tail, pin_cpu, acc ++ rows)
+      run_timed_sizes(program, stem, tail, pin_cpu, acc ++ rows)
     }
   }
 }
@@ -738,20 +738,20 @@ fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64,
         },
         missing() => 0
       };
-      let fd = memfd_for_image(image);
-      let sizes = bench_sizes_to_run(program_sizes(fd, stem), size_flag);
-      let rows = run_timed_sizes(fd, stem, sizes, pin_cpu, []);
-      close_image@std/process(fd);
+      let program = held_image(image);
+      let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
+      let rows = run_timed_sizes(program, stem, sizes, pin_cpu, []);
+      close_image@std/process(program);
       run_timed_files(tail, size_flag, pin_cpu, save_bins_dir, acc ++ rows)
     }
   }
 }
 
-fn single_timed_ns(exe: bytes, fd: maybe[i64], args: list[bytes]) -> i64 using (io) {
+fn single_timed_ns(exe: bytes, held: maybe[image@std/process], args: list[bytes]) -> i64 using (io) {
   let out_path = bench_dir ++ "/.cmp.out";
   let err_path = bench_dir ++ "/.cmp.err";
-  let status = match fd {
-    found(f) => outcome_status(run_image@std/process(f, args, ".", out_path, err_path).unwrap()),
+  let status = match held {
+    found(program) => outcome_status(run_image@std/process(program, args, ".", out_path, err_path).unwrap()),
     missing() => run_program@std/process(exe, args, out_path, err_path).unwrap()
   };
   if status != 0 { panic("timed compare binary failed with status " ++ status.to_text()) };
@@ -766,15 +766,15 @@ fn single_timed_ns(exe: bytes, fd: maybe[i64], args: list[bytes]) -> i64 using (
   }
 }
 
-fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_fd: i64,
+fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_program: image@std/process,
   args: list[bytes], acc: list[i64]) -> list[i64] using (io) {
   if remaining <= 0 { acc } else {
     let old_first = idx % 2 == 0;
     let old_ns = if old_first { single_timed_ns(old_bin, missing(), args) } else { 0 };
-    let new_ns = single_timed_ns("", found(value: new_fd), args);
+    let new_ns = single_timed_ns("", found(value: new_program), args);
     let old_ns2 = if old_first { old_ns } else { single_timed_ns(old_bin, missing(), args) };
     let next = if old_ns2 > 0 { cons(head: new_ns * bench_ratio_scale / old_ns2, tail: acc) } else { acc };
-    compare_timed_rounds(remaining - 1, idx + 1, old_bin, new_fd, args, next)
+    compare_timed_rounds(remaining - 1, idx + 1, old_bin, new_program, args, next)
   }
 }
 
@@ -782,11 +782,11 @@ fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes,
   args: list[bytes], acc: list[i64]) -> list[i64] using (io) {
   if seed >= total_seeds { acc } else {
     let seed_opt: maybe[i64] = if total_seeds > 1 { found(value: seed + 1) } else { missing() };
-    let fd = memfd_for_image(compile_bench_file(file, false, seed_opt));
+    let program = held_image(compile_bench_file(file, false, seed_opt));
     let per_seed = bench_compare_rounds / total_seeds;
     let rounds = if per_seed < 6 { 6 } else { per_seed };
-    let ratios = compare_timed_rounds(rounds, 0, old_bin, fd, args, acc);
-    close_image@std/process(fd);
+    let ratios = compare_timed_rounds(rounds, 0, old_bin, program, args, acc);
+    close_image@std/process(program);
     compare_timed_seeds(seed + 1, total_seeds, file, old_bin, args, ratios)
   }
 }
@@ -806,7 +806,7 @@ fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: maybe[i64]
       let stem = file_stem(file);
       let old_bin = bins_dir ++ "/" ++ stem ++ ".bin";
       if is_file@std/io(old_bin) {
-        let probe = memfd_for_image(compile_bench_file(file, false, missing()));
+        let probe = held_image(compile_bench_file(file, false, missing()));
         let sizes = bench_sizes_to_run(program_sizes(probe, stem), size_flag);
         close_image@std/process(probe);
         compare_timed_sizes(file, stem, old_bin, sizes, pin_cpu, seeds);
