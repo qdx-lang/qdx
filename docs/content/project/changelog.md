@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- An executable that `std/process` runs is an `image`, a record whose contents each OS keeps to itself, so that Windows, which starts a program only from a path, can hold a path where Linux holds an open file. `image_at@std/process` gives the image of an executable on disk. **Breaking:** `image_of`, `own_image`, `close_image`, `exec_image`, `run_image`, `run_image_reading` and `run_image_timeout` take or give an `image@std/process` in place of an `i64`, and `spawn_image_watched`, `image_of`, `own_image` and `exec_image` of `std/sys/process` an `image@std/sys/process` in place of a `file@std/sys/fs`.
+
 - A Windows program reads its arguments. `arg_count` and `arg` move from `core` to the root of `std`, written on the new `std/sys/arguments`, which reads them from the stack on Linux and splits the command line on Windows the way the Microsoft C runtime does. **Breaking:** the primitives `raw_arg_count` and `raw_arg` are gone, so a program that declares them in an `extern qdx` block calls `arg_count` and `arg` instead.
 
 **8 December 2026**

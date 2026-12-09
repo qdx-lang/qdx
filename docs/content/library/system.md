@@ -90,20 +90,22 @@ On Linux the arguments are read from the stack the kernel left, through `raw_arg
 | `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
 | `bytes_from_zero_terminated(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
 
-`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS.
+`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and a child that a signal ended has 128 plus the signal's number as its status, on every OS. An `image` is an executable to run, whose fields each OS's branch keeps to itself. On Linux it holds an open file, and on Windows a path and whether `image_of` made the file.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[child, spawn_failure]` | Starts a program with this one's environment. |
-| `spawn_image_watched(image: file@std/sys/fs, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `image` inside `directory` with no environment, reading its standard input from `input_path` unless that is empty, and watches for this program being interrupted while it runs. |
+| `spawn_image_watched(program: image, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `program` inside `directory` with no environment, reading its standard input from `input_path` unless that is empty, and watches for this program being interrupted while it runs. |
 | `c.wait_status()` | `result[i64, os_failure@std/sys/fs]` | Waits for a child and gives its status. |
 | `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
 | `w.wait_watched(timeout_ms: maybe[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
-| `image_of(code: bytes)` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | Holds an executable in memory. |
-| `own_image()` | `result[file@std/sys/fs, os_failure@std/sys/fs]` | This program's own executable. |
+| `image_of(code: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable in `code`, held in memory on Linux. |
+| `image_at(path: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable at `path`. |
+| `own_image()` | `result[image, os_failure@std/sys/fs]` | An image of this program's own executable. |
+| `i.image_closed()` | `result[(), os_failure@std/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
-| `exec_image(image: file@std/sys/fs, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `image`, returning only when that fails. |
+| `exec_image(program: image, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. |
 | `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
 `std/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
