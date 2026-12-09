@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- `qdx bench` takes `--target`, so under WSL `qdx bench --target x86_64-windows` builds the benchmarks for Windows and runs them there, counted or timed. Compare a run against a baseline saved with the same `--target`.
+
 - `qdx test` takes `--target`, so under WSL `qdx test --target x86_64-windows` builds the tests for Windows and runs them there, including the tests in `windows` branches. Each target keeps its own cached results. `--target` cannot be given with `--mutants` or `--coverage`. The test cache is rebuilt once, since its keys now include the target.
 
 - `tasks -- check` fails when a page names a processor level or an OS floor other than the ones `compiler/codegen/target` records, when the reasons page leaves a floor unstated, or when the Linux floor in `std/os/linux` differs from the compiler's. The changelog keeps the floors of its day and is not checked.

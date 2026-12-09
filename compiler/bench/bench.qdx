@@ -618,15 +618,17 @@ fn discover_bench_files(target: bytes) -> list[bytes] using (io) {
   }
 }
 
-fn compile_bench_file(file_path: bytes, counting: bool, layout_seed: maybe[i64]) -> bytes using (io) {
-  compiled@compiler/codegen(file_path, host_target@compiler/codegen/target(), false, counting, missing(), layout_seed, "main")
-    .executable
+fn compile_bench_file(file_path: bytes, counting: bool, layout_seed: maybe[i64], target: target@compiler/codegen/target)
+  -> bytes using (io) {
+  compiled@compiler/codegen(file_path, target, false, counting, missing(), layout_seed, "main").executable
 }
 
-fn held_image(code: bytes) -> image@std/process using (io) {
-  match image_of@std/process(code) {
+const held_ending = ".held.exe"
+
+fn held_image(code: bytes, target: target@compiler/codegen/target, stem: bytes) -> image@std/process using (io) {
+  match code.held_program@compiler/codegen(target, bench_dir ++ "/" ++ stem ++ held_ending) {
     ok(held) => held,
-    err(_) => panic("cannot hold benchmark executable in memory")
+    err(_) => panic("cannot hold the benchmark built for " ++ target.name())
   }
 }
 
@@ -698,16 +700,17 @@ fn run_counted_sizes(program: image@std/process, stem: bytes, sizes: list[i64],
   }
 }
 
-fn run_counted_files(files: list[bytes], size_flag: maybe[i64], acc: list[bench_row]) -> list[bench_row] using (io) {
+fn run_counted_files(files: list[bytes], size_flag: maybe[i64], target: target@compiler/codegen/target,
+  acc: list[bench_row]) -> list[bench_row] using (io) {
   match files {
     nil() => acc,
     cons(file, tail) => {
       let stem = file_stem(file);
-      let program = held_image(compile_bench_file(file, true, missing()));
+      let program = held_image(compile_bench_file(file, true, missing(), target), target, stem);
       let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
       let rows = run_counted_sizes(program, stem, sizes, []);
       close_image@std/process(program);
-      run_counted_files(tail, size_flag, acc ++ rows)
+      run_counted_files(tail, size_flag, target, acc ++ rows)
     }
   }
 }
@@ -724,13 +727,13 @@ fn run_timed_sizes(program: image@std/process, stem: bytes, sizes: list[i64],
   }
 }
 
-fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64,
+fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64, target: target@compiler/codegen/target,
   save_bins_dir: maybe[bytes], acc: list[bench_timed_row]) -> list[bench_timed_row] using (io) {
   match files {
     nil() => acc,
     cons(file, tail) => {
       let stem = file_stem(file);
-      let image = compile_bench_file(file, false, missing());
+      let image = compile_bench_file(file, false, missing(), target);
       match save_bins_dir {
         found(dir) => {
           let bin_path = dir ++ "/" ++ stem ++ ".bin";
@@ -739,11 +742,11 @@ fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64,
         },
         missing() => 0
       };
-      let program = held_image(image);
+      let program = held_image(image, target, stem);
       let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
       let rows = run_timed_sizes(program, stem, sizes, pin_cpu, []);
       close_image@std/process(program);
-      run_timed_files(tail, size_flag, pin_cpu, save_bins_dir, acc ++ rows)
+      run_timed_files(tail, size_flag, pin_cpu, target, save_bins_dir, acc ++ rows)
     }
   }
 }
@@ -779,55 +782,55 @@ fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_program: i
   }
 }
 
-fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes,
+fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes, target: target@compiler/codegen/target,
   args: list[bytes], acc: list[i64]) -> list[i64] using (io) {
   if seed >= total_seeds { acc } else {
     let seed_opt: maybe[i64] = if total_seeds > 1 { found(value: seed + 1) } else { missing() };
-    let program = held_image(compile_bench_file(file, false, seed_opt));
+    let program = held_image(compile_bench_file(file, false, seed_opt, target), target, file_stem(file));
     let per_seed = bench_compare_rounds / total_seeds;
     let rounds = if per_seed < 6 { 6 } else { per_seed };
     let ratios = compare_timed_rounds(rounds, 0, old_bin, program, args, acc);
     close_image@std/process(program);
-    compare_timed_seeds(seed + 1, total_seeds, file, old_bin, args, ratios)
+    compare_timed_seeds(seed + 1, total_seeds, file, old_bin, target, args, ratios)
   }
 }
 
 fn compare_timed_files(files: list[bytes], base_name: bytes, size_flag: maybe[i64],
-  pin_cpu: i64, seeds: i64) -> i64 using (io) {
+  pin_cpu: i64, seeds: i64, target: target@compiler/codegen/target) -> i64 using (io) {
   let bins_dir = bench_dir ++ "/" ++ base_name ++ ".bins";
   print(pad_right("benchmark", 24) ++ pad_left("ratio", 10) ++ pad_left("95% CI", 20) ++ "  verdict\n");
-  compare_timed_loop(files, bins_dir, size_flag, pin_cpu, seeds)
+  compare_timed_loop(files, bins_dir, size_flag, pin_cpu, seeds, target)
 }
 
 fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: maybe[i64],
-  pin_cpu: i64, seeds: i64) -> i64 using (io) {
+  pin_cpu: i64, seeds: i64, target: target@compiler/codegen/target) -> i64 using (io) {
   match files {
     nil() => 0,
     cons(file, tail) => {
       let stem = file_stem(file);
       let old_bin = bins_dir ++ "/" ++ stem ++ ".bin";
       if is_file@std/io(old_bin) {
-        let probe = held_image(compile_bench_file(file, false, missing()));
+        let probe = held_image(compile_bench_file(file, false, missing(), target), target, stem);
         let sizes = bench_sizes_to_run(program_sizes(probe, stem), size_flag);
         close_image@std/process(probe);
-        compare_timed_sizes(file, stem, old_bin, sizes, pin_cpu, seeds);
+        compare_timed_sizes(file, stem, old_bin, sizes, pin_cpu, seeds, target);
         0
       } else {
         print(pad_right(stem, 24) ++ "  (no saved timed binary in " ++ bins_dir ++ "; run --time --save " ++ bins_dir ++ ")\n");
         0
       };
-      compare_timed_loop(tail, bins_dir, size_flag, pin_cpu, seeds)
+      compare_timed_loop(tail, bins_dir, size_flag, pin_cpu, seeds, target)
     }
   }
 }
 
 fn compare_timed_sizes(file: bytes, stem: bytes, old_bin: bytes, sizes: list[i64],
-  pin_cpu: i64, seeds: i64) -> i64 using (io) {
+  pin_cpu: i64, seeds: i64, target: target@compiler/codegen/target) -> i64 using (io) {
   match sizes {
     nil() => 0,
     cons(sz, tail) => {
       let args = [time_argument, "--pin-cpu", pin_cpu.to_text(), "--single-sample", size_argument, sz.to_text()];
-      let ratios = compare_timed_seeds(0, seeds, file, old_bin, args, []);
+      let ratios = compare_timed_seeds(0, seeds, file, old_bin, target, args, []);
       let row_name = bench_row_name(stem, "", sz);
       match compute_ratio_ci(ratios) {
         found(ci) => {
@@ -841,21 +844,21 @@ fn compare_timed_sizes(file: bytes, stem: bytes, old_bin: bytes, sizes: list[i64
           0
         }
       };
-      compare_timed_sizes(file, stem, old_bin, tail, pin_cpu, seeds)
+      compare_timed_sizes(file, stem, old_bin, tail, pin_cpu, seeds, target)
     }
   }
 }
 
-pub fn bench_command(target: bytes, filter: maybe[bytes], size_flag: maybe[i64],
+pub fn bench_command(place: bytes, filter: maybe[bytes], size_flag: maybe[i64],
   save: maybe[bytes], compare: maybe[bytes], fail_on_regression: bool,
-  time_mode: bool, layout_seeds: i64, pin_cpu: maybe[i64]) -> i64 using (io) {
+  time_mode: bool, layout_seeds: i64, pin_cpu: maybe[i64], target: target@compiler/codegen/target) -> i64 using (io) {
   make_directories@std/io(bench_dir);
-  let files = discover_bench_files(target);
-  if files == [] { fail_program@compiler/report("no .qdx benchmark files found in '" ++ target ++ "'") };
+  let files = discover_bench_files(place);
+  if files == [] { fail_program@compiler/report("no .qdx benchmark files found in '" ++ place ++ "'") };
   if time_mode {
     let cpu = pin_cpu.unwrap();
     match compare {
-      found(base_name) => compare_timed_files(files, base_name, size_flag, cpu, layout_seeds),
+      found(base_name) => compare_timed_files(files, base_name, size_flag, cpu, layout_seeds, target),
       missing() => {
         let save_bins: maybe[bytes] = match save {
           found(name) => {
@@ -865,13 +868,13 @@ pub fn bench_command(target: bytes, filter: maybe[bytes], size_flag: maybe[i64],
           },
           missing() => missing()
         };
-        let rows = filter_timed_rows(run_timed_files(files, size_flag, cpu, save_bins, []), filter);
+        let rows = filter_timed_rows(run_timed_files(files, size_flag, cpu, target, save_bins, []), filter);
         print(format_timed_table(rows));
         0
       }
     }
   } else {
-    let rows = filter_counted_rows(run_counted_files(files, size_flag, []), filter);
+    let rows = filter_counted_rows(run_counted_files(files, size_flag, target, []), filter);
     match save {
       found(name) => {
         let path = bench_dir ++ "/" ++ name ++ ".bench";

@@ -168,7 +168,7 @@ With no program, it runs the tests of every directory in the workspace that decl
 ## Run benchmarks
 
 ```sh
-bootstrap/qdx bench <program-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>]
+bootstrap/qdx bench <program-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>] [--target <target>]
 ```
 
 Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
@@ -185,7 +185,7 @@ fn main() -> i64 {
 }
 ```
 
-`qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
+`qdx bench` asks each program for its sizes and runs it once for each, or only for `--size`. It refuses a program that does not call `chosen_size`, and stops with the program's message when a run exits with anything but 0. With `--target`, the benchmarks are built for that target and run on this machine, which must be able to run them, as WSL runs `x86_64-windows`. A Windows benchmark is written to `build/bench/<program>.held.exe` and run from there, and reports its own counts and times as a Linux one does. A saved baseline holds the results of the target it was saved for, so compare against one saved with the same `--target`. Run on its own, as with `qdx run`, a benchmark does its work once at its first size and measures nothing.
 
 - **Default (counted mode).** Compiles with exact instruction and instruction-class counting. `measure` passes `f` and its result through [`opaque`]({{< relref "/library" >}}), so the compiler can neither evaluate the body while compiling nor remove it. It subtracts the cost of calling an empty closure and prints the instruction count, `insns/B` or `insns/op`, memory, branch and call counts, and heap bytes of the body alone. Setup and checking outside `measure` count nothing.
 - **Baselines (`--save` / `--compare` / `--fail-on-regression`).** Saves deterministic baselines to `build/bench/<name>.bench` (or timed binaries to `build/bench/<name>.bins/<stem>.bin` with `--time --save <name>`), reports percentage deltas against a saved baseline, and in counted mode exits with 1 if any benchmark regresses in instructions or heap bytes (`--fail-on-regression` is ignored with `--time`).
