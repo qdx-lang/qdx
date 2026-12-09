@@ -41,3 +41,16 @@ fn main() -> i64 {
 **Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `result[i64, E]`, `ok(value: status)` ends with `status`, and `err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** On `x86_64-linux`, the compiler writes one static, position-independent ELF executable with no shared libraries and no C library. It runs on an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on a supported Linux machine pays nothing for the check. On `x86_64-windows`, the compiler writes a 64-bit PE executable that imports only `ntdll.dll` and requires an x86-64-v3 processor with Windows 10 version 1809 or later.
+
+**The icon.** A Windows program shows the icon its own directory declares as a constant named `icon`, in the `windows` branch of a `target os` block, holding the bytes of a `.ico` file. The compiler writes each image of the file into the executable, where Explorer and the taskbar find them. An `icon` declared outside that branch, or one that is not an icon file, is refused on any machine.
+
+```text
+fn main() -> i64 { 0 }
+
+target os {
+  linux => { },
+  windows => {
+    const icon = embed("art/mosaic.ico")
+  }
+}
+```

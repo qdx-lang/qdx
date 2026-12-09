@@ -198,3 +198,36 @@ fn main() -> i64 { 0 }
 ```
 
 A function of a library is one function wherever it is declared, so every declaration of it, in any directory or branch, must agree on its types. Declare it once, or give each declaration the types the library gives it.
+
+## 'icon' is the program's Windows icon
+
+```qdx
+const icon = "not an icon"
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'icon' is the program's Windows icon, so it is declared in the windows branch of a target os block
+```
+
+A constant named `icon` in the program's own directory is the icon Windows shows for the program, and only a Windows executable has a place for one, so it is declared in the `windows` branch of a `target os` block, as in `const icon = embed("art/app.ico")`. A constant named `icon` in any other directory is an ordinary constant.
+
+## 'icon' is not an icon file
+
+```qdx
+fn main() -> i64 { 0 }
+
+target os {
+  linux => { },
+  windows => {
+    const icon = "not an icon"
+  }
+}
+```
+
+```error
+'icon' is not an icon file, so Windows could not show it
+```
+
+The program's `icon` holds the bytes of a `.ico` file, which lists one or more images and where each lies in the file. It is refused where it is declared, on any machine, when those bytes are not such a file or an image lies past their end. An `icon` that holds a number or a `bool` is refused with `'icon' holds the bytes of an icon file, as in const icon = embed("art/app.ico")`.
