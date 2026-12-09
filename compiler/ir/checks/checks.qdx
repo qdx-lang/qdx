@@ -15,13 +15,16 @@ record check_env {
   cmp_def: map[bytes, cmp_fact],
   add_def: map[bytes, add_fact],
   below: map[bytes, list[bytes]],
-  nonzero: map[bytes, bool]
+  nonzero: map[bytes, bool],
+  once: map[bytes, bool]
 }
 
 fn empty_check_env() -> check_env {
   check_env(nonneg: empty_map(), len_of: empty_map(), cmp_def: empty_map(),
-    add_def: empty_map(), below: empty_map(), nonzero: empty_map())
+    add_def: empty_map(), below: empty_map(), nonzero: empty_map(), once: empty_map())
 }
+
+fn knows(self: check_env, name: bytes) -> bool { self.once.is_set@compiler/ir/tree(name) }
 
 fn is_zero(a: atom@compiler/ir/tree) -> bool { a.kind == a_int@compiler/ir/tree(value: 0) }
 
@@ -211,7 +214,38 @@ fn scan_all_ext_calls(funcs: list[ir_func@compiler/ir/tree], acc: map[bytes, cal
   }
 }
 
+fn known_atom(self: check_env, a: atom@compiler/ir/tree) -> bool {
+  match a.kind {
+    a_var(name) => self.knows(name),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => true
+  }
+}
+
+fn reads_known_names(self: check_env, val: value@compiler/ir/tree) -> bool {
+  match val.kind {
+    v_atom(a) => self.known_atom(a),
+    v_builtin(_, args) => args.all(|a| self.known_atom(a)),
+    v_compare(_, _, l, r) | v_binary(_, _, _, l, r) => self.known_atom(l) and self.known_atom(r),
+    v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _)
+      | v_call_indirect(_, _, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+      | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
 fn record_step_facts(env: check_env, name: bytes, val: value@compiler/ir/tree) -> check_env {
+  if env.knows(name) and env.reads_known_names(val) { recorded_facts(env, name, val) } else { env }
+}
+test record_step_facts_ignores_a_name_bound_twice {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let length = value@compiler/ir/tree(at: at, kind: v_builtin@compiler/ir/tree(which: m_len@compiler/check/builtins(), args: [atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: "v"))]));
+  let both = empty_check_env() with { once: empty_map[bytes, bool]().with_entry("n", true).with_entry("v", true) };
+  let only_n = empty_check_env() with { once: empty_map[bytes, bool]().with_entry("n", true) };
+  record_step_facts(both, "n", length).len_of.value_of("n") == found(value: "v")
+    and record_step_facts(only_n, "n", length).len_of.value_of("n") == missing()
+    and record_step_facts(both, "m", length).len_of.value_of("m") == missing()
+}
+
+fn recorded_facts(env: check_env, name: bytes, val: value@compiler/ir/tree) -> check_env {
   match val.kind {
     v_atom(a) => match a.kind {
       a_var(source) => env.copied_facts(name, source),
@@ -282,7 +316,7 @@ fn refine_branch(env: check_env, cond: atom@compiler/ir/tree, truth: bool) -> ch
   match cond.kind {
     a_var(cname) => match env.cmp_def.value_of(cname) {
       missing() => env,
-      found(cf) => {
+      found(cf) => if not env.known_atom(cf.left) or not env.known_atom(cf.right) { env } else {
         let eff_op = if truth { cf.op } else {
           match cf.op {
             cmp_lt() => cmp_ge@compiler/check/checked(),
@@ -422,7 +456,7 @@ fn atom_at_opt(xs: list[atom@compiler/ir/tree], idx: i64) -> maybe[atom@compiler
   }
 }
 
-fn func_nonneg_params(f: ir_func@compiler/ir/tree, params: list[bytes], idx: i64, root: bytes,
+fn func_nonneg_params(f: ir_func@compiler/ir/tree, once: map[bytes, bool], params: list[bytes], idx: i64, root: bytes,
   fn_refs: map[bytes, bool], ext_calls: map[bytes, call_arg_info],
   acc: map[bytes, bool]) -> map[bytes, bool] {
   if f.name == root or fn_refs.value_of(f.name) == found(value: true) { acc }
@@ -435,10 +469,10 @@ fn func_nonneg_params(f: ir_func@compiler/ir/tree, params: list[bytes], idx: i64
           found(info) => info.has_ext and info.ext_ok,
           missing() => false
         };
-        let next = if ext_ok and f.body.self_calls_keep_nonneg(f.name, idx, p, empty_check_env()) {
+        let next = if ext_ok and once.is_set@compiler/ir/tree(p) and f.body.self_calls_keep_nonneg(f.name, idx, p, empty_check_env() with { once: once }) {
           acc.with_entry(p, true)
         } else { acc };
-        func_nonneg_params(f, tail, idx + 1, root, fn_refs, ext_calls, next)
+        func_nonneg_params(f, once, tail, idx + 1, root, fn_refs, ext_calls, next)
       }
     }
   }
@@ -729,7 +763,8 @@ fn licm_func(f: ir_func@compiler/ir/tree, fields: map[bytes, i64]) -> list[ir_fu
     let scan = f.body.licm_scanned(f.name, f.params, true, empty_self_scan());
     if scan.tail_count == 0 or scan.non_tail { [f] }
     else {
-      let split = extract_invariant_lens(f.body.steps, f.params, scan, [], []);
+      let once = f.names_bound_once();
+      let split = extract_invariant_lens(f.body.steps, f.params.filtered(|p| once.is_set@compiler/ir/tree(p)), scan, [], []);
       match split.hoisted {
         nil() => [f],
         cons(first, _) => {
@@ -756,8 +791,9 @@ fn optimize_funcs_p10a(funcs: list[ir_func@compiler/ir/tree], root: bytes, fn_re
   match funcs {
     nil() => [],
     cons(head, tail) => {
-      let nn = func_nonneg_params(head, head.params, 0, root, fn_refs, ext_calls, empty_map());
-      let checked_fn = head with { body: head.body.checks_eliminated(empty_check_env() with { nonneg: nn }) };
+      let once = head.names_bound_once();
+      let nn = func_nonneg_params(head, once, head.params, 0, root, fn_refs, ext_calls, empty_map());
+      let checked_fn = head with { body: head.body.checks_eliminated(empty_check_env() with { nonneg: nn, once: once }) };
       licm_func(checked_fn, fields) ++ optimize_funcs_p10a(tail, root, fn_refs, ext_calls, fields)
     }
   }
