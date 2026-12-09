@@ -181,7 +181,7 @@ Inside a derived body, `self` is a value of some record or union whose shape is 
 - **`build self case index from state = start { body } else { other }`** makes the case at `index`, and gives `other` when there is no such case.
 - **`build like value from state = start { body }`** makes a value of the same case as `value`, with `field.value` giving each old field.
 
-In a `build` or a `fold`, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
+In a `build` or a `fold`, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input, at)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
 
 The same forms work in an `impl`'s functions, where `self` has the `impl`'s type, so a trait without a derived body can still walk a type's fields once. The forms are unrolled for that type before the body is checked, so each field has its own type there, and the body may use anything that type has.
 

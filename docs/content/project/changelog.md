@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- Decoding reads a value in place. `decode` passed on the rest of its input as new bytes after every field, which copied the input once per field, so `qdx test` with a warm cache took 6.5 GiB and 2.8 s to read its 437 KB cache, and now takes 6.4 MiB and 0.01 s. **Breaking:** `decode` of the trait `decoded` takes the position to start at and gives the position after the value, as `decode(input: bytes, at: i64) -> result[part[self, i64], decode_error]`, so a direct call adds `0` and an `impl decoded` of a program's own follows the new signature. `decoded_value` is unchanged.
+
 - `qdx bench` takes `--target`, so under WSL `qdx bench --target x86_64-windows` builds the benchmarks for Windows and runs them there, counted or timed. Compare a run against a baseline saved with the same `--target`.
 
 - `qdx test` takes `--target`, so under WSL `qdx test --target x86_64-windows` builds the tests for Windows and runs them there, including the tests in `windows` branches. Each target keeps its own cached results. `--target` cannot be given with `--mutants` or `--coverage`. The test cache is rebuilt once, since its keys now include the target.

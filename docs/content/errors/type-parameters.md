@@ -564,7 +564,7 @@ trait read {
   fn read_from(input: bytes) -> part[self, bytes] derived {
     build self from rest = input {
       let t = field.type;
-      part(value: decode[i64](rest).unwrap().value, state: rest)
+      part(value: decode[i64](rest, 0).unwrap().value, state: rest)
     }
   }
 }
@@ -573,7 +573,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-'field.type' is a type, so it is written where a type goes, as in decode[field.type](input)
+'field.type' is a type, so it is written where a type goes, as in decode[field.type](input, at)
 ```
 
 `field.type` names the type of the field a `build` is making, so it goes only in type brackets or annotations, not as a value.
