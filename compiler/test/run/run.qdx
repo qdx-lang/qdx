@@ -141,14 +141,13 @@ pub fn runner_image() -> image@std/process using (io) {
   }
 }
 
-pub fn image_from(checked: program@compiler/check/checked, hashes: function_hashes@compiler/check/hash)
-  -> image@std/process using (io) {
+pub fn image_from(checked: program@compiler/check/checked, hashes: function_hashes@compiler/check/hash,
+  target: target@compiler/codegen/target, file: bytes) -> image@std/process using (io) {
   region {
-    let code = emitted_from_checked@compiler/codegen(checked, hashes, host_target@compiler/codegen/target(), false, false,
-      missing(), missing()).executable;
-    match image_of@std/process(code) {
+    let code = emitted_from_checked@compiler/codegen(checked, hashes, target, false, false, missing(), missing()).executable;
+    match code.held_program@compiler/codegen(target, file) {
       ok(held) => held,
-      err(_) => panic("cannot hold the compiled tests in memory")
+      err(_) => panic("cannot hold the compiled tests for " ++ target.name())
     }
   }
 }
@@ -189,11 +188,11 @@ pub fn pruned_test_funcs(self: list[func@compiler/check/checked], all_tests: map
 pub record partitioned_tests { cached: i64, missed: list[pending_test] }
 
 pub fn partition_with_cache(self: list[checked_test@compiler/check/checked], hashes: function_hashes@compiler/check/hash,
-  cache: results_cache@compiler/test/cache, no_cache: bool) -> partitioned_tests {
+  cache: results_cache@compiler/test/cache, no_cache: bool, target: bytes) -> partitioned_tests {
   match self {
     nil() => partitioned_tests(cached: 0, missed: []),
     cons(head, tail) => {
-      let rest = tail.partition_with_cache(hashes, cache, no_cache);
+      let rest = tail.partition_with_cache(hashes, cache, no_cache, target);
       if no_cache {
         partitioned_tests(cached: rest.cached,
           missed: cons(head: pending_test(info: head, key: ""), tail: rest.missed))
@@ -202,7 +201,7 @@ pub fn partition_with_cache(self: list[checked_test@compiler/check/checked], has
           missing() => partitioned_tests(cached: rest.cached,
             missed: cons(head: pending_test(info: head, key: ""), tail: rest.missed)),
           found(entry) => {
-            let key = test_cache_key@compiler/test/cache(cache.id.hash, entry.hash, head.stops);
+            let key = test_cache_key@compiler/test/cache(cache.id.hash, target, entry.hash, head.stops);
             if cache.has_key(key) {
               partitioned_tests(cached: rest.cached + 1, missed: rest.missed)
             } else {
@@ -216,11 +215,11 @@ pub fn partition_with_cache(self: list[checked_test@compiler/check/checked], has
   }
 }
 
-pub fn tested(program: bytes, wanted: bytes, no_cache: bool) -> i64 using (io) {
+pub fn tested(program: bytes, wanted: bytes, no_cache: bool, target: target@compiler/codegen/target) -> i64 using (io) {
   if not no_cache and wanted.len() == 0 {
     let dir_hit = region {
       let dc = load_dirs_cache@compiler/test/cache();
-      match dc.entries.find_manifest@compiler/test/cache(program) {
+      match dc.entries.find_manifest@compiler/test/cache(program, target.name()) {
         missing() => -1,
         found(m) => if m.manifest_valid() { m.passed } else { -1 }
       }
@@ -228,13 +227,14 @@ pub fn tested(program: bytes, wanted: bytes, no_cache: bool) -> i64 using (io) {
     if dir_hit >= 0 {
       print(tally(passed: dir_hit, failed: 0).summary_of());
       0
-    } else { tested_compiled(program, wanted, no_cache) }
-  } else { tested_compiled(program, wanted, no_cache) }
+    } else { tested_compiled(program, wanted, no_cache, target) }
+  } else { tested_compiled(program, wanted, no_cache, target) }
 }
 
-fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
-  let stage = check_and_hash_for_test@compiler/check(program, "run_tests@std/testing", wanted,
-    host_target@compiler/codegen/target().os());
+const held_tests_name = "/.tests.exe"
+
+fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool, target: target@compiler/codegen/target) -> i64 {
+  let stage = check_and_hash_for_test@compiler/check(program, "run_tests@std/testing", wanted, target.os());
   let tests = stage.checked.tests.selected_tests(wanted);
   if wanted.len() > 0 and tests.len() == 0 {
     panic("no test or function named " ++ wanted ++ " in " ++ program)
@@ -242,7 +242,7 @@ fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
   let rcache = if no_cache {
     empty_results_cache@compiler/test/cache()
   } else { load_results_cache@compiler/test/cache() };
-  let part = tests.partition_with_cache(stage.hashes, rcache, no_cache);
+  let part = tests.partition_with_cache(stage.hashes, rcache, no_cache, target.name());
   let result = match part.missed {
     nil() => run_tally(passed: part.cached, failed: 0, passed_keys: []),
     cons(_, _) => {
@@ -251,9 +251,9 @@ fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
       let pruned = stage.checked with {
         funcs: stage.checked.funcs.pruned_test_funcs(all_test_fns, keep_fns)
       };
-      let tests_image = image_from(pruned, stage.hashes);
       let base = test_output_root@compiler/test/cache ++ program;
       make_directories@std/io(base);
+      let tests_image = image_from(pruned, stage.hashes, target, base ++ held_tests_name);
       let ran = ran_tests(tests_image, base, part.missed, run_tally(passed: part.cached, failed: 0, passed_keys: []));
       close_image@std/process(tests_image);
       ran
@@ -262,7 +262,7 @@ fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool) -> i64 {
   if not no_cache {
     rcache.save_results_cache(result.passed_keys);
     if wanted.len() == 0 and result.failed == 0 {
-      save_dir_manifest@compiler/test/cache(rcache.id, program, result.passed,
+      save_dir_manifest@compiler/test/cache(rcache.id, program, target.name(), result.passed,
         stage.source.dirs, stage.source.file_paths ++ stage.checked.embeds);
     };
   };
@@ -301,7 +301,7 @@ pub const output_directory = "build"
 pub record workspace_scan { fast_passed: i64, to_run: list[bytes] }
 
 pub fn scan_test_directories(directory: bytes, names: list[bytes],
-  cached: list[dir_manifest@compiler/test/cache], no_cache: bool) -> workspace_scan using (io) {
+  cached: list[dir_manifest@compiler/test/cache], no_cache: bool, target: bytes) -> workspace_scan using (io) {
   match names {
     nil() => workspace_scan(fast_passed: 0, to_run: []),
     cons(head, tail) => {
@@ -310,9 +310,9 @@ pub fn scan_test_directories(directory: bytes, names: list[bytes],
         if head.is_module_name@compiler/lex() and is_directory@std/io(path)
           and not (directory.len() == 0 and head == output_directory) {
           let entries = file_names@std/io(path).unwrap();
-          let below = scan_test_directories(path, entries, cached, no_cache);
+          let below = scan_test_directories(path, entries, cached, no_cache, target);
           let fast_hit = if no_cache { -1 } else {
-            match cached.find_manifest@compiler/test/cache(path) {
+            match cached.find_manifest@compiler/test/cache(path, target) {
               missing() => -1,
               found(m) => if m.manifest_valid() { m.passed } else { -1 }
             }
@@ -323,7 +323,7 @@ pub fn scan_test_directories(directory: bytes, names: list[bytes],
             workspace_scan(fast_passed: below.fast_passed, to_run: cons(head: path, tail: below.to_run))
           } else { below }
         } else { workspace_scan(fast_passed: 0, to_run: []) };
-      let rest = scan_test_directories(directory, tail, cached, no_cache);
+      let rest = scan_test_directories(directory, tail, cached, no_cache, target);
       workspace_scan(fast_passed: here.fast_passed + rest.fast_passed, to_run: here.to_run ++ rest.to_run)
     }
   }
@@ -357,13 +357,23 @@ fn counted(self: bytes, so_far: tally) -> tally {
 
 fn is_counts_line(self: bytes) -> bool { self.ends_with(" passed") }
 
-fn ran_directory(runner: image@std/process, directory: bytes, no_cache: bool, so_far: tally) -> tally {
+const target_option = "--target"
+
+fn directory_test_arguments(directory: bytes, no_cache: bool, target: bytes) -> list[bytes] {
+  [test_subcommand, directory, target_option, target] ++ (if no_cache { ["--no-cache"] } else { [] })
+}
+test directory_test_arguments_hand_each_directory_the_target_of_the_whole_run {
+  directory_test_arguments("std", false, "x86_64-windows") == ["test", "std", "--target", "x86_64-windows"]
+    and directory_test_arguments("std", true, "x86_64-linux") == ["test", "std", "--target", "x86_64-linux", "--no-cache"]
+}
+
+fn ran_directory(runner: image@std/process, directory: bytes, no_cache: bool, target: bytes, so_far: tally) -> tally {
   region {
     let base = test_output_root@compiler/test/cache ++ directory;
     make_directories@std/io(base);
     let printed_path = base ++ "/.directory.out";
     let written_path = base ++ "/.directory.err";
-    let args = if no_cache { [test_subcommand, directory, "--no-cache"] } else { [test_subcommand, directory] };
+    let args = directory_test_arguments(directory, no_cache, target);
     match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
       interrupted() => {
         print(read_file@std/io(printed_path).unwrap());
@@ -384,22 +394,23 @@ fn ran_directory(runner: image@std/process, directory: bytes, no_cache: bool, so
   }
 }
 
-fn ran_directories(runner: image@std/process, directories: list[bytes], no_cache: bool, so_far: tally) -> tally {
+fn ran_directories(runner: image@std/process, directories: list[bytes], no_cache: bool, target: bytes, so_far: tally)
+  -> tally {
   match directories {
     nil() => so_far,
-    cons(head, tail) => ran_directories(runner, tail, no_cache, ran_directory(runner, head, no_cache, so_far))
+    cons(head, tail) => ran_directories(runner, tail, no_cache, target, ran_directory(runner, head, no_cache, target, so_far))
   }
 }
 
-pub fn tested_workspace(no_cache: bool) -> i64 using (io) {
+pub fn tested_workspace(no_cache: bool, target: target@compiler/codegen/target) -> i64 using (io) {
   let cached: list[dir_manifest@compiler/test/cache] = if no_cache { [] } else { region { load_dirs_cache@compiler/test/cache().entries } };
-  let scanned = region { scan_test_directories("", file_names@std/io(".").unwrap(), cached, no_cache) };
+  let scanned = region { scan_test_directories("", file_names@std/io(".").unwrap(), cached, no_cache, target.name()) };
   let start = tally(passed: scanned.fast_passed, failed: 0);
   let result = match scanned.to_run {
     nil() => start,
     cons(_, _) => {
       let runner = runner_image();
-      let r = ran_directories(runner, scanned.to_run, no_cache, start);
+      let r = ran_directories(runner, scanned.to_run, no_cache, target.name(), start);
       close_image@std/process(runner);
       r
     }
