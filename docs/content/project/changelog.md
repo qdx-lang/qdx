@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- Updating a `vec` in place keeps a loop's other values in registers, so `pushed` runs 18 to 20% fewer instructions in `benches/vec` and `pop` 36% fewer. `pushed` writes the item with one store and grows the block only when it is full. `pop` reads and shortens the `vec` with no bounds check, since the index it reads is one below a length it has just found to be nonzero. A value such as `n - 1` worked out twice in one function is now worked out once.
+
 - A Windows program shows its own icon. A constant named `icon` in the program's directory, declared in the `windows` branch of a `target os` block, as in `const icon = embed("art/app.ico")`, puts every image of the `.ico` file into the executable, where Explorer and the taskbar read them. An `icon` outside that branch, or one that is not an icon file, is refused on any machine. A constant named `icon` in another directory is ordinary.
 
 - Decoding reads a value in place. `decode` passed on the rest of its input as new bytes after every field, which copied the input once per field, so `qdx test` with a warm cache took 6.5 GiB and 2.8 s to read its 437 KB cache, and now takes 6.4 MiB and 0.01 s. **Breaking:** `decode` of the trait `decoded` takes the position to start at and gives the position after the value, as `decode(input: bytes, at: i64) -> result[part[self, i64], decode_error]`, so a direct call adds `0` and an `impl decoded` of a program's own follows the new signature. `decoded_value` is unchanged.

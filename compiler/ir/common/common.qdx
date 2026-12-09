@@ -1,0 +1,186 @@
+record shared_value { work: value_kind@compiler/ir/tree, name: bytes }
+
+record sharing { once: map[bytes, bool], seen: list[shared_value] }
+
+fn placeless(self: atom@compiler/ir/tree, renames: map[bytes, bytes]) -> atom@compiler/ir/tree {
+  self.renamed_atom(renames) with { at: pos@compiler/source(file: "", line: 0, col: 0) }
+}
+
+fn shareable_work(self: value_kind@compiler/ir/tree, renames: map[bytes, bytes]) -> maybe[value_kind@compiler/ir/tree] {
+  match self {
+    v_binary(op, kind, shift_signed, left, right) =>
+      if op == arith_append@compiler/check/checked() { missing() }
+      else { found(value: v_binary@compiler/ir/tree(op: op, kind: kind, shift_signed: shift_signed, left: left.placeless(renames), right: right.placeless(renames))) },
+    v_neg(kind, operand) => found(value: v_neg@compiler/ir/tree(kind: kind, operand: operand.placeless(renames))),
+    v_cast(from, to, operand) => found(value: v_cast@compiler/ir/tree(from: from, to: to, operand: operand.placeless(renames))),
+    v_compare(_, _, _, _) | v_not(_) | v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+test shareable_work_ignores_places_and_refuses_appending {
+  let here = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let there = pos@compiler/source(file: "a.qdx", line: 2, col: 5);
+  let n_here = atom@compiler/ir/tree(at: here, kind: a_var@compiler/ir/tree(name: "n"));
+  let n_there = atom@compiler/ir/tree(at: there, kind: a_var@compiler/ir/tree(name: "n"));
+  let m_here = atom@compiler/ir/tree(at: here, kind: a_var@compiler/ir/tree(name: "m"));
+  let one = atom@compiler/ir/tree(at: here, kind: a_int@compiler/ir/tree(value: 1));
+  let minus: fn(atom@compiler/ir/tree) -> value_kind@compiler/ir/tree = |left| v_binary@compiler/ir/tree(op: arith_sub@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: left, right: one);
+  let joined = v_binary@compiler/ir/tree(op: arith_append@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: n_here, right: n_here);
+  let none = empty_map[bytes, bytes]();
+  minus(n_here).shareable_work(none) == minus(n_there).shareable_work(none) and minus(n_here).shareable_work(none) != missing()
+    and minus(m_here).shareable_work(none.with_entry("m", "n")) == minus(n_here).shareable_work(none)
+    and joined.shareable_work(none) == missing()
+}
+
+fn bound_once(self: atom@compiler/ir/tree, once: map[bytes, bool]) -> bool {
+  match self.kind {
+    a_var(name) => once.is_set@compiler/ir/tree(name),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => true
+  }
+}
+
+fn operands_bound_once(self: value_kind@compiler/ir/tree, once: map[bytes, bool]) -> bool {
+  match self {
+    v_binary(_, _, _, left, right) => left.bound_once(once) and right.bound_once(once),
+    v_neg(_, operand) | v_cast(_, _, operand) => operand.bound_once(once),
+    v_compare(_, _, _, _) | v_not(_) | v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn earlier_name(self: list[shared_value], work: value_kind@compiler/ir/tree) -> maybe[bytes] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if head.work == work { found(value: head.name) } else { tail.earlier_name(work) }
+  }
+}
+
+fn counted(self: map[bytes, i64], names: list[bytes]) -> map[bytes, i64] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, self.value_of(head).unwrap_or(0) + 1).counted(tail)
+  }
+}
+
+fn binding_counts(self, counts: map[bytes, i64]) -> map[bytes, i64] derived {
+  fold field in self from s = counts {
+    if type_holds[field.type, step@compiler/ir/tree]() { field.value.binding_counts(s) } else { s }
+  }
+}
+
+fn binding_counts(self: step@compiler/ir/tree, counts: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    st_let(name, _, bound) => bound.binding_counts(counts).counted([name]),
+    st_fields(names, bound) => bound.binding_counts(counts).counted(names),
+    st_run(ran) => ran.binding_counts(counts)
+  }
+}
+
+fn binding_counts(self: ir_arm@compiler/ir/tree, counts: map[bytes, i64]) -> map[bytes, i64] {
+  self.body.binding_counts(counts.counted(self.bound_names()))
+}
+
+fn bound_once_names(self: list[map_entry[bytes, i64]], once: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => once,
+    cons(head, tail) => tail.bound_once_names(if head.value == 1 { once.with_entry(head.key, true) } else { once })
+  }
+}
+
+fn shares_in_steps(self: list[step@compiler/ir/tree], s: sharing, renames: map[bytes, bytes], result: value@compiler/ir/tree) -> map[bytes, bytes] {
+  match self {
+    nil() => result.shares(s, renames),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) => {
+        let inner = bound.shares(s, renames);
+        match bound.kind.shareable_work(inner) {
+          found(work) =>
+            if not s.once.is_set@compiler/ir/tree(name) or not work.operands_bound_once(s.once) { tail.shares_in_steps(s, inner, result) }
+            else {
+              match s.seen.earlier_name(work) {
+                found(earlier) => tail.shares_in_steps(s, inner.with_entry(name, earlier), result),
+                missing() => tail.shares_in_steps(s with { seen: cons(head: shared_value(work: work, name: name), tail: s.seen) }, inner, result)
+              }
+            },
+          missing() => tail.shares_in_steps(s, inner, result)
+        }
+      },
+      st_run(ran) => tail.shares_in_steps(s, ran.shares(s, renames), result),
+      st_fields(_, bound) => tail.shares_in_steps(s, bound.shares(s, renames), result)
+    }
+  }
+}
+
+fn shares(self: term@compiler/ir/tree, s: sharing, renames: map[bytes, bytes]) -> map[bytes, bytes] {
+  self.steps.shares_in_steps(s, renames, self.result)
+}
+
+fn shares(self, s: sharing, renames: map[bytes, bytes]) -> map[bytes, bytes] derived {
+  fold field in self from found_renames = renames {
+    if type_holds[field.type, term@compiler/ir/tree]() { field.value.shares(s, found_renames) } else { found_renames }
+  }
+}
+
+record renaming { renames: map[bytes, bytes], targets: map[bytes, bool] }
+
+fn kept_steps(self: list[step@compiler/ir/tree], r: renaming) -> list[step@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head {
+      st_let(name, made, bound) =>
+        if r.renames.contains(name) { tail.kept_steps(r) }
+        else {
+          cons(head: st_let@compiler/ir/tree(name: name, made: made and not r.targets.is_set@compiler/ir/tree(name), value: bound.renamed_shared(r)),
+            tail: tail.kept_steps(r))
+        },
+      st_run(_) | st_fields(_, _) => cons(head: head.renamed_shared(r), tail: tail.kept_steps(r))
+    }
+  }
+}
+
+fn renamed_shared(self: term@compiler/ir/tree, r: renaming) -> term@compiler/ir/tree {
+  term@compiler/ir/tree(steps: self.steps.kept_steps(r), result: self.result.renamed_shared(r))
+}
+
+fn renamed_shared(self: atom@compiler/ir/tree, r: renaming) -> atom@compiler/ir/tree { self.renamed_atom(r.renames) }
+
+fn renamed_shared(self, r: renaming) -> self derived {
+  let rebuilt = build like self from state = r {
+    part(value: if type_holds[field.type, atom@compiler/ir/tree]() { field.value.renamed_shared(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn targets_of(self: list[map_entry[bytes, bytes]], targets: map[bytes, bool]) -> map[bytes, bool] {
+  match self {
+    nil() => targets,
+    cons(head, tail) => tail.targets_of(targets.with_entry(head.value, true))
+  }
+}
+
+fn shared_func(self: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
+  let once = self.body.binding_counts(empty_map[bytes, i64]().counted(self.params)).map_entries().bound_once_names(empty_map());
+  let renames = self.body.shares(sharing(once: once, seen: []), empty_map());
+  if renames.map_height() == 0 { self }
+  else { self with { body: self.body.renamed_shared(renaming(renames: renames, targets: renames.map_entries().targets_of(empty_map()))) } }
+}
+
+pub fn with_common_values_shared(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_layout(self.program_funcs().mapped(|f| f.shared_func()), self.program_fields())
+}
+test with_common_values_shared_binds_a_repeated_value_once {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let named: fn(bytes) -> atom@compiler/ir/tree = |name| atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: name));
+  let one = atom@compiler/ir/tree(at: at, kind: a_int@compiler/ir/tree(value: 1));
+  let less: value@compiler/ir/tree = value@compiler/ir/tree(at: at, kind: v_binary@compiler/ir/tree(op: arith_sub@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: named("n"), right: one));
+  let sum = value@compiler/ir/tree(at: at, kind: v_binary@compiler/ir/tree(op: arith_add@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: named("a"), right: named("b")));
+  let twice_sum = value@compiler/ir/tree(at: at, kind: v_binary@compiler/ir/tree(op: arith_add@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: named("a"), right: named("a")));
+  let repeated = [st_let@compiler/ir/tree(name: "a", made: true, value: less), st_let@compiler/ir/tree(name: "b", made: true, value: less)];
+  let rebound = cons(head: st_let@compiler/ir/tree(name: "n", made: false, value: value@compiler/ir/tree(at: at, kind: v_atom@compiler/ir/tree(a: one))), tail: repeated);
+  let func: fn(bytes, list[step@compiler/ir/tree]) -> ir_func@compiler/ir/tree = |name, steps|
+    ir_func@compiler/ir/tree(name: name, params: ["n"], param_ymm: [false], ret_ymm: false, body: term@compiler/ir/tree(steps: steps, result: sum));
+  let empty_shapes = shapes@compiler/check/checked(records: empty_map(), unions: empty_map(), views: empty_map(), worlds: empty_map());
+  let prog = ir_program_of@compiler/ir/tree(empty_shapes, [func("once", repeated), func("rebound", rebound)], "once", empty_map(), empty_function_hashes@compiler/check/hash());
+  let once = func("once", []) with { body: term@compiler/ir/tree(steps: [st_let@compiler/ir/tree(name: "a", made: false, value: less)], result: twice_sum) };
+  prog.with_common_values_shared().program_funcs() == [once, func("rebound", rebound)]
+}
