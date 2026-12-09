@@ -4,16 +4,135 @@ pub union child_step { program_step(), input_step(), output_step(), error_step()
 
 pub record spawn_failure { step: child_step, failure: os_failure@std/sys/fs }
 
-pub record child { id: i64 }
-
-pub opaque record watched { child: child, interrupts: i64, blocked: bytes }
-
 pub union watch_end { watch_exited(status: i64), watch_timed_out(), watch_interrupted() }
 
 pub record child_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
 
+const cpus_per_mask_word = 64
+
+fn or_step[T](self: result[T, os_failure@std/sys/fs], step: child_step) -> result[T, spawn_failure] {
+  match self {
+    ok(value) => ok(value: value),
+    err(failure) => err(error: spawn_failure(step: step, failure: failure))
+  }
+}
+test or_step_names_the_step_a_failure_happened_in {
+  let opened: result[i64, os_failure@std/sys/fs] = ok(value: 3);
+  let refused: result[i64, os_failure@std/sys/fs] = err(error: denied@std/sys/fs());
+  opened.or_step(output_step()) == ok(value: 3)
+    and refused.or_step(output_step()) == err(error: spawn_failure(step: output_step(), failure: denied@std/sys/fs()))
+}
+
+const quote_mark = '"'
+
+const backslash = '\\'
+
+fn backslashes_before(text: bytes, at: i64) -> i64 {
+  if at > 0 and text.byte_at(at - 1) == backslash { 1 + backslashes_before(text, at - 1) } else { 0 }
+}
+
+fn quotes_escaped(text: bytes, start: i64, done: list[bytes]) -> list[bytes] {
+  let quote_at = text.index_of_byte(quote_mark, start);
+  if quote_at == text.len() { cons(head: text.slice(start, quote_at), tail: done) }
+  else {
+    let run = backslashes_before(text, quote_at);
+    quotes_escaped(text, quote_at + 1, cons(head: text.slice(start, quote_at) ++ text.slice(quote_at - run, quote_at) ++ "\\\"",
+      tail: done))
+  }
+}
+
+fn quoted_argument(self: bytes) -> bytes {
+  let escaped = quotes_escaped(self, 0, []).reversed().joined("");
+  let has_blank = self.index_of_byte(' ', 0) < self.len() or self.index_of_byte('\t', 0) < self.len();
+  if self.len() > 0 and not has_blank { escaped }
+  else { "\"" ++ escaped ++ self.slice(self.len() - backslashes_before(self, self.len()), self.len()) ++ "\"" }
+}
+test quoted_argument_leaves_a_plain_argument_alone {
+  "plain".quoted_argument() == "plain" and "a\\b".quoted_argument() == "a\\b"
+}
+test quoted_argument_quotes_blanks_and_empty_arguments {
+  "a b".quoted_argument() == "\"a b\"" and "".quoted_argument() == "\"\"" and "a\tb".quoted_argument() == "\"a\tb\""
+}
+test quoted_argument_doubles_backslashes_only_before_a_quote {
+  "q\"r".quoted_argument() == "q\\\"r" and "t\\\"u".quoted_argument() == "t\\\\\\\"u"
+    and "v w\\".quoted_argument() == "\"v w\\\\\""
+}
+
+fn command_line_of(program: bytes, arguments: list[bytes]) -> bytes {
+  "\"" ++ program ++ "\"" ++ arguments.mapped(|a| " " ++ a.quoted_argument()).joined("")
+}
+test command_line_of_splits_back_into_its_arguments {
+  let arguments = ["", "a b", "q\"r", "s\\", "t\\\"u", "v w\\", "x\\\\y", "\"\""];
+  arguments_in_command_line@std/sys/arguments(command_line_of("C:\\a b\\p.exe", arguments))
+    == cons(head: "C:\\a b\\p.exe", tail: arguments)
+}
+
+fn failure_of_error(code: u32) -> os_failure@std/sys/fs {
+  let number = i64(code);
+  if number == error_file_not_found@std/os/windows or number == error_path_not_found@std/os/windows { no_entry@std/sys/fs() }
+  else if number == error_access_denied@std/os/windows { denied@std/sys/fs() }
+  else if number == error_directory@std/os/windows { not_directory@std/sys/fs() }
+  else { other_failure@std/sys/fs(code: number) }
+}
+test failure_of_error_maps_win32_errors {
+  let bad_executable = 193;
+  failure_of_error(u32(error_file_not_found@std/os/windows)) == no_entry@std/sys/fs()
+    and failure_of_error(u32(error_path_not_found@std/os/windows)) == no_entry@std/sys/fs()
+    and failure_of_error(u32(error_access_denied@std/os/windows)) == denied@std/sys/fs()
+    and failure_of_error(u32(error_directory@std/os/windows)) == not_directory@std/sys/fs()
+    and failure_of_error(u32(bad_executable)) == other_failure@std/sys/fs(code: bad_executable)
+}
+
+fn usage_of_windows(status: i64, kernel_ticks: i64, user_ticks: i64, page_faults: i64) -> child_usage {
+  child_usage(status: status, cpu_microseconds: (kernel_ticks + user_ticks) / ticks_per_microsecond@std/os/windows,
+    minor_faults: page_faults)
+}
+test usage_of_windows_counts_both_times_in_microseconds {
+  usage_of_windows(3, 25, 15, 9) == child_usage(status: 3, cpu_microseconds: 4, minor_faults: 9)
+}
+
+fn relative_timeout(milliseconds: i64) -> i64 { -(milliseconds * ticks_per_millisecond@std/os/windows) }
+test relative_timeout_counts_back_from_now_in_ticks {
+  relative_timeout(2) == -20000 and relative_timeout(0) == 0
+}
+
+fn startup_information(input: i64, output: i64, error: i64) -> pointer {
+  let startup = raw_addr(raw_alloc(startup_information_size@std/os/windows));
+  raw_store(startup, startup_information_size@std/os/windows);
+  raw_store(startup.offset(startup_flags_at@std/os/windows), startup_uses_standard_handles@std/os/windows);
+  raw_store(startup.offset(startup_input_at@std/os/windows), input);
+  raw_store(startup.offset(startup_output_at@std/os/windows), output);
+  raw_store(startup.offset(startup_error_at@std/os/windows), error);
+  startup
+}
+test startup_information_hands_on_the_three_streams {
+  let startup = startup_information(4, 8, 12);
+  raw_word(startup) == startup_information_size@std/os/windows
+    and raw_word(startup.offset(startup_flags_at@std/os/windows)) == startup_uses_standard_handles@std/os/windows
+    and raw_word(startup.offset(startup_input_at@std/os/windows)) == 4
+    and raw_word(startup.offset(startup_output_at@std/os/windows)) == 8
+    and raw_word(startup.offset(startup_error_at@std/os/windows)) == 12
+}
+
+fn image_name(id: i64, attempt: i64) -> bytes { "qdx-" ++ id.to_text() ++ "-" ++ attempt.to_text() ++ ".exe" }
+test image_name_tells_programs_and_attempts_apart {
+  image_name(40, 0) == "qdx-40-0.exe" and image_name(40, 1) != image_name(40, 0) and image_name(41, 0) != image_name(40, 0)
+}
+
+fn path_in(directory: bytes, name: bytes) -> bytes {
+  if directory.ends_with("\\") or directory.ends_with("/") { directory ++ name } else { directory ++ "\\" ++ name }
+}
+test path_in_adds_a_separator_only_when_missing {
+  path_in("C:\\temp", "a.exe") == "C:\\temp\\a.exe" and path_in("C:\\temp\\", "a.exe") == "C:\\temp\\a.exe"
+    and path_in("dir/", "a.exe") == "dir/a.exe"
+}
+
 target os {
   linux => {
+    pub record child { id: i64 }
+
+    pub opaque record watched { child: child, interrupts: i64, blocked: bytes }
+
     pub opaque record image { file: file@std/sys/fs }
 
     const mode_output = 420
@@ -449,8 +568,6 @@ target os {
       buf.microseconds_at(8) == 2000350
     }
 
-    const cpus_per_mask_word = 64
-
     pub fn pinned_to_cpu(cpu: i64) -> result[(), os_failure@std/sys/fs] using (io) {
       let mask = raw_alloc(word_size@core/machine);
       raw_store(raw_addr(mask), 1 << (cpu % cpus_per_mask_word));
@@ -498,44 +615,264 @@ target os {
     }
   },
   windows => {
+    pub record child { handle: i64 }
+
+    pub opaque record watched { child: child }
+
     pub opaque record image { path: bytes, made: bool }
 
-    fn not_built(name: bytes) -> never { panic("std/sys/process: '" ++ name ++ "' is not built for Windows yet") }
+    const handles_inherited = 1
+
+    const empty_environment = "\x00\x00\x00\x00"
+
+    const mode_ignored = 0
+
+    const killed_status = 137
+
+    const temporary_directory = "TEMP"
+
+    const access_of_the_source = 0
+
+    fn closed(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/windows(handle)) } }
+
+    fn inheritable(handle: i64) -> result[i64, os_failure@std/sys/fs] using (io) {
+      if handle == 0 { ok(value: 0) } else {
+        let copy_at = raw_addr(raw_alloc(word_size@core/machine));
+        done_by_windows@std/sys/fs(NtDuplicateObject@std/os/windows(current_process@std/os/windows, handle,
+          current_process@std/os/windows, copy_at, u32(access_of_the_source), u32(object_inherit@std/os/windows),
+          u32(duplicate_same_access@std/os/windows)))?;
+        ok(value: raw_word(copy_at))
+      }
+    }
+
+    fn file_for_child(opened: result[file@std/sys/fs, os_failure@std/sys/fs], step: child_step)
+      -> result[i64, spawn_failure] using (io) {
+      let original = opened.or_step(step)?;
+      let copy = inheritable(original.handle);
+      closed(original.handle);
+      copy.or_step(step)
+    }
+
+    fn input_for_child(path: bytes) -> result[i64, spawn_failure] using (io) {
+      if path.len() == 0 { inheritable(standard_input@std/sys/fs().handle).or_step(input_step()) }
+      else { file_for_child(open_reading@std/sys/fs(path), input_step()) }
+    }
+
+    fn output_for_child(path: bytes, standard: file@std/sys/fs, step: child_step) -> result[i64, spawn_failure] using (io) {
+      if path.len() == 0 { inheritable(standard.handle).or_step(step) }
+      else {
+        file_removed@std/sys/fs(path);
+        file_for_child(create_new@std/sys/fs(path, mode_ignored), step)
+      }
+    }
+
+    fn directory_checked(directory: bytes) -> result[(), spawn_failure] using (io) {
+      if directory.len() == 0 { ok(value: ()) } else {
+        let entry = entry_at@std/sys/fs(directory).or_step(directory_step())?;
+        if entry.kind == directory_entry@std/sys/fs() { ok(value: ()) }
+        else { err(error: spawn_failure(step: directory_step(), failure: not_directory@std/sys/fs())) }
+      }
+    }
+
+    fn started(application: bytes, command_line: bytes, environment: pointer, directory: bytes, input: i64, output: i64,
+      error: i64) -> result[child, spawn_failure] using (io) {
+      let information = raw_addr(raw_alloc(process_information_size@std/os/windows));
+      let directory_at = if directory.len() == 0 { no_pointer() } else { raw_addr(wide_text@std/os/windows(directory)) };
+      let created = CreateProcessW@std/os/windows(raw_addr(wide_text@std/os/windows(application)),
+        raw_addr(wide_text@std/os/windows(command_line)), no_pointer(), no_pointer(), u32(handles_inherited),
+        u32(create_unicode_environment@std/os/windows), environment, directory_at, startup_information(input, output, error),
+        information);
+      if created == u32(0) {
+        err(error: spawn_failure(step: program_step(), failure: failure_of_error(RtlGetLastWin32Error@std/os/windows())))
+      } else {
+        closed(raw_word(information.offset(information_thread_at@std/os/windows)));
+        ok(value: child(handle: raw_word(information.offset(information_process_at@std/os/windows))))
+      }
+    }
+
+    fn spawned(application: bytes, command_line: bytes, environment: pointer, directory: bytes, input_path: bytes,
+      output_path: bytes, error_path: bytes) -> result[child, spawn_failure] using (io) {
+      let input = input_for_child(input_path)?;
+      match output_for_child(output_path, standard_output@std/sys/fs(), output_step()) {
+        err(e) => {
+          closed(input);
+          err(error: e)
+        },
+        ok(output) => match output_for_child(error_path, standard_error@std/sys/fs(), error_step()) {
+          err(e) => {
+            closed(input);
+            closed(output);
+            err(error: e)
+          },
+          ok(error_stream) => {
+            let started_child = match directory_checked(directory) {
+              err(e) => err(error: e),
+              ok(_) => started(application, command_line, environment, directory, input, output, error_stream)
+            };
+            closed(input);
+            closed(output);
+            closed(error_stream);
+            started_child
+          }
+        }
+      }
+    }
+
+    pub fn spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
+      -> result[child, spawn_failure] using (io) {
+      spawned(path, command_line_of(path, arguments), no_pointer(), "", "", output_path, error_path)
+    }
+
+    pub fn spawn_image_watched(program: image, arguments: list[bytes], directory: bytes,
+      input_path: bytes, output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) {
+      ok(value: watched(child: spawned(program.path, command_line_of(directory, arguments), raw_addr(empty_environment), directory,
+        input_path, output_path, error_path)?))
+    }
+
+    fn information_of(handle: i64, class: i64, size: i64) -> result[pointer, os_failure@std/sys/fs] using (io) {
+      let information = raw_addr(raw_alloc(size));
+      done_by_windows@std/sys/fs(NtQueryInformationProcess@std/os/windows(handle, u32(class), information, u32(size),
+        no_pointer()))?;
+      ok(value: information)
+    }
+
+    fn ended_within(self: child, timeout: pointer) -> result[bool, os_failure@std/sys/fs] using (io) {
+      let status = NtWaitForSingleObject@std/os/windows(self.handle, u8(0), timeout);
+      if status == u32(status_timeout@std/os/windows) { ok(value: false) }
+      else {
+        done_by_windows@std/sys/fs(status)?;
+        ok(value: true)
+      }
+    }
+
+    fn status_once_ended(self: child) -> result[i64, os_failure@std/sys/fs] using (io) {
+      self.ended_within(no_pointer())?;
+      let information = information_of(self.handle, process_basic_information@std/os/windows,
+        basic_information_size@std/os/windows)?;
+      ok(value: i64(u32(raw_word(information.offset(basic_exit_status_at@std/os/windows)))))
+    }
+
+    pub fn wait_status(self: child) -> result[i64, os_failure@std/sys/fs] using (io) {
+      let status = self.status_once_ended();
+      closed(self.handle);
+      status
+    }
+
+    fn usage_once_ended(self: child) -> result[child_usage, os_failure@std/sys/fs] using (io) {
+      let status = self.status_once_ended()?;
+      let times = information_of(self.handle, process_times@std/os/windows, times_size@std/os/windows)?;
+      let counters = information_of(self.handle, process_vm_counters@std/os/windows, vm_counters_size@std/os/windows)?;
+      ok(value: usage_of_windows(status, raw_word(times.offset(times_kernel_at@std/os/windows)),
+        raw_word(times.offset(times_user_at@std/os/windows)),
+        i64(u32(raw_word(counters.offset(vm_page_faults_at@std/os/windows))))))
+    }
+
+    pub fn wait_usage(self: child) -> result[child_usage, os_failure@std/sys/fs] using (io) {
+      let usage = self.usage_once_ended();
+      closed(self.handle);
+      usage
+    }
+
+    fn killed(self: child) -> i64 using (io) {
+      NtTerminateProcess@std/os/windows(self.handle, u32(killed_status));
+      NtWaitForSingleObject@std/os/windows(self.handle, u8(0), no_pointer());
+      closed(self.handle)
+    }
+
+    fn timeout_of(timeout_ms: maybe[i64]) -> pointer {
+      match timeout_ms {
+        missing() => no_pointer(),
+        found(milliseconds) => {
+          let at = raw_addr(raw_alloc(word_size@core/machine));
+          raw_store(at, relative_timeout(milliseconds));
+          at
+        }
+      }
+    }
+
+    pub fn wait_watched(self: watched, timeout_ms: maybe[i64]) -> result[watch_end, os_failure@std/sys/fs] using (io) {
+      match self.child.ended_within(timeout_of(timeout_ms)) {
+        err(e) => {
+          self.child.killed();
+          err(error: e)
+        },
+        ok(ended) => if ended { ok(value: watch_exited(status: self.child.wait_status()?)) } else {
+          self.child.killed();
+          ok(value: watch_timed_out())
+        }
+      }
+    }
+
+    pub fn pinned_to_cpu(cpu: i64) -> result[(), os_failure@std/sys/fs] using (io) {
+      let mask = raw_addr(raw_alloc(word_size@core/machine));
+      raw_store(mask, 1 << (cpu % cpus_per_mask_word));
+      done_by_windows@std/sys/fs(NtSetInformationProcess@std/os/windows(current_process@std/os/windows,
+        u32(process_affinity_mask@std/os/windows), mask, u32(word_size@core/machine)))
+    }
+
+    pub fn own_id() -> i64 using (io) {
+      match information_of(current_process@std/os/windows, process_basic_information@std/os/windows,
+        basic_information_size@std/os/windows) {
+        ok(information) => raw_word(information.offset(basic_process_id_at@std/os/windows)),
+        err(_) => panic("std/sys/process: Windows gave no id for this program")
+      }
+    }
+
+    pub fn own_path() -> result[bytes, os_failure@std/sys/fs] using (io) {
+      let parameters = raw_pointer_word(RtlGetCurrentPeb@std/os/windows().offset(peb_process_parameters_at@std/os/windows));
+      let name = parameters.offset(parameters_image_path_at@std/os/windows);
+      ok(value: narrow_text@std/os/windows(raw_pointer_word(name.offset(unicode_string_buffer_at@std/os/windows)),
+        i64(u16(raw_word(name)))))
+    }
 
     pub fn image_at(path: bytes) -> result[image, os_failure@std/sys/fs] using (io) { ok(value: image(path: path, made: false)) }
+
+    pub fn own_image() -> result[image, os_failure@std/sys/fs] using (io) { image_at(own_path()?) }
 
     pub fn image_closed(self: image) -> result[(), os_failure@std/sys/fs] using (io) {
       if self.made { file_removed@std/sys/fs(self.path) } else { ok(value: ()) }
     }
 
-    pub fn spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)
-      -> result[child, spawn_failure] using (io) { not_built("spawn_program") }
-
-    pub fn spawn_image_watched(program: image, arguments: list[bytes], directory: bytes,
-      input_path: bytes, output_path: bytes, error_path: bytes) -> result[watched, spawn_failure] using (io) {
-      not_built("spawn_image_watched")
+    pub fn image_of(code: bytes) -> result[image, os_failure@std/sys/fs] using (io) {
+      match environment_variable@std/os/windows(temporary_directory) {
+        missing() => err(error: no_entry@std/sys/fs()),
+        found(directory) => image_written(directory, own_id(), 0, code)
+      }
     }
 
-    pub fn wait_watched(self: watched, timeout_ms: maybe[i64]) -> result[watch_end, os_failure@std/sys/fs] using (io) {
-      not_built("wait_watched")
+    fn image_written(directory: bytes, id: i64, attempt: i64, code: bytes) -> result[image, os_failure@std/sys/fs] using (io) {
+      let path = path_in(directory, image_name(id, attempt));
+      match create_new@std/sys/fs(path, mode_ignored) {
+        err(e) => if e == exists@std/sys/fs() { image_written(directory, id, attempt + 1, code) } else { err(error: e) },
+        ok(written) => {
+          let whole = written.write_whole(raw_addr(code), code.len());
+          let shut = written.close_file();
+          match whole {
+            err(e) => {
+              file_removed@std/sys/fs(path);
+              err(error: e)
+            },
+            ok(_) => {
+              shut?;
+              ok(value: image(path: path, made: true))
+            }
+          }
+        }
+      }
     }
-
-    pub fn wait_status(self: child) -> result[i64, os_failure@std/sys/fs] using (io) { not_built("wait_status") }
-
-    pub fn wait_usage(self: child) -> result[child_usage, os_failure@std/sys/fs] using (io) { not_built("wait_usage") }
-
-    pub fn pinned_to_cpu(cpu: i64) -> result[(), os_failure@std/sys/fs] using (io) { not_built("pinned_to_cpu") }
-
-    pub fn image_of(code: bytes) -> result[image, os_failure@std/sys/fs] using (io) { not_built("image_of") }
-
-    pub fn own_id() -> i64 using (io) { not_built("own_id") }
-
-    pub fn own_image() -> result[image, os_failure@std/sys/fs] using (io) { not_built("own_image") }
-
-    pub fn own_path() -> result[bytes, os_failure@std/sys/fs] using (io) { not_built("own_path") }
 
     pub fn exec_image(program: image, arguments: list[bytes]) -> os_failure@std/sys/fs using (io) {
-      not_built("exec_image")
+      let command_line = match arguments {
+        nil() => command_line_of(program.path, []),
+        cons(name, rest) => command_line_of(name, rest)
+      };
+      match spawned(program.path, command_line, no_pointer(), "", "", "", "") {
+        err(e) => e.failure,
+        ok(started_child) => match started_child.wait_status() {
+          ok(status) => halt(status),
+          err(e) => e
+        }
+      }
     }
   }
 }
