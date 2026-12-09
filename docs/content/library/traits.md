@@ -123,9 +123,11 @@ pub trait encoded {
 }
 
 pub trait decoded {
-  fn decode(input: bytes) -> result[part[self, bytes], decode_error] derived { ... }
+  fn decode(input: bytes, at: i64) -> result[part[self, i64], decode_error] derived { ... }
 }
 ```
+
+`decode` reads one value starting at position `at` of `input` and gives it with the position just after it, so a value made of many fields is read in place and its bytes are copied only into the fields that hold bytes.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

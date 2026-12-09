@@ -14,9 +14,9 @@ pub trait encoded {
 }
 
 pub trait decoded {
-  fn decode(input: bytes) -> result[part[self, bytes], decode_error] derived {
-    let tag = decode[i64](input)?;
-    ok(value: build self case tag.value from rest = tag.state { decode[field.type](rest)? }
+  fn decode(input: bytes, at: i64) -> result[part[self, i64], decode_error] derived {
+    let tag = decode[i64](input, at)?;
+    ok(value: build self case tag.value from rest = tag.state { decode[field.type](input, rest)? }
       else { err(error: unknown_case(type_name: type_name[self](), index: tag.value))? })
   }
 }
@@ -26,7 +26,7 @@ impl[T: integer] encoded for T {
 }
 
 impl[T: integer] decoded for T {
-  fn decode(input: bytes) -> result[part[T, bytes], decode_error] { decoded_integer(input) }
+  fn decode(input: bytes, at: i64) -> result[part[T, i64], decode_error] { decoded_integer(input, at) }
 }
 
 impl encoded for bool {
@@ -34,10 +34,10 @@ impl encoded for bool {
 }
 
 impl decoded for bool {
-  fn decode(input: bytes) -> result[part[bool, bytes], decode_error] {
-    if input.len() == 0 { err(error: unexpected_end()) }
-    else if input.byte_at(0) > 1 { err(error: invalid_bool(byte: input.byte_at(0))) }
-    else { ok(value: part(value: input.byte_at(0) == 1, state: input.slice(1, input.len()))) }
+  fn decode(input: bytes, at: i64) -> result[part[bool, i64], decode_error] {
+    if at >= input.len() { err(error: unexpected_end()) }
+    else if input.byte_at(at) > 1 { err(error: invalid_bool(byte: input.byte_at(at))) }
+    else { ok(value: part(value: input.byte_at(at) == 1, state: at + 1)) }
   }
 }
 
@@ -46,13 +46,12 @@ impl encoded for bytes {
 }
 
 impl decoded for bytes {
-  fn decode(input: bytes) -> result[part[bytes, bytes], decode_error] {
-    let length = decode[i64](input)?;
+  fn decode(input: bytes, at: i64) -> result[part[bytes, i64], decode_error] {
+    let length = decode[i64](input, at)?;
     if length.value < 0 { err(error: negative_length(length: length.value)) }
-    else if length.value > length.state.len() { err(error: unexpected_end()) }
+    else if length.value > input.len() - length.state { err(error: unexpected_end()) }
     else {
-      ok(value: part(value: length.state.slice(0, length.value),
-        state: length.state.slice(length.value, length.state.len())))
+      ok(value: part(value: input.slice(length.state, length.state + length.value), state: length.state + length.value))
     }
   }
 }
@@ -71,24 +70,24 @@ fn items_encoded[T: encoded](self: list[T], acc: list[bytes]) -> list[bytes] {
 }
 
 impl[T: decoded] decoded for list[T] {
-  fn decode(input: bytes) -> result[part[list[T], bytes], decode_error] {
-    let count = decode[i64](input)?;
+  fn decode(input: bytes, at: i64) -> result[part[list[T], i64], decode_error] {
+    let count = decode[i64](input, at)?;
     if count.value < 0 { err(error: negative_length(length: count.value)) }
-    else { count.value.items_decoded[T](count.state, []) }
+    else { count.value.items_decoded[T](input, count.state, []) }
   }
 }
 
-fn items_decoded[T: decoded](self: i64, input: bytes, acc: list[T])
-  -> result[part[list[T], bytes], decode_error] {
-  if self == 0 { ok(value: part(value: acc.reversed(), state: input)) } else {
-    let head = decode[T](input)?;
-    (self - 1).items_decoded[T](head.state, cons(head: head.value, tail: acc))
+fn items_decoded[T: decoded](self: i64, input: bytes, at: i64, acc: list[T])
+  -> result[part[list[T], i64], decode_error] {
+  if self == 0 { ok(value: part(value: acc.reversed(), state: at)) } else {
+    let head = decode[T](input, at)?;
+    (self - 1).items_decoded[T](input, head.state, cons(head: head.value, tail: acc))
   }
 }
 
 impl[K: decoded + ordered, V: decoded] decoded for map[K, V] {
-  fn decode(input: bytes) -> result[part[map[K, V], bytes], decode_error] {
-    let entries = decode[list[map_entry[K, V]]](input)?;
+  fn decode(input: bytes, at: i64) -> result[part[map[K, V], i64], decode_error] {
+    let entries = decode[list[map_entry[K, V]]](input, at)?;
     ok(value: part(value: entries.value.folded(empty_map(), |m, e| m.with_entry(e.key, e.value)), state: entries.state))
   }
 }
@@ -97,17 +96,28 @@ pub fn encoded_value[T: encoded](self: T) -> bytes { self.encode("") }
 test int_is_one_word_lowest_byte_first { 258.encoded_value() == 258.to_le_bytes() }
 
 pub fn decoded_value[T: decoded](self: bytes) -> result[T, decode_error] {
-  let read = decode[T](self)?;
-  if read.state.len() == 0 { ok(value: read.value) }
-  else { err(error: trailing_bytes(count: read.state.len())) }
+  let read = decode[T](self, 0)?;
+  if read.state == self.len() { ok(value: read.value) }
+  else { err(error: trailing_bytes(count: self.len() - read.state)) }
 }
 test decoding_gives_back_what_was_encoded {
   let scores = empty_map[bytes, list[i64]]().with_entry("mira", [17, -3]).with_entry("ines", []);
   scores.encoded_value().decoded_value[map[bytes, list[i64]]]() == ok(value: scores)
     and found(value: true).encoded_value().decoded_value[maybe[bool]]() == ok(value: found(value: true))
 }
+test decoding_takes_memory_in_proportion_to_its_input {
+  let data = 2000.numbers_below([]).encoded_value();
+  let before = heap_size();
+  let read = data.decoded_value[list[i64]]();
+  let used = heap_size() - before;
+  read == ok(value: 2000.numbers_below([])) and used < data.len() * 8
+}
 test decoding_reports_errors {
   (5.encoded_value() ++ "x").decoded_value[i64]() == err(error: trailing_bytes(count: 1))
     and "123".decoded_value[i64]() == err(error: unexpected_end())
     and "\x02".decoded_value[bool]() == err(error: invalid_bool(byte: 2))
+}
+
+fn numbers_below(self: i64, done: list[i64]) -> list[i64] {
+  if self == 0 { done } else { (self - 1).numbers_below(cons(head: self - 1, tail: done)) }
 }
