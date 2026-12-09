@@ -203,4 +203,4 @@ The compiler adds `core/` to every program, reading it from beside the directory
 
 ## What it writes
 
-On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "/language/tests" >}}) are checked but left out.
+On `x86_64-linux`, one static, position-independent 64-bit ELF executable for an x86-64-v3 processor with Linux 5.14 or later, with no symbol or section tables unless `--symbols` is passed. On `x86_64-windows`, one 64-bit PE executable for an x86-64-v3 processor with Windows 10 version 1809 or later, importing only `ntdll.dll`, and `CreateProcessW` from `kernel32.dll` when it starts another program. Each executable holds `main` and only the code `main` can reach, so unused functions and every [test]({{< relref "/language/tests" >}}) are checked but left out.
