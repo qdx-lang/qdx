@@ -1,0 +1,113 @@
+const block_size = 4096
+
+const block_file_magic = "Microsoft C/C++ MSF 7.00\x0D\n\x1aDS\x00\x00\x00"
+
+const active_free_map = 1
+
+const free_maps = 2
+
+const first_data_block = 1 + free_maps
+
+const bits_per_byte = 8
+
+const all_free = "\xFF"
+
+fn blocks_for(self: i64) -> i64 { self.rounded_up(block_size) / block_size }
+
+fn data_block_at(self: i64) -> i64 {
+  let in_first = block_size - first_data_block;
+  let in_later = block_size - free_maps;
+  if self < in_first { first_data_block + self }
+  else {
+    let after_first = self - in_first;
+    let interval = 1 + after_first / in_later;
+    let within = after_first % in_later;
+    interval * block_size + (if within == 0 { 0 } else { within + free_maps })
+  }
+}
+test data_block_at_steps_over_the_free_block_maps_at_the_start_of_each_interval {
+  0.data_block_at() == first_data_block and 4092.data_block_at() == block_size - 1
+    and 4093.data_block_at() == block_size and 4094.data_block_at() == block_size + first_data_block
+    and (4093 + 4094).data_block_at() == 2 * block_size
+}
+
+fn file_blocks(self: i64) -> i64 {
+  let interval_start = self / block_size * block_size;
+  if self + 1 < interval_start + first_data_block { interval_start + first_data_block } else { self + 1 }
+}
+test file_blocks_keeps_the_free_block_maps_of_the_last_interval_in_the_file {
+  3.file_blocks() == 4 and block_size.file_blocks() == block_size + first_data_block
+    and (block_size + first_data_block).file_blocks() == block_size + first_data_block + 1
+}
+
+fn free_map(interval: i64, blocks: i64) -> bytes {
+  let first_block = interval * block_size * bits_per_byte;
+  let used = if blocks <= first_block { 0 }
+    else if blocks - first_block >= block_size * bits_per_byte { block_size * bits_per_byte }
+    else { blocks - first_block };
+  let used_bytes = used / bits_per_byte;
+  let partial = used % bits_per_byte;
+  let edge = if partial == 0 { "" } else { u8((0xFF << partial) & 0xFF).byte() };
+  zeros(used_bytes) ++ edge ++ all_free.repeated(block_size - used_bytes - edge.len())
+}
+test free_map_marks_only_the_blocks_past_the_end_of_the_file_free {
+  let map = free_map(0, 11);
+  map.len() == block_size and map.byte_at(0) == 0 and map.byte_at(1) == 0xF8 and map.byte_at(2) == 0xFF
+    and free_map(1, 11) == all_free.repeated(block_size)
+}
+
+fn numbered_blocks(self: list[bytes], next: i64) -> list[list[i64]] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let count = head.len().blocks_for();
+      cons(head: block_numbers(next, count), tail: tail.numbered_blocks(next + count))
+    }
+  }
+}
+
+fn block_numbers(first: i64, count: i64) -> list[i64] {
+  if count == 0 { [] } else { cons(head: first.data_block_at(), tail: block_numbers(first + 1, count - 1)) }
+}
+
+fn numbers_written(self: list[i64]) -> bytes { self.mapped(|n| n.le32()).joined("") }
+
+fn directory(self: list[bytes], blocks: list[list[i64]]) -> bytes {
+  self.len().le32() ++ self.mapped(|s| s.len().le32()).joined("") ++ blocks.mapped(|b| b.numbers_written()).joined("")
+}
+
+fn placed_blocks(self: bytes, at: i64, data_block: i64, blocks: i64, head: bytes) -> list[bytes] {
+  if at == blocks { [] }
+  else if at == 0 { cons(head: head, tail: self.placed_blocks(1, data_block, blocks, head)) }
+  else if at % block_size == active_free_map or at % block_size == free_maps {
+    cons(head: free_map(at / block_size, blocks), tail: self.placed_blocks(at + 1, data_block, blocks, head))
+  }
+  else {
+    cons(head: self.slice(data_block * block_size, (data_block + 1) * block_size),
+      tail: self.placed_blocks(at + 1, data_block + 1, blocks, head))
+  }
+}
+
+fn block_file(self: list[bytes]) -> bytes {
+  let stream_blocks = self.numbered_blocks(0);
+  let stream_count = self.folded(0, |count, s| count + s.len().blocks_for());
+  let listed = self.directory(stream_blocks);
+  let directory_blocks = block_numbers(stream_count, listed.len().blocks_for());
+  let block_map = directory_blocks.numbers_written();
+  let map_block = stream_count + directory_blocks.len();
+  let blocks = map_block.data_block_at().file_blocks();
+  let data = self.mapped(|s| s.padded_to(block_size)).joined("") ++ listed.padded_to(block_size) ++ block_map.padded_to(block_size);
+  let head = block_file_magic ++ block_size.le32() ++ active_free_map.le32() ++ blocks.le32() ++ listed.len().le32()
+    ++ 0.le32() ++ map_block.data_block_at().le32();
+  data.placed_blocks(0, 0, blocks, head.padded_to(block_size)).joined("")
+}
+test block_file_lists_each_stream_s_blocks_in_its_directory {
+  let file = ["", "ab", zeros(block_size + 1)].block_file();
+  let map_at = i64(file.u32_le_at(52)) * block_size;
+  let directory_at = i64(file.u32_le_at(map_at)) * block_size;
+  file.len() == 8 * block_size and file.starts_at(block_file_magic, 0) and i64(file.u32_le_at(40)) == 8
+    and i64(file.u32_le_at(directory_at)) == 3 and i64(file.u32_le_at(directory_at + 8)) == 2
+    and i64(file.u32_le_at(directory_at + 16)) == first_data_block
+    and file.slice(first_data_block * block_size, first_data_block * block_size + 2) == "ab"
+    and i64(file.u32_le_at(directory_at + 20)) == first_data_block + 1
+}

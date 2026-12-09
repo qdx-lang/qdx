@@ -25,8 +25,24 @@ fn next_section(self: section, name: bytes, size: i64, flags: i64) -> section {
     file_at: self.file_at + self.file_size, file_size: size.rounded_up(file_alignment), flags: flags)
 }
 
+pub record pe_file { image: bytes, database: maybe[database_link] }
+
+fn codeview_part(self: maybe[bytes]) -> bytes {
+  match self {
+    missing() => "",
+    found(name) => codeview_data(name)
+  }
+}
+
+fn number_of(self: list[section], name: bytes) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => if head.name == name { 1 } else { 1 + tail.number_of(name) }
+  }
+}
+
 pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination], resources: list[resource],
-  package: maybe[bytes]) -> bytes {
+  package: maybe[bytes], database_name: maybe[bytes]) -> pe_file {
   let libraries = imports.by_library();
   let layout = libraries.layout_of();
   let import_section = section(name: ".idata", address: imports_address, size: layout.size,
@@ -35,9 +51,12 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
   let resources_address = code_section.end_address();
   let resource_table = resources.resource_section(resources_address);
   let resource_section = code_section.next_section(".rsrc", resource_table.len(), read_only_data);
+  let codeview = database_name.codeview_part();
+  let debug_entries = if codeview.len() == 0 { 1 } else { 2 };
   let debug_entry_at = load_config_size;
-  let repro_at = debug_entry_at + debug_entry_size;
-  let config_section = resource_section.next_section(".rdata", repro_at + repro_data_size, read_only_data);
+  let repro_at = debug_entry_at + debug_entries * debug_entry_size;
+  let codeview_at = repro_at + repro_data_size;
+  let config_section = resource_section.next_section(".rdata", codeview_at + codeview.len(), read_only_data);
   let data_section = config_section.next_section(".data", cookie_size, read_only_data | memory_write);
   let relocation_section = data_section.next_section(".reloc", cookie_relocations_size, read_only_data | memory_discardable);
   let package_text = match package {
@@ -51,23 +70,31 @@ pub fn pe_image(self: bytes, imports: list[imported@compiler/codegen/destination
   let directories = [data_directory(index: import_directory, address: imports_address, size: layout.addresses_at),
     data_directory(index: resource_directory, address: resources_address, size: resource_table.len()),
     data_directory(index: base_relocation_directory, address: relocation_section.address, size: cookie_relocations_size),
-    data_directory(index: debug_directory, address: config_section.address + debug_entry_at, size: debug_entry_size),
+    data_directory(index: debug_directory, address: config_section.address + debug_entry_at,
+      size: debug_entries * debug_entry_size),
     data_directory(index: load_config_directory, address: config_section.address, size: load_config_size),
     data_directory(index: import_address_directory, address: imports_address + layout.addresses_at,
       size: layout.lookups_at - layout.addresses_at)];
-  (headers(code_section, sections, sections.folded(0, |end, s| s.end_address()), directories)
+  let codeview_entry = if codeview.len() == 0 { "" }
+    else { debug_entry(codeview_type, codeview.len(), config_section.address + codeview_at, config_section.file_at + codeview_at) };
+  let guid_at = config_section.file_at + codeview_at + codeview_guid_at;
+  let image = (headers(code_section, sections, sections.folded(0, |end, s| s.end_address()), directories)
     ++ libraries.imports_section(layout).padded_to(file_alignment) ++ self.padded_to(file_alignment)
     ++ resource_table.padded_to(file_alignment)
-    ++ (load_config_table(data_section.address)
-      ++ repro_debug_entry(config_section.address + repro_at, config_section.file_at + repro_at) ++ repro_data())
-      .padded_to(file_alignment)
+    ++ (load_config_table(data_section.address) ++ codeview_entry
+      ++ debug_entry(repro_type, repro_data_size, config_section.address + repro_at, config_section.file_at + repro_at)
+      ++ repro_data() ++ codeview).padded_to(file_alignment)
     ++ cookie_data().padded_to(file_alignment)
     ++ cookie_relocations(config_section.address).padded_to(file_alignment)
     ++ package_text.padded_to(file_alignment))
-    .sealed(config_section.file_at + debug_entry_at, config_section.file_at + repro_at + hash_length_size)
+    .sealed(seal_places(entries_at: config_section.file_at + debug_entry_at, entries: debug_entries,
+      hash_at: config_section.file_at + repro_at + hash_length_size, guid_at: database_name.mapped(|_| guid_at)));
+  pe_file(image: image, database: database_name.mapped(|_| database_link(guid: image.slice(guid_at, guid_at + guid_size),
+    age: database_age, stamp: i64(image.u32_le_at(timestamp_at)), section_table: sections.section_table(),
+    code_section: sections.number_of(code_section.name))))
 }
 test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
-  let img = "\xC3".pe_image([exit_import()], [], missing());
+  let img = "\xC3".pe_image([exit_import()], [], missing(), missing()).image;
   let major = windows_minimum_major@compiler/codegen/target;
   let minor = windows_minimum_minor@compiler/codegen/target;
   i64(img.u16_le_at(os_version_at)) == major and i64(img.u16_le_at(os_version_at + 2)) == minor
@@ -77,7 +104,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = imported@compiler/codegen/destination(library: "a.dll", name: "One");
   let two = imported@compiler/codegen/destination(library: "a.dll", name: "Two");
   let functions = [one, two, exit_import()];
-  let img = "\xC3".pe_image(functions, [], missing());
+  let img = "\xC3".pe_image(functions, [], missing(), missing()).image;
   let code_at = i64(img.u32_le_at(entry_at));
   let directory_at = headers_size.rounded_up(file_alignment);
   let first_library_slots = i64(img.u32_le_at(directory_at + first_thunk_at));
@@ -88,4 +115,15 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   img.byte_at(directory_at + file_alignment) == 0xC3
     and slot_of(one) == first_library_slots and slot_of(two) == first_library_slots + thunk_size
     and slot_of(exit_import()) == second_library_slots
+}
+test pe_image_hands_the_database_the_guid_and_stamp_the_image_carries {
+  let file = "\xC3".pe_image([exit_import()], [], missing(), found(value: "app.pdb"));
+  let plain = "\xC3".pe_image([exit_import()], [], missing(), missing());
+  let link = file.database.unwrap_or(database_link(guid: "", age: 0, stamp: 0, section_table: "", code_section: 1));
+  let code_header_at = (link.code_section - 1) * section_header_size;
+  file.database != missing()
+    and file.image.contains(codeview_signature ++ link.guid ++ database_age.le32() ++ "app.pdb\x00")
+    and link.guid != zeros(guid_size) and link.stamp == i64(file.image.u32_le_at(timestamp_at))
+    and link.section_table.slice(code_header_at, code_header_at + 5) == ".text"
+    and plain.database == missing() and not plain.image.contains(codeview_signature)
 }
