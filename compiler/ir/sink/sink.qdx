@@ -1,0 +1,189 @@
+fn cannot_stop(self: arith_op@compiler/check/checked) -> bool {
+  match self {
+    arith_add() | arith_sub() | arith_mul() | arith_bit_and() | arith_bit_or() | arith_bit_xor() => true,
+    arith_div() | arith_mod() | arith_shift_left() | arith_shift_right() | arith_shift_right_zero()
+      | arith_append() | arith_and() | arith_or() => false
+  }
+}
+
+fn steady(self: atom@compiler/ir/tree, once: map[bytes, bool]) -> bool {
+  match self.kind {
+    a_var(name) => once.is_set@compiler/ir/tree(name) and not name.is_made_name@compiler/ir/tree(),
+    a_int(_) | a_bool(_) => true,
+    a_bytes(_) | a_fn(_) => false
+  }
+}
+
+fn sinkable(self: value@compiler/ir/tree, once: map[bytes, bool]) -> bool {
+  match self.kind {
+    v_binary(op, _, _, left, right) => op.cannot_stop() and left.steady(once) and right.steady(once),
+    v_neg(_, operand) | v_not(operand) => operand.steady(once),
+    v_atom(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _)
+      | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
+      | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn calls_self(self: value@compiler/ir/tree, own: bytes) -> bool {
+  match self.kind {
+    v_call(name, type_args, _) => name.instance_label@compiler/source(type_args) == own,
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_switch(_, _) => false
+  }
+}
+
+fn first_reader(self: list[step@compiler/ir/tree], name: bytes, index: i64) -> i64 {
+  match self {
+    nil() => index,
+    cons(head, tail) => if head.reads_any([name]) { index } else { tail.first_reader(name, index + 1) }
+  }
+}
+
+fn flat_before(self: list[step@compiler/ir/tree], count: i64) -> bool {
+  if count <= 0 { true } else {
+    match self {
+      nil() => true,
+      cons(head, tail) => head.value_of_step().is_flat() and tail.flat_before(count - 1)
+    }
+  }
+}
+
+fn value_of_step(self: step@compiler/ir/tree) -> value@compiler/ir/tree {
+  match self {
+    st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound
+  }
+}
+
+fn reads_any(self: step@compiler/ir/tree, names: list[bytes]) -> bool {
+  match names {
+    nil() => false,
+    cons(head, tail) => self.value_of_step().mentions@compiler/ir/tree(head) or self.reads_any(tail)
+  }
+}
+
+fn last_reader(self: list[step@compiler/ir/tree], names: list[bytes], index: i64, last: i64) -> i64 {
+  match self {
+    nil() => last,
+    cons(head, tail) => tail.last_reader(names, index + 1, if head.reads_any(names) { index } else { last })
+  }
+}
+
+fn step_at(self: list[step@compiler/ir/tree], index: i64) -> maybe[step@compiler/ir/tree] {
+  match self {
+    nil() => missing(),
+    cons(head, tail) => if index == 0 { found(value: head) } else { tail.step_at(index - 1) }
+  }
+}
+
+fn past_held(self: list[step@compiler/ir/tree], at: i64) -> i64 {
+  if at < 0 { at } else {
+    match self.step_at(at) {
+      found(here) => match here {
+        st_let(name, made, _) => match self.step_at(at + 1) {
+          found(next) => if made and next.reads_any([name]) { self.past_held(at + 1) } else { at },
+          missing() => at
+        },
+        st_run(_) | st_fields(_, _) => at
+      },
+      missing() => at
+    }
+  }
+}
+
+fn spliced(self: list[step@compiler/ir/tree], moved: step@compiler/ir/tree, index: i64) -> list[step@compiler/ir/tree] {
+  if index <= 0 { cons(head: moved, tail: self) } else {
+    match self {
+      nil() => [moved],
+      cons(head, tail) => cons(head: head, tail: tail.spliced(moved, index - 1))
+    }
+  }
+}
+
+fn placed(self: list[step@compiler/ir/tree], moved: step@compiler/ir/tree, name: bytes) -> list[step@compiler/ir/tree] {
+  let operands = moved.value_of_step().names_read@compiler/ir/tree(empty_map()).map_entries().keys_of();
+  let index = self.past_held(self.last_reader(operands, 0, -1)) + 1;
+  if index <= self.first_reader(name, 0) and self.flat_before(index) { self.spliced(moved, index) } else { cons(head: moved, tail: self) }
+}
+
+fn keys_of(self: list[map_entry[bytes, bool]]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.key, tail: tail.keys_of())
+  }
+}
+
+fn sunk_lets(self: list[step@compiler/ir/tree], once: map[bytes, bool]) -> list[step@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.sunk_lets(once);
+      match head {
+        st_let(name, _, bound) =>
+          if once.is_set@compiler/ir/tree(name) and bound.sinkable(once) { rest.placed(head, name) } else { cons(head: head, tail: rest) },
+        st_run(_) | st_fields(_, _) => cons(head: head, tail: rest)
+      }
+    }
+  }
+}
+
+fn sunk(self: term@compiler/ir/tree, own: bytes, once: map[bytes, bool]) -> term@compiler/ir/tree {
+  let steps = self.steps.sunk_steps(own, once);
+  let result = self.result.sunk(own, once);
+  if not result.loops_back(own) { term@compiler/ir/tree(steps: steps, result: result) } else {
+    term@compiler/ir/tree(steps: steps.sunk_lets(once), result: result)
+  }
+}
+
+fn bare_self_call(self: term@compiler/ir/tree, own: bytes) -> bool { self.steps == [] and self.result.calls_self(own) }
+
+fn loops_back(self: value@compiler/ir/tree, own: bytes) -> bool {
+  self.calls_self(own) or match self.kind {
+    v_if(_, then_term, else_term) => then_term.bare_self_call(own) or else_term.bare_self_call(own),
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_switch(_, _) => false
+  }
+}
+
+fn sunk_steps(self: list[step@compiler/ir/tree], own: bytes, once: map[bytes, bool]) -> list[step@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head.sunk(own, once), tail: tail.sunk_steps(own, once))
+  }
+}
+
+fn sunk(self, own: bytes, once: map[bytes, bool]) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, term@compiler/ir/tree]() { field.value.sunk(own, once) } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn has_self_call(self, own: bytes) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir/tree]() { field.value.has_self_call(own) } else { seen }
+  }
+}
+
+fn has_self_call(self: value@compiler/ir/tree, own: bytes) -> bool {
+  match self.kind {
+    v_call(name, type_args, _) => name.instance_label@compiler/source(type_args) == own,
+    others => derived self.has_self_call(own)
+  }
+}
+
+fn sunk_funcs(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if not head.body.has_self_call(head.name) { head } else {
+      head with { body: head.body.sunk(head.name, head.names_bound_once()) }
+    }, tail: tail.sunk_funcs())
+  }
+}
+
+pub fn with_tail_arguments_sunk(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().sunk_funcs())
+}

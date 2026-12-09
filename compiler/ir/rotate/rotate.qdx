@@ -1,0 +1,201 @@
+const header_suffix = "$rot"
+
+const argument_suffix = "$arg"
+
+fn calls_self(self: term@compiler/ir/tree, own: bytes) -> maybe[list[atom@compiler/ir/tree]] {
+  match self.result.kind {
+    v_call(name, type_args, args) => if name.instance_label@compiler/source(type_args) == own { found(value: args) } else { missing() },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_switch(_, _) => missing()
+  }
+}
+
+fn is_exit(self: term@compiler/ir/tree) -> bool {
+  self.steps == [] and match self.result.kind {
+    v_atom(_) => true,
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn has_region(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, value@compiler/ir/tree]() { field.value.has_region() } else { seen }
+  }
+}
+
+fn has_region(self: value@compiler/ir/tree) -> bool {
+  match self.kind {
+    v_region(_, _, _) => true,
+    others => derived self.has_region()
+  }
+}
+
+record loop_shape { cond: atom@compiler/ir/tree, exit: term@compiler/ir/tree, body: term@compiler/ir/tree, args: list[atom@compiler/ir/tree],
+  loops_when_true: bool }
+
+fn unwrapped(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
+  if self.steps != [] { self } else {
+    match self.result.kind {
+      v_block(inner) => inner.unwrapped(),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => self
+    }
+  }
+}
+
+fn keeps_registers(self: value@compiler/ir/tree) -> bool {
+  match self.kind {
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_get(_, _, _, _) => true,
+    v_binary(op, _, _, _, _) => op != arith_append@compiler/check/checked(),
+    v_compare(_, compared, _, _) => compared.is_int_type() or compared == t_bool@compiler/source(),
+    v_builtin(which, _) => which.keeps_registers() or which.grows_in_place(),
+    v_block(body) => body.steps.all_keep_registers() and body.result.keeps_registers(),
+    v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn all_keep_registers(self: list[step@compiler/ir/tree]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match head {
+      st_let(_, _, bound) | st_run(bound) | st_fields(_, bound) => bound.keeps_registers() and tail.all_keep_registers()
+    }
+  }
+}
+
+fn loop_of(self: term@compiler/ir/tree, own: bytes) -> maybe[list[atom@compiler/ir/tree]] {
+  if self.steps == [] or not self.steps.all_keep_registers() { missing() } else { self.calls_self(own) }
+}
+
+fn shape_of(self: ir_func@compiler/ir/tree) -> maybe[loop_shape] {
+  match self.body.result.kind {
+    v_if(cond, then_term, else_term) =>
+      match else_term.loop_of(self.name) {
+        found(args) => if then_term.is_exit() {
+          found(value: loop_shape(cond: cond, exit: then_term, body: else_term, args: args, loops_when_true: false))
+        } else { missing() },
+        missing() => match then_term.loop_of(self.name) {
+          found(args) => if else_term.is_exit() {
+            found(value: loop_shape(cond: cond, exit: else_term, body: then_term, args: args, loops_when_true: true))
+          } else { missing() },
+          missing() => missing()
+        }
+      },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_switch(_, _) => missing()
+  }
+}
+
+fn all_once(self: list[bytes], once: map[bytes, bool]) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => once.is_set@compiler/ir/tree(head) and tail.all_once(once)
+  }
+}
+
+fn read_by(self: list[bytes], t: term@compiler/ir/tree) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if t.mentions@compiler/ir/tree(head) { cons(head: head, tail: tail.read_by(t)) } else { tail.read_by(t) }
+  }
+}
+
+fn atoms_of(self: list[bytes], at: pos@compiler/source) -> list[atom@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: head)), tail: tail.atoms_of(at))
+  }
+}
+
+fn falses(self: list[bytes]) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: false, tail: tail.falses())
+  }
+}
+
+record passing { renames: map[bytes, bytes], steps: list[step@compiler/ir/tree], made_args: map[bytes, bool] }
+
+fn passed(self: list[bytes], args: list[atom@compiler/ir/tree], done: passing) -> passing {
+  match self {
+    nil() => done,
+    cons(param, later) => match args {
+      nil() => done,
+      cons(arg, rest) => later.passed(rest, match arg.kind {
+        a_var(name) => done with {
+          renames: done.renames.with_entry(param, name),
+          made_args: if name.is_made_name@compiler/ir/tree() { done.made_args.with_entry(name, true) } else { done.made_args }
+        },
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => done with {
+          renames: done.renames.with_entry(param, param ++ argument_suffix),
+          steps: done.steps ++ [st_let@compiler/ir/tree(name: param ++ argument_suffix, made: false,
+            value: value@compiler/ir/tree(at: arg.at, kind: v_atom@compiler/ir/tree(a: arg)))]
+        }
+      })
+    }
+  }
+}
+
+fn unmade(self: list[step@compiler/ir/tree], names: map[bytes, bool]) -> list[step@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: match head {
+      st_let(name, made, bound) => st_let@compiler/ir/tree(name: name, made: made and not names.is_set@compiler/ir/tree(name), value: bound),
+      st_run(_) | st_fields(_, _) => head
+    }, tail: tail.unmade(names))
+  }
+}
+
+fn branching(self: loop_shape, at: pos@compiler/source, exit: term@compiler/ir/tree, looping: term@compiler/ir/tree) -> value@compiler/ir/tree {
+  value@compiler/ir/tree(at: at, kind: if self.loops_when_true { v_if@compiler/ir/tree(cond: self.cond, then_term: looping, else_term: exit) }
+    else { v_if@compiler/ir/tree(cond: self.cond, then_term: exit, else_term: looping) })
+}
+
+fn rotated(self: ir_func@compiler/ir/tree, shape: loop_shape) -> list[ir_func@compiler/ir/tree] {
+  let at = self.body.result.at;
+  let loop_name = self.name ++ "$loop";
+  let header = self.body.steps;
+  let carried = header.names_bound@compiler/ir/tree([]).reversed().read_by(shape.body);
+  let into_loop = term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at,
+    kind: v_call@compiler/ir/tree(name: loop_name, type_args: [], args: (self.params ++ carried).atoms_of(at))));
+  let entry = self with { body: term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop)) };
+  let passing_args = self.params.passed(shape.args, passing(renames: empty_map(), steps: [], made_args: empty_map()));
+  let bottom = term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop))
+    .renamed@compiler/ir/tree(passing_args.renames, header_suffix, true);
+  let looped = ir_func@compiler/ir/tree(name: loop_name, params: self.params ++ carried, param_ymm: self.param_ymm ++ carried.falses(),
+    ret_ymm: self.ret_ymm,
+    body: term@compiler/ir/tree(steps: shape.body.steps.unmade(passing_args.made_args) ++ passing_args.steps ++ bottom.steps, result: bottom.result));
+  [entry, looped]
+}
+
+fn rotated_funcs(self: list[ir_func@compiler/ir/tree], fields: map[bytes, i64]) -> list[ir_func@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => head.rotated_or_kept(fields) ++ tail.rotated_funcs(fields)
+  }
+}
+
+fn rotated_or_kept(self: ir_func@compiler/ir/tree, fields: map[bytes, i64]) -> list[ir_func@compiler/ir/tree] {
+  let candidate = self with { body: self.body.unwrapped() };
+  let header = candidate.body.steps;
+  if self.has_ymm_sig() or fields.contains(self.name) or not header.all_flat@compiler/ir/tree() or self.body.has_region() { [self] } else {
+    match candidate.shape_of() {
+      missing() => [self],
+      found(shape) => if (self.params ++ header.names_bound@compiler/ir/tree([])).all_once(self.names_bound_once()) {
+        candidate.rotated(shape)
+      } else { [self] }
+    }
+  }
+}
+
+pub fn with_loops_rotated(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().rotated_funcs(self.program_fields()))
+}

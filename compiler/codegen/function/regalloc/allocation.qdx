@@ -146,8 +146,20 @@ pub fn preferred_from(self: list[i64], hint: maybe[i64], ahead: lost, reads: lis
 
 pub record placing { registers: map[bytes, i64], evicted: map[bytes, bool] }
 
+pub record hinting { fixed: map[bytes, i64], follows: map[bytes, bytes] }
+
+pub fn hint_for(self: hinting, name: bytes, done: placing) -> maybe[i64] {
+  match self.fixed.value_of(name) {
+    found(number) => found(value: number),
+    missing() => match self.follows.value_of(name) {
+      found(param) => done.registers.value_of(param),
+      missing() => missing()
+    }
+  }
+}
+
 pub fn assigned(self: list[defined], ends: map[bytes, i64], reads: map[bytes, list[point]], clobbers: lost,
-  actives: list[active], free: list[i64], done: placing, twice: map[bytes, bool], hints: map[bytes, i64]) -> map[bytes, i64] {
+  actives: list[active], free: list[i64], done: placing, twice: map[bytes, bool], hints: hinting) -> map[bytes, i64] {
   match self {
     nil() => done.registers.map_entries().without_evicted(done.evicted, empty_map()),
     cons(head, tail) => {
@@ -161,7 +173,7 @@ pub fn assigned(self: list[defined], ends: map[bytes, i64], reads: map[bytes, li
       let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
       if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
       else {
-        match now.free.preferred_from(hints.value_of(head.name), ahead, value_reads) {
+        match now.free.preferred_from(hints.hint_for(head.name, done), ahead, value_reads) {
           found(c) => tail.assigned(ends, reads, ahead,
             cons(head: active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
             placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
@@ -205,19 +217,20 @@ pub fn names_seen(self: list[bytes], seen: map[bytes, bool]) -> map[bytes, bool]
   }
 }
 
-pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/checked, params: list[bytes],
+pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/checked, own: bytes, params: list[bytes],
   param_ymm: list[bool], ymm_vars: map[bytes, bool], blocks_const_make: bool) -> allocation {
   let has_ymm = ymm_vars.map_height() > 0 or param_ymm.any_ymm();
   let start_defs = if has_ymm { mixed_param_defs(params, param_ymm, 0, 0, []) } else { params.param_defs(0, []) };
   let found_live = live(next: 0, defs: start_defs, ends: empty_map(), reads: empty_map(),
     clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_map()),
-    twice: empty_map(), blocks_const_make: blocks_const_make).live_term(self);
+    twice: empty_map(), blocks_const_make: blocks_const_make, read_anywhere: self.names_read@compiler/ir/tree(empty_map())).live_term(self);
   let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   let all_defs = found_live.defs.reversed();
   if not has_ymm {
     allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
       [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      params.param_hints(argument_registers@compiler/codegen/places(), empty_map())),
+      hinting(fixed: params.param_hints(argument_registers@compiler/codegen/places(), empty_map()),
+        follows: self.passed_params(own, params, empty_map()))),
       ymm_registers: empty_map(),
       unread: found_live.defs.unread_of(found_live.ends, empty_map()))
   } else {
@@ -225,11 +238,11 @@ pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/
     let ymm_defs = all_defs.filter_defs(ymm_vars, true);
     let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
       [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()));
+      hinting(fixed: mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map()));
     let ymm_lost = lost(all: lost_in_order.all, partial: []);
     let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
       [], ymm_value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()));
+      hinting(fixed: mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map()));
     allocation(registers: gpr_regs, ymm_registers: ymm_regs,
       unread: found_live.defs.unread_of(found_live.ends, empty_map()))
   }
@@ -242,5 +255,33 @@ pub fn param_hints(self: list[bytes], registers: list[i64], hints: map[bytes, i6
       nil() => hints,
       cons(number, later) => tail.param_hints(later, hints.with_entry(head, number))
     }
+  }
+}
+
+pub fn followed(self: list[atom@compiler/ir/tree], params: list[bytes], follows: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self {
+    nil() => follows,
+    cons(head, tail) => match params {
+      nil() => follows,
+      cons(param, later) => tail.followed(later, match head.atom_name@compiler/codegen/places() {
+        found(name) => if name == param or follows.contains(name) { follows } else { follows.with_entry(name, param) },
+        missing() => follows
+      })
+    }
+  }
+}
+
+pub fn passed_params(self, own: bytes, params: list[bytes], follows: map[bytes, bytes]) -> map[bytes, bytes] derived {
+  fold field in self from s = follows {
+    if type_holds[field.type, value@compiler/ir/tree]() { field.value.passed_params(own, params, s) } else { s }
+  }
+}
+
+pub fn passed_params(self: value@compiler/ir/tree, own: bytes, params: list[bytes], follows: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self.kind {
+    v_call(name, type_args, args) => if name.instance_label@compiler/source(type_args) != own { follows } else {
+      args.followed(params, follows)
+    },
+    others => derived self.passed_params(own, params, follows)
   }
 }
