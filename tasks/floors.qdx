@@ -1,0 +1,214 @@
+const reasons_page = "internals/reasons.md"
+
+const history_page = "project/changelog.md"
+
+const word_after_level = "processor"
+
+const word_before_os = "and"
+
+const floor_or = "or"
+
+const floor_later = "later"
+
+const level_prefix = "x86-64-v"
+
+const at_least = "+"
+
+record floor { level: bytes, os: bytes, numbers: list[bytes], phrase: bytes }
+
+fn is_word_break(self: u8) -> bool { self == ' ' or self == '\n' }
+
+fn word_end(self: bytes, at: i64) -> i64 {
+  if at == self.len() or self.byte_at(at).is_word_break() { at } else { self.word_end(at + 1) }
+}
+
+fn page_words(self: bytes, at: i64) -> list[bytes] {
+  if at >= self.len() { [] }
+  else {
+    let end = self.word_end(at);
+    if end == at { self.page_words(at + 1) } else { cons(head: self.slice(at, end).bare_word(), tail: self.page_words(end + 1)) }
+  }
+}
+test page_words_splits_lines_and_spaces_into_bare_words {
+  "needs `Linux 5.14`,\n  or later.".page_words(0) == ["needs", "Linux", "5.14", "or", "later"]
+}
+
+fn is_wrapping(self: u8) -> bool { self == '`' or self == '(' or self == '*' or self == '"' }
+
+fn is_trailing(self: u8) -> bool {
+  self.is_wrapping() or self == ',' or self == '.' or self == ';' or self == ')' or self == ':'
+}
+
+fn bare_word(self: bytes) -> bytes {
+  if self.len() == 0 { self }
+  else if self.byte_at(0).is_wrapping() { self.slice(1, self.len()).bare_word() }
+  else if self.byte_at(self.len() - 1).is_trailing() { self.slice(0, self.len() - 1).bare_word() }
+  else { self }
+}
+
+fn words_after(self: list[bytes], wanted: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head == wanted { tail } else { tail.words_after(wanted) }
+  }
+}
+
+fn word_before(self: list[bytes], wanted: bytes, last: bytes) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => if head == wanted { last } else { tail.word_before(wanted, head) }
+  }
+}
+
+fn words_until(self: list[bytes], wanted: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head == wanted { [] } else { cons(head: head, tail: tail.words_until(wanted)) }
+  }
+}
+
+fn first_word(self: list[bytes]) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, _) => head
+  }
+}
+
+fn after_count(self: list[bytes], count: i64) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(_, tail) => if count == 0 { self } else { tail.after_count(count - 1) }
+  }
+}
+
+fn floor_of(message: bytes, more_numbers: list[bytes]) -> floor {
+  let words = message.page_words(0);
+  let stated = words.words_after(word_before_os);
+  floor(level: words.word_before(word_after_level, ""), os: stated.first_word(),
+    numbers: stated.after_count(1).words_until(floor_or) ++ more_numbers, phrase: stated.joined(" "))
+}
+test floor_of_reads_the_os_and_its_numbers_from_the_message_a_program_stops_with {
+  floor_of("error: this program needs an x86-64-v3 processor and Windows 10 1809 or later", ["17763"])
+    == floor(level: "x86-64-v3", os: "Windows", numbers: ["10", "1809", "17763"], phrase: "Windows 10 1809 or later")
+}
+
+fn is_number_word(self: bytes) -> bool { self.len() > 0 and self.byte_at(0) >= '0' and self.byte_at(0) <= '9' }
+
+fn without_at_least(self: bytes) -> bytes {
+  if self.ends_with(at_least) { self.slice(0, self.len() - at_least.len()) } else { self }
+}
+
+fn stated_numbers(self: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if head.is_number_word() or head == "version" or head == "build" {
+      cons(head: head, tail: tail.stated_numbers())
+    } else { [] }
+  }
+}
+test stated_numbers_reads_a_release_and_build_up_to_the_first_other_word {
+  ["10", "version", "1809", "build", "17763", "or", "later"].stated_numbers() == ["10", "version", "1809", "build", "17763"]
+}
+
+fn is_floor_stated(numbers: list[bytes], rest: list[bytes]) -> bool {
+  let after = rest.after_count(numbers.len());
+  let ends_the_phrase = after.first_word() == floor_or and after.after_count(1).first_word() == floor_later;
+  numbers.any(|n| n.is_number_word()) and (ends_the_phrase or numbers.any(|n| n.ends_with(at_least)))
+}
+
+record mentions { wrong: list[bytes], right: i64 }
+
+fn floor_mentions(self: list[bytes], floor: floor, done: mentions) -> mentions {
+  match self {
+    nil() => done,
+    cons(head, tail) => {
+      let numbers = tail.stated_numbers();
+      let stated = head == floor.os and is_floor_stated(numbers, tail);
+      let wrong = stated and numbers.any(|n| n.is_number_word() and not floor.numbers.contains(n.without_at_least()));
+      tail.floor_mentions(floor, mentions(
+        wrong: if wrong { done.wrong ++ [head ++ " " ++ numbers.joined(" ")] } else { done.wrong },
+        right: done.right + (if stated and not wrong { 1 } else { 0 })))
+    }
+  }
+}
+test floor_mentions_finds_numbers_the_compiler_does_not_record {
+  let windows = floor(level: "x86-64-v3", os: "Windows", numbers: ["10", "1809", "17763"], phrase: "");
+  let linux = floor(level: "x86-64-v3", os: "Linux", numbers: ["5.14"], phrase: "");
+  "Windows 10 version 1809, build 17763, or later and Windows 10 version 1607 brought renames".page_words(0)
+    .floor_mentions(windows, mentions(wrong: [], right: 0)) == mentions(wrong: [], right: 1)
+    and "with Linux 5.15 or later or a Linux 5.13+ call".page_words(0).floor_mentions(linux, mentions(wrong: [], right: 0))
+      == mentions(wrong: ["Linux 5.15", "Linux 5.13+"], right: 0)
+}
+
+fn level_mistakes(self: list[bytes], level: bytes) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let wrong = head.starts_at(level_prefix, 0) and tail.first_word() == word_after_level and head != level;
+      if wrong { cons(head: head ++ " " ++ word_after_level, tail: tail.level_mistakes(level)) } else { tail.level_mistakes(level) }
+    }
+  }
+}
+test level_mistakes_finds_a_processor_level_the_compiler_does_not_record {
+  "an x86-64-v4 processor, an x86-64-v3 processor and x86-64-v2 alone".page_words(0).level_mistakes("x86-64-v3")
+    == ["x86-64-v4 processor"]
+}
+
+fn floor_errors(self: bytes, text: bytes, floors: list[floor]) -> list[bytes] {
+  let words = text.page_words(0);
+  let level_errors = words.level_mistakes(floors.first_floor_level())
+    .mapped(|w| self ++ " says " ++ w ++ " where the compiler records " ++ floors.first_floor_level());
+  floors.folded(level_errors, |done, f| {
+    let found = words.floor_mentions(f, mentions(wrong: [], right: 0));
+    let unstated = if self == reasons_page and found.right == 0 {
+      [self ++ " does not state the floor " ++ f.phrase] } else { [] };
+    done ++ found.wrong.mapped(|w| self ++ " says " ++ w ++ " where the compiler records " ++ f.phrase) ++ unstated
+  })
+}
+test floor_errors_ask_the_reasons_page_to_state_every_floor {
+  let linux = floor(level: "x86-64-v3", os: "Linux", numbers: ["5.14"], phrase: "Linux 5.14 or later");
+  reasons_page.floor_errors("nothing here", [linux]) == ["internals/reasons.md does not state the floor Linux 5.14 or later"]
+    and "a.md".floor_errors("nothing here", [linux]) == []
+    and "a.md".floor_errors("Linux 5.2 or later on an x86-64-v2 processor", [linux])
+      == ["a.md says x86-64-v2 processor where the compiler records x86-64-v3",
+        "a.md says Linux 5.2 where the compiler records Linux 5.14 or later"]
+}
+
+fn first_floor_level(self: list[floor]) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, _) => head.level
+  }
+}
+
+fn compiler_floors() -> list[floor] {
+  [floor_of(x86_64_linux@compiler/codegen/target().older_machine(), []),
+   floor_of(x86_64_windows@compiler/codegen/target().older_machine(), [windows_minimum_build@compiler/codegen/target.to_text()])]
+}
+test compiler_floors_hold_each_os_with_the_windows_build {
+  compiler_floors().mapped(|f| f.os) == ["Linux", "Windows"]
+    and compiler_floors().any(|f| f.numbers.contains(windows_minimum_build@compiler/codegen/target.to_text()))
+}
+
+fn library_floor_error() -> maybe[bytes] {
+  let compiler_message = x86_64_linux@compiler/codegen/target().older_machine();
+  if older_machine@std/os/linux == compiler_message { missing() }
+  else { found(value: "std/os/linux says '" ++ older_machine@std/os/linux ++ "' where the compiler says '" ++ compiler_message ++ "'") }
+}
+test library_floor_error_finds_the_library_s_linux_floor_equal_to_the_compiler_s {
+  library_floor_error() == missing()
+}
+
+fn check_floors_are_stated(self: tally) -> tally {
+  let ok = region {
+    let pages = pages_directory.doc_pages_under("").doc_page_names().filtered(|p| p != history_page);
+    let errors = pages.folded([], |done, p| done ++ p.floor_errors(read_file@std/io(pages_directory ++ "/" ++ p).unwrap(),
+      compiler_floors()));
+    let all = match library_floor_error() {
+      missing() => errors,
+      found(e) => errors ++ [e]
+    };
+    report_outcome("stated floors", if all == [] { missing() } else { found(value: all.joined("; ")) })
+  };
+  self.tallied(ok)
+}

@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- `tasks -- check` fails when a page names a processor level or an OS floor other than the ones `compiler/codegen/target` records, when the reasons page leaves a floor unstated, or when the Linux floor in `std/os/linux` differs from the compiler's. The changelog keeps the floors of its day and is not checked.
+
 - **Breaking:** the functions of `std/os/linux` and `std/os/windows`, which call their OS, can be called only from a `target os` branch for that OS, and a call from anywhere else is refused on every machine. A program that called `kernel_call@std/os/linux` from `main` moves the call into a function declared in a `linux` branch. Their constants, and the functions of `std/os/windows` that only lay out memory or count, can still be used anywhere.
 
 - `qdx build --symbols` for `x86_64-windows` writes a program database beside the executable, `app.pdb` for `app.exe`, which names each function and its place for WinDbg, Visual Studio and WPA. The executable names the database and the GUID it was built with, taken from the hash it is sealed with, so two builds of one program write the same two files. Before this the flag did nothing for a Windows build.

@@ -42,6 +42,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library pages. |
+| `tasks/floors.qdx` | The check that every page but the changelog states the processor level and each OS floor `compiler/codegen/target` records, that the reasons page states each floor, and that `std/os/linux` keeps the compiler's Linux floor. |
 
 ## The tests
 
