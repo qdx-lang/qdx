@@ -14,12 +14,62 @@ record check_env {
   len_of: map[bytes, bytes],
   cmp_def: map[bytes, cmp_fact],
   add_def: map[bytes, add_fact],
-  below: map[bytes, list[bytes]]
+  below: map[bytes, list[bytes]],
+  nonzero: map[bytes, bool]
 }
 
 fn empty_check_env() -> check_env {
   check_env(nonneg: empty_map(), len_of: empty_map(), cmp_def: empty_map(),
-    add_def: empty_map(), below: empty_map())
+    add_def: empty_map(), below: empty_map(), nonzero: empty_map())
+}
+
+fn is_zero(a: atom@compiler/ir/tree) -> bool { a.kind == a_int@compiler/ir/tree(value: 0) }
+
+fn with_nonzero(self: check_env, name: bytes) -> check_env {
+  self with { nonzero: self.nonzero.with_entry(name, true) }
+}
+
+fn copied_fact(self: map[bytes, bool], name: bytes, source: bytes) -> map[bytes, bool] {
+  if self.value_of(source) == found(value: true) { self.with_entry(name, true) } else { self }
+}
+
+fn copied_facts(self: check_env, name: bytes, source: bytes) -> check_env {
+  self with {
+    nonneg: self.nonneg.copied_fact(name, source),
+    nonzero: self.nonzero.copied_fact(name, source),
+    len_of: match self.len_of.value_of(source) {
+      found(seq) => self.len_of.with_entry(name, seq),
+      missing() => self.len_of
+    },
+    below: match self.below.value_of(source) {
+      found(seqs) => self.below.with_entry(name, seqs),
+      missing() => self.below
+    }
+  }
+}
+test copied_facts_carry_every_bound {
+  let env = (empty_check_env() with { nonneg: empty_map[bytes, bool]().with_entry("i", true),
+    len_of: empty_map[bytes, bytes]().with_entry("i", "w") }).with_below("i", "v").with_nonzero("i");
+  let copied = env.copied_facts("j", "i");
+  copied.is_below_seq("j", "v") and copied.nonneg.value_of("j") == found(value: true)
+    and copied.nonzero.value_of("j") == found(value: true) and copied.len_of.value_of("j") == found(value: "w")
+}
+
+fn last_index_facts(self: check_env, name: bytes, count: bytes) -> check_env {
+  match self.len_of.value_of(count) {
+    found(seq) =>
+      if self.nonzero.value_of(count) == found(value: true) {
+        (self with { nonneg: self.nonneg.with_entry(name, true) }).with_below(name, seq)
+      } else { self },
+    missing() => self
+  }
+}
+test last_index_facts_needs_a_nonzero_length {
+  let counted = empty_check_env() with { len_of: empty_map[bytes, bytes]().with_entry("n", "v") };
+  let known = counted.with_nonzero("n").last_index_facts("m", "n");
+  let unknown = counted.last_index_facts("m", "n");
+  known.is_below_seq("m", "v") and known.nonneg.value_of("m") == found(value: true)
+    and not unknown.is_below_seq("m", "v")
 }
 
 fn atom_is_nonneg(a: atom@compiler/ir/tree, nonneg: map[bytes, bool]) -> bool {
@@ -117,7 +167,7 @@ fn step_adds_nonneg(name: bytes, val: value@compiler/ir/tree, nonneg: map[bytes,
         | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
         | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
         | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
-        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_splat(_)
+        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_vec_truncated_unchecked(_) | m_simd_splat(_)
         | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
         | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or()
         | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_)
@@ -163,9 +213,12 @@ fn scan_all_ext_calls(funcs: list[ir_func@compiler/ir/tree], acc: map[bytes, cal
 
 fn record_step_facts(env: check_env, name: bytes, val: value@compiler/ir/tree) -> check_env {
   match val.kind {
-    v_atom(a) =>
-      if atom_is_nonneg(a, env.nonneg) { env with { nonneg: env.nonneg.with_entry(name, true) } }
-      else { env },
+    v_atom(a) => match a.kind {
+      a_var(source) => env.copied_facts(name, source),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) =>
+        if atom_is_nonneg(a, env.nonneg) { env with { nonneg: env.nonneg.with_entry(name, true) } }
+        else { env }
+    },
     v_builtin(which, args) => match which {
       m_len() => match args {
         cons(first, _) => match first.kind {
@@ -184,7 +237,7 @@ fn record_step_facts(env: check_env, name: bytes, val: value@compiler/ir/tree) -
         | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
         | m_vec_with_capacity(_) | m_vec_at(_) | m_vec_at_unchecked(_) | m_vec_with_at(_)
         | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_with_at_in_place(_)
-        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_simd_splat(_)
+        | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_vec_truncated_unchecked(_) | m_simd_splat(_)
         | m_simd_load_le(_) | m_simd_to_bytes() | m_simd_lane(_) | m_simd_bitcast()
         | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or()
         | m_simd_xor() | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_)
@@ -199,7 +252,12 @@ fn record_step_facts(env: check_env, name: bytes, val: value@compiler/ir/tree) -
         env with { cmp_def: env.cmp_def.with_entry(name, cmp_fact(op: op, left: l, right: r)) }
       } else { env },
     v_binary(op, kind, _, l, r) =>
-      if op == arith_add@compiler/check/checked() and kind == ik_i64@compiler/source() {
+      if op == arith_sub@compiler/check/checked() and kind == ik_i64@compiler/source() {
+        match l.kind {
+          a_var(count) => if r.kind == a_int@compiler/ir/tree(value: 1) { env.last_index_facts(name, count) } else { env },
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+        }
+      } else if op == arith_add@compiler/check/checked() and kind == ik_i64@compiler/source() {
         match l.kind {
           a_var(base) => match r.kind {
             a_int(k) =>
@@ -254,7 +312,10 @@ fn refine_branch(env: check_env, cond: atom@compiler/ir/tree, truth: bool) -> ch
               },
               a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
             },
-            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => match cf.left.kind {
+              a_var(lv) => if is_zero(cf.right) { env.with_nonzero(lv) } else { env },
+              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+            }
           },
           cmp_ge() => match cf.left.kind {
             a_var(lv) =>
@@ -268,7 +329,14 @@ fn refine_branch(env: check_env, cond: atom@compiler/ir/tree, truth: bool) -> ch
               else { env },
             a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
           },
-          cmp_eq() | cmp_ne() => env
+          cmp_ne() => match cf.left.kind {
+            a_var(lv) => if is_zero(cf.right) { env.with_nonzero(lv) } else { env },
+            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => match cf.right.kind {
+              a_var(rv) => if is_zero(cf.left) { env.with_nonzero(rv) } else { env },
+              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => env
+            }
+          },
+          cmp_eq() => env
         }
       }
     },
@@ -376,45 +444,30 @@ fn func_nonneg_params(f: ir_func@compiler/ir/tree, params: list[bytes], idx: i64
   }
 }
 
+fn index_below(self: check_env, args: list[atom@compiler/ir/tree]) -> bool {
+  match args {
+    cons(seq_a, rest) => match rest {
+      cons(idx_a, _) => match seq_a.kind {
+        a_var(seq) => match idx_a.kind {
+          a_var(idx) => self.nonneg.value_of(idx) == found(value: true) and self.is_below_seq(idx, seq),
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+        },
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+      },
+      nil() => false
+    },
+    nil() => false
+  }
+}
+
 fn rewrite_checked_builtin(which: machine_op@compiler/check/builtins, args: list[atom@compiler/ir/tree],
   env: check_env) -> machine_op@compiler/check/builtins {
   match which {
     m_vec_at(elem) =>
-      if elem.lives_in_ymm() { which }
-      else {
-        match args {
-          cons(seq_a, rest) => match rest {
-            cons(idx_a, _) => match seq_a.kind {
-              a_var(seq) => match idx_a.kind {
-                a_var(idx) =>
-                  if env.nonneg.value_of(idx) == found(value: true) and env.is_below_seq(idx, seq) {
-                    m_vec_at_unchecked@compiler/check/builtins(elem: elem)
-                  } else { which },
-                a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
-              },
-              a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
-            },
-            nil() => which
-          },
-          nil() => which
-        }
-      },
-    m_byte_at() => match args {
-      cons(seq_a, rest) => match rest {
-        cons(idx_a, _) => match seq_a.kind {
-          a_var(seq) => match idx_a.kind {
-            a_var(idx) =>
-              if env.nonneg.value_of(idx) == found(value: true) and env.is_below_seq(idx, seq) {
-                m_byte_at_unchecked@compiler/check/builtins()
-              } else { which },
-            a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
-          },
-          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => which
-        },
-        nil() => which
-      },
-      nil() => which
-    },
+      if not elem.lives_in_ymm() and env.index_below(args) { m_vec_at_unchecked@compiler/check/builtins(elem: elem) } else { which },
+    m_vec_truncated_in_place(elem) =>
+      if env.index_below(args) { m_vec_truncated_unchecked@compiler/check/builtins(elem: elem) } else { which },
+    m_byte_at() => if env.index_below(args) { m_byte_at_unchecked@compiler/check/builtins() } else { which },
     m_halt() | m_stop() | m_len() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke()
       | m_raw_word() | m_raw_kernel_call() | m_extern(_) |m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy() | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at()
       | m_heap_size() | m_byte() | m_byte_at_unchecked() | m_slice()
@@ -424,7 +477,7 @@ fn rewrite_checked_builtin(which: machine_op@compiler/check/builtins, args: list
       | m_function_hash_at(_, _) | m_closure(_) | m_fn_case_of(_) | m_vec_empty()
       | m_vec_with_capacity(_) | m_vec_at_unchecked(_) | m_vec_with_at(_) | m_vec_pushed(_)
       | m_vec_truncated(_) | m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_)
-      | m_vec_truncated_in_place(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
+      | m_vec_truncated_unchecked(_) | m_simd_splat(_) | m_simd_load_le(_) | m_simd_to_bytes()
       | m_simd_lane(_) | m_simd_bitcast() | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_)
       | m_simd_and() | m_simd_or() | m_simd_xor() | m_simd_andn() | m_simd_not()
       | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_) | m_simd_ror(_) | m_simd_cmpeq(_)
@@ -523,7 +576,7 @@ fn licm_scanned(self: value@compiler/ir/tree, fn_name: bytes, params: list[bytes
         acc with { tail_count: acc.tail_count + 1, varied: mark_varied_params(params, args, acc.varied) }
       },
     v_builtin(which, args) => match which {
-      m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) =>
+      m_vec_with_at_in_place(_) | m_vec_pushed_in_place(_) | m_vec_truncated_in_place(_) | m_vec_truncated_unchecked(_) =>
         match args {
           cons(first, _) => match first.kind {
             a_var(n) => acc with { mutated: acc.mutated.with_entry(n, true) },
