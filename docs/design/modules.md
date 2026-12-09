@@ -1,6 +1,6 @@
-# The qdx tool and libraries
+# Libraries (`M1`, `M2`)
 
-Status: partly built. The module system, `embed`, the qdx commands, `tasks/` and the messages left over from the module system are built and documented under `docs/content/`, along with the reasons for them. What remains is below.
+Status: open. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is libraries kept outside the workspace's own directories.
 
 ## Requirements
 
@@ -10,10 +10,6 @@ In order of importance, unchanged from the module system:
 2. The model must suit coding agents first and people second.
 3. It must cost few tokens.
 4. It must keep the file tree clean.
-
-## The qdx commands
-
-`run`, `build`, `test`, `bench` and `clean` are built (on `std/cli`) and documented in `docs/content/tools/commands.md`, and the `tasks/` build program in `docs/content/project/building.md`. The later steps for tests are in `testing.md`.
 
 ## Libraries
 

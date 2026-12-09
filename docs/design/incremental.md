@@ -4,7 +4,7 @@ Status: proposed 6 December 2026, deferred. The logic is sound, and a profile sh
 
 ## What it is for
 
-Since step 7a of `targets.md`, a build checks the program once for its target and once more for every other OS. On 6 December 2026 the compiler built itself in 4.4 s, and timing each phase inside it, over three runs that differed by less than 3%, gave this.
+A build checks the program once for its target and once more for every other OS, as described under Code for one OS sits in branches checked on every machine in `docs/content/internals/reasons.md`. On 6 December 2026 the compiler built itself in 4.4 s, and timing each phase inside it, over three runs that differed by less than 3%, gave this.
 
 | Phase | Time |
 | --- | --- |

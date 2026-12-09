@@ -220,7 +220,7 @@ The one exception is `main`, whose notes the compiler reads to name the program 
 fn main() -> i64 { 0 }
 ```
 
-The name is printable ASCII without `"` or `\`, and the version is one to four numbers between dots, each at most 65,535. On Linux both go into the executable as the package metadata of UAPI.8 ("Package Metadata for Executable Files"), which `systemd-coredump`, `systemd-analyze inspect-elf` and `readelf --notes` show. On Windows they go in as the same metadata, and as the version information that a file's Properties in Explorer shows.
+The name is printable ASCII without `"` or `\`, and the version is one to four numbers between dots, each at most 65,535. On Linux both go into the executable as the package metadata of UAPI.8 ("Package Metadata for Executable Files"), which `systemd-coredump`, `systemd-analyze inspect-elf` and `readelf --notes` show. On Windows they go in as the same metadata, and as the version information that a file's Properties in Explorer shows. The metadata is JSON with the keys `name`, `version` and `architecture`. In an ELF file it is a note owned by `FDO` of type `0xcafe1a7e`, in a loaded section with a `PT_NOTE` program header of its own, so a core dump keeps it too, and in a PE file it is the JSON alone, ending in a zero byte, in a section named `.pkgnote`.
 
 Inside a `derived` body or an `impl`, `refuse(message)` (type `never`) refuses the type at compile time with `message` when it is reachable after constant evaluation of the unrolled body, pointing at the field, case or declaration being expanded. Dead branches eliminated at compile time cost nothing at run time.
 
