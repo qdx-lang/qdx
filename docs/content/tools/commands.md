@@ -142,14 +142,16 @@ The runner below builds this executable itself. It is shown here because its rep
 ## Run the tests
 
 ```sh
-bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants] [--coverage]
+bootstrap/qdx test [<program> [<test or function>]] [--no-cache] [--mutants] [--coverage] [--target <target>]
 ```
 
-Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/`, keyed by the compiler binary's BLAKE3 hash, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory. Failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
+Builds the program's tests, then runs each one, or only the one named, or only the tests of the function named. Passing test results are cached under `build/test/`, keyed by the compiler binary's BLAKE3 hash, the target, each test's content-addressed BLAKE3 hash over all reachable declarations and embedded files, and a fast-path stat manifest per directory. Failing tests are never cached, and `--no-cache` bypasses the cache. `qdx clean` removes the cache along with the rest of `build/`.
 
 With `--mutants [<program> [<function>]]`, the runner mutates one operator, comparison, boolean or branch at a time in the checked tree of `<function>` (or every tested function in `<program>`, or every directory with tests in the workspace when `<program>` is omitted). It skips equivalent mutants whose post-optimisation machine code is identical, along with condition-proven non-zero boundary checks, then runs each function's tests against the remaining mutants. Both passing and killed outcomes are cached by BLAKE3 hash in `build/test/results.bin` and `build/test/mutants.bin`, and infinite-loop mutants are killed on timeout. Each surviving mutant is printed with its source position, and the command exits with 0 only when every mutant is killed.
 
 With `--coverage [<program> [<function>]]`, the compiler statically classifies functions by OS-primitive reachability and test reachability: tested pure functions, untested pure functions (`PURE  <pos> <fn>`), functions mixing OS calls with logic (`MIXED <pos> <fn> (<via>)`), and thin I/O shells. With no `<program>`, it prints a summary line for every directory that holds a `.qdx` file, whether or not it has tests, and then the workspace total, so code no test reaches is never left out.
+
+With `--target`, the tests are built for that target and run on this machine, which must be able to run them. Under WSL, `--target x86_64-windows` builds a Windows test executable, writes it to `build/test/<program>/.tests.exe`, since Windows runs a program only from a file, and runs each test through Windows, so the tests in `windows` branches of `target os` blocks run too. Each target keeps its own cached results, and `--target` cannot be given with `--mutants` or `--coverage`, which build for the machine qdx runs on.
 
 With no program, it runs the tests of every directory in the workspace that declares any. It looks through the directories whose names could be modules, skipping `build/` and names starting with `.`, and finds those whose `.qdx` files hold a `test` declaration. It builds each of them as one program and runs its tests in a runner of its own. A directory that does not compile is reported as one failure, with the compiler's message, and the others still run. Failures from every directory come in the order of their paths, and the last line counts the tests of all of them.
 

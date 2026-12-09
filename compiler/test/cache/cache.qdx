@@ -116,15 +116,20 @@ pub fn has_key(self: results_cache, key: bytes) -> bool {
   binary_search_key(self.data, key, 0, self.count)
 }
 
-pub fn test_cache_key(compiler_hash: bytes, fn_hash: bytes, stops: maybe[bytes]) -> bytes {
+pub fn test_cache_key(compiler_hash: bytes, target: bytes, fn_hash: bytes, stops: maybe[bytes]) -> bytes {
   let base = blake3_start@std/crypto/blake3()
     .mixed_bytes(test_key_domain)
     .mixed_bytes(compiler_hash)
+    .mixed_bytes(target)
     .mixed_bytes(fn_hash);
   match stops {
     missing() => base.mixed(0).finished(),
     found(msg) => base.mixed(1).mixed_bytes(msg).finished()
   }
+}
+test test_cache_key_keeps_a_pass_for_one_target_from_another {
+  test_cache_key("c", "x86_64-linux", "f", missing()) != test_cache_key("c", "x86_64-windows", "f", missing())
+    and test_cache_key("c", "x86_64-linux", "f", missing()) == test_cache_key("c", "x86_64-linux", "f", missing())
 }
 
 fn merge_sorted_keys(existing: bytes, idx: i64, count: i64, added: list[bytes], out: list[bytes]) -> list[bytes] {
@@ -187,6 +192,7 @@ pub record file_fingerprint { path: bytes, size: i64, mtime_sec: i64, mtime_nsec
 
 pub record dir_manifest {
   program: bytes,
+  target: bytes,
   passed: i64,
   dirs: list[dir_fingerprint],
   files: list[file_fingerprint]
@@ -243,8 +249,13 @@ pub fn manifest_valid(self: dir_manifest) -> bool using (io) {
   self.dirs.dirs_valid() and self.files.files_valid()
 }
 
-pub fn find_manifest(self: list[dir_manifest], program: bytes) -> maybe[dir_manifest] {
-  self.first_where(|m| m.program == program)
+pub fn find_manifest(self: list[dir_manifest], program: bytes, target: bytes) -> maybe[dir_manifest] {
+  self.first_where(|m| m.program == program and m.target == target)
+}
+test find_manifest_finds_a_directory_s_pass_only_for_its_target {
+  let linux_pass = dir_manifest(program: "std", target: "x86_64-linux", passed: 3, dirs: [], files: []);
+  [linux_pass].find_manifest("std", "x86_64-linux") == found(value: linux_pass)
+    and [linux_pass].find_manifest("std", "x86_64-windows") == missing()
 }
 
 fn dir_fingerprints_of(self: list[bytes]) -> list[dir_fingerprint] {
@@ -303,20 +314,22 @@ fn file_fingerprints_of(self: list[bytes], known: map[bytes, file_fingerprint]) 
   }
 }
 
-fn without_manifest(self: list[dir_manifest], program: bytes) -> list[dir_manifest] {
-  self.filtered(|m| m.program != program)
+fn without_manifest(self: list[dir_manifest], program: bytes, target: bytes) -> list[dir_manifest] {
+  self.filtered(|m| m.program != program or m.target != target)
 }
 
-pub fn save_dir_manifest(id: compiler_id, program: bytes, passed: i64, dirs: list[bytes], files: list[bytes]) -> i64 using (io) {
+pub fn save_dir_manifest(id: compiler_id, program: bytes, target: bytes, passed: i64, dirs: list[bytes], files: list[bytes])
+  -> i64 using (io) {
   region {
     let existing = load_dirs_cache();
     let known = existing.entries.collect_known_files(empty_map());
     let manifest = dir_manifest(
       program: program,
+      target: target,
       passed: passed,
       dirs: dirs.dir_fingerprints_of(),
       files: files.file_fingerprints_of(known));
-    let updated = cons(head: manifest, tail: existing.entries.without_manifest(program));
+    let updated = cons(head: manifest, tail: existing.entries.without_manifest(program, target));
     let content = encode_cache_header(dirs_magic, id) ++ updated.encoded_value();
     atomic_write_cache(dirs_cache_tmp, dirs_cache_path, content)
   }

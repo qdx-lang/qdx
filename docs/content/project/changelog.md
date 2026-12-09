@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- `qdx test` takes `--target`, so under WSL `qdx test --target x86_64-windows` builds the tests for Windows and runs them there, including the tests in `windows` branches. Each target keeps its own cached results. `--target` cannot be given with `--mutants` or `--coverage`. The test cache is rebuilt once, since its keys now include the target.
+
 - `tasks -- check` fails when a page names a processor level or an OS floor other than the ones `compiler/codegen/target` records, when the reasons page leaves a floor unstated, or when the Linux floor in `std/os/linux` differs from the compiler's. The changelog keeps the floors of its day and is not checked.
 
 - **Breaking:** the functions of `std/os/linux` and `std/os/windows`, which call their OS, can be called only from a `target os` branch for that OS, and a call from anywhere else is refused on every machine. A program that called `kernel_call@std/os/linux` from `main` moves the call into a function declared in a `linux` branch. Their constants, and the functions of `std/os/windows` that only lay out memory or count, can still be used anywhere.
