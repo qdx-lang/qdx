@@ -5,22 +5,23 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `a1fb9f8`, before the `std/bench` and `opaque` harness migration in `f5b7d34`. Re-run `qdx bench` to refresh.
+Recorded at `40ceead`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `vec/push/1000` | 34,889 | 34.9/op | 11,045 | 3,061 | 12 | 16.2 KB |
-| `vec/sum/1000` | 7,023 | 7.0/op | 1,006 | 2,002 | 1 | 0 B |
-| `vec/pop/1000` | 36,068 | 36.1/op | 9,012 | 5,005 | 2 | 7.8 KB |
-| `vec/push/10000` | 392,065 | 39.2/op | 110,061 | 30,089 | 16 | 256.2 KB |
-| `vec/sum/10000` | 70,023 | 7.0/op | 10,006 | 20,002 | 1 | 0 B |
-| `vec/pop/10000` | 360,068 | 36.0/op | 90,012 | 50,005 | 2 | 78.1 KB |
+| `vec/push/1000` | 27,768 | 27.8/op | 4,017 | 3,031 | 11 | 16.2 KB |
+| `vec/sum/1000` | 7,019 | 7.0/op | 1,002 | 2,004 | 0 | 0 B |
+| `vec/pop/1000` | 23,062 | 23.1/op | 3,006 | 2,007 | 1 | 7.8 KB |
+| `vec/push/10000` | 321,900 | 32.2/op | 40,025 | 30,047 | 15 | 256.2 KB |
+| `vec/sum/10000` | 70,019 | 7.0/op | 10,002 | 20,004 | 0 | 0 B |
+| `vec/pop/10000` | 230,062 | 23.0/op | 30,006 | 20,007 | 1 | 78.1 KB |
 
 ## History (machine-independent)
 
 | Commit | Change | Metric | Heap |
 | --- | --- | ---: | ---: |
 | `a1fb9f8` | Baseline (region-isolated `--time` harness) | 39.2/op (`push`), 7.0/op (`sum`), 36.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
+| `40ceead` | In-place updates keep registers, `pop` checks no bounds, `n - 1` worked out once (`P10e`) | 32.2/op (`push`), 7.0/op (`sum`), 23.0/op (`pop`) | 256.2 KB / 0 B / 78.1 KB |
 
 ## Wall-clock (`--time`, per machine)
 
