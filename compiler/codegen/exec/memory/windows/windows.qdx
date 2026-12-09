@@ -10,7 +10,7 @@ const page_read_write = 4
 
 const heap_reservation = 1 << 40
 
-pub const main_stack_reserve = 1 << 30
+pub const start_stack_reserve = 1 << 20
 
 const stack_alignment = 16
 
@@ -87,6 +87,227 @@ pub fn heap_end_requested() -> code@compiler/codegen/x86[destination@compiler/co
   windows_called_keeping_vectors@compiler/codegen/exec/start/windows(arguments, "NtAllocateVirtualMemory", new_end)
 }
 
+const memory_top_down = 0x100000
+
+const page_guard = 0x100
+
+const status_stack_overflow = 0xC00000FD
+
+const exception_context_at = 8
+
+const context_rsp_at = 0x98
+
+const context_rbp_at = 0xA0
+
+const context_r13_at = 0xE0
+
+const continue_execution = -1
+
+const continue_search = 0
+
+const called_first = 1
+
+const main_stack_start = 1 << 20
+
+const retired_slot = -(3 * word)
+
+const first_part_slot = -(4 * word)
+
+const page = page_size@core/machine
+
+const out_of_memory = "error: out of memory\n"
+
+fn region_allocated(base: code@compiler/codegen/x86[destination@compiler/codegen/destination],
+  size: code@compiler/codegen/x86[destination@compiler/codegen/destination], kind: i64, protection: i64,
+  called: fn(code@compiler/codegen/x86[destination@compiler/codegen/destination], bytes,
+    code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination])
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  called(base.seq5(rax_stored(base_at), size, rax_stored(size_at), allocation_arguments(kind, protection)), "NtAllocateVirtualMemory",
+    allocated_base())
+}
+
+fn region_released(base: code@compiler/codegen/x86[destination@compiler/codegen/destination])
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let arguments = base.seq7(rax_stored(base_at), number_stored(size_at, 0),
+    mov_register_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, current_process@compiler/codegen/exec/start/windows),
+    at_rsp(base_at), moved@compiler/codegen/x86(register_rdx@compiler/codegen/x86, register_rax@compiler/codegen/x86), at_rsp(size_at))
+    .seq3(moved@compiler/codegen/x86(register_r8@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+      mov_register_number@compiler/codegen/x86(register_r9@compiler/codegen/x86, memory_release));
+  windows_called_in_place@compiler/codegen/exec/start/windows(arguments, "NtFreeVirtualMemory", c_empty())
+}
+
+fn number_in_rax(value: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  mov_register_number@compiler/codegen/x86(register_rax@compiler/codegen/x86, value)
+}
+
+fn below(register: i64, distance: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  moved@compiler/codegen/x86(register_rax@compiler/codegen/x86, register)
+    .seq(plus_number@compiler/codegen/x86(register_rax@compiler/codegen/x86, -distance))
+}
+
+fn stopped_unless_given(stop: code@compiler/codegen/x86[destination@compiler/codegen/destination])
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  test_rax_rax@compiler/codegen/x86().seq3(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, stop.size()), stop)
+}
+
 pub fn main_stack_made() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  masking@compiler/codegen/x86().immediate_applied(register_rsp@compiler/codegen/x86, -stack_alignment)
+  let rbx = register_rbx@compiler/codegen/x86;
+  let r12 = register_r12@compiler/codegen/x86;
+  let refused = stop_saying@compiler/codegen/exec/start(out_of_memory);
+  let called = windows_called@compiler/codegen/exec/start/windows;
+  let reserved = region_allocated(number_in_rax(0), number_in_rax(main_stack_start), memory_reserve | memory_top_down, page_read_write,
+    called).seq(stopped_unless_given(refused)).seq4(moved@compiler/codegen/x86(rbx, register_rax@compiler/codegen/x86),
+    moved@compiler/codegen/x86(r12, rbx), plus_number@compiler/codegen/x86(r12, main_stack_start));
+  let first_page = region_allocated(below(r12, page), number_in_rax(page), memory_commit, page_read_write, called)
+    .seq(stopped_unless_given(refused));
+  let guarded = region_allocated(below(r12, 2 * page), number_in_rax(page), memory_commit, page_read_write | page_guard, called)
+    .seq(stopped_unless_given(refused));
+  let bounded = stored_in_thread@compiler/codegen/x86(teb_stack_base_at@compiler/codegen/exec/start/windows, r12)
+    .seq5(below(r12, page), stored_in_thread@compiler/codegen/x86(teb_stack_limit_at@compiler/codegen/exec/start/windows, register_rax@compiler/codegen/x86),
+      stored_in_thread@compiler/codegen/x86(teb_deallocation_stack_at@compiler/codegen/exec/start/windows, rbx),
+      number_in_rax(main_stack_start).seq(stored@compiler/codegen/x86(register_r13@compiler/codegen/x86, first_part_slot, register_rax@compiler/codegen/x86)));
+  reserved.seq5(first_page, guarded, bounded, moved@compiler/codegen/x86(register_rsp@compiler/codegen/x86, r12))
+}
+
+fn cmp_exception_code_at_rax(code: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  ("\x81\x38" ++ code.imm32@compiler/codegen/x86()).raw@compiler/codegen/x86()
+}
+
+fn handler_registers() -> list[i64] {
+  [register_rbx@compiler/codegen/x86, register_rsi@compiler/codegen/x86, register_rdi@compiler/codegen/x86,
+    register_r12@compiler/codegen/x86, register_r13@compiler/codegen/x86, register_r14@compiler/codegen/x86, register_r15@compiler/codegen/x86]
+}
+
+fn all_pushed(self: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  self.folded(c_empty(), |done, r| done.seq(pushed@compiler/codegen/x86(r)))
+}
+
+fn all_popped(self: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  self.reversed().folded(c_empty(), |done, r| done.seq(pop_register@compiler/codegen/x86(r)))
+}
+
+fn committed_in(register: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  moved@compiler/codegen/x86(register, register_r13@compiler/codegen/x86)
+    .seq3(plus_number@compiler/codegen/x86(register, page - 1), masking@compiler/codegen/x86().immediate_applied(register, -page))
+}
+
+fn new_part_below(register: i64, distance_in: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  moved@compiler/codegen/x86(register_rax@compiler/codegen/x86, register).seq(minus@compiler/codegen/x86(register_rax@compiler/codegen/x86, distance_in))
+}
+
+fn size_in(register: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  moved@compiler/codegen/x86(register, register_r12@compiler/codegen/x86).seq(minus@compiler/codegen/x86(register, register_r14@compiler/codegen/x86))
+}
+
+fn inside_old(address: i64, scratch: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  moved@compiler/codegen/x86(scratch, address)
+    .seq3(minus@compiler/codegen/x86(scratch, register_r14@compiler/codegen/x86), compared_with@compiler/codegen/x86(scratch, register_r9@compiler/codegen/x86))
+}
+
+fn frames_moved() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rax = register_rax@compiler/codegen/x86;
+  let rdx = register_rdx@compiler/codegen/x86;
+  let moved_one = plus@compiler/codegen/x86(rdx, register_rcx@compiler/codegen/x86)
+    .seq3(stored@compiler/codegen/x86(rax, 0, rdx), moved@compiler/codegen/x86(rax, rdx));
+  let step = loaded@compiler/codegen/x86(rdx, rax, 0).seq(inside_old(rdx, register_r8@compiler/codegen/x86));
+  step.seq3(jump_over@compiler/codegen/x86(if_above_or_equal@compiler/codegen/x86,
+    moved_one.size() + jmp_over@compiler/codegen/x86[destination@compiler/codegen/destination](0).size()), moved_one)
+    .jump_back(jump_opcode@compiler/codegen/x86)
+}
+
+fn grown_in_place() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let in_place = windows_called_in_place@compiler/codegen/exec/start/windows;
+  let guarded = region_allocated(loaded_from_thread@compiler/codegen/x86(register_rax@compiler/codegen/x86, teb_stack_limit_at@compiler/codegen/exec/start/windows)
+    .seq(plus_number@compiler/codegen/x86(register_rax@compiler/codegen/x86, -page)), number_in_rax(page), memory_commit,
+    page_read_write | page_guard, in_place);
+  moved@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rax@compiler/codegen/x86)
+    .seq4(guarded, stopped_unless_given(stopped_in_place@compiler/codegen/exec/start/windows(out_of_memory)),
+      stored_in_thread@compiler/codegen/x86(teb_deallocation_stack_at@compiler/codegen/exec/start/windows, register_rdi@compiler/codegen/x86))
+}
+
+fn upper_parts_released() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let r13 = register_r13@compiler/codegen/x86;
+  let released = region_released(moved@compiler/codegen/x86(register_rax@compiler/codegen/x86, r13))
+    .seq3(plus@compiler/codegen/x86(r13, r13), minus@compiler/codegen/x86(r13, register_r12@compiler/codegen/x86));
+  let back = jmp_over@compiler/codegen/x86[destination@compiler/codegen/destination](0).size();
+  let looping = compared_with@compiler/codegen/x86(r13, register_r14@compiler/codegen/x86)
+    .seq3(jump_over@compiler/codegen/x86(if_below_or_equal@compiler/codegen/x86, released.size() + back), released)
+    .jump_back(jump_opcode@compiler/codegen/x86);
+  moved@compiler/codegen/x86(r13, register_r12@compiler/codegen/x86)
+    .seq4(loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r15@compiler/codegen/x86, first_part_slot),
+      minus@compiler/codegen/x86(r13, register_rax@compiler/codegen/x86), looping)
+}
+
+fn retired_released() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let released = region_released(c_empty());
+  loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_r15@compiler/codegen/x86, retired_slot)
+    .seq4(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, released.size()), released)
+}
+
+fn moved_away() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rax = register_rax@compiler/codegen/x86;
+  let rcx = register_rcx@compiler/codegen/x86;
+  let rsi = register_rsi@compiler/codegen/x86;
+  let rdi = register_rdi@compiler/codegen/x86;
+  let in_place = windows_called_in_place@compiler/codegen/exec/start/windows;
+  let refused = stopped_unless_given(stopped_in_place@compiler/codegen/exec/start/windows(out_of_memory));
+  let doubled = size_in(rax).seq(plus@compiler/codegen/x86(rax, rax));
+  let reserved = region_allocated(number_in_rax(0), doubled, memory_reserve | memory_top_down, page_read_write, in_place)
+    .seq5(refused, moved@compiler/codegen/x86(rdi, rax), moved@compiler/codegen/x86(rsi, rax), doubled.seq4(plus@compiler/codegen/x86(rsi, rax),
+      moved@compiler/codegen/x86(register_r13@compiler/codegen/x86, register_r12@compiler/codegen/x86),
+      loaded@compiler/codegen/x86(rax, register_rbx@compiler/codegen/x86, context_rsp_at)))
+    .seq(minus@compiler/codegen/x86(register_r13@compiler/codegen/x86, rax));
+  let committed = region_allocated(committed_in(rcx).seq(new_part_below(rsi, rcx)), committed_in(rax), memory_commit, page_read_write, in_place)
+    .seq(refused);
+  let guarded = region_allocated(committed_in(rcx).seq3(new_part_below(rsi, rcx), plus_number@compiler/codegen/x86(rax, -page)),
+    number_in_rax(page), memory_commit, page_read_write | page_guard, in_place).seq(refused);
+  let copied = pushed@compiler/codegen/x86(rdi).seq6(pushed@compiler/codegen/x86(rsi), moved@compiler/codegen/x86(rdi, rsi),
+    minus@compiler/codegen/x86(rdi, register_r13@compiler/codegen/x86), loaded@compiler/codegen/x86(rsi, register_rbx@compiler/codegen/x86, context_rsp_at),
+    moved@compiler/codegen/x86(rcx, register_r13@compiler/codegen/x86))
+    .seq4(rep_movsb@compiler/codegen/x86(), pop_register@compiler/codegen/x86(rsi), pop_register@compiler/codegen/x86(rdi));
+  let chain_moved = plus@compiler/codegen/x86(rax, rcx).seq3(stored@compiler/codegen/x86(register_rbx@compiler/codegen/x86, context_rbp_at, rax), frames_moved());
+  let pointers_moved = size_in(register_r9@compiler/codegen/x86).seq(moved@compiler/codegen/x86(rcx, rsi))
+    .seq6(minus@compiler/codegen/x86(rcx, register_r12@compiler/codegen/x86), loaded@compiler/codegen/x86(rax, register_rbx@compiler/codegen/x86, context_rsp_at),
+      plus@compiler/codegen/x86(rax, rcx), stored@compiler/codegen/x86(register_rbx@compiler/codegen/x86, context_rsp_at, rax),
+      loaded@compiler/codegen/x86(rax, register_rbx@compiler/codegen/x86, context_rbp_at))
+    .seq4(inside_old(rax, register_r8@compiler/codegen/x86),
+      jump_over@compiler/codegen/x86(if_above_or_equal@compiler/codegen/x86, chain_moved.size()), chain_moved);
+  let bounded = stored_in_thread@compiler/codegen/x86(teb_stack_base_at@compiler/codegen/exec/start/windows, rsi)
+    .seq5(committed_in(rcx), new_part_below(rsi, rcx), stored_in_thread@compiler/codegen/x86(teb_stack_limit_at@compiler/codegen/exec/start/windows, rax),
+      stored_in_thread@compiler/codegen/x86(teb_deallocation_stack_at@compiler/codegen/exec/start/windows, rdi));
+  let recorded = stored@compiler/codegen/x86(register_r15@compiler/codegen/x86, retired_slot, register_r14@compiler/codegen/x86)
+    .seq3(doubled, stored@compiler/codegen/x86(register_r15@compiler/codegen/x86, first_part_slot, rax));
+  reserved.seq7(committed, guarded, copied, pointers_moved, bounded, upper_parts_released()).seq3(retired_released(), recorded)
+}
+
+fn growth_handler() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rax = register_rax@compiler/codegen/x86;
+  let rbx = register_rbx@compiler/codegen/x86;
+  let in_place = windows_called_in_place@compiler/codegen/exec/start/windows;
+  let finished = handler_registers().all_popped().seq3(mov_register_number@compiler/codegen/x86(rax, continue_execution), ret@compiler/codegen/x86());
+  let copied_away = moved_away().seq(finished);
+  let grown = grown_in_place().seq(finished);
+  let attempt = region_allocated(size_in(register_rcx@compiler/codegen/x86).seq3(moved@compiler/codegen/x86(rax, register_r14@compiler/codegen/x86),
+    minus@compiler/codegen/x86(rax, register_rcx@compiler/codegen/x86)), size_in(rax), memory_reserve, page_read_write, in_place)
+    .seq4(test_rax_rax@compiler/codegen/x86(), jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, grown.size()), grown);
+  let known = handler_registers().all_pushed()
+    .seq5(loaded@compiler/codegen/x86(rbx, register_rcx@compiler/codegen/x86, exception_context_at),
+      loaded@compiler/codegen/x86(register_r15@compiler/codegen/x86, rbx, context_r13_at),
+      loaded_from_thread@compiler/codegen/x86(register_r12@compiler/codegen/x86, teb_stack_base_at@compiler/codegen/exec/start/windows),
+      loaded_from_thread@compiler/codegen/x86(register_r14@compiler/codegen/x86, teb_deallocation_stack_at@compiler/codegen/exec/start/windows))
+    .seq3(attempt, copied_away);
+  let not_ours = mov_register_number@compiler/codegen/x86[destination@compiler/codegen/destination](rax, continue_search).seq(ret@compiler/codegen/x86());
+  loaded@compiler/codegen/x86(rax, register_rcx@compiler/codegen/x86, 0)
+    .seq5(cmp_exception_code_at_rax(status_stack_overflow), jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, not_ours.size()), not_ours,
+      known)
+}
+
+pub fn growth_handler_installed() -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let code = growth_handler();
+  let lea_size = lea_rax_rip@compiler/codegen/x86[destination@compiler/codegen/destination](0).size();
+  jmp_over@compiler/codegen/x86(code.size())
+    .seq5(code, lea_rax_rip@compiler/codegen/x86(-(code.size() + lea_size)),
+      moved@compiler/codegen/x86(register_rdx@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+      windows_called@compiler/codegen/exec/start/windows(mov_ecx_imm32@compiler/codegen/x86(called_first),
+        "RtlAddVectoredExceptionHandler", c_empty()))
 }

@@ -1,6 +1,6 @@
 # The stack on Windows and on workers
 
-Status: decided 20 November 2026, partly built. The stack that grows on Linux and every call in last position running in constant stack are built and documented under The stack and Other tail calls in `docs/content/internals/generated-code.md`, with the rules the code generator keeps in `docs/content/internals/reasons.md`. Left are the stack on Windows, the stacks of worker threads, and the return for more than 8,191 stack arguments.
+Status: decided 20 November 2026, partly built. The stack that grows on Linux and every call in last position running in constant stack are built and documented under The stack and Other tail calls in `docs/content/internals/generated-code.md`, with the rules the code generator keeps in `docs/content/internals/reasons.md`. The stack that grows on Windows is built too, as of 9 December 2026, and documented under The stack on Windows in the same file. Left are the stacks of worker threads and the return for more than 8,191 stack arguments.
 
 ## Many stack arguments
 
@@ -14,11 +14,17 @@ What differs is the signal. Windows has no `sigaltstack`. Instead, an exception 
 
 Letting Windows grow each thread's stack from one large reservation does not fit either. One reservation as large as the system grants would leave no address space for worker threads, and a bounded one per thread is a fixed limit. So Windows grows its stacks the Linux way, with a vectored exception handler.
 
-- **Bounds.** Every time a stack is made, grown or moved, the runtime writes its new limits into the TEB at `gs:[8]` (`StackBase`) and `gs:[16]` (`StackLimit`), as `SwitchToFiber` does.
-- **Headroom.** The dispatcher runs below the faulting `rsp`, so below the guard page lies committed headroom for it, sized as `SetThreadStackGuarantee` sizes it, and only below that is the mapping's end. A fault in the guard page therefore always has room to be handled.
+- **Bounds.** Every time a stack is made, grown or moved, the runtime writes its new limits into the TEB at `gs:[8]` (`StackBase`), `gs:[16]` (`StackLimit`) and `gs:[0x1478]` (`DeallocationStack`), as `SwitchToFiber` does.
+- **Headroom.** The dispatcher runs below the faulting `rsp`, so it needs committed room there. The plan was for the runtime to keep it below its own guard page, sized as `SetThreadStackGuarantee` sizes it. The prototype below found that Windows keeps it already, so the runtime does not.
 - **Growth.** As on Linux, in place when the addresses below are free and by copying otherwise, with the handler returning `EXCEPTION_CONTINUE_EXECUTION` after editing `Rsp` and `Rbp` in the `CONTEXT`.
 
-None of this is measured yet; the `x86_64-windows` target currently uses a 1 GiB PE-reserved stack. A prototype must confirm the headroom the dispatcher needs and that the TEB bounds are all it checks before the Windows build relies on it. If it cannot be made to work, the check in every function's entry that was measured at 2.5% of the compiler's instructions is the fallback, and the rules support it unchanged.
+A prototype in C, built with mingw and run under WSL on 9 December 2026, settled what was left open, and the build follows it.
+
+- **The TEB bounds are what Windows checks.** A handler that moved a stack and returned `EXCEPTION_CONTINUE_EXECUTION` without writing the new bounds ended the program. With them written, a 64 KiB stack moved 15 times to 2 GiB under a recursion 20,000,000 calls deep.
+- **Windows makes the headroom itself.** Inside one reservation whose bottom the TEB records at `gs:[0x1478]` (`DeallocationStack`), Windows grows the stack page by page through its guard page, as for any thread, and raises `STATUS_STACK_OVERFLOW` only at the reservation's end, with about 12 KiB committed below `rsp` for the handler. A handler written in C ran 2,577 bytes below the faulting `rsp`. So the runtime acts only at the end of a reservation, and needs no guard pages or guarantee of its own.
+- **Growth in place needs room below.** A first stack reserved bottom-up had another reservation just below it every time, and one reserved with `MEM_TOP_DOWN` grew in place all 15 times. Each part grown in place is a reservation of its own, as large as the stack it extends.
+- **An old stack outlives its move.** The handler runs on the stack it moves away from, so it releases the parts above the one it runs in at once and the lowest at the next move.
+- **Windows code must not see a move.** Windows functions keep addresses in the stack while they run, and a move inside one would leave them pointing at the old stack. Every call into Windows therefore first makes 64 KiB below `rsp` committed, more than three times the 16,920 bytes `CreateProcessW` was measured to use, so any growth or move happens in qdx code first.
 
 ## Workers
 
@@ -28,7 +34,7 @@ None of this is measured yet; the `x86_64-windows` target currently uses a 1 GiB
 
 1. The return for more than 8,191 stack arguments, when a program first needs it.
 2. Worker stacks, with `P11` in `roadmap.md`.
-3. The Windows handler, with the Windows build.
+3. Built: the Windows handler, with the Windows build.
 
 ## Sources
 
