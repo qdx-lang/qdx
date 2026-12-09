@@ -1,23 +1,38 @@
-record shared_value { work: value_kind@compiler/ir/tree, name: bytes }
+record sharing { once: maybe[map[bytes, bool]], seen: map[bytes, bytes] }
 
-record sharing { once: map[bytes, bool], seen: list[shared_value] }
-
-fn placeless(self: atom@compiler/ir/tree, renames: map[bytes, bytes]) -> atom@compiler/ir/tree {
-  self.renamed_atom(renames) with { at: pos@compiler/source(file: "", line: 0, col: 0) }
+fn takes_part(self: sharing, name: bytes) -> bool {
+  match self.once {
+    found(once) => once.is_set@compiler/ir/tree(name),
+    missing() => true
+  }
 }
 
-fn shareable_work(self: value_kind@compiler/ir/tree, renames: map[bytes, bytes]) -> maybe[value_kind@compiler/ir/tree] {
+fn counted_key(self: bytes, mark: bytes) -> bytes { mark ++ self.len().to_text() ++ ":" ++ self }
+
+fn atom_key(self: atom@compiler/ir/tree, renames: map[bytes, bytes]) -> bytes {
+  match self.renamed_atom(renames).kind {
+    a_var(name) => name.counted_key("v"),
+    a_int(value) => value.to_text().counted_key("i"),
+    a_bool(value) => if value { "t" } else { "f" },
+    a_bytes(text) => text.counted_key("s"),
+    a_fn(name) => name.counted_key("p")
+  }
+}
+
+fn work_key(self: value_kind@compiler/ir/tree, renames: map[bytes, bytes]) -> maybe[bytes] {
   match self {
     v_binary(op, kind, shift_signed, left, right) =>
       if op == arith_append@compiler/check/checked() { missing() }
-      else { found(value: v_binary@compiler/ir/tree(op: op, kind: kind, shift_signed: shift_signed, left: left.placeless(renames), right: right.placeless(renames))) },
-    v_neg(kind, operand) => found(value: v_neg@compiler/ir/tree(kind: kind, operand: operand.placeless(renames))),
-    v_cast(from, to, operand) => found(value: v_cast@compiler/ir/tree(from: from, to: to, operand: operand.placeless(renames))),
+      else {
+        found(value: "b" ++ op.show() ++ kind.show() ++ (if shift_signed { "s" } else { "u" }) ++ left.atom_key(renames) ++ right.atom_key(renames))
+      },
+    v_neg(kind, operand) => found(value: "n" ++ kind.show() ++ operand.atom_key(renames)),
+    v_cast(from, to, operand) => found(value: "c" ++ from.show() ++ to.show() ++ operand.atom_key(renames)),
     v_compare(_, _, _, _) | v_not(_) | v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
   }
 }
-test shareable_work_ignores_places_and_refuses_appending {
+test work_key_ignores_places_and_refuses_appending {
   let here = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let there = pos@compiler/source(file: "a.qdx", line: 2, col: 5);
   let n_here = atom@compiler/ir/tree(at: here, kind: a_var@compiler/ir/tree(name: "n"));
@@ -27,34 +42,27 @@ test shareable_work_ignores_places_and_refuses_appending {
   let minus: fn(atom@compiler/ir/tree) -> value_kind@compiler/ir/tree = |left| v_binary@compiler/ir/tree(op: arith_sub@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: left, right: one);
   let joined = v_binary@compiler/ir/tree(op: arith_append@compiler/check/checked(), kind: ik_i64@compiler/source(), shift_signed: false, left: n_here, right: n_here);
   let none = empty_map[bytes, bytes]();
-  minus(n_here).shareable_work(none) == minus(n_there).shareable_work(none) and minus(n_here).shareable_work(none) != missing()
-    and minus(m_here).shareable_work(none.with_entry("m", "n")) == minus(n_here).shareable_work(none)
-    and joined.shareable_work(none) == missing()
+  minus(n_here).work_key(none) == minus(n_there).work_key(none) and minus(n_here).work_key(none) != missing()
+    and minus(m_here).work_key(none) != minus(n_here).work_key(none)
+    and minus(m_here).work_key(none.with_entry("m", "n")) == minus(n_here).work_key(none)
+    and joined.work_key(none) == missing()
 }
 
-fn bound_once(self: atom@compiler/ir/tree, once: map[bytes, bool]) -> bool {
-  match self.kind {
-    a_var(name) => once.is_set@compiler/ir/tree(name),
+fn takes_part(self: atom@compiler/ir/tree, s: sharing, renames: map[bytes, bytes]) -> bool {
+  match self.renamed_atom(renames).kind {
+    a_var(name) => s.takes_part(name),
     a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => true
   }
 }
 
-fn operands_bound_once(self: value_kind@compiler/ir/tree, once: map[bytes, bool]) -> bool {
-  match self {
-    v_binary(_, _, _, left, right) => left.bound_once(once) and right.bound_once(once),
-    v_neg(_, operand) | v_cast(_, _, operand) => operand.bound_once(once),
+fn operands_take_part(self: sharing, work: value_kind@compiler/ir/tree, renames: map[bytes, bytes]) -> bool {
+  match work {
+    v_binary(_, _, _, left, right) => left.takes_part(self, renames) and right.takes_part(self, renames),
+    v_neg(_, operand) | v_cast(_, _, operand) => operand.takes_part(self, renames),
     v_compare(_, _, _, _) | v_not(_) | v_atom(_) | v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
   }
 }
-
-fn earlier_name(self: list[shared_value], work: value_kind@compiler/ir/tree) -> maybe[bytes] {
-  match self {
-    nil() => missing(),
-    cons(head, tail) => if head.work == work { found(value: head.name) } else { tail.earlier_name(work) }
-  }
-}
-
 
 fn shares_in_steps(self: list[step@compiler/ir/tree], s: sharing, renames: map[bytes, bytes], result: value@compiler/ir/tree) -> map[bytes, bytes] {
   match self {
@@ -62,13 +70,13 @@ fn shares_in_steps(self: list[step@compiler/ir/tree], s: sharing, renames: map[b
     cons(head, tail) => match head {
       st_let(name, _, bound) => {
         let inner = bound.shares(s, renames);
-        match bound.kind.shareable_work(inner) {
-          found(work) =>
-            if not s.once.is_set@compiler/ir/tree(name) or not work.operands_bound_once(s.once) { tail.shares_in_steps(s, inner, result) }
+        match bound.kind.work_key(inner) {
+          found(key) =>
+            if not s.takes_part(name) or not s.operands_take_part(bound.kind, inner) { tail.shares_in_steps(s, inner, result) }
             else {
-              match s.seen.earlier_name(work) {
+              match s.seen.value_of(key) {
                 found(earlier) => tail.shares_in_steps(s, inner.with_entry(name, earlier), result),
-                missing() => tail.shares_in_steps(s with { seen: cons(head: shared_value(work: work, name: name), tail: s.seen) }, inner, result)
+                missing() => tail.shares_in_steps(s with { seen: s.seen.with_entry(key, name) }, inner, result)
               }
             },
           missing() => tail.shares_in_steps(s, inner, result)
@@ -128,7 +136,8 @@ fn targets_of(self: list[map_entry[bytes, bytes]], targets: map[bytes, bool]) ->
 }
 
 fn shared_func(self: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
-  let renames = self.body.shares(sharing(once: self.names_bound_once(), seen: []), empty_map());
+  let any_repeated = self.body.shares(sharing(once: missing(), seen: empty_map()), empty_map()).map_height() != 0;
+  let renames = if any_repeated { self.body.shares(sharing(once: found(value: self.names_bound_once()), seen: empty_map()), empty_map()) } else { empty_map() };
   if renames.map_height() == 0 { self }
   else { self with { body: self.body.renamed_shared(renaming(renames: renames, targets: renames.map_entries().targets_of(empty_map()))) } }
 }
