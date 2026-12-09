@@ -1,6 +1,6 @@
 # Performance
 
-Status: active roadmap (revised 27 November 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
+Status: active roadmap (revised 9 December 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
 
 ## Requirements
 
@@ -25,20 +25,15 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 
 ### Stage 1, general-purpose passes that match and beat `gcc -O2`
 
-`P10a` to `P10e` are built and documented in `docs/content/internals/generated-code.md` and `docs/content/internals/compiler.md`.
+`P10a` to `P10f` are built and documented in `docs/content/internals/generated-code.md` and `docs/content/internals/compiler.md`. `P10f` left the block loops of `std/crypto` unrotated, because they keep their values in frame slots across calls, and turning such a loop around measured as more instructions with no branch saved. Their branches wait for `P12`.
 
-1. **`P10f`, tail-loop rotation, memory-operand ALU fusion and in-place induction increment.**
-   - Rotate self-tail-recursive loops (`if cond { base } else { body; self(...) }`) so the hot back-edge is a single conditional branch (`jge exit; top: ...; cmp; jl top`, halving loop branches).
-   - Fuse unchecked `vec`/`bytes` loads into memory-operand ALU instructions (`add reg, [base + idx*8 + 16]`) and update tail-call induction variables in place (`add $1, reg` instead of `lea 1(reg), tmp; mov tmp, reg`).
-   - After `P10e`, on 9 December 2026, the loop of `vec/pop` ran 15 instructions an item, 7 of them moves between registers, and the loop of `vec/push` 19 with 9 such moves. A parameter that an in-place `pushed` would lose arrives in `rsi` or `rdx` and is moved to a register the push keeps, then moved back for the next call, so the moves are this pass's induction variables and `P10i`'s names bound to names.
-   - *Target:* `vec/sum` `7.0 → 4.0 insns/op` (`-43%`, ~8 to 9 Gops/s scalar), `-50%` loop branches across `vec/*`, `allocation`, and crypto loops, and the moves above gone from `vec/push` and `vec/pop`.
-2. **`P10g`, parity between records and flattened parameters (`sha256_records` against `sha256_parameters`).**
-   - Inspect disassembly of `sha256_records` (`58.7/B`, `5.3 KB` heap) vs `sha256_parameters` (`53.7/B`, `48 B` heap) and close the remaining 5 insns/B and 5.3 KB heap gap via general-purpose IR/codegen passes (Requirement 1).
-3. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
+1. **`P10g`, parity between records and flattened parameters (`sha256_records` against `sha256_parameters`).**
+   - Inspect disassembly of `sha256_records` (`56.9/B`, `5.2 KB` heap after `P10f`) vs `sha256_parameters` (`52.2/B`, `48 B` heap) and close the remaining 4.7 insns/B and 5.2 KB heap gap via general-purpose IR/codegen passes (Requirement 1).
+2. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
    - When a closure given to a library function such as `folded` is inlined, its `match` on a value is followed by the library's `match` on the same value, and the second one tests the case again because the first one's arms join before it. Pushing the second `match` into each arm of the first leaves one arm in each, as functional compilers do with case-of-case and a known case. Copying a `match` into each arm grows the code, so it is done only where the size it adds is measured from the arms that survive.
    - A closure that copying for known arguments has made a direct call is still called once per item, because the inliner leaves it as a call.
    - *Target:* a walk written with a library function and a closure costs what the walk written by hand costs, for the compiler (Requirement 6) and for any library.
-4. **`P10i`, a `match` on a field read kept in a register, and names bound to names.**
+3. **`P10i`, a `match` on a field read kept in a register, and names bound to names.**
    - `match self.kind` keeps the field it reads in the frame and loads it again for each case it tests, while `let k = self.kind; match k` keeps `k` in a register. On a tree walk of 2^16 nodes the second form ran 3.5% fewer instructions, so the temporary a `match` reads should be kept as a named value is.
    - A `let` whose value is another name, such as the start of a derived `fold` (`let s = total`), is copied through a frame slot and read back, three instructions where reading `total` would be one. A derived `fold` also keeps its state in a frame slot between fields, storing each field's result and reading it back before the next field. On a tree of about 32,000 nodes shaped like the checked tree, a derived walk ran 6.6% more instructions than the same walk written by hand, with the same calls and fewer branches, and the whole difference was 159,000 more memory operations from these copies. Moving seven walks in `check/` to derived functions built `tasks` in 0.059% more instructions in all. Reading the original name, when neither is bound again while the copy is in use, removes the copy, and passing the state from one field's call to the next in a register removes the rest.
    - A `match` tests its cases one after another in the order they are declared, so a case declared late, such as `v_switch` among the 17 cases of `value_kind`, pays a compare and a branch for each case before it. Moving the IR walkers from closure traversals to derived functions, which list every case in declaration order, built `tasks` in 4,112 more instructions, with the added branches and reads where the cases are tested. Jumping through a table indexed by the case number costs the same for every case, and the chain stays only where it is measured to cost less.
@@ -49,17 +44,17 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 
 Start only after Stage 1 general-purpose opportunities are exhausted:
 
-5. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers, pass 8 to 12 arguments in registers, and return multi-word values directly in registers across internal calls.
+4. **`P12`, interprocedural register allocation (IPRA) with internal calls free of any ABI.** Compute exact clobber sets per internal function so callers never spill untouched registers, pass 8 to 12 arguments in registers, and return multi-word values directly in registers across internal calls.
    - *Target:* 15 to 25% fewer instructions/spills across non-inlined hot calls and self-compilation.
    - *Measured on 30 November 2026:* loads and stores relative to `rbp` were 83.8 million of the 570 million instructions the compiler ran to build `tasks` (14.7%), half of all its memory accesses. Every value register is lost at a call, so a value live across one lives in a frame slot, and that is the main source of this traffic and the ceiling for this pass. An extra call into `compress_words` in `blake3` costs about 28 instructions, 5 of them memory accesses.
    - *Design notes:* derive what a function writes from its emitted code, one instruction per `c_raw`, with a decoder that knows the destination of each instruction the emitter writes and treats anything else, any call, any indirect jump and any `rep` instruction as writing every register, so a gap in the decoder can only lose the gain and never corrupt a value. The allocator already loses a set of registers at a point (`partly_lost_at`), so a direct call loses the callee's set, plus the argument registers the caller fills and `rax`, after the arguments are read. The `ymm` allocator ignores partial losses, so a function with vector values keeps losing everything at a call. Generating leaves first is enough for a first step, and callees before callers in post-order over the call graph for the rest, with a call into a cycle losing everything.
-6. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1 to 2 target `v_call_indirect` sites into direct `v_call` + inlining.
+5. **`P13`, closed-world closure devirtualisation.** Use `compiler/check/mono/flow/flow.qdx`'s closed callee sets to lower 1 to 2 target `v_call_indirect` sites into direct `v_call` + inlining.
    - *Target:* `mapped`/`folded`/`sorted_by` matching hand-written loops with no indirect-call overhead.
-7. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
+6. **`P14`, unboxed and automatic SoA `vec[Record]` with auto-vectorisation of pure loops.** With no interior pointers and zero aliasing, store `vec[Record]` unboxed inline (and SoA for hot field-subset loops), and auto-vectorise simple pure tail-loops (`vec/sum`, `vec/map`) to AVX2 (`u64x4`/`u32x8`).
     - *Target:* `vec/sum` from `~4` to `~1.5 insns/op` (~15 to 20 Gops/s, 3 to 4× faster than scalar C).
-8. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
+7. **`P11`, lock-free deterministic fork-join (`join(f, g)`).** Run pure divide-and-conquer calls across cores over atomic heap chunks with compile-time data-race freedom (designed in `parallelism.md`).
     - *Target:* `blake3` from `~2.0 GB/s` (1 core) to `10 to 15 GB/s` (multi-core RAM ceiling).
-9. **`P15`, automatic region insertion for non-escaping allocations (deferred).** Because qdx is pure with no global mutable state, temporary heap allocations inside discarded expressions (`f();`), functions whose return type carries no heap pointers (flat scalars/records), and tail-loop iterations whose temporary allocations do not escape into the accumulator cannot survive past the boundary. Inserting a `region` automatically at those boundaries (only when the body can allocate) avoids forgotten `region` wrappers without adding a garbage collector, leaving explicit `region` as an optional fine-grained control.
+8. **`P15`, automatic region insertion for non-escaping allocations (deferred).** Because qdx is pure with no global mutable state, temporary heap allocations inside discarded expressions (`f();`), functions whose return type carries no heap pointers (flat scalars/records), and tail-loop iterations whose temporary allocations do not escape into the accumulator cannot survive past the boundary. Inserting a `region` automatically at those boundaries (only when the body can allocate) avoids forgotten `region` wrappers without adding a garbage collector, leaving explicit `region` as an optional fine-grained control.
     - *Target:* Zero leaked scratch pages in pure loops and discarded calls without requiring manual `region` wrappers.
 
 ## Rejected

@@ -118,6 +118,81 @@ fn emitted_builtin(self: map[bytes, place@compiler/codegen/places], target: targ
   }
 }
 
+fn builtin_into(self: map[bytes, place@compiler/codegen/places], which: machine_op@compiler/check/builtins, args: list[atom@compiler/ir/tree], target: i64)
+  -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  match which {
+    m_len() => found(value: field_into@compiler/codegen/x86(target, self.register_holding(args.atom_at@compiler/codegen/function/operators(0))?, 0)),
+    m_vec_at_unchecked(elem) => if elem.lives_in_ymm() { missing() } else {
+      let base = self.register_holding(args.atom_at@compiler/codegen/function/operators(0))?;
+      let idx = self.register_holding(args.atom_at@compiler/codegen/function/operators(1))?;
+      if idx == 4 or idx == 12 { missing() } else { found(value: mov_sib_vec_into@compiler/codegen/function/body/inline(target, base, idx)) }
+    },
+    m_byte_at_unchecked() => {
+      let base = self.register_holding(args.atom_at@compiler/codegen/function/operators(0))?;
+      let idx = self.register_holding(args.atom_at@compiler/codegen/function/operators(1))?;
+      if idx == 4 or idx == 12 { missing() } else { found(value: movzx_sib_byte_into@compiler/codegen/function/body/inline(target, base, idx)) }
+    },
+    m_vec_truncated_unchecked(_) => {
+      let base = self.register_holding(args.atom_at@compiler/codegen/function/operators(0))?;
+      let len = self.register_holding(args.atom_at@compiler/codegen/function/operators(1))?;
+      let stored_len = stored@compiler/codegen/x86(base, 0, len);
+      found(value: if target == base { stored_len } else { stored_len.seq(mov_registers@compiler/codegen/x86(target, base)) })
+    },
+    m_vec_pushed_in_place(elem) => if elem.lives_in_ymm() { missing() } else {
+      let base = self.register_holding(args.atom_at@compiler/codegen/function/operators(0))?;
+      let item_arg = args.atom_at@compiler/codegen/function/operators(1);
+      let held_item = self.register_holding(item_arg);
+      let item = held_item.unwrap_or(register_rdx@compiler/codegen/x86);
+      if base.is_growth_scratch() or (held_item != missing() and item.is_growth_scratch()) { missing() } else {
+        found(value: self.pushed_into(base, item, item_arg, held_item == missing(), target))
+      }
+    },
+    m_vec_at(_) | m_vec_with_at_in_place(_) | m_vec_truncated_in_place(_) | m_byte_at()
+      | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_) | m_rotate_left(_) | m_function_hash()
+      | m_fn_case_index() | m_function_at(_, _) | m_function_hash_at(_, _)
+      | m_simd_splat(_) | m_simd_load_le(_) | m_simd_lane(_) | m_simd_bitcast()
+      | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+      | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+      | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+      | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+      | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+      | m_function_count(_) | m_fn_case_of(_)
+      | m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke() | m_raw_word()
+      | m_raw_kernel_call() | m_extern(_) | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy()
+      | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at() | m_heap_size() | m_byte() | m_opaque(_)
+      | m_slice() | m_no_entity() | m_no_pointer() | m_expect()
+      | m_compared_int(_) | m_compared_bytes() | m_closure(_)
+      | m_vec_empty() | m_vec_with_capacity(_) | m_vec_with_at(_)
+      | m_vec_pushed(_) | m_vec_truncated(_) | m_simd_to_bytes() => missing()
+  }
+}
+
+fn is_growth_scratch(self: i64) -> bool {
+  self == register_rax@compiler/codegen/x86 or self == register_rcx@compiler/codegen/x86 or self == register_rdx@compiler/codegen/x86
+}
+
+fn moved_unless_same(target: i64, source: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if target == source { c_empty() } else { mov_registers@compiler/codegen/x86(target, source) }
+}
+
+fn pushed_into(self: map[bytes, place@compiler/codegen/places], base: i64, item: i64, item_arg: atom@compiler/ir/tree, load_item: bool, target: i64)
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rax = register_rax@compiler/codegen/x86;
+  let rcx = register_rcx@compiler/codegen/x86;
+  let rdx = register_rdx@compiler/codegen/x86;
+  let item_loaded = if load_item { self.loaded_into@compiler/codegen/places(rdx, item_arg) } else { c_empty() };
+  let fast = stored_at_index@compiler/codegen/function/body/inline(base, rcx, item)
+    .seq4(plus_number@compiler/codegen/x86(rcx, 1), stored@compiler/codegen/x86(base, 0, rcx), moved_unless_same(target, base));
+  let slow = mov_registers@compiler/codegen/x86(rax, base)
+    .seq5(moved_unless_same(rdx, item), vec_grown_in_place@compiler/codegen/function/body/inline(), stored_at_index@compiler/codegen/function/body/inline(rax, rcx, rdx),
+      plus_number@compiler/codegen/x86(rcx, 1))
+    .seq4(stored@compiler/codegen/x86(rax, 0, rcx), moved_unless_same(target, rax), jmp_over@compiler/codegen/x86(fast.size()));
+  item_loaded
+    .seq5(loaded@compiler/codegen/x86(rcx, base, 0), comparing@compiler/codegen/x86().applied_from_field(rcx, base, vec_cap_disp@compiler/codegen/places),
+      jump_over@compiler/codegen/x86(if_below@compiler/codegen/x86, slow.size()), slow)
+    .seq(fast)
+}
+
 fn register_holding(self: map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> maybe[i64] {
   match self.source_of@compiler/codegen/function/operators(a) {
     found(s) => match s {

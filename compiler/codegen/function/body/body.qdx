@@ -54,8 +54,64 @@ fn switched(self: fn_info@compiler/codegen/function/state, env: map[bytes, place
 fn emitted_if(self: fn_info@compiler/codegen/function/state, env: map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending@compiler/codegen/function/operators, cond: atom@compiler/ir/tree,
   then_term: term@compiler/ir/tree, else_term: term@compiler/ir/tree, into: maybe[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
-  let then_code = self.emitted_term_to(env, depth, tail, then_term, into).seq(self.past@compiler/codegen/function/body/fields(tail, else_code.size()));
-  self.branch(env, depth, p, cond, false, then_code.size()).seq3(then_code, else_code)
+  if else_code.only_loops_back() and env.compare_of(p, cond) != missing() {
+    env.looped_back(p, cond, false).seq(self.emitted_term_to(env, depth, tail, then_term, into))
+  } else {
+    let then_code = self.emitted_term_to(env, depth, tail, then_term, into);
+    if then_code.only_loops_back() and env.compare_of(p, cond) != missing() {
+      env.looped_back(p, cond, true).seq(else_code)
+    } else {
+      let then_past = then_code.seq(self.past@compiler/codegen/function/body/fields(tail, else_code.size()));
+      self.branch(env, depth, p, cond, false, then_past.size()).seq3(then_past, else_code)
+    }
+  }
+}
+
+fn only_loops_back(self: code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> bool {
+  match self {
+    c_seq(_, first, second) => (first.is_nothing() and second.only_loops_back()) or (second.is_nothing() and first.only_loops_back()),
+    c_jump_to_body_start(opcode) => opcode == jump_opcode@compiler/codegen/x86,
+    c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _) | c_rip(_, _) | c_rel64(_)
+      | c_relative(_, _) | c_site(_, _, _, _) | c_frame_slot(_) => false
+  }
+}
+
+fn is_nothing(self: code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> bool {
+  match self {
+    c_seq(_, first, second) => first.is_nothing() and second.is_nothing(),
+    c_empty() => true,
+    c_raw(_) | c_data(_) | c_repeat(_) | c_call(_) | c_branch(_, _) | c_rip(_, _) | c_rel64(_)
+      | c_relative(_, _) | c_site(_, _, _, _) | c_jump_to_body_start(_) | c_frame_slot(_) => false
+  }
+}
+
+fn compare_of(self: map[bytes, place@compiler/codegen/places], p: pending@compiler/codegen/function/operators, cond: atom@compiler/ir/tree) -> maybe[value@compiler/ir/tree] {
+  match p.compares.value_of(cond.atom_name@compiler/codegen/places()?) {
+    found(v) => match v.kind {
+      v_compare(_, _, _, _) => found(value: v),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_if(_, _, _)
+        | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+        | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+    },
+    missing() => missing()
+  }
+}
+
+fn looped_back(self: map[bytes, place@compiler/codegen/places], p: pending@compiler/codegen/function/operators, cond: atom@compiler/ir/tree, when: bool)
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self.compare_of(p, cond) {
+    found(v) => match v.kind {
+      v_compare(op, compared, left, right) => {
+        let condition = op.condition_of@compiler/codegen/function/operators(compared);
+        self.atom_flags@compiler/codegen/function/operators(compared, left, right)
+          .seq(c_jump_to_body_start(opcode: if when { jump_when@compiler/codegen/x86(condition) } else { jump_unless@compiler/codegen/x86(condition) }))
+      },
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _) | v_if(_, _, _)
+        | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+        | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => panic("a loop branch reached the emitter without a compare")
+    },
+    missing() => panic("a loop branch reached the emitter without a compare")
+  }
 }
 
 fn branch(self: fn_info@compiler/codegen/function/state, env: map[bytes, place@compiler/codegen/places], depth: i64, p: pending@compiler/codegen/function/operators, cond: atom@compiler/ir/tree, when: bool, distance: i64)
@@ -189,8 +245,12 @@ fn value_to(self: fn_info@compiler/codegen/function/state, env: map[bytes, place
       v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, found(value: target)),
       v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, found(value: target)),
       v_block(body) => self.emitted_term_to(env, depth, false, body, found(value: target)),
+      v_builtin(which, args) => match env.builtin_into(which, args, target) {
+        found(direct) => direct,
+        missing() => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax@compiler/codegen/x86(target))
+      },
       v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_short(_, _, _)
-        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
         | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) =>
         self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax@compiler/codegen/x86(target))
     }
@@ -226,8 +286,21 @@ fn emitted_steps(self: fn_info@compiler/codegen/function/state, env: map[bytes, 
             }
           }
         } else if made and self.shapes.read_next@compiler/codegen/function/regalloc(p, name, later, result) {
-          self.with_fields_tail@compiler/codegen/function/body/fields(false).emitted_value(env, depth, false, p.for_let(name), bound)
-            .seq(self.emitted_steps(env.with_entry(name, in_rax()), depth, tail, p, later, result, into))
+          let folded_result = match later {
+            nil() => match into {
+              found(target) => env.load_folded(p, name, bound, result, target),
+              missing() => missing()
+            },
+            cons(_, _) => missing()
+          };
+          match folded_result {
+            found(code) => code,
+            missing() => match self.fused_load(env, p, name, bound, later) {
+              found(fused) => fused.code.seq(self.emitted_steps(fused.env, depth, tail, p, fused.later, result, into)),
+              missing() => self.with_fields_tail@compiler/codegen/function/body/fields(false).emitted_value(env, depth, false, p.for_let(name), bound)
+                .seq(self.emitted_steps(env.with_entry(name, in_rax()), depth, tail, p, later, result, into))
+            }
+          }
         } else if made and self.unread.contains(name) {
           self.emitted_steps(env, depth, tail, p, later, result, into)
         } else { match self.registers.value_of(name) {
@@ -263,6 +336,89 @@ fn emitted_steps(self: fn_info@compiler/codegen/function/state, env: map[bytes, 
           self.emitted_steps(taken.env, depth + taken.pushed, tail, p, later, result, into))
       }
     }
+  }
+}
+
+record fused { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: map[bytes, place@compiler/codegen/places], later: list[step@compiler/ir/tree] }
+
+fn word_load(self: value@compiler/ir/tree) -> maybe[list[atom@compiler/ir/tree]] {
+  match self.kind {
+    v_builtin(which, args) => match which {
+      m_vec_at_unchecked(elem) => if elem.lives_in_ymm() { missing() } else { found(value: args) },
+      m_vec_at(_) | m_vec_with_at_in_place(_) | m_vec_truncated_in_place(_) | m_vec_truncated_unchecked(_) | m_byte_at() | m_byte_at_unchecked()
+        | m_len() | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_) | m_rotate_left(_) | m_function_hash()
+        | m_fn_case_index() | m_function_at(_, _) | m_function_hash_at(_, _)
+        | m_simd_splat(_) | m_simd_load_le(_) | m_simd_lane(_) | m_simd_bitcast()
+        | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
+        | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
+        | m_simd_ror(_) | m_simd_cmpeq(_) | m_simd_cmpgt(_) | m_simd_movemask() | m_simd_eq()
+        | m_simd_ne() | m_simd_shuffle_bytes() | m_simd_unpack_lo32() | m_simd_unpack_hi32()
+        | m_simd_unpack_lo64() | m_simd_unpack_hi64() | m_simd_permute_lo128() | m_simd_permute_hi128()
+        | m_function_count(_) | m_fn_case_of(_)
+        | m_halt() | m_stop() | m_raw_alloc() | m_raw_addr() | m_raw_peek() | m_heap_offset() | m_page_offset() | m_raw_poke() | m_raw_word()
+        | m_raw_kernel_call() | m_extern(_) | m_raw_pages() | m_raw_pages_freed() | m_raw_counted() | m_raw_args() | m_raw_store() | m_raw_copy()
+        | m_raw_offset() | m_raw_number_of() | m_raw_pointer_at() | m_heap_size() | m_byte() | m_opaque(_)
+        | m_slice() | m_no_entity() | m_no_pointer() | m_expect()
+        | m_compared_int(_) | m_compared_bytes() | m_closure(_)
+        | m_vec_empty() | m_vec_with_capacity(_) | m_vec_with_at(_)
+        | m_vec_pushed(_) | m_vec_truncated(_) | m_vec_pushed_in_place(_) | m_simd_to_bytes() => missing()
+    },
+    v_block(body) => if body.steps == [] { body.result.word_load() } else { missing() },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn memory_operation(self: arith_op@compiler/check/checked, loaded_on_right: bool) -> maybe[operation@compiler/codegen/x86] {
+  match self {
+    arith_add() => found(value: adding@compiler/codegen/x86()),
+    arith_mul() => found(value: multiplying@compiler/codegen/x86()),
+    arith_bit_or() => found(value: merging@compiler/codegen/x86()),
+    arith_bit_xor() => found(value: flipping@compiler/codegen/x86()),
+    arith_sub() => if loaded_on_right { found(value: subtracting@compiler/codegen/x86()) } else { missing() },
+    arith_bit_and() | arith_div() | arith_mod() | arith_shift_left() | arith_shift_right() | arith_shift_right_zero()
+      | arith_append() | arith_and() | arith_or() => missing()
+  }
+}
+
+fn fused_load(self: fn_info@compiler/codegen/function/state, env: map[bytes, place@compiler/codegen/places], p: pending@compiler/codegen/function/operators,
+  name: bytes, bound: value@compiler/ir/tree, later: list[step@compiler/ir/tree]) -> maybe[fused] {
+  match later {
+    nil() => missing(),
+    cons(next, rest) => match next {
+      st_let(next_name, next_made, next_bound) =>
+        if p.deferred(next_name, next_made, next_bound) != missing() or self.ymm_vars.contains(next_name) { missing() } else {
+          let code = env.load_folded(p, name, bound, next_bound, self.registers.value_of(next_name)?)?;
+          found(value: fused(code: code, env: env.with_entry(next_name, in_register(number: self.registers.value_of(next_name)?)), later: rest))
+        },
+      st_run(_) | st_fields(_, _) => missing()
+    }
+  }
+}
+
+fn load_folded(self: map[bytes, place@compiler/codegen/places], p: pending@compiler/codegen/function/operators, name: bytes,
+  bound: value@compiler/ir/tree, reader: value@compiler/ir/tree, target: i64) -> maybe[code@compiler/codegen/x86[destination@compiler/codegen/destination]] {
+  let loaded = bound.word_load()?;
+  let base = self.register_holding(loaded.atom_at@compiler/codegen/function/operators(0))?;
+  let index = self.register_holding(loaded.atom_at@compiler/codegen/function/operators(1))?;
+  match reader.kind {
+    v_binary(op, kind, _, left, right) => {
+      let wide = (kind == ik_i64@compiler/source() or kind == ik_u64@compiler/source()) and arith_is_wide@compiler/codegen/function/operators(kind, p);
+      let on_right = right.is_named@compiler/codegen/function/regalloc(name) and not left.is_named@compiler/codegen/function/regalloc(name);
+      let on_left = left.is_named@compiler/codegen/function/regalloc(name) and not right.is_named@compiler/codegen/function/regalloc(name);
+      let other = if on_right { left } else { right };
+      let operation = op.memory_operation(on_right)?;
+      if index == 4 or index == 12 or not wide or not (on_right or on_left) or p.add_const_of(other) != missing() { missing() } else {
+        let applied = operation.applied_from_index(target, base, index, vec_hdr@compiler/codegen/places);
+        if self.source_of@compiler/codegen/function/operators(other).is_register@compiler/codegen/function/operators(target) { found(value: applied) }
+        else if target == base or target == index { missing() }
+        else { found(value: self.moved_into@compiler/codegen/function/operators(target, other).seq(applied)) }
+      }
+    },
+    v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
   }
 }
 
