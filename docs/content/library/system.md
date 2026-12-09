@@ -131,12 +131,22 @@ fn main() -> i64 { word_bits@core/machine }
 
 ## Linux
 
-In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from `core` and `word_size` from `core/machine`. A program that calls Linux this way runs only on Linux, so code meant for every OS uses `std/io` and `std/process` instead.
+In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from `core` and `word_size` from `core/machine`. Its functions, which call Linux, are declared in the `linux` branch of a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}), so only code in a `linux` branch can call them, and a call from anywhere else is refused on every machine. Its numbers are constants that any code can read. Code meant for every OS uses `std/io` and `std/process` instead.
 
 ```qdx
+target os {
+  linux => {
+    fn written(message: bytes) -> i64 using (io) {
+      kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_number_of(raw_addr(message)), message.len())
+    }
+  },
+  windows => {
+    fn written(message: bytes) -> i64 using (io) { print(message) }
+  }
+}
+
 fn main() -> i64 {
-  let message = "written by the kernel\n";
-  kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_number_of(raw_addr(message)), message.len());
+  written("written by the kernel\n");
   0
 }
 ```
@@ -171,7 +181,7 @@ One helper passes this program's environment to a program it starts.
 
 ## Windows
 
-In `std/os/windows/`, a directory of its own, holding what only Windows has. A program writes each of these names with the address `@std/os/windows`. Its functions are those of `ntdll.dll`, and `CreateProcessW` of `kernel32.dll`, which starts another program, since a process made through `ntdll.dll` alone is not registered with the Windows subsystem. Each is declared in an [`extern` block for the library]({{< relref "/language/modules#calling-a-system-library" >}}) under `io`, so a Linux build that reaches one is refused, and code meant for every OS uses `std/io` instead.
+In `std/os/windows/`, a directory of its own, holding what only Windows has. A program writes each of these names with the address `@std/os/windows`. Its functions are those of `ntdll.dll`, and `CreateProcessW` of `kernel32.dll`, which starts another program, since a process made through `ntdll.dll` alone is not registered with the Windows subsystem. Each is declared in an [`extern` block for the library]({{< relref "/language/modules#calling-a-system-library" >}}) under `io`, in the `windows` branch of a `target os` block with the functions here that call them, so only code in a `windows` branch can call them, and a call from anywhere else is refused on every machine. Its numbers, `unicode_string_of`, `object_attributes` and `most_text_bytes` only lay out memory or count, so any code can use them and their tests run on every machine. Code meant for every OS uses `std/io` instead.
 
 ```qdx
 target os {

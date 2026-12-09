@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **9 December 2026**
 
+- **Breaking:** the functions of `std/os/linux` and `std/os/windows`, which call their OS, can be called only from a `target os` branch for that OS, and a call from anywhere else is refused on every machine. A program that called `kernel_call@std/os/linux` from `main` moves the call into a function declared in a `linux` branch. Their constants, and the functions of `std/os/windows` that only lay out memory or count, can still be used anywhere.
+
 - `qdx build --symbols` for `x86_64-windows` writes a program database beside the executable, `app.pdb` for `app.exe`, which names each function and its place for WinDbg, Visual Studio and WPA. The executable names the database and the GUID it was built with, taken from the hash it is sealed with, so two builds of one program write the same two files. Before this the flag did nothing for a Windows build.
 
 - A Windows program's stack grows as deep as memory allows, where it stopped at the 1 GiB the PE header reserved. `main` runs on a stack of its own that Windows grows page by page, and at the end of each reservation a handler reserves the addresses below or moves the stack to one twice the size, as on Linux. A recursion 50,000,000 calls deep takes 0.73 s. Every call into Windows first makes sure 64 KiB of stack is committed, which costs five instructions when it is, so the stack never grows or moves inside Windows code. The first thread reserves 1 MiB, Microsoft's default.
