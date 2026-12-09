@@ -1,0 +1,153 @@
+const quote_mark = '"'
+
+const backslash = '\\'
+
+fn is_blank(self: u8) -> bool { self == ' ' or self == '\t' }
+
+record split { done: list[bytes], word: list[bytes], quoted: bool }
+
+fn with_text(self: split, text: bytes) -> split {
+  if text.len() == 0 { self } else { self with { word: cons(head: text, tail: self.word) } }
+}
+
+fn word_ended(self: split) -> list[bytes] { cons(head: self.word.reversed().joined(""), tail: self.done) }
+
+pub fn arguments_in_command_line(line: bytes) -> list[bytes] {
+  if line.len() == 0 { [] } else {
+    let name_end = program_name_end(line, 0, false);
+    cons(head: line.slice(0, name_end).without_quote_marks(),
+      tail: words_from(line, blanks_skipped(line, name_end), split(done: [], word: [], quoted: false)))
+  }
+}
+test arguments_in_command_line_takes_the_program_name_without_escapes {
+  arguments_in_command_line("\"C:\\a b\\p.exe\" x") == ["C:\\a b\\p.exe", "x"]
+    and arguments_in_command_line("C:\\p\\\".exe") == ["C:\\p\\.exe"]
+}
+test arguments_in_command_line_splits_at_runs_of_blanks {
+  arguments_in_command_line("p a  \tb ") == ["p", "a", "b"] and arguments_in_command_line("") == []
+}
+test arguments_in_command_line_keeps_blanks_inside_quotes {
+  arguments_in_command_line("p \"a b\" c\"d e\"f") == ["p", "a b", "cd ef"]
+}
+test arguments_in_command_line_halves_backslashes_only_before_a_quote {
+  arguments_in_command_line("p a\\b\\\\c") == ["p", "a\\b\\\\c"]
+    and arguments_in_command_line("p \\\"a\\\" \\\\\"b c\" \\\\\\\"d") == ["p", "\"a\"", "\\b c", "\\\"d"]
+}
+test arguments_in_command_line_reads_two_quotes_inside_quotes_as_one {
+  arguments_in_command_line("p \"a\"\"b\"") == ["p", "a\"b"]
+}
+test arguments_in_command_line_keeps_empty_quoted_arguments {
+  arguments_in_command_line("p \"\" x \"\"") == ["p", "", "x", ""]
+}
+
+fn program_name_end(line: bytes, at: i64, quoted: bool) -> i64 {
+  if at == line.len() { at } else {
+    let b = line.byte_at(at);
+    if b == quote_mark { program_name_end(line, at + 1, not quoted) }
+    else if b.is_blank() and not quoted { at }
+    else { program_name_end(line, at + 1, quoted) }
+  }
+}
+
+fn without_quote_marks(self: bytes) -> bytes { self.pieces_between_quotes(0, []).reversed().joined("") }
+
+fn pieces_between_quotes(self: bytes, start: i64, done: list[bytes]) -> list[bytes] {
+  let end = self.index_of_byte(quote_mark, start);
+  let with_piece = cons(head: self.slice(start, end), tail: done);
+  if end == self.len() { with_piece } else { self.pieces_between_quotes(end + 1, with_piece) }
+}
+
+fn blanks_skipped(line: bytes, at: i64) -> i64 {
+  if at < line.len() and line.byte_at(at).is_blank() { blanks_skipped(line, at + 1) } else { at }
+}
+
+fn backslashes_end(line: bytes, at: i64) -> i64 {
+  if at < line.len() and line.byte_at(at) == backslash { backslashes_end(line, at + 1) } else { at }
+}
+
+fn literal_end(line: bytes, at: i64, quoted: bool) -> i64 {
+  if at == line.len() { at } else {
+    let b = line.byte_at(at);
+    if b == quote_mark or b == backslash or (b.is_blank() and not quoted) { at } else { literal_end(line, at + 1, quoted) }
+  }
+}
+
+fn words_from(line: bytes, at: i64, s: split) -> list[bytes] {
+  if at == line.len() {
+    (if s.word != [] or s.quoted { s.word_ended() } else { s.done }).reversed()
+  } else {
+    let b = line.byte_at(at);
+    if b.is_blank() and not s.quoted {
+      words_from(line, blanks_skipped(line, at), split(done: s.word_ended(), word: [], quoted: false))
+    } else if b == backslash { s.backslashes_taken(line, at, backslashes_end(line, at)) }
+    else if b == quote_mark { s.quote_taken(line, at) }
+    else {
+      let end = literal_end(line, at, s.quoted);
+      words_from(line, end, s.with_text(line.slice(at, end)))
+    }
+  }
+}
+
+fn backslashes_taken(self: split, line: bytes, at: i64, end: i64) -> list[bytes] {
+  let count = end - at;
+  if end < line.len() and line.byte_at(end) == quote_mark {
+    let halved = self.with_text(line.slice(at, at + count / 2));
+    if count % 2 == 1 { words_from(line, end + 1, halved.with_text("\"")) } else { words_from(line, end, halved) }
+  } else { words_from(line, end, self.with_text(line.slice(at, end))) }
+}
+
+fn quote_taken(self: split, line: bytes, at: i64) -> list[bytes] {
+  let next = at + 1;
+  if not self.quoted { words_from(line, next, self with { quoted: true }) }
+  else if next < line.len() and line.byte_at(next) == quote_mark { words_from(line, next + 1, self.with_text("\"")) }
+  else { words_from(line, next, self with { quoted: next == line.len() }) }
+}
+
+fn item_at(self: list[bytes], index: i64) -> bytes {
+  match self {
+    nil() => "",
+    cons(head, tail) => if index == 0 { head } else { tail.item_at(index - 1) }
+  }
+}
+test item_at_counts_from_the_front {
+  ["a", "b", "c"].item_at(0) == "a" and ["a", "b", "c"].item_at(2) == "c"
+}
+
+target os {
+  linux => {
+    extern qdx {
+      fn raw_args() -> pointer using (arguments)
+    }
+
+    const count_word = 1
+
+    pub fn argument_count() -> i64 using (arguments) { raw_word(raw_args()) }
+
+    pub fn argument(index: i64) -> bytes using (arguments) {
+      bytes_from_zero_terminated@std/sys/fs(raw_pointer_word(raw_args().offset(word_size@core/machine * (count_word + index))))
+    }
+  },
+  windows => {
+    extern "ntdll.dll" {
+      fn RtlGetCurrentPeb() -> pointer using (arguments)
+      fn RtlUnicodeToUTF8N(text: pointer, text_bytes: u32, written: pointer, wide: pointer, wide_bytes: u32)
+        -> u32 using (arguments)
+    }
+
+    fn command_line() -> bytes using (arguments) {
+      let parameters = raw_pointer_word(RtlGetCurrentPeb().offset(peb_process_parameters_at@std/os/windows));
+      let line = parameters.offset(parameters_command_line_at@std/os/windows);
+      let wide_bytes = i64(u16(raw_word(line)));
+      let most = most_text_bytes@std/os/windows(wide_bytes);
+      let text = raw_alloc(most);
+      let written = raw_addr(raw_alloc(word_size@core/machine));
+      RtlUnicodeToUTF8N(raw_addr(text), u32(most), written, raw_pointer_word(line.offset(unicode_string_buffer_at@std/os/windows)),
+        u32(wide_bytes));
+      text.slice(0, i64(u32(raw_word(written))))
+    }
+
+    pub fn argument_count() -> i64 using (arguments) { arguments_in_command_line(command_line()).len() }
+
+    pub fn argument(index: i64) -> bytes using (arguments) { arguments_in_command_line(command_line()).item_at(index) }
+  }
+}
