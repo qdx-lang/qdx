@@ -1,0 +1,112 @@
+record known_numbers { numbers: map[bytes, i64], once: map[bytes, bool] }
+
+fn number_of(self: known_numbers, a: atom@compiler/ir/tree) -> maybe[i64] {
+  match a.kind {
+    a_int(value) => found(value: value),
+    a_var(name) => self.numbers.value_of(name),
+    a_bool(_) | a_bytes(_) | a_fn(_) => missing()
+  }
+}
+
+fn folded(self: arith_op@compiler/check/checked, left: i64, right: i64) -> maybe[i64] {
+  match self {
+    arith_add() => found(value: left + right),
+    arith_sub() => found(value: left - right),
+    arith_mul() => found(value: left * right),
+    arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() | arith_bit_and() | arith_bit_or()
+      | arith_bit_xor() | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => missing()
+  }
+}
+
+fn number_made(self: known_numbers, v: value@compiler/ir/tree) -> maybe[i64] {
+  match v.kind {
+    v_atom(a) => self.number_of(a),
+    v_binary(op, kind, _, left, right) => if kind != ik_i64@compiler/source() { missing() } else {
+      match self.number_of(left) {
+        found(l) => match self.number_of(right) {
+          found(r) => op.folded(l, r),
+          missing() => missing()
+        },
+        missing() => missing()
+      }
+    },
+    v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _) | v_if(_, _, _)
+      | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _)
+      | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => missing()
+  }
+}
+
+fn put_in(self: atom@compiler/ir/tree, k: known_numbers) -> atom@compiler/ir/tree {
+  match self.kind {
+    a_var(name) => match k.numbers.value_of(name) {
+      found(number) => atom@compiler/ir/tree(at: self.at, kind: a_int@compiler/ir/tree(value: number)),
+      missing() => self
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn put_in(self, k: known_numbers) -> self derived {
+  let rebuilt = build like self from state = k {
+    part(value: if type_holds[field.type, atom@compiler/ir/tree]() { field.value.put_in(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn put_in(self: term@compiler/ir/tree, k: known_numbers) -> term@compiler/ir/tree { self.steps.put_in_steps(k, [], self.result) }
+
+fn put_in_steps(self: list[step@compiler/ir/tree], k: known_numbers, done: list[step@compiler/ir/tree], result: value@compiler/ir/tree)
+  -> term@compiler/ir/tree {
+  match self {
+    nil() => term@compiler/ir/tree(steps: done.reversed(), result: result.put_in(k)),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let v = bound.put_in(k);
+        match if k.once.is_set@compiler/ir/tree(name) { k.number_made(v) } else { missing() } {
+          found(number) => tail.put_in_steps(k with { numbers: k.numbers.with_entry(name, number) }, done, result),
+          missing() => tail.put_in_steps(k, cons(head: st_let@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
+        }
+      },
+      st_run(ran) => tail.put_in_steps(k, cons(head: st_run@compiler/ir/tree(value: ran.put_in(k)), tail: done), result),
+      st_fields(names, bound) => tail.put_in_steps(k, cons(head: st_fields@compiler/ir/tree(names: names, value: bound.put_in(k)), tail: done), result)
+    }
+  }
+}
+
+fn has_number_let(self) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, step@compiler/ir/tree]() { field.value.has_number_let() } else { seen }
+  }
+}
+
+fn is_number(self: value@compiler/ir/tree) -> bool {
+  match self.kind {
+    v_atom(a) => match a.kind {
+      a_int(_) => true,
+      a_var(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
+      | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
+      | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => false
+  }
+}
+
+fn has_number_let(self: step@compiler/ir/tree) -> bool {
+  match self {
+    st_let(_, _, bound) => bound.is_number() or bound.has_number_let(),
+    others => derived self.has_number_let()
+  }
+}
+
+fn constants_funcs(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: if not head.body.has_number_let() { head } else {
+      head with { body: head.body.put_in(known_numbers(numbers: empty_map(), once: head.names_bound_once())) }
+    }, tail: tail.constants_funcs())
+  }
+}
+
+pub fn with_numbers_put_in(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().constants_funcs())
+}
