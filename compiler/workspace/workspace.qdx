@@ -86,14 +86,35 @@ fn module_tokens(module: bytes, read_from: bytes) -> module_loaded {
 
 record address_use { path: bytes, at: pos@compiler/source }
 
+fn starts_with_address(self: list[token@compiler/lex]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, _) => head.address_path_of().len() > 0
+  }
+}
+
 fn addresses_in(self: list[token@compiler/lex], uses: list[address_use]) -> list[address_use] {
   match self {
     nil() => uses,
-    cons(head, tail) => {
-      let path = head.address_path_of();
-      tail.addresses_in(if path.len() == 0 { uses } else { cons(head: address_use(path: path, at: head.at), tail: uses) })
-    }
+    cons(head, tail) =>
+      match head.kind {
+        tk_address(path) => tail.addresses_in(cons(head: address_use(path: path, at: head.at), tail: uses)),
+        tk_ident(name) =>
+          if tail.starts_with_address() { tail.addresses_in(uses) }
+          else {
+            match prelude_module_of@compiler/source(name) {
+              found(path) => tail.addresses_in(cons(head: address_use(path: path, at: head.at), tail: uses)),
+              missing() => tail.addresses_in(uses)
+            }
+          },
+        tk_int(_, _, _) | tk_bytes(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => tail.addresses_in(uses)
+      }
   }
+}
+test addresses_in_finds_explicit_and_bare_prelude_modules {
+  let tokens = tokenize@compiler/lex("app/main.qdx", "fn main() -> i64 { print(\"hi\"); print@other(); read_file@std/io(\"a\") }");
+  let paths = tokens.addresses_in([]).mapped(|u| u.path);
+  paths == ["std/io", "other", "std"]
 }
 
 fn addresses_in_files(self: list[list[token@compiler/lex]], uses: list[address_use])
@@ -177,37 +198,6 @@ pub record loaded_program {
   files: list[list[token@compiler/lex]],
   dirs: list[bytes],
   file_paths: list[bytes]
-}
-
-fn modules_loaded(self: list[list[token@compiler/lex]], loaded: map[bytes, bool]) -> map[bytes, bool] {
-  match self {
-    nil() => loaded,
-    cons(head, tail) => tail.modules_loaded(match head {
-      nil() => loaded,
-      cons(first, _) => loaded.with_entry(first.at.file.module_of@compiler/source(), true)
-    })
-  }
-}
-test modules_loaded_names_the_directory_of_each_file {
-  let files = [tokenize@compiler/lex("std/output.qdx", "const a = 1"), tokenize@compiler/lex("app/main.qdx", "")];
-  let loaded = files.modules_loaded(empty_map());
-  loaded.is_loaded("std") and loaded.is_loaded("app") and not loaded.is_loaded("core")
-}
-
-pub fn holds_prelude(self: loaded_program) -> bool {
-  self.files.modules_loaded(empty_map()).is_loaded(prelude_module@compiler/source)
-}
-test holds_prelude_holds_once_a_file_of_the_root_of_std_is_loaded {
-  let app = loaded_program(module: "app", files: [tokenize@compiler/lex("app/main.qdx", "")], dirs: [], file_paths: []);
-  let with_std = app with { files: cons(head: tokenize@compiler/lex("std/output.qdx", ""), tail: app.files) };
-  with_std.holds_prelude() and not app.holds_prelude()
-}
-
-pub fn with_prelude(self: loaded_program) -> loaded_program using (io) {
-  let wanted = [address_use(path: prelude_module@compiler/source, at: pos@compiler/source(file: "", line: 0, col: 0))];
-  let extra = wanted.reached(self.files.modules_loaded(empty_map()));
-  self with { files: self.files ++ extra.files, dirs: self.dirs ++ extra.dirs,
-    file_paths: self.file_paths ++ extra.file_paths }
 }
 
 pub fn loaded_program_at(path: bytes, root: bytes) -> loaded_program using (io) {

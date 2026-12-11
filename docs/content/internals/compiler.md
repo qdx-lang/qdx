@@ -19,7 +19,7 @@ The compiler is a qdx program in `compiler/`. It reads source files and writes o
 | `compiler/report` | `fail`, `fail_all`, `fail_program`, `format_error`, `position_text`, `core_addressed` | Formatting and writing errors and ending the compiler. |
 | `compiler/lex` | `token`, `tokenize`, `address_path_of` | Turning the bytes of a file into tokens, each with its file, line and column. |
 | `compiler/check/builtins` | The built-in functions' signatures and the names, unions and signatures a world declaration makes. | What the resolver and the checker both need to know about names no source file declares. |
-| `compiler/workspace` | `loaded_program_at`, `with_prelude`, `holds_prelude`, `directory_of`, `trimmed_program` | Reading the program's directory, `core` and every directory an address reaches, and the root of `std` when a bare name needs it. |
+| `compiler/workspace` | `loaded_program_at`, `directory_of`, `trimmed_program` | Reading the program's directory, `core`, every directory an address reaches, and any curated prelude module a bare name references. |
 | `compiler/parse` | `parse_program` | Recursive descent from tokens to one syntax tree for the program, with the world runtime in `parse/runtime/` added to a program that declares a world. |
 | `compiler/resolve` | `with_names_resolved`, `program_suggestions` | Turning every name in a body into the identity it means, the rules for `pub`, and the rule that no two directories depend on each other. |
 | `compiler/check/checked` | The checked tree, and the record and union shapes it carries. | What the checker gives lowering, and the shapes the code generator reads. |
