@@ -6,7 +6,10 @@ pub record spawn_failure { step: child_step, failure: os_failure@std/sys/fs }
 
 pub union watch_end { watch_exited(status: i64), watch_timed_out(), watch_interrupted() }
 
-pub record child_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
+pub record child_usage {
+  status: i64, cpu_microseconds: i64, user_microseconds: i64, system_microseconds: i64,
+  minor_faults: i64, peak_memory_bytes: i64
+}
 
 const cpus_per_mask_word = 64
 
@@ -83,12 +86,16 @@ test failure_of_error_maps_win32_errors {
     and failure_of_error(u32(bad_executable)) == other_failure@std/sys/fs(code: bad_executable)
 }
 
-fn usage_of_windows(status: i64, kernel_ticks: i64, user_ticks: i64, page_faults: i64) -> child_usage {
+fn usage_of_windows(status: i64, kernel_ticks: i64, user_ticks: i64, page_faults: i64, peak_bytes: i64) -> child_usage {
+  let user_us = user_ticks / ticks_per_microsecond@std/os/windows;
+  let sys_us = kernel_ticks / ticks_per_microsecond@std/os/windows;
   child_usage(status: status, cpu_microseconds: (kernel_ticks + user_ticks) / ticks_per_microsecond@std/os/windows,
-    minor_faults: page_faults)
+    user_microseconds: user_us, system_microseconds: sys_us, minor_faults: page_faults, peak_memory_bytes: peak_bytes)
 }
 test usage_of_windows_counts_both_times_in_microseconds {
-  usage_of_windows(3, 25, 15, 9) == child_usage(status: 3, cpu_microseconds: 4, minor_faults: 9)
+  usage_of_windows(3, 25, 15, 9, 4096)
+    == child_usage(status: 3, cpu_microseconds: 4, user_microseconds: 1, system_microseconds: 2,
+      minor_faults: 9, peak_memory_bytes: 4096)
 }
 
 fn relative_timeout(milliseconds: i64) -> i64 { -(milliseconds * ticks_per_millisecond@std/os/windows) }
@@ -532,10 +539,15 @@ target os {
 
     fn usage_from(r: i64, status: bytes, usage: bytes) -> result[child_usage, os_failure@std/sys/fs] {
       if r < 0 { err(error: failure_of@std/sys/fs(r)) } else {
+        let user_us = usage.microseconds_at(usage_user_time_offset@std/os/linux);
+        let sys_us = usage.microseconds_at(usage_system_time_offset@std/os/linux);
         ok(value: child_usage(status: status.status_in(),
-          cpu_microseconds: usage.microseconds_at(usage_user_time_offset@std/os/linux)
-            + usage.microseconds_at(usage_system_time_offset@std/os/linux),
-          minor_faults: raw_word(raw_addr(usage).offset(usage_minor_faults_offset@std/os/linux))))
+          cpu_microseconds: user_us + sys_us,
+          user_microseconds: user_us,
+          system_microseconds: sys_us,
+          minor_faults: raw_word(raw_addr(usage).offset(usage_minor_faults_offset@std/os/linux)),
+          peak_memory_bytes: raw_word(raw_addr(usage).offset(usage_max_rss_offset@std/os/linux))
+            * bytes_per_kibibyte@std/os/linux))
       }
     }
     test usage_from_decodes_cpu_time_and_faults {
@@ -545,8 +557,11 @@ target os {
       raw_store(at.offset(usage_user_time_offset@std/os/linux + time_value_microseconds_offset@std/os/linux), 200);
       raw_store(at.offset(usage_system_time_offset@std/os/linux), 2);
       raw_store(at.offset(usage_system_time_offset@std/os/linux + time_value_microseconds_offset@std/os/linux), 300);
+      raw_store(at.offset(usage_max_rss_offset@std/os/linux), 16);
       raw_store(at.offset(usage_minor_faults_offset@std/os/linux), 9);
-      usage_from(0, 3.status_word(0), u) == ok(value: child_usage(status: 3, cpu_microseconds: 3000500, minor_faults: 9))
+      usage_from(0, 3.status_word(0), u)
+        == ok(value: child_usage(status: 3, cpu_microseconds: 3000500, user_microseconds: 1000200,
+          system_microseconds: 2000300, minor_faults: 9, peak_memory_bytes: 16384))
         and usage_from(-error_access@std/os/linux, 0.status_word(0), u) == err(error: denied@std/sys/fs())
     }
 
@@ -764,7 +779,8 @@ target os {
       let counters = information_of(self.handle, process_vm_counters@std/os/windows, vm_counters_size@std/os/windows)?;
       ok(value: usage_of_windows(status, raw_word(times.offset(times_kernel_at@std/os/windows)),
         raw_word(times.offset(times_user_at@std/os/windows)),
-        i64(u32(raw_word(counters.offset(vm_page_faults_at@std/os/windows))))))
+        i64(u32(raw_word(counters.offset(vm_page_faults_at@std/os/windows)))),
+        raw_word(counters.offset(vm_peak_working_set_at@std/os/windows))))
     }
 
     pub fn wait_usage(self: child) -> result[child_usage, os_failure@std/sys/fs] using (io) {
