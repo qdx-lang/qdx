@@ -107,7 +107,10 @@ The rest is in `std/process/process.qdx`. Every name here takes the address `@st
 ```text
 union run_outcome { exited(status: i64), interrupted() }
 union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
-record program_usage { status: i64, cpu_microseconds: i64, minor_faults: i64 }
+record program_usage {
+  status: i64, cpu_microseconds: i64, user_microseconds: i64, system_microseconds: i64,
+  minor_faults: i64, peak_memory_bytes: i64
+}
 ```
 
 This program runs itself once more with an argument, and the second run stops with status 7.
