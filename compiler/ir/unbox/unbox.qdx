@@ -20,6 +20,8 @@ ambient mut unbox_pinned: list[bytes]
 
 ambient mut unbox_done: list[step@compiler/ir/tree]
 
+ambient mut unbox_dropped_reads: map[bytes, bool]
+
 fn fresh_unbox_id() -> i64 {
   let n = unbox_next;
   unbox_next = n + 1;
@@ -658,7 +660,7 @@ fn has_record_block(self: step@compiler/ir/tree) -> bool {
   }
 }
 
-record pruning { used: map[bytes, bool], pinned: map[bytes, bool], removing: bool }
+record pruning { used: map[bytes, bool], pinned: map[bytes, bool] }
 
 fn pruned(self, p: pruning) -> self derived {
   let rebuilt = build like self from state = p {
@@ -672,39 +674,56 @@ fn pruned(self: list[step@compiler/ir/tree], p: pruning) -> list[step@compiler/i
     nil() => [],
     cons(head, tail) => match head {
       st_let(name, made, bound) =>
-        if p.removing and bound.is_pure() and not p.used.contains(name) { tail.pruned(p) }
-        else {
-          cons(head: st_let@compiler/ir/tree(name: name,
-            made: made and not (p.pinned.contains(name) and (p.used.contains(name) or not bound.is_quiet())),
-            value: bound.pruned(p)),
-            tail: tail.pruned(p))
-        },
+        cons(head: st_let@compiler/ir/tree(name: name,
+          made: made and not (p.pinned.contains(name) and (p.used.contains(name) or not bound.is_quiet())),
+          value: bound.pruned(p)),
+          tail: tail.pruned(p)),
       st_run(ran) => cons(head: st_run@compiler/ir/tree(value: ran.pruned(p)), tail: tail.pruned(p)),
       st_fields(names, bound) => cons(head: st_fields@compiler/ir/tree(names: names, value: bound.pruned(p)), tail: tail.pruned(p))
     }
   }
 }
 
-fn dead_pins(self, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] derived {
-  fold field in self from s = pinned { if type_holds[field.type, term@compiler/ir/tree]() { field.value.dead_pins(used, s) } else { s } }
-}
-
-fn dead_pins_in_steps(self: list[step@compiler/ir/tree], used: map[bytes, bool], pinned: map[bytes, bool], result: value@compiler/ir/tree)
-  -> map[bytes, bool] {
-  match self {
-    nil() => result.dead_pins(used, pinned),
-    cons(head, tail) => match head {
-      st_let(name, _, bound) =>
-        if bound.is_pure() and not used.contains(name) { tail.dead_pins_in_steps(used, bound.names_read@compiler/ir/tree(pinned), result) }
-        else { tail.dead_pins_in_steps(used, bound.dead_pins(used, pinned), result) },
-      st_run(ran) => tail.dead_pins_in_steps(used, ran.dead_pins(used, pinned), result),
-      st_fields(_, bound) => tail.dead_pins_in_steps(used, bound.dead_pins(used, pinned), result)
-    }
+fn unread_dropped(self, read_later: map[bytes, bool]) -> part[self, map[bytes, bool]] using (unbox_dropped_reads) derived {
+  build like self from state = read_later {
+    if type_holds[field.type, atom@compiler/ir/tree]() { field.value.unread_dropped(state) }
+    else { part(value: field.value, state: state) }
   }
 }
 
-fn dead_pins(self: term@compiler/ir/tree, used: map[bytes, bool], pinned: map[bytes, bool]) -> map[bytes, bool] {
-  self.steps.dead_pins_in_steps(used, pinned, self.result)
+fn unread_dropped(self: atom@compiler/ir/tree, read_later: map[bytes, bool]) -> part[atom@compiler/ir/tree, map[bytes, bool]] {
+  part(value: self, state: self.names_read@compiler/ir/tree(read_later))
+}
+
+fn unread_dropped(self: term@compiler/ir/tree, read_later: map[bytes, bool]) -> part[term@compiler/ir/tree, map[bytes, bool]] {
+  let result = self.result.unread_dropped(read_later);
+  let steps = self.steps.reversed().read_steps_kept(result.state, []);
+  part(value: term@compiler/ir/tree(steps: steps.value, result: result.value), state: steps.state)
+}
+
+fn read_steps_kept(self: list[step@compiler/ir/tree], read_later: map[bytes, bool], kept: list[step@compiler/ir/tree])
+  -> part[list[step@compiler/ir/tree], map[bytes, bool]] {
+  match self {
+    nil() => part(value: kept, state: read_later),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) =>
+        if bound.is_pure() and not read_later.contains(name) {
+          unbox_dropped_reads = bound.names_read@compiler/ir/tree(unbox_dropped_reads);
+          tail.read_steps_kept(read_later, kept)
+        } else {
+          let inner = bound.unread_dropped(read_later);
+          tail.read_steps_kept(inner.state, cons(head: st_let@compiler/ir/tree(name: name, made: made, value: inner.value), tail: kept))
+        },
+      st_run(ran) => {
+        let inner = ran.unread_dropped(read_later);
+        tail.read_steps_kept(inner.state, cons(head: st_run@compiler/ir/tree(value: inner.value), tail: kept))
+      },
+      st_fields(names, bound) => {
+        let inner = bound.unread_dropped(read_later);
+        tail.read_steps_kept(inner.state, cons(head: st_fields@compiler/ir/tree(names: names, value: inner.value), tail: kept))
+      }
+    }
+  }
 }
 
 fn as_set(self: list[bytes], set: map[bytes, bool]) -> map[bytes, bool] {
@@ -756,11 +775,11 @@ fn unboxed_func(self: ir_func@compiler/ir/tree, plans: map[bytes, list[param_pla
     let t = context.rewritten_term(self.body, []);
     (t, unbox_pinned)
   };
-  let used = body_term.names_read@compiler/ir/tree(empty_map());
-  let pinned = body_term.dead_pins(used, raw_pinned.as_set(empty_map()));
-  let pruned = body_term.pruned(pruning(used: used, pinned: empty_map(), removing: true));
-  self with { params: params, param_ymm: param_ymm,
-    body: pruned.pruned(pruning(used: pruned.names_read@compiler/ir/tree(empty_map()), pinned: pinned, removing: false)) }
+  let (swept, pinned) = with mut unbox_dropped_reads = raw_pinned.as_set(empty_map()) {
+    let t = body_term.unread_dropped(empty_map());
+    (t, unbox_dropped_reads)
+  };
+  self with { params: params, param_ymm: param_ymm, body: swept.value.pruned(pruning(used: swept.state, pinned: pinned)) }
 }
 
 fn unboxed_funcs(self: list[ir_func@compiler/ir/tree], plans: map[bytes, list[param_plan]], forwarding: map[bytes, bool])
