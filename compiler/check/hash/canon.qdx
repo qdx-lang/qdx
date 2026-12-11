@@ -36,8 +36,74 @@ const tag_k_switch = 70
 const tag_k_try = 71
 const tag_k_closure = 72
 
+union scc_piece {
+  sp_bytes(data: bytes),
+  sp_ref(label: bytes)
+}
+
+record scc_buf {
+  cur: list[bytes],
+  pieces: list[scc_piece]
+}
+
+fn flushed_buf(self: scc_buf) -> list[scc_piece] {
+  match self.cur {
+    nil() => self.pieces.reversed(),
+    cons(_, _) => cons(head: sp_bytes(data: self.cur.reversed().joined("")), tail: self.pieces).reversed()
+  }
+}
+
+union hash_sink {
+  hs_digest(d: digest@std/crypto/blake3),
+  hs_record(buf: scc_buf)
+}
+
+impl hasher for hash_sink {
+  fn mixed(self: hash_sink, value: i64) -> hash_sink {
+    match self {
+      hs_digest(d) => hs_digest(d: d.mixed(value)),
+      hs_record(buf) => hs_record(buf: buf with { cur: cons(head: value.to_le_bytes(), tail: buf.cur) })
+    }
+  }
+
+  fn mixed_bytes(self: hash_sink, data: bytes) -> hash_sink {
+    match self {
+      hs_digest(d) => hs_digest(d: d.mixed_bytes(data)),
+      hs_record(buf) => hs_record(buf: buf with { cur: cons(head: data, tail: cons(head: data.len().to_le_bytes(), tail: buf.cur)) })
+    }
+  }
+}
+
+fn sink_record_ref(self: hash_sink, label: bytes) -> hash_sink {
+  match self {
+    hs_digest(_) => self,
+    hs_record(buf) => {
+      let next_pieces = match buf.cur {
+        nil() => cons(head: sp_ref(label: label), tail: buf.pieces),
+        cons(_, _) => cons(head: sp_ref(label: label), tail: cons(head: sp_bytes(data: buf.cur.reversed().joined("")), tail: buf.pieces))
+      };
+      hs_record(buf: scc_buf(cur: [], pieces: next_pieces))
+    }
+  }
+}
+
+fn sink_digest(self: hash_sink) -> digest@std/crypto/blake3 {
+  match self {
+    hs_digest(d) => d,
+    hs_record(_) => blake3_start@std/crypto/blake3()
+  }
+}
+
+fn sink_pieces(self: hash_sink) -> list[scc_piece] {
+  match self {
+    hs_digest(_) => [],
+    hs_record(buf) => buf.flushed_buf()
+  }
+}
+
 union ref_mode {
   rm_singleton(self_name: bytes),
+  rm_record(in_scc: map[bytes, bool]),
   rm_wl_round0(self_name: bytes, in_scc: map[bytes, bool]),
   rm_wl_step(self_name: bytes, colors: map[bytes, bytes]),
   rm_ordered(pos: map[bytes, i64])
@@ -147,7 +213,7 @@ fn overflow_op_tag(self: overflow_op@compiler/check/builtins) -> i64 {
   }
 }
 
-fn encode_machine_op(d: digest@std/crypto/blake3, op: machine_op@compiler/check/builtins) -> digest@std/crypto/blake3 {
+fn encode_machine_op[H: hasher](d: H, op: machine_op@compiler/check/builtins) -> H {
   match op {
     m_halt() => d.mixed(1),
     m_stop() => d.mixed(99),
@@ -271,19 +337,35 @@ fn world_op_tag(self: world_op@compiler/check/builtins) -> i64 {
   }
 }
 
-fn encode_ext_ref(d: digest@std/crypto/blake3, done: map[bytes, bytes], label: bytes)
-  -> digest@std/crypto/blake3 {
+fn encode_ext_ref[H: hasher](d: H, done: map[bytes, bytes], label: bytes) -> H {
   match done.value_of(label) {
     found(h) => d.mixed(tag_ext_ref).mixed_bytes(h),
     missing() => d.mixed(tag_ext_raw).mixed_bytes(label)
   }
 }
 
-fn encode_fn_ref(d: digest@std/crypto/blake3, ctx: hash_ctx, label: bytes,
-  mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_scc_ref(d: digest@std/crypto/blake3, label: bytes, mode: ref_mode) -> digest@std/crypto/blake3 {
+  match mode {
+    rm_wl_round0(self_name, _) =>
+      d.mixed(if label == self_name { tag_wl_self_bottom } else { tag_wl_bottom }),
+    rm_wl_step(self_name, colors) => match colors.value_of(label) {
+      found(c) => d.mixed(if label == self_name { tag_wl_self_color } else { tag_wl_color }).mixed_bytes(c),
+      missing() => d
+    },
+    rm_ordered(pos) => match pos.value_of(label) {
+      found(i) => d.mixed(tag_scc_ref).mixed(i),
+      missing() => d
+    },
+    rm_singleton(_) | rm_record(_) => d
+  }
+}
+
+fn encode_fn_ref(d: hash_sink, ctx: hash_ctx, label: bytes, mode: ref_mode) -> hash_sink {
   match mode {
     rm_singleton(self_name) =>
       if label == self_name { d.mixed(tag_self_ref).mixed(0) } else { encode_ext_ref(d, ctx.done, label) },
+    rm_record(in_scc) =>
+      if in_scc.contains(label) { d.sink_record_ref(label) } else { encode_ext_ref(d, ctx.done, label) },
     rm_wl_round0(self_name, in_scc) =>
       if in_scc.contains(label) {
         d.mixed(if label == self_name { tag_wl_self_bottom } else { tag_wl_bottom })
@@ -351,8 +433,7 @@ fn canonical_arm_binders(self: list[case_match@compiler/check/checked]) -> list[
   }
 }
 
-fn encode_case_binders(d: digest@std/crypto/blake3, binders: list[bytes],
-  canonical: list[bytes]) -> digest@std/crypto/blake3 {
+fn encode_case_binders[H: hasher](d: H, binders: list[bytes], canonical: list[bytes]) -> H {
   match binders {
     nil() => d,
     cons(head, tail) => {
@@ -363,8 +444,7 @@ fn encode_case_binders(d: digest@std/crypto/blake3, binders: list[bytes],
   }
 }
 
-fn encode_arm_cases(d: digest@std/crypto/blake3, cases: list[case_match@compiler/check/checked],
-  canonical: list[bytes]) -> digest@std/crypto/blake3 {
+fn encode_arm_cases[H: hasher](d: H, cases: list[case_match@compiler/check/checked], canonical: list[bytes]) -> H {
   match cases {
     nil() => d,
     cons(head, tail) => {
@@ -375,8 +455,8 @@ fn encode_arm_cases(d: digest@std/crypto/blake3, cases: list[case_match@compiler
   }
 }
 
-fn encode_arms(d: digest@std/crypto/blake3, ctx: hash_ctx, arms: list[sorted_arm],
-  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_arms(d: hash_sink, ctx: hash_ctx, arms: list[sorted_arm],
+  env: list[bytes], mode: ref_mode) -> hash_sink {
   match arms {
     nil() => d,
     cons(head, tail) => {
@@ -389,8 +469,8 @@ fn encode_arms(d: digest@std/crypto/blake3, ctx: hash_ctx, arms: list[sorted_arm
   }
 }
 
-fn encode_placed(d: digest@std/crypto/blake3, ctx: hash_ctx, fields: list[placed@compiler/check/checked],
-  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_placed(d: hash_sink, ctx: hash_ctx, fields: list[placed@compiler/check/checked],
+  env: list[bytes], mode: ref_mode) -> hash_sink {
   match fields {
     nil() => d,
     cons(head, tail) => encode_placed(
@@ -399,16 +479,16 @@ fn encode_placed(d: digest@std/crypto/blake3, ctx: hash_ctx, fields: list[placed
   }
 }
 
-fn encode_exprs(d: digest@std/crypto/blake3, ctx: hash_ctx, exprs: list[expr@compiler/check/checked],
-  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_exprs(d: hash_sink, ctx: hash_ctx, exprs: list[expr@compiler/check/checked],
+  env: list[bytes], mode: ref_mode) -> hash_sink {
   match exprs {
     nil() => d,
     cons(head, tail) => encode_exprs(encode_expr(d, ctx, head, env, mode), ctx, tail, env, mode)
   }
 }
 
-fn encode_stmts(d: digest@std/crypto/blake3, ctx: hash_ctx, stmts: list[stmt@compiler/check/checked],
-  result: expr@compiler/check/checked, env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_stmts(d: hash_sink, ctx: hash_ctx, stmts: list[stmt@compiler/check/checked],
+  result: expr@compiler/check/checked, env: list[bytes], mode: ref_mode) -> hash_sink {
   match stmts {
     nil() => encode_expr(d.mixed(0), ctx, result, env, mode),
     cons(head, tail) => match head {
@@ -424,13 +504,13 @@ fn encode_stmts(d: digest@std/crypto/blake3, ctx: hash_ctx, stmts: list[stmt@com
   }
 }
 
-fn encode_block(d: digest@std/crypto/blake3, ctx: hash_ctx, b: block@compiler/check/checked,
-  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_block(d: hash_sink, ctx: hash_ctx, b: block@compiler/check/checked,
+  env: list[bytes], mode: ref_mode) -> hash_sink {
   encode_stmts(d.mixed(b.stmts.len()), ctx, b.stmts, b.result, env, mode)
 }
 
-fn encode_expr(d: digest@std/crypto/blake3, ctx: hash_ctx, e: expr@compiler/check/checked,
-  env: list[bytes], mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_expr(d: hash_sink, ctx: hash_ctx, e: expr@compiler/check/checked,
+  env: list[bytes], mode: ref_mode) -> hash_sink {
   match e.kind {
     k_int(value) => d.mixed(tag_k_int).mixed(value),
     k_bool(value) => d.mixed(tag_k_bool).mixed(value.bool_bit()),
@@ -518,8 +598,8 @@ fn encode_expr(d: digest@std/crypto/blake3, ctx: hash_ctx, e: expr@compiler/chec
   }
 }
 
-fn encode_views(d: digest@std/crypto/blake3, ctx: hash_ctx, views: list[named_view],
-  mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_views(d: hash_sink, ctx: hash_ctx, views: list[named_view],
+  mode: ref_mode) -> hash_sink {
   match views {
     nil() => d,
     cons(head, tail) => {
@@ -533,14 +613,14 @@ fn encode_views(d: digest@std/crypto/blake3, ctx: hash_ctx, views: list[named_vi
   }
 }
 
-fn encode_func(d: digest@std/crypto/blake3, ctx: hash_ctx, f: func@compiler/check/checked,
-  mode: ref_mode) -> digest@std/crypto/blake3 {
+fn encode_func(d: hash_sink, ctx: hash_ctx, f: func@compiler/check/checked,
+  mode: ref_mode) -> hash_sink {
   let d0 = match mode {
     rm_wl_step(self_name, colors) => match colors.value_of(self_name) {
       found(c) => d.mixed(tag_wl_own).mixed_bytes(c),
       missing() => d
     },
-    rm_singleton(_) | rm_wl_round0(_, _) | rm_ordered(_) => d
+    rm_singleton(_) | rm_record(_) | rm_wl_round0(_, _) | rm_ordered(_) => d
   };
   let d1 = d0.mixed(tag_func).mixed(f.param_types.len());
   let d2 = encode_concrete_tys(d1, f.concrete_param_types(), ctx.type_hashes);
