@@ -37,8 +37,245 @@ fn is_pure_vec_read(self: machine_op@compiler/check/builtins) -> bool {
   }
 }
 
+union field_owner {
+  fo_all(excluded: list[i64]),
+  fo_slots(flags: list[bool])
+}
+
+fn fo_none() -> field_owner { fo_slots(flags: []) }
+
+fn fo_is_none(self: field_owner) -> bool {
+  match self {
+    fo_all(_) => false,
+    fo_slots(fl) => not fl.any(|b| b)
+  }
+}
+
+fn slot_is_owned(self: field_owner, slot: i64) -> bool {
+  match self {
+    fo_all(ex) => not ex.contains(slot),
+    fo_slots(fl) => fl.bool_at(slot)
+  }
+}
+
+fn consume_slot(self: field_owner, slot: i64) -> field_owner {
+  match self {
+    fo_all(ex) => if ex.contains(slot) { self } else { fo_all(excluded: cons(head: slot, tail: ex)) },
+    fo_slots(fl) => if fl.bool_at(slot) { fo_slots(flags: fl.with_bool_at(slot, false)) } else { self }
+  }
+}
+
+fn meet_fo(a: field_owner, b: field_owner) -> field_owner {
+  match a {
+    fo_all(ea) => match b {
+      fo_all(eb) => fo_all(excluded: ea ++ eb),
+      fo_slots(fb) => fo_slots(flags: mask_excluded(fb, 0, ea))
+    },
+    fo_slots(fa) => match b {
+      fo_all(eb) => fo_slots(flags: mask_excluded(fa, 0, eb)),
+      fo_slots(fb) => fo_slots(flags: and_bools(fa, fb))
+    }
+  }
+}
+
+fn mask_excluded(flags: list[bool], slot: i64, excluded: list[i64]) -> list[bool] {
+  match flags {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: head and not excluded.contains(slot), tail: mask_excluded(tail, slot + 1, excluded))
+  }
+}
+
+fn fo_equal(a: field_owner, b: field_owner) -> bool {
+  match a {
+    fo_all(ea) => match b {
+      fo_all(eb) => ea == eb,
+      fo_slots(_) => false
+    },
+    fo_slots(fa) => match b {
+      fo_all(_) => false,
+      fo_slots(fb) => fa == fb
+    }
+  }
+}
+
+fn fo_at(self: list[field_owner], i: i64) -> field_owner {
+  match self {
+    nil() => fo_none(),
+    cons(head, tail) => if i == 0 { head } else { tail.fo_at(i - 1) }
+  }
+}
+
+fn with_fo_at(self: list[field_owner], i: i64, v: field_owner) -> list[field_owner] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if i == 0 { cons(head: v, tail: tail) } else { cons(head: head, tail: tail.with_fo_at(i - 1, v)) }
+  }
+}
+
+fn repeat_fo(n: i64, v: field_owner) -> list[field_owner] {
+  if n <= 0 { [] } else { cons(head: v, tail: repeat_fo(n - 1, v)) }
+}
+
+fn field_owner_of(self: map[bytes, field_owner], name: bytes) -> field_owner {
+  match self.value_of(name) {
+    found(fo) => fo,
+    missing() => fo_none()
+  }
+}
+
+fn drop_atom_fields(self: map[bytes, field_owner], a: atom@compiler/ir/tree) -> map[bytes, field_owner] {
+  match a.kind {
+    a_var(name) => if self.contains(name) { self.with_entry(name, fo_none()) } else { self },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn drop_atoms_fields(self: map[bytes, field_owner], args: list[atom@compiler/ir/tree]) -> map[bytes, field_owner] {
+  match args {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_fields(head).drop_atoms_fields(tail)
+  }
+}
+
+fn drop_placed_fields(self: map[bytes, field_owner], fields: list[placed_atom@compiler/ir/tree]) -> map[bytes, field_owner] {
+  match fields {
+    nil() => self,
+    cons(head, tail) => self.drop_atom_fields(head.value).drop_placed_fields(tail)
+  }
+}
+
+fn drop_names_fields(self: map[bytes, field_owner], names: list[bytes]) -> map[bytes, field_owner] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_entry(head, fo_none()).drop_names_fields(tail)
+  }
+}
+
+fn consume_field_slot(self: map[bytes, field_owner], a: atom@compiler/ir/tree, slot: i64) -> map[bytes, field_owner] {
+  match a.kind {
+    a_var(name) => match self.value_of(name) {
+      found(fo) => self.with_entry(name, fo.consume_slot(slot)),
+      missing() => self
+    },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
+  }
+}
+
+fn intersect_owned_fields(a: map[bytes, field_owner], b: map[bytes, field_owner]) -> map[bytes, field_owner] {
+  a.map_entries().intersect_field_entries(b, empty_map())
+}
+
+fn intersect_field_entries(self: list[map_entry[bytes, field_owner]], other: map[bytes, field_owner],
+  acc: map[bytes, field_owner]) -> map[bytes, field_owner] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => {
+      let met = meet_fo(head.value, other.field_owner_of(head.key));
+      tail.intersect_field_entries(other, if met.fo_is_none() { acc } else { acc.with_entry(head.key, met) })
+    }
+  }
+}
+
+fn params_owned_fields(params: list[bytes], states: list[field_owner], allow_all: bool,
+  acc: map[bytes, field_owner]) -> map[bytes, field_owner] {
+  match params {
+    nil() => acc,
+    cons(head, tail) => match states {
+      nil() => acc,
+      cons(st, rest) => {
+        let kept = match st {
+          fo_all(_) => if allow_all { st } else { fo_none() },
+          fo_slots(_) => st
+        };
+        params_owned_fields(tail, rest, allow_all,
+          if kept.fo_is_none() { acc } else { acc.with_entry(head, kept) })
+      }
+    }
+  }
+}
+
+fn bind_field_owner(self: map[bytes, bool], names: list[bytes], fo: field_owner, slot: i64) -> map[bytes, bool] {
+  match names {
+    nil() => self,
+    cons(head, tail) =>
+      self.with_entry(head, fo.slot_is_owned(slot)).bind_field_owner(tail, fo, slot + 1)
+  }
+}
+
+fn atom_fields_for(a: atom@compiler/ir/tree, owned_fields: map[bytes, field_owner],
+  after_steps: list[step@compiler/ir/tree], after_result: value@compiler/ir/tree, has_after: bool,
+  outer_read: list[map[bytes, bool]]) -> field_owner {
+  match a.kind {
+    a_var(name) =>
+      if outer_read.read_later(name) or (has_after and after_steps.mentions_before@compiler/ir/tree(after_result, name)) {
+        fo_none()
+      } else {
+        owned_fields.field_owner_of(name)
+      },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => fo_none()
+  }
+}
+
+fn get_field_is_fresh(a: atom@compiler/ir/tree, slot: i64, owned_fields: map[bytes, field_owner],
+  after_steps: list[step@compiler/ir/tree], after_result: value@compiler/ir/tree, has_after: bool,
+  outer_read: list[map[bytes, bool]]) -> bool {
+  match a.kind {
+    a_var(name) =>
+      owned_fields.field_owner_of(name).slot_is_owned(slot)
+        and not outer_read.read_later(name)
+        and (not has_after or not after_steps.mentions_whole_or_slot(after_result, name, slot)),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+  }
+}
+
+fn mentions_whole_or_slot_value(v: value@compiler/ir/tree, name: bytes, slot: i64) -> bool {
+  match v.kind {
+    v_get(a, s, _, _) =>
+      if s != slot { false }
+      else { a.mentions@compiler/ir/tree(name) },
+    v_atom(a) | v_neg(_, a) | v_not(a) | v_cast(_, _, a) => a.mentions@compiler/ir/tree(name),
+    v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
+      left.mentions@compiler/ir/tree(name) or right.mentions@compiler/ir/tree(name),
+    v_short(_, left, right) =>
+      left.mentions@compiler/ir/tree(name) or right.steps.mentions_whole_or_slot(right.result, name, slot),
+    v_if(cond, then_t, else_t) =>
+      cond.mentions@compiler/ir/tree(name)
+        or then_t.steps.mentions_whole_or_slot(then_t.result, name, slot)
+        or else_t.steps.mentions_whole_or_slot(else_t.result, name, slot),
+    v_call(_, _, args) | v_builtin(_, args) | v_world(_, _, _, _, args) =>
+      args.mentions@compiler/ir/tree(name),
+    v_call_indirect(callee, args, _) =>
+      callee.mentions@compiler/ir/tree(name) or args.mentions@compiler/ir/tree(name),
+    v_make(_, _, fields) => fields.mentions@compiler/ir/tree(name),
+    v_block(body) | v_region(body, _, _) => body.steps.mentions_whole_or_slot(body.result, name, slot),
+    v_switch(scrutinee, arms) =>
+      scrutinee.mentions@compiler/ir/tree(name) or arms.mentions_whole_or_slot_arms(name, slot)
+  }
+}
+
+fn mentions_whole_or_slot_arms(self: list[ir_arm@compiler/ir/tree], name: bytes, slot: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) =>
+      head.body.steps.mentions_whole_or_slot(head.body.result, name, slot)
+        or tail.mentions_whole_or_slot_arms(name, slot)
+  }
+}
+
+fn mentions_whole_or_slot(self: list[step@compiler/ir/tree], result: value@compiler/ir/tree, name: bytes, slot: i64) -> bool {
+  match self {
+    nil() => mentions_whole_or_slot_value(result, name, slot),
+    cons(head, tail) =>
+      mentions_whole_or_slot_value(head.bound_value(), name, slot)
+        or tail.mentions_whole_or_slot(result, name, slot)
+  }
+}
+
 record unique_facts {
   unique_params: map[bytes, list[bool]],
+  unique_param_fields: map[bytes, list[field_owner]],
   fresh_ret: map[bytes, bool],
   fresh_fields: map[bytes, list[bool]],
   field_counts: map[bytes, i64],
@@ -287,9 +524,11 @@ fn mark_term_read(self: map[bytes, bool], t: term@compiler/ir/tree) -> map[bytes
 }
 
 fn collect_after_reads(outer: list[map[bytes, bool]], owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]], later: map[bytes, bool], has_after: bool) -> list[map[bytes, bool]] {
-  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0) { cons(head: later, tail: outer) }
-  else { outer }
+  owned_cases: map[bytes, list[case_slots]], owned_fields: map[bytes, field_owner],
+  later: map[bytes, bool], has_after: bool) -> list[map[bytes, bool]] {
+  if has_after and (owned.map_height() > 0 or owned_cases.map_height() > 0 or owned_fields.map_height() > 0) {
+    cons(head: later, tail: outer)
+  } else { outer }
 }
 
 fn read_later(self: list[map[bytes, bool]], name: bytes) -> bool {

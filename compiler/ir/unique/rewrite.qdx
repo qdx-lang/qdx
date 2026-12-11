@@ -57,8 +57,10 @@ record rewrite_res {
   value: value@compiler/ir/tree,
   owned: map[bytes, bool],
   owned_cases: map[bytes, list[case_slots]],
+  owned_fields: map[bytes, field_owner],
   fresh: bool,
-  cases: list[case_slots]
+  cases: list[case_slots],
+  fields: field_owner
 }
 
 fn can_update_in_place(args: list[atom@compiler/ir/tree], owned: map[bytes, bool],
@@ -77,7 +79,7 @@ fn can_update_in_place(args: list[atom@compiler/ir/tree], owned: map[bytes, bool
 }
 
 fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]],
+  owned_cases: map[bytes, list[case_slots]], owned_fields: map[bytes, field_owner],
   after_steps: list[step@compiler/ir/tree], after_result: value@compiler/ir/tree, has_after: bool, later: map[bytes, bool],
   outer_read: list[map[bytes, bool]]) -> rewrite_res {
   match v.kind {
@@ -90,32 +92,45 @@ fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[byte
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
       };
       let cs = switch_cases_for(a, owned_cases, after_steps, after_result, has_after, outer_read);
+      let fo = atom_fields_for(a, owned_fields, after_steps, after_result, has_after, outer_read);
       rewrite_res(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
-        fresh: is_f, cases: cs)
+        owned_fields: owned_fields.drop_atom_fields(a), fresh: is_f, cases: cs, fields: fo)
     },
-    v_neg(_, a) | v_not(a) | v_cast(_, _, a) | v_get(a, _, _, _) =>
+    v_get(a, slot, _, _) => {
+      let is_f = get_field_is_fresh(a, slot, owned_fields, after_steps, after_result, has_after, outer_read);
       rewrite_res(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
-        fresh: false, cases: []),
+        owned_fields: owned_fields.consume_field_slot(a, slot), fresh: is_f, cases: [], fields: fo_none())
+    },
+    v_neg(_, a) | v_not(a) | v_cast(_, _, a) =>
+      rewrite_res(value: v, owned: owned.drop_atom_owned(a), owned_cases: owned_cases.drop_atom_cases(a),
+        owned_fields: owned_fields.drop_atom_fields(a), fresh: false, cases: [], fields: fo_none()),
     v_binary(_, _, _, left, right) | v_compare(_, _, left, right) =>
       rewrite_res(value: v, owned: owned.drop_atom_owned(left).drop_atom_owned(right),
-        owned_cases: owned_cases.drop_atom_cases(left).drop_atom_cases(right), fresh: false, cases: []),
+        owned_cases: owned_cases.drop_atom_cases(left).drop_atom_cases(right),
+        owned_fields: owned_fields.drop_atom_fields(left).drop_atom_fields(right),
+        fresh: false, cases: [], fields: fo_none()),
     v_short(op, left, right) => {
-      let r = rewrite_term(facts, right, owned.drop_atom_owned(left), owned_cases.drop_atom_cases(left), outer_read);
+      let r = rewrite_term(facts, right, owned.drop_atom_owned(left), owned_cases.drop_atom_cases(left),
+        owned_fields.drop_atom_fields(left), outer_read);
       rewrite_res(value: value@compiler/ir/tree(at: v.at, kind: v_short@compiler/ir/tree(op: op, left: left, right: r.term)),
-        owned: r.owned, owned_cases: r.owned_cases, fresh: false, cases: [])
+        owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
+        fresh: false, cases: [], fields: fo_none())
     },
     v_if(cond, then_t, else_t) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, later, has_after);
       let base_owned = owned.drop_atom_owned(cond);
       let base_cases = owned_cases.drop_atom_cases(cond);
-      let rt = rewrite_term(facts, then_t, base_owned, base_cases, next_outer);
-      let re = rewrite_term(facts, else_t, base_owned, base_cases, next_outer);
+      let base_fields = owned_fields.drop_atom_fields(cond);
+      let rt = rewrite_term(facts, then_t, base_owned, base_cases, base_fields, next_outer);
+      let re = rewrite_term(facts, else_t, base_owned, base_cases, base_fields, next_outer);
       rewrite_res(
         value: value@compiler/ir/tree(at: v.at, kind: v_if@compiler/ir/tree(cond: cond, then_term: rt.term, else_term: re.term)),
         owned: intersect_owned(rt.owned, re.owned),
         owned_cases: base_cases,
+        owned_fields: intersect_owned_fields(rt.owned_fields, re.owned_fields),
         fresh: rt.fresh and re.fresh,
-        cases: merge_cases(rt.cases, re.cases))
+        cases: merge_cases(rt.cases, re.cases),
+        fields: meet_fo(rt.fields, re.fields))
     },
     v_call(name, type_args, args) => {
       let label = name.instance_label@compiler/source(type_args);
@@ -123,61 +138,78 @@ fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[byte
         found(b) => b,
         missing() => false
       };
+      let fo = match facts.fresh_fields.value_of(label) {
+        found(fl) => fo_slots(flags: fl),
+        missing() => fo_none()
+      };
       rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-        fresh: is_f, cases: [])
+        owned_fields: owned_fields.drop_atoms_fields(args), fresh: is_f, cases: [], fields: fo)
     },
     v_call_indirect(callee, args, _) =>
       rewrite_res(value: v, owned: owned.drop_atom_owned(callee).drop_atoms_owned(args),
-        owned_cases: owned_cases.drop_atom_cases(callee).drop_atoms_cases(args), fresh: false, cases: []),
+        owned_cases: owned_cases.drop_atom_cases(callee).drop_atoms_cases(args),
+        owned_fields: owned_fields.drop_atom_fields(callee).drop_atoms_fields(args),
+        fresh: false, cases: [], fields: fo_none()),
     v_builtin(which, args) =>
       if which.is_pure_vec_read() {
-        rewrite_res(value: v, owned: owned, owned_cases: owned_cases, fresh: false, cases: [])
+        rewrite_res(value: v, owned: owned, owned_cases: owned_cases, owned_fields: owned_fields,
+          fresh: false, cases: [], fields: fo_none())
       } else if which.is_vec_update_op()
         and can_update_in_place(args, owned, after_steps, after_result, has_after, outer_read) {
         rewrite_res(
           value: value@compiler/ir/tree(at: v.at, kind: v_builtin@compiler/ir/tree(which: which.in_place_op(), args: args)),
           owned: owned.drop_atoms_owned(args),
           owned_cases: owned_cases.drop_atoms_cases(args),
+          owned_fields: owned_fields.drop_atoms_fields(args),
           fresh: true,
-          cases: [])
+          cases: [],
+          fields: fo_none())
       } else {
         rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-          fresh: which.is_fresh_vec_builtin(), cases: [])
+          owned_fields: owned_fields.drop_atoms_fields(args),
+          fresh: which.is_fresh_vec_builtin(), cases: [], fields: fo_none())
       },
     v_world(_, _, _, _, args) =>
       rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-        fresh: false, cases: []),
+        owned_fields: owned_fields.drop_atoms_fields(args), fresh: false, cases: [], fields: fo_none()),
     v_make(tagged, case_index, fields) => {
-      let cs = if tagged {
-        [case_slots(case_index: case_index,
-          slots: placed_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read))]
-      } else { [] };
+      let slots = placed_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read);
+      let cs = if tagged { [case_slots(case_index: case_index, slots: slots)] } else { [] };
+      let fo = if tagged { fo_none() } else { fo_slots(flags: slots) };
       rewrite_res(value: v, owned: owned.drop_placed_owned(fields),
-        owned_cases: owned_cases.drop_placed_cases(fields), fresh: false, cases: cs)
+        owned_cases: owned_cases.drop_placed_cases(fields), owned_fields: owned_fields.drop_placed_fields(fields),
+        fresh: false, cases: cs, fields: fo)
     },
     v_block(body) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
-      let r = rewrite_term(facts, body, owned, owned_cases, next_outer);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, later, has_after);
+      let r = rewrite_term(facts, body, owned, owned_cases, owned_fields, next_outer);
       rewrite_res(value: value@compiler/ir/tree(at: v.at, kind: v_block@compiler/ir/tree(body: r.term)),
-        owned: r.owned, owned_cases: r.owned_cases, fresh: r.fresh, cases: r.cases)
+        owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
+        fresh: r.fresh, cases: r.cases, fields: r.fields)
     },
     v_region(body, kept, loose) => {
-      let r = rewrite_term(facts, body, empty_map(), empty_map(), []);
+      let r = rewrite_term(facts, body, empty_map(), empty_map(), empty_map(), []);
       rewrite_res(value: value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: r.term, kept: kept, loose: loose)),
-        owned: owned, owned_cases: owned_cases, fresh: r.fresh, cases: r.cases)
+        owned: owned, owned_cases: owned_cases, owned_fields: owned_fields,
+        fresh: r.fresh, cases: r.cases, fields: r.fields)
     },
     v_switch(scrutinee, arms) => {
-      let next_outer = collect_after_reads(outer_read, owned, owned_cases, later, has_after);
+      let next_outer = collect_after_reads(outer_read, owned, owned_cases, owned_fields, later, has_after);
       let cs = switch_cases_for(scrutinee, owned_cases, after_steps, after_result, has_after, outer_read);
       let base_owned = owned.drop_atom_owned(scrutinee);
       let base_cases = owned_cases.drop_atom_cases(scrutinee);
-      let ra = rewrite_arms(facts, arms, base_owned, base_cases, cs, next_outer, [], true, base_owned, []);
+      let base_fields = owned_fields.drop_atom_fields(scrutinee);
+      let init_fields = match arms { nil() => fo_none(), cons(_, _) => fo_all(excluded: []) };
+      let ra = rewrite_arms(facts, arms, base_owned, base_cases, base_fields, cs, next_outer, [], true,
+        base_owned, base_fields, [], init_fields);
       rewrite_res(
         value: value@compiler/ir/tree(at: v.at, kind: v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: ra.arms)),
         owned: ra.owned,
         owned_cases: base_cases,
+        owned_fields: ra.owned_fields,
         fresh: ra.fresh,
-        cases: ra.cases)
+        cases: ra.cases,
+        fields: ra.fields)
     }
   }
 }
@@ -186,75 +218,77 @@ record rewrite_term_res {
   term: term@compiler/ir/tree,
   owned: map[bytes, bool],
   owned_cases: map[bytes, list[case_slots]],
+  owned_fields: map[bytes, field_owner],
   fresh: bool,
-  cases: list[case_slots]
+  cases: list[case_slots],
+  fields: field_owner
 }
 
 record rewrite_arms_res {
   arms: list[ir_arm@compiler/ir/tree],
   owned: map[bytes, bool],
+  owned_fields: map[bytes, field_owner],
   fresh: bool,
-  cases: list[case_slots]
+  cases: list[case_slots],
+  fields: field_owner
 }
 
 fn rewrite_arms(facts: unique_facts, arms: list[ir_arm@compiler/ir/tree], base_owned: map[bytes, bool],
-  base_cases: map[bytes, list[case_slots]], sc_cases: list[case_slots],
+  base_cases: map[bytes, list[case_slots]], base_fields: map[bytes, field_owner], sc_cases: list[case_slots],
   outer_read: list[map[bytes, bool]], done: list[ir_arm@compiler/ir/tree], all_fresh: bool, acc_owned: map[bytes, bool],
-  acc_cases: list[case_slots]) -> rewrite_arms_res {
+  acc_owned_fields: map[bytes, field_owner], acc_cases: list[case_slots], acc_fields: field_owner) -> rewrite_arms_res {
   match arms {
-    nil() => rewrite_arms_res(arms: done.reversed(), owned: acc_owned, fresh: all_fresh, cases: acc_cases),
+    nil() => rewrite_arms_res(arms: done.reversed(), owned: acc_owned, owned_fields: acc_owned_fields,
+      fresh: all_fresh, cases: acc_cases, fields: acc_fields),
     cons(head, tail) => {
       let arm_owned = arm_case_owned(base_owned, head, sc_cases);
-      let r = rewrite_term(facts, head.body, arm_owned, base_cases.drop_names_cases(head.bound_names()), outer_read);
-      rewrite_arms(facts, tail, base_owned, base_cases, sc_cases, outer_read,
+      let bound_names = head.bound_names();
+      let r = rewrite_term(facts, head.body, arm_owned, base_cases.drop_names_cases(bound_names),
+        base_fields.drop_names_fields(bound_names), outer_read);
+      rewrite_arms(facts, tail, base_owned, base_cases, base_fields, sc_cases, outer_read,
         cons(head: ir_arm@compiler/ir/tree(cases: head.cases, body: r.term), tail: done),
-        all_fresh and r.fresh, intersect_owned(acc_owned, r.owned), merge_cases(acc_cases, r.cases))
+        all_fresh and r.fresh, intersect_owned(acc_owned, r.owned),
+        intersect_owned_fields(acc_owned_fields, r.owned_fields),
+        merge_cases(acc_cases, r.cases), meet_fo(acc_fields, r.fields))
     }
   }
 }
 
 fn rewrite_steps(facts: unique_facts, steps: list[step@compiler/ir/tree], result: value@compiler/ir/tree, reads: list[map[bytes, bool]],
-  owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]],
+  owned: map[bytes, bool], owned_cases: map[bytes, list[case_slots]], owned_fields: map[bytes, field_owner],
   outer_read: list[map[bytes, bool]], done: list[step@compiler/ir/tree]) -> rewrite_term_res {
   match steps {
     nil() => {
-      let r = rewrite_value(facts, result, owned, owned_cases, [], result, false, empty_map(), outer_read);
+      let r = rewrite_value(facts, result, owned, owned_cases, owned_fields, [], result, false, empty_map(), outer_read);
       rewrite_term_res(term: term@compiler/ir/tree(steps: done.reversed(), result: r.value),
-        owned: r.owned, owned_cases: r.owned_cases, fresh: r.fresh, cases: r.cases)
+        owned: r.owned, owned_cases: r.owned_cases, owned_fields: r.owned_fields,
+        fresh: r.fresh, cases: r.cases, fields: r.fields)
     },
     cons(head, tail) => {
       match head {
         st_let(name, made, bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
+          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
           let next_cases = match r.cases {
             nil() => r.owned_cases.with_entry(name, []),
             cons(_, _) => r.owned_cases.with_entry(name, r.cases)
           };
+          let next_fields = if r.fields.fo_is_none() {
+            if r.owned_fields.contains(name) { r.owned_fields.with_entry(name, fo_none()) } else { r.owned_fields }
+          } else { r.owned_fields.with_entry(name, r.fields) };
           rewrite_steps(facts, tail, result, reads.rest_reads(), r.owned.with_entry(name, r.fresh), next_cases,
-            outer_read, cons(head: st_let@compiler/ir/tree(name: name, made: made, value: r.value), tail: done))
+            next_fields, outer_read, cons(head: st_let@compiler/ir/tree(name: name, made: made, value: r.value), tail: done))
         },
         st_run(bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
-          rewrite_steps(facts, tail, result, reads.rest_reads(), r.owned, r.owned_cases, outer_read,
+          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          rewrite_steps(facts, tail, result, reads.rest_reads(), r.owned, r.owned_cases, r.owned_fields, outer_read,
             cons(head: st_run@compiler/ir/tree(value: r.value), tail: done))
         },
         st_fields(names, bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, tail, result, true, reads.first_reads(), outer_read);
-          let next_owned = match bound.kind {
-            v_call(callee, type_args, _) => {
-              let label = callee.instance_label@compiler/source(type_args);
-              match facts.fresh_fields.value_of(label) {
-                found(flags) => r.owned.bind_fresh_fields(names, flags),
-                missing() => r.owned.drop_names_owned(names)
-              }
-            },
-            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-              | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
-              | v_switch(_, _) => r.owned.drop_names_owned(names)
-          };
+          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          let next_owned = r.owned.bind_field_owner(names, r.fields, 0);
           rewrite_steps(facts, tail, result, reads.rest_reads(), next_owned, r.owned_cases.drop_names_cases(names),
-            outer_read, cons(head: st_fields@compiler/ir/tree(names: names, value: r.value), tail: done))
+            r.owned_fields.drop_names_fields(names), outer_read,
+            cons(head: st_fields@compiler/ir/tree(names: names, value: r.value), tail: done))
         }
       }
     }
@@ -262,8 +296,9 @@ fn rewrite_steps(facts: unique_facts, steps: list[step@compiler/ir/tree], result
 }
 
 fn rewrite_term(facts: unique_facts, t: term@compiler/ir/tree, owned: map[bytes, bool],
-  owned_cases: map[bytes, list[case_slots]], outer_read: list[map[bytes, bool]]) -> rewrite_term_res {
-  rewrite_steps(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, outer_read, [])
+  owned_cases: map[bytes, list[case_slots]], owned_fields: map[bytes, field_owner],
+  outer_read: list[map[bytes, bool]]) -> rewrite_term_res {
+  rewrite_steps(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, owned_fields, outer_read, [])
 }
 
 fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
@@ -277,8 +312,13 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func@compiler/ir/tree]) -> 
           found(fl) => fl,
           missing() => []
         };
+        let field_states = match facts.unique_param_fields.value_of(head.name) {
+          found(st) => st,
+          missing() => []
+        };
         let start_owned = params_owned(head.params, flags, empty_map());
-        let r = rewrite_term(facts, head.body, start_owned, empty_map(), []);
+        let start_fields = params_owned_fields(head.params, field_states, false, empty_map());
+        let r = rewrite_term(facts, head.body, start_owned, empty_map(), start_fields, []);
         cons(head: head with { body: r.term }, tail: rewrite_funcs(facts, tail))
       }
   }
