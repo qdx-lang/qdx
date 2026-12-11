@@ -109,7 +109,10 @@ union run_outcome { exited(status: i64), interrupted() }
 union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
 record program_usage {
   status: i64, cpu_microseconds: i64, user_microseconds: i64, system_microseconds: i64,
-  minor_faults: i64, peak_memory_bytes: i64
+  minor_faults: i64, major_faults: i64, peak_memory_bytes: i64,
+  swaps: i64, fs_inputs: i64, fs_outputs: i64,
+  messages_sent: i64, messages_received: i64, signals: i64,
+  voluntary_switches: i64, involuntary_switches: i64
 }
 ```
 
