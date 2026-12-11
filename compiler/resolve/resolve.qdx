@@ -235,30 +235,35 @@ fn addressed(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
   }
 }
 
-ambient mut prelude_missed: bool
-
 fn bare_resolved(self: resolver, name: bytes) -> maybe[bytes] {
   let own = self.module.identity_in@compiler/source(self.program_module, name);
   let language = core_module@compiler/source.identity_in@compiler/source(self.program_module, name);
-  let prelude = prelude_module@compiler/source.identity_in@compiler/source(self.program_module, name);
   match self.place_in(own, self.module) {
     found(_) => found(value: own),
     missing() =>
       if self.public_place_in(language, core_module@compiler/source) { found(value: language) }
       else if self.is_builtin(name) { found(value: name) }
-      else if self.public_place_in(prelude, prelude_module@compiler/source) { found(value: prelude) }
-      else { missing() }
+      else {
+        match prelude_module_of@compiler/source(name) {
+          found(mod) => {
+            let prelude = mod.identity_in@compiler/source(self.program_module, name);
+            if self.public_place_in(prelude, mod) { found(value: prelude) } else { missing() }
+          },
+          missing() => missing()
+        }
+      }
   }
 }
 
-test bare_resolved_looks_in_its_directory_then_core_then_the_root_of_std {
-  let both = "pub fn greeting() -> i64 { 1 }";
-  prelude_test_resolver("", both, "").bare_resolved("greeting") == found(value: "greeting@std")
-    and prelude_test_resolver(both, both, "").bare_resolved("greeting") == found(value: "greeting@core")
-    and prelude_test_resolver(both, both, "fn greeting() -> i64 { 3 }").bare_resolved("greeting") == found(value: "greeting")
-    and prelude_test_resolver("", "fn greeting() -> i64 { 1 }", "").bare_resolved("greeting") == missing()
-    and (prelude_test_resolver("", both, "") with { builtins: empty_map().with_entry("greeting", true) })
-      .bare_resolved("greeting") == found(value: "greeting")
+test bare_resolved_looks_in_its_directory_then_core_then_curated_prelude {
+  let both = "pub fn print() -> i64 { 1 }";
+  prelude_test_resolver("", both, "").bare_resolved("print") == found(value: "print@std")
+    and prelude_test_resolver("", "pub fn greeting() -> i64 { 1 }", "").bare_resolved("greeting") == missing()
+    and prelude_test_resolver(both, both, "").bare_resolved("print") == found(value: "print@core")
+    and prelude_test_resolver(both, both, "fn print() -> i64 { 3 }").bare_resolved("print") == found(value: "print")
+    and prelude_test_resolver("", "fn print() -> i64 { 1 }", "").bare_resolved("print") == missing()
+    and (prelude_test_resolver("", both, "") with { builtins: empty_map().with_entry("print", true) })
+      .bare_resolved("print") == found(value: "print")
 }
 
 fn name_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
@@ -275,44 +280,11 @@ fn name_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes 
   }
 }
 
-fn value_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
-  if name.has_address@compiler/source() { self.addressed(at, name) }
-  else {
-    match self.bare_resolved(name) {
-      found(identity) => identity,
-      missing() => {
-        if not self.type_params.contains(name) and not self.case_names.contains(name)
-          and not shape_function_names@compiler/check/builtins().contains(name) {
-          prelude_missed = true
-        };
-        let identity = self.module.identity_in@compiler/source(self.program_module, name);
-        self.refused_elsewhere(at, identity);
-        identity
-      }
-    }
-  }
-}
-test value_resolved_notes_only_a_name_found_nowhere {
-  let r = prelude_test_resolver("", "pub fn greeting() -> i64 { 1 }\nunion light { red() }", "");
-  let case_made = with mut prelude_missed = false { (r.value_resolved(pos@compiler/source(file: "app/a.qdx", line: 1, col: 1), "red"), prelude_missed) };
-  let at = pos@compiler/source(file: "app/a.qdx", line: 1, col: 1);
-  let known = with mut prelude_missed = false { (r.value_resolved(at, "greeting"), prelude_missed) };
-  let unknown = with mut prelude_missed = false { (r.value_resolved(at, "nowhere"), prelude_missed) };
-  let shape = with mut prelude_missed = false { (r.value_resolved(at, "case_count"), prelude_missed) };
-  let param = with mut prelude_missed = false {
-    ((r with { type_params: ["U"] }).value_resolved(at, "U"), prelude_missed)
-  };
-  let addressed = with mut prelude_missed = false { (r.value_resolved(at, "greeting@std"), prelude_missed) };
-  known == ("greeting@std", false) and unknown == ("nowhere", true) and shape == ("case_count", false)
-    and addressed == ("greeting@std", false)
-    and param == ("U", false) and case_made == ("red", false)
-}
-
 fn variable_resolved(self: resolver, at: pos@compiler/source, name: bytes, bound: list[bytes]) -> bytes {
-  if bound.contains(name) { name } else { self.value_resolved(at, name) }
+  if bound.contains(name) { name } else { self.name_resolved(at, name) }
 }
 
-fn resolved_by(self, r: resolver, bound: list[bytes]) -> self using (prelude_missed) derived {
+fn resolved_by(self, r: resolver, bound: list[bytes]) -> self derived {
   let rebuilt = build like self from state = 0 {
     part(value: if type_holds[field.type, expr@compiler/source]() { field.value.resolved_by(r, bound) } else { field.value },
       state: state)
@@ -328,9 +300,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[bytes]) -> e
     e_binary(op, left, right) =>
       self with { kind: e_binary(op: r.op_resolved(at, op), left: left.resolved_by(r, bound), right: right.resolved_by(r, bound)) },
     e_call(name, type_args, args, dotted, lookup) => self with { kind: e_call(
-      name: if lookup.calls_local(dotted, name, bound) { name }
-        else if dotted { r.name_resolved(at, name) }
-        else { r.value_resolved(at, name) },
+      name: if lookup.calls_local(dotted, name, bound) { name } else { r.name_resolved(at, name) },
       type_args: type_args, args: args.resolved_by(r, bound), dotted: dotted,
       lookup: if dotted and lookup == by_name() { by_type() } else { lookup }) },
     e_closure(params, body, _) => {
@@ -803,7 +773,7 @@ fn unions_viewed(self: resolver, unions: list[union_decl@compiler/source]) -> li
   }
 }
 
-pub record named { program: program@compiler/source, layers: layers, prelude_missed: bool }
+pub record named { program: program@compiler/source, layers: layers }
 
 fn with_builtin_types(self: map[bytes, bool], names: list[bytes]) -> map[bytes, bool] {
   match names {
@@ -826,46 +796,15 @@ pub fn with_names_resolved(self: program@compiler/source, program_module: bytes)
     r.check_public_ambients(self, self.ambients)
   };
   region { r.check_public_traits(self, self.traits) };
-  region { r.prelude_repeats_refused(self.funcs.mapped(|f| (f.at, f.name)) ++ self.consts.mapped(|c| (c.at, c.name))) };
-  let (resolved, missed) = with mut prelude_missed = false {
-    let done = self with {
-      records: r.records_viewed(self.records),
-      unions: r.unions_viewed(self.unions),
-      funcs: r.funcs_resolved(self.funcs),
-      consts: r.consts_resolved(self.consts),
-      traits: r.traits_resolved(self.traits),
-      main_notes: r.main_notes_resolved(self.main_notes)
-    };
-    (done, prelude_missed)
+  let resolved = self with {
+    records: r.records_viewed(self.records),
+    unions: r.unions_viewed(self.unions),
+    funcs: r.funcs_resolved(self.funcs),
+    consts: r.consts_resolved(self.consts),
+    traits: r.traits_resolved(self.traits),
+    main_notes: r.main_notes_resolved(self.main_notes)
   };
-  named(program: resolved, layers: region { r.check_no_cycles(resolved) }, prelude_missed: missed)
-}
-
-fn prelude_repeats_refused(self: resolver, declared: list[(pos@compiler/source, bytes)]) -> i64 {
-  match declared {
-    nil() => 0,
-    cons(head, tail) => {
-      let (at, identity) = head;
-      let bare = identity.bare_name@compiler/source().unlabelled@compiler/source();
-      let language = core_module@compiler/source.identity_in@compiler/source(self.program_module, bare);
-      if self.public_place_in(identity, prelude_module@compiler/source)
-        and self.public_place_in(language, core_module@compiler/source) {
-        fail@compiler/report(at, "'" ++ bare ++ "' is declared in core, so the root of std cannot declare it too")
-      };
-      self.prelude_repeats_refused(tail)
-    }
-  }
-}
-test prelude_repeats_refused_refuses_a_pub_name_core_declares
-  stops "'greeting' is declared in core, so the root of std cannot declare it too" {
-  let r = prelude_test_resolver("pub fn greeting() -> i64 { 1 }", "pub fn greeting() -> i64 { 2 }", "");
-  r.prelude_repeats_refused(prelude_test_program("pub fn greeting() -> i64 { 1 }", "pub fn greeting() -> i64 { 2 }", "")
-    .funcs.mapped(|f| (f.at, f.name)))
-}
-test prelude_repeats_refused_keeps_a_name_only_the_root_of_std_declares {
-  let r = prelude_test_resolver("pub fn other() -> i64 { 1 }", "pub fn greeting() -> i64 { 2 }", "");
-  r.prelude_repeats_refused(prelude_test_program("pub fn other() -> i64 { 1 }", "pub fn greeting() -> i64 { 2 }", "")
-    .funcs.mapped(|f| (f.at, f.name))) == 0
+  named(program: resolved, layers: region { r.check_no_cycles(resolved) })
 }
 
 fn prelude_test_program(core_source: bytes, std_source: bytes, app_source: bytes) -> program@compiler/source {
