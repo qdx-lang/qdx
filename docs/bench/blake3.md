@@ -5,14 +5,14 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `7adc22c`. Re-run `qdx bench` to refresh.
+Recorded at `20686b5`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `blake3/64` | 4,331 | 67.7/B | 1,120 | 172 | 139 | 48 B |
-| `blake3/1024` | 26,604 | 26.0/B | 7,774 | 438 | 154 | 48 B |
-| `blake3/16384` | 99,927 | 6.1/B | 8,991 | 1,379 | 150 | 48 B |
-| `blake3/65536` | 395,829 | 6.0/B | 35,277 | 5,119 | 192 | 48 B |
+| `blake3/64` | 4,328 | 67.6/B | 1,097 | 172 | 139 | 48 B |
+| `blake3/1024` | 26,571 | 25.9/B | 7,406 | 438 | 154 | 48 B |
+| `blake3/16384` | 99,372 | 6.1/B | 8,909 | 1,379 | 150 | 48 B |
+| `blake3/65536` | 393,570 | 6.0/B | 34,877 | 5,119 | 192 | 48 B |
 
 ## History (machine-independent)
 
