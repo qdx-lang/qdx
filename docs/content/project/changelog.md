@@ -5,6 +5,10 @@ weight: 2
 
 Newest first. A change that can break an existing program is marked.
 
+**11 December 2026**
+
+- A record that nothing reads is no longer made because some other binding of its name is read, as inlining leaves several. `benches/sha256_records` made its 16-word window on the heap for every block and never read it, and now runs 3.3% fewer instructions. The compiler builds `tasks` with 0.13% fewer instructions.
+
 **9 December 2026**
 
 - A loop that calls itself last moves only the values that change, and one whose body keeps its values in registers tests whether to go on after the body, with one branch each time round. In `benches/vec`, summing a `vec` of 10,000 items runs 4 instructions an item where it ran 7, `pop` 15 where it ran 23 and `pushed` 22 where it ran 32, and `benches/allocation` runs 4 where it ran 7. A value worked out for the next round, such as `i + 1`, is made in the register the last one held, and an item of a `vec` that the next addition reads is read by the addition itself. `len`, `at`, `byte_at` and `truncated` with no bounds check left write straight into the register their value goes to, and an in-place `pushed` keeps the `vec` in its own register unless the block must grow. A temporary that nothing reads no longer keeps what it would read alive. The SHA-256 benchmarks run 2.8 to 9.6% fewer instructions, and the compiler builds itself with 0.8% fewer.
