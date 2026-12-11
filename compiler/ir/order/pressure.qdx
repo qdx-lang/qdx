@@ -1,10 +1,10 @@
 record scheduling {
   steps: map[bytes, staged], reads: map[bytes, list[bytes]], rank: map[bytes, i64], readers: map[bytes, list[bytes]],
-  last_fixed_reader: map[bytes, i64], fixed_seen: i64, placed_fixed: i64, placed: list[staged], done: map[bytes, bool], fresh: bytes,
-  when: map[bytes, i64], count: i64, passed_back: map[bytes, bytes]
+  last_fixed_reader: map[bytes, i64], fixed_seen: i64, placed_fixed: i64, placed: list[staged], done: map[bytes, bool],
+  fresh: bytes, last: bytes, passed_back: map[bytes, bytes]
 }
 
-record priority { fresh: bool, late: bool, kills: i64, latest: i64, rank: i64 }
+record priority { fresh: bool, late: bool, continues: bool, height: i64, kills: i64, rank: i64 }
 
 fn distinct(self: list[bytes]) -> list[bytes] { self.marked(empty_map()).map_entries().mapped(|entry| entry.key) }
 
@@ -27,7 +27,7 @@ fn ends(self: scheduling, read: bytes, reader: bytes) -> bool {
     and self.readers_of(read).all(|other| other == reader or self.done.contains(other))
 }
 
-fn priority_of(self: scheduling, name: bytes) -> priority {
+fn priority_of(self: scheduling, name: bytes, heights: map[bytes, i64]) -> priority {
   let reads = self.reads_of(name);
   priority(
     fresh: self.fresh != "" and reads.contains(self.fresh),
@@ -35,30 +35,29 @@ fn priority_of(self: scheduling, name: bytes) -> priority {
       found(param) => reads.contains(param),
       missing() => false
     },
+    continues: self.last != "" and reads.contains(self.last),
+    height: heights.index_of(name),
     kills: reads.folded(0, |count, read| if self.ends(read, name) { count + 1 } else { count }),
-    latest: reads.folded(-1, |latest, read| {
-      let at = self.when.index_of(read);
-      if at > latest { at } else { latest }
-    }),
     rank: self.rank.index_of(name))
 }
 
 fn before(self: priority, other: priority) -> bool {
   if self.fresh != other.fresh { self.fresh }
   else if self.late != other.late { other.late }
+  else if self.continues != other.continues { self.continues }
+  else if self.height != other.height { self.height > other.height }
   else if self.kills != other.kills { self.kills > other.kills }
-  else if self.latest != other.latest { self.latest > other.latest }
   else { self.rank < other.rank }
 }
 
 record choice { name: bytes, key: priority }
 
-fn best_of(self: scheduling, ready: list[bytes], best: choice) -> bytes {
+fn best_of(self: scheduling, ready: list[bytes], heights: map[bytes, i64], best: choice) -> bytes {
   match ready {
     nil() => best.name,
     cons(head, tail) => {
-      let key = self.priority_of(head);
-      self.best_of(tail, if key.before(best.key) { choice(name: head, key: key) } else { best })
+      let key = self.priority_of(head, heights);
+      self.best_of(tail, heights, if key.before(best.key) { choice(name: head, key: key) } else { best })
     }
   }
 }
@@ -94,17 +93,30 @@ fn made_name(self: step@compiler/ir/tree) -> bytes {
 fn with_placed(self: scheduling, name: bytes) -> scheduling {
   match self.steps.value_of(name) {
     found(s) => self with { placed: cons(head: s, tail: self.placed), done: self.done.with_entry(name, true),
-      fresh: s.step.made_name(), when: self.when.with_entry(name, self.count), count: self.count + 1 },
+      fresh: s.step.made_name(), last: name },
     missing() => self
   }
 }
 
-fn run_placed(self: scheduling, seg: segment) -> scheduling {
+fn run_placed(self: scheduling, seg: segment, heights: map[bytes, i64]) -> scheduling {
   match seg.ready {
     nil() => self,
     cons(first, rest) => {
-      let best = self.best_of(rest, choice(name: first, key: self.priority_of(first)));
-      self.with_placed(best).run_placed(segment(waiting: seg.waiting, ready: seg.ready.without_name(best)).released(self.readers_of(best)))
+      let best = self.best_of(rest, heights, choice(name: first, key: self.priority_of(first, heights)));
+      self.with_placed(best).run_placed(segment(waiting: seg.waiting, ready: seg.ready.without_name(best)).released(self.readers_of(best)), heights)
+    }
+  }
+}
+
+fn segment_heights(self: list[bytes], s: scheduling, heights: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => heights,
+    cons(head, tail) => {
+      let h = s.readers_of(head).folded(0, |best, reader| {
+        let rh = heights.index_of(reader);
+        if rh >= 0 and rh + 1 > best { rh + 1 } else { best }
+      });
+      tail.segment_heights(s, heights.with_entry(head, h))
     }
   }
 }
@@ -119,18 +131,21 @@ fn segment_counts(self: list[bytes], s: scheduling, members: map[bytes, bool], w
   }
 }
 
-fn segment_placed(self: scheduling, members: list[bytes]) -> scheduling {
-  match members {
+fn segment_placed(self: scheduling, reversed_members: list[bytes]) -> scheduling {
+  match reversed_members {
     nil() => self,
-    cons(only, rest) => if rest == [] { self.with_placed(only) }
-      else { self.run_placed(members.segment_counts(self, members.marked(empty_map()), empty_map(), [])) }
+    cons(only, rest) => if rest == [] { self.with_placed(only) } else {
+      let heights = reversed_members.segment_heights(self, empty_map());
+      let members = reversed_members.reversed();
+      self.run_placed(members.segment_counts(self, members.marked(empty_map()), empty_map(), []), heights)
+    }
   }
 }
 
 fn fixed_placed(self: scheduling, s: staged) -> scheduling {
   let names = s.step.bound_names();
-  self with { placed: cons(head: s, tail: self.placed), placed_fixed: self.placed_fixed + 1, done: names.marked(self.done), when: names.folded(self.when, |w, name| w.with_entry(name, self.count)),
-    count: self.count + 1, fresh: s.step.made_name() }
+  self with { placed: cons(head: s, tail: self.placed), placed_fixed: self.placed_fixed + 1, done: names.marked(self.done),
+    fresh: s.step.made_name(), last: "" }
 }
 
 fn scheduled_name(self: staged, sched: scheduling) -> maybe[bytes] {
@@ -142,10 +157,10 @@ fn scheduled_name(self: staged, sched: scheduling) -> maybe[bytes] {
 
 fn walked(self: list[staged], s: scheduling, members: list[bytes]) -> scheduling {
   match self {
-    nil() => s.segment_placed(members.reversed()),
+    nil() => s.segment_placed(members),
     cons(head, tail) => match head.scheduled_name(s) {
       found(name) => tail.walked(s, cons(head: name, tail: members)),
-      missing() => tail.walked(s.segment_placed(members.reversed()).fixed_placed(head), [])
+      missing() => tail.walked(s.segment_placed(members).fixed_placed(head), [])
     }
   }
 }
@@ -167,7 +182,7 @@ fn indexed(self: list[staged], once: map[bytes, bool], index: i64, s: scheduling
 pub fn pressure_scheduled(self: list[staged], result_reads: list[bytes], once: map[bytes, bool], passed_back: map[bytes, bytes])
   -> list[staged] {
   let empty = scheduling(steps: empty_map(), reads: empty_map(), rank: empty_map(), readers: empty_map(), last_fixed_reader: empty_map(),
-    fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_map(), fresh: "", when: empty_map(), count: 0, passed_back: passed_back);
+    fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_map(), fresh: "", last: "", passed_back: passed_back);
   let known = self.indexed(once, 0, empty);
   let start = known with { last_fixed_reader: known.last_fixed_reader.with_last_reader(result_reads, known.fixed_seen) };
   self.walked(start, []).placed.reversed()
