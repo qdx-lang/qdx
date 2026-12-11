@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **11 December 2026**
 
+- Code written with records and the same code with their fields passed one by one now compile alike. The compiler puts the steps that cannot stop the program in one order worked out from what they compute, reads each field of a record once however often the source names it, and works out arithmetic on written numbers that inlining leaves. `benches/sha256_records` and `benches/sha256_parameters` run the same 3,004,148 instructions, 10.9% fewer than before, `benches/sha256_lists` runs 9.7% fewer and `benches/blake3` up to 0.6% fewer. The pass that moved a loop's arguments down is gone, since the new order places them. The compiler builds `tasks` with 0.20% more instructions.
+
 - A record that the last copy of an unrolled function makes is kept as its fields, as one the first copy makes already was. `std/crypto/sha256` made its state on the heap once more per block than the same code written with records, and `benches/sha256_parameters` now runs 1.4% fewer instructions, within 0.2% of that record version.
 
 - A value a loop does not pass to itself keeps out of the register that one of the values it passes is made in, when another register is free, so fewer values are moved before the loop goes round. `benches/sha256_lists` runs 5.1% fewer instructions. The compiler builds `tasks` with 0.08% more instructions, half of it for the choice itself.
