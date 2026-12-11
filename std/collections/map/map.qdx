@@ -1,0 +1,302 @@
+pub record map_entry[K, V] { key: K, value: V }
+
+record map_slot[K, V] { hash: u64, key: K, value: V, alive: bool }
+
+pub opaque record map[K, V] {
+  slots: vec[map_slot[K, V]],
+  buckets: vec[i64],
+  count: i64
+}
+
+const initial_buckets = 8
+
+pub fn empty_map[K, V]() -> map[K, V] {
+  map(slots: empty_vec(), buckets: empty_vec(), count: 0)
+}
+test empty_map_has_no_entries {
+  let empty: map[bytes, i64] = empty_map();
+  empty.len() == 0 and empty.entries() == []
+}
+
+pub fn len[K, V](self: map[K, V]) -> i64 { self.count }
+
+fn zero_vec(remaining: i64, acc: vec[i64]) -> vec[i64] {
+  if remaining <= 0 { acc } else { zero_vec(remaining - 1, acc.pushed(0)) }
+}
+
+fn probe_find[K: equatable, V](entries: vec[map_slot[K, V]], indices: vec[i64], pos: i64, mask: i64,
+  h: u64, key: K) -> i64 {
+  let slot = indices.at(pos);
+  if slot == 0 { -1 }
+  else if slot > 0 {
+    let cur = entries.at(slot - 1);
+    if cur.hash == h and cur.key == key { slot - 1 }
+    else { probe_find(entries, indices, (pos + 1) & mask, mask, h, key) }
+  } else {
+    probe_find(entries, indices, (pos + 1) & mask, mask, h, key)
+  }
+}
+
+pub fn contains[K: equatable + hashed, V](self: map[K, V], key: K) -> bool {
+  let cap = self.buckets.len();
+  if cap == 0 { false }
+  else {
+    let h = hash64@std/hash(key);
+    let mask = cap - 1;
+    probe_find(self.slots, self.buckets, i64(h) & mask, mask, h, key) >= 0
+  }
+}
+test contains_checks_map_membership {
+  let empty: map[bytes, i64] = empty_map();
+  let scores = empty.with_entry("mira", 17).with_entry("ines", 9);
+  scores.contains("mira") and not scores.contains("tomas")
+}
+
+pub fn value_of[K: equatable + hashed, V](self: map[K, V], key: K) -> maybe[V] {
+  let cap = self.buckets.len();
+  if cap == 0 { missing() }
+  else {
+    let h = hash64@std/hash(key);
+    let mask = cap - 1;
+    let found_idx = probe_find(self.slots, self.buckets, i64(h) & mask, mask, h, key);
+    if found_idx < 0 { missing() } else { found(value: self.slots.at(found_idx).value) }
+  }
+}
+test value_of_finds_each_key_it_was_given {
+  let empty: map[bytes, i64] = empty_map();
+  let scores = empty.with_entry("mira", 17).with_entry("ines", 9).with_entry("mira", 20);
+  let squares: map[i64, i64] = empty_map().with_entry(3, 9).with_entry(4, 16);
+  scores.value_of("mira") == found(value: 20) and scores.value_of("in" ++ "es") == found(value: 9)
+    and scores.value_of("tomas") == missing() and squares.value_of(4) == found(value: 16)
+}
+
+fn place_rehash_index(indices: vec[i64], pos: i64, mask: i64, entry_num: i64) -> vec[i64] {
+  if indices.at(pos) == 0 { indices.with_at(pos, entry_num) }
+  else { place_rehash_index(indices, (pos + 1) & mask, mask, entry_num) }
+}
+
+fn rehash_loop[K, V](old_entries: vec[map_slot[K, V]], at: i64, end: i64,
+  new_entries: vec[map_slot[K, V]], new_indices: vec[i64], mask: i64) -> (vec[map_slot[K, V]], vec[i64]) {
+  if at >= end { (new_entries, new_indices) }
+  else {
+    let cur = old_entries.at(at);
+    if cur.alive {
+      let entry_num = new_entries.len() + 1;
+      let next_entries = new_entries.pushed(cur);
+      let next_indices = place_rehash_index(new_indices, i64(cur.hash) & mask, mask, entry_num);
+      rehash_loop(old_entries, at + 1, end, next_entries, next_indices, mask)
+    } else {
+      rehash_loop(old_entries, at + 1, end, new_entries, new_indices, mask)
+    }
+  }
+}
+
+fn probe_insert[K: equatable, V](entries: vec[map_slot[K, V]], indices: vec[i64], count: i64,
+  pos: i64, mask: i64, first_tomb: i64, h: u64, key: K, value: V, replace: bool) -> map[K, V] {
+  let slot = indices.at(pos);
+  if slot == 0 {
+    let target = if first_tomb >= 0 { first_tomb } else { pos };
+    let entry_num = entries.len() + 1;
+    map(
+      slots: entries.pushed(map_slot(hash: h, key: key, value: value, alive: true)),
+      buckets: indices.with_at(target, entry_num),
+      count: count + 1)
+  } else if slot < 0 {
+    let next_tomb = if first_tomb >= 0 { first_tomb } else { pos };
+    probe_insert(entries, indices, count, (pos + 1) & mask, mask, next_tomb, h, key, value, replace)
+  } else {
+    let cur = entries.at(slot - 1);
+    if cur.hash == h and cur.key == key {
+      if replace {
+        map(
+          slots: entries.with_at(slot - 1, map_slot(hash: h, key: key, value: value, alive: true)),
+          buckets: indices,
+          count: count)
+      } else {
+        map(slots: entries, buckets: indices, count: count)
+      }
+    } else {
+      probe_insert(entries, indices, count, (pos + 1) & mask, mask, first_tomb, h, key, value, replace)
+    }
+  }
+}
+
+fn insert_entry[K: equatable + hashed, V](self: map[K, V], key: K, value: V, replace: bool) -> map[K, V] {
+  let h = hash64@std/hash(key);
+  let e = self.slots;
+  let idx = self.buckets;
+  let c = self.count;
+  let cap = idx.len();
+  if cap == 0 {
+    let fresh_idx = zero_vec(initial_buckets, empty_vec());
+    probe_insert(e, fresh_idx, c, i64(h) & (initial_buckets - 1), initial_buckets - 1, -1, h, key, value, replace)
+  } else if (e.len() + 1) * 4 > cap * 3 {
+    let new_cap = if (c + 1) * 4 > cap * 3 { cap * 2 } else { cap };
+    let mask = new_cap - 1;
+    let (rebuilt_e, rebuilt_idx) = rehash_loop(e, 0, e.len(), empty_vec(), zero_vec(new_cap, empty_vec()), mask);
+    probe_insert(rebuilt_e, rebuilt_idx, c, i64(h) & mask, mask, -1, h, key, value, replace)
+  } else {
+    let mask = cap - 1;
+    probe_insert(e, idx, c, i64(h) & mask, mask, -1, h, key, value, replace)
+  }
+}
+
+pub fn with_entry[K: equatable + hashed, V](self: map[K, V], key: K, value: V) -> map[K, V] {
+  self.insert_entry(key, value, true)
+}
+test with_entry_grows_and_preserves_insertion_order {
+  let filled = empty_map().fill_ints(0, 200);
+  let m = empty_map().with_entry("c", 3).with_entry("a", 1).with_entry("b", 2).with_entry("a", 10);
+  filled.len() == 200
+    and filled.value_of(0) == found(value: 0)
+    and filled.value_of(199) == found(value: 398)
+    and filled.value_of(200) == missing()
+    and m.entries() == [map_entry(key: "c", value: 3), map_entry(key: "a", value: 10), map_entry(key: "b", value: 2)]
+}
+
+fn fill_ints(self: map[i64, i64], i: i64, n: i64) -> map[i64, i64] {
+  if i >= n { self } else { self.with_entry(i, i * 2).fill_ints(i + 1, n) }
+}
+
+pub fn with_first_entry[K: equatable + hashed, V](self: map[K, V], key: K, value: V) -> map[K, V] {
+  self.insert_entry(key, value, false)
+}
+test with_first_entry_keeps_the_earlier_value {
+  let empty: map[bytes, i64] = empty_map();
+  let m = empty.with_entry("ines", 9);
+  m.with_first_entry("ines", 1).with_first_entry("tomas", 4).value_of("ines") == found(value: 9)
+    and m.with_first_entry("tomas", 4).value_of("tomas") == found(value: 4)
+}
+
+fn probe_remove[K: equatable, V](entries: vec[map_slot[K, V]], indices: vec[i64], count: i64,
+  pos: i64, mask: i64, h: u64, key: K) -> map[K, V] {
+  let slot = indices.at(pos);
+  if slot == 0 {
+    map(slots: entries, buckets: indices, count: count)
+  } else if slot > 0 {
+    let cur = entries.at(slot - 1);
+    if cur.hash == h and cur.key == key {
+      map(
+        slots: entries.with_at(slot - 1, cur with { alive: false }),
+        buckets: indices.with_at(pos, -1),
+        count: count - 1)
+    } else {
+      probe_remove(entries, indices, count, (pos + 1) & mask, mask, h, key)
+    }
+  } else {
+    probe_remove(entries, indices, count, (pos + 1) & mask, mask, h, key)
+  }
+}
+
+pub fn without[K: equatable + hashed, V](self: map[K, V], key: K) -> map[K, V] {
+  let e = self.slots;
+  let idx = self.buckets;
+  let c = self.count;
+  let cap = idx.len();
+  if cap == 0 { map(slots: e, buckets: idx, count: c) }
+  else {
+    let h = hash64@std/hash(key);
+    let mask = cap - 1;
+    probe_remove(e, idx, c, i64(h) & mask, mask, h, key)
+  }
+}
+test without_removes_entries_and_preserves_insertion_order {
+  let m = empty_map().with_entry("a", 1).with_entry("b", 2).with_entry("c", 3).with_entry("d", 4);
+  let m2 = m.without("b").without("missing");
+  let m3 = m2.with_entry("b", 20);
+  m.len() == 4 and m.contains("b")
+    and m2.len() == 3 and not m2.contains("b")
+    and m2.entries() == [map_entry(key: "a", value: 1), map_entry(key: "c", value: 3), map_entry(key: "d", value: 4)]
+    and m3.entries() == [map_entry(key: "a", value: 1), map_entry(key: "c", value: 3), map_entry(key: "d", value: 4), map_entry(key: "b", value: 20)]
+}
+
+fn entries_from[K, V](slots: vec[map_slot[K, V]], at: i64, acc: list[map_entry[K, V]]) -> list[map_entry[K, V]] {
+  if at < 0 { acc }
+  else {
+    let cur = slots.at(at);
+    entries_from(slots, at - 1,
+      if cur.alive { cons(head: map_entry(key: cur.key, value: cur.value), tail: acc) } else { acc })
+  }
+}
+
+pub fn entries[K, V](self: map[K, V]) -> list[map_entry[K, V]] {
+  entries_from(self.slots, self.slots.len() - 1, [])
+}
+test maps_with_the_same_entries_are_equal_regardless_of_order {
+  let empty: map[i64, i64] = empty_map();
+  let a = empty.with_entry(1, 10).with_entry(2, 20).with_entry(3, 30);
+  let b = empty.with_entry(3, 30).with_entry(1, 10).with_entry(2, 20);
+  let c = empty.with_entry(1, 10).with_entry(2, 99).with_entry(3, 30);
+  a == b and a != c and a != a.without(2) and a.entries().len() == 3
+}
+test map_traits_and_aliasing_work {
+  let m0: map[bytes, i64] = empty_map().with_entry("x", 1).with_entry("y", 2);
+  let m1 = m0.with_entry("z", 3);
+  let m2 = m0.with_entry("w", 4);
+  let rt: result[map[bytes, i64], decode_error] = m1.encoded_value().decoded_value();
+  m0.len() == 2 and m1.len() == 3 and m2.len() == 3
+    and not m1.contains("w") and not m2.contains("z")
+    and rt == ok(value: m1)
+    and m0.entries() == [map_entry(key: "x", value: 1), map_entry(key: "y", value: 2)]
+    and m0.show() == "[map_entry(key: \"x\", value: 1), map_entry(key: \"y\", value: 2)]"
+}
+
+fn entries_equal_in[K: equatable + hashed, V: equatable](slots: vec[map_slot[K, V]], at: i64, end: i64,
+  other: map[K, V]) -> bool {
+  if at >= end { true }
+  else {
+    let cur = slots.at(at);
+    if not cur.alive { entries_equal_in(slots, at + 1, end, other) }
+    else {
+      match other.value_of(cur.key) {
+        found(v) => cur.value == v and entries_equal_in(slots, at + 1, end, other),
+        missing() => false
+      }
+    }
+  }
+}
+
+impl[K: equatable + hashed, V: equatable] equatable for map[K, V] {
+  fn equals(self: map[K, V], other: map[K, V]) -> bool {
+    self.count == other.count and entries_equal_in(self.slots, 0, self.slots.len(), other)
+  }
+}
+
+impl[K: shown, V: shown] shown for map[K, V] {
+  fn show(self: map[K, V]) -> bytes { self.entries().show() }
+}
+
+impl[K: hashed, V: hashed] hashed for map[K, V] {
+  fn hash[H: hasher](self: map[K, V], state: H) -> H { self.entries().hash(state) }
+}
+
+impl[K: encoded, V: encoded] encoded for map[K, V] {
+  fn encode(self: map[K, V], out: bytes) -> bytes { self.entries().encode(out) }
+}
+
+fn insert_decoded[K: equatable + hashed, V](items: list[map_entry[K, V]], acc: map[K, V]) -> map[K, V] {
+  match items {
+    nil() => acc,
+    cons(head, tail) => insert_decoded(tail, acc.with_entry(head.key, head.value))
+  }
+}
+
+impl[K: equatable + hashed + decoded, V: decoded] decoded for map[K, V] {
+  fn decode(input: bytes, at: i64) -> result[part[map[K, V], i64], decode_error] {
+    let items = decode[list[map_entry[K, V]]](input, at)?;
+    ok(value: part(value: insert_decoded(items.value, empty_map()), state: items.state))
+  }
+}
+
+impl[K: reported + shown, V: reported + shown] reported for map[K, V] {
+  fn is_simple(self: map[K, V]) -> bool { false }
+  fn is_flat(self: map[K, V]) -> bool { false }
+  fn outline(self: map[K, V]) -> bytes {
+    if self.count == 0 { "[]" } else { "[...]" }
+  }
+  fn shallow(self: map[K, V]) -> bytes { self.outline() }
+  fn report_text(self: map[K, V]) -> bytes { self.show() ++ "\n" }
+  fn first_difference(self: map[K, V], other: map[K, V], path: bytes) -> difference {
+    self.entries().first_difference(other.entries(), path)
+  }
+}

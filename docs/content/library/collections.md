@@ -145,3 +145,32 @@ tomas, first kept: 4
 empty: none
 same entries: yes
 ```
+
+### Hash maps (`std/collections/map`)
+
+In `std/collections/map/map.qdx`. An insertion-ordered hash map backed by `vec` (`K: equatable + hashed`), with $O(1)$ expected lookup and in-place linear updates via static uniqueness.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `empty_map@std/collections/map()` | `map@std/collections/map[K, V]` | An empty hash map. | |
+| `m.len()` | `i64` | The number of live entries. | Constant. |
+| `m.entries()` | `list[map_entry[K, V]]` | Every live entry, in insertion order. | Grows with the entry count. |
+| `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant amortized. |
+| `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing. | Constant amortized. |
+| `m.without(key: K)` | `map[K, V]` | `m` without `key`, preserving insertion order of remaining entries. | Constant amortized. |
+| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Constant expected. |
+| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Constant expected. |
+
+### Ordered maps (`std/collections/ordered_map`)
+
+In `std/collections/ordered_map/ordered_map.qdx`. A persistent balanced AVL tree kept in key order (`K: ordered`), addressed explicitly when sorted iteration or persistent sharing is needed.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `empty_ordered_map@std/collections/ordered_map()` | `ordered_map@std/collections/ordered_map[K, V]` | An empty ordered map. | |
+| `m.entries()` | `list[map_entry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
+| `m.with_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
+| `m.with_first_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value` if `key` held nothing. | Grows with the logarithm of the entry count. |
+| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
+| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
+| `m.map_height()` | `i64` | The height of the balanced tree. | Constant. |
