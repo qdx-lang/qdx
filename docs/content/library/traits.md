@@ -92,6 +92,16 @@ fn main() -> i64 {
 6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85
 ```
 
+In `std/hash/hash.qdx`, `fast_hasher@std/hash` provides a fast, deterministic 64-bit non-cryptographic `hasher` intended for hash tables and in-memory indexing (not cryptographic security):
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `hash64@std/hash(value: T)` | `u64` | The 64-bit deterministic hash of any `T: hashed`. | Proportional to the size of `value`. |
+| `fast_hasher_start@std/hash()` | `fast_hasher@std/hash` | A 64-bit hash state that has taken nothing yet. | |
+| `h.mixed(value: i64)` | `fast_hasher@std/hash` | `h` after mixing `value`. | |
+| `h.mixed_bytes(data: bytes)` | `fast_hasher@std/hash` | `h` after mixing the length and 64-bit chunks of `data`. | Proportional to the length of `data`. |
+| `h.finished()` | `u64` | The finalized 64-bit hash of everything `h` took. | |
+
 ## Showing
 
 In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
