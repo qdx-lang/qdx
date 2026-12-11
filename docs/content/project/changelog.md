@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **11 December 2026**
 
+- A value a loop does not pass to itself keeps out of the register that one of the values it passes is made in, when another register is free, so fewer values are moved before the loop goes round. `benches/sha256_lists` runs 5.1% fewer instructions. The compiler builds `tasks` with 0.08% more instructions, half of it for the choice itself.
+
 - A record that nothing reads is no longer made because some other binding of its name is read, as inlining leaves several. `benches/sha256_records` made its 16-word window on the heap for every block and never read it, and now runs 3.3% fewer instructions. The compiler builds `tasks` with 0.13% fewer instructions.
 
 **9 December 2026**

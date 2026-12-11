@@ -135,18 +135,72 @@ pub fn without_register(self: list[i64], number: i64) -> list[i64] {
   }
 }
 
-pub fn preferred_from(self: list[i64], hint: maybe[i64], ahead: lost, reads: list[point]) -> maybe[chosen] {
+pub record span { start: i64, end: i64 }
+
+pub fn any_inside(self: list[i64], held: span) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head > held.start and head <= held.end) or tail.any_inside(held)
+  }
+}
+
+pub fn wanted_while(self: map[i64, list[i64]], number: i64, held: span) -> bool {
+  match self.value_of(number) {
+    found(points) => points.any_inside(held),
+    missing() => false
+  }
+}
+
+pub fn without_wanted(self: list[i64], wanted: map[i64, list[i64]], held: span) -> list[i64] {
+  match self {
+    nil() => [],
+    cons(head, tail) => if wanted.wanted_while(head, held) { tail.without_wanted(wanted, held) }
+      else { cons(head: head, tail: tail.without_wanted(wanted, held)) }
+  }
+}
+
+pub fn unwanted_first(self: list[i64], wanted: map[i64, list[i64]], held: span, ahead: lost, reads: list[point]) -> maybe[chosen] {
+  match self.chosen_from(ahead, reads) {
+    missing() => missing(),
+    found(first) => if not wanted.wanted_while(first.number, held) { found(value: first) } else {
+      match self.without_wanted(wanted, held).chosen_from(ahead, reads) {
+        found(c) => found(value: chosen(number: c.number, rest: self.without_register(c.number))),
+        missing() => found(value: first)
+      }
+    }
+  }
+}
+
+pub fn preferred_from(self: list[i64], hint: maybe[i64], wanted: map[i64, list[i64]], held: span, ahead: lost, reads: list[point])
+  -> maybe[chosen] {
   match hint {
     found(number) => if self.contains(number) and number.keeps_through(ahead, reads) {
       found(value: chosen(number: number, rest: self.without_register(number)))
-    } else { self.chosen_from(ahead, reads) },
-    missing() => self.chosen_from(ahead, reads)
+    } else { self.unwanted_first(wanted, held, ahead, reads) },
+    missing() => self.unwanted_first(wanted, held, ahead, reads)
   }
 }
 
 pub record placing { registers: map[bytes, i64], evicted: map[bytes, bool] }
 
-pub record hinting { fixed: map[bytes, i64], follows: map[bytes, bytes] }
+pub record hinting { fixed: map[bytes, i64], follows: map[bytes, bytes], wanted: map[i64, list[i64]] }
+
+pub fn wanted_points(self: list[defined], fixed: map[bytes, i64], follows: map[bytes, bytes], wanted: map[i64, list[i64]])
+  -> map[i64, list[i64]] {
+  match self {
+    nil() => wanted,
+    cons(head, tail) => tail.wanted_points(fixed, follows, match follows.value_of(head.name) {
+      found(param) => match fixed.value_of(param) {
+        found(number) => wanted.with_entry(number, cons(head: head.at, tail: match wanted.value_of(number) {
+          found(points) => points,
+          missing() => []
+        })),
+        missing() => wanted
+      },
+      missing() => wanted
+    })
+  }
+}
 
 pub fn hint_for(self: hinting, name: bytes, done: placing) -> maybe[i64] {
   match self.fixed.value_of(name) {
@@ -173,7 +227,7 @@ pub fn assigned(self: list[defined], ends: map[bytes, i64], reads: map[bytes, li
       let crossed = ahead.all.first_before(end) and ahead.all.crossed_before(value_reads);
       if crossed or twice.contains(head.name) { tail.assigned(ends, reads, ahead, now.actives, now.free, done, twice, hints) }
       else {
-        match now.free.preferred_from(hints.hint_for(head.name, done), ahead, value_reads) {
+        match now.free.preferred_from(hints.hint_for(head.name, done), hints.wanted, span(start: head.at, end: end), ahead, value_reads) {
           found(c) => tail.assigned(ends, reads, ahead,
             cons(head: active(end: end, number: c.number, name: head.name), tail: now.actives), c.rest,
             placing(registers: done.registers.with_entry(head.name, c.number), evicted: done.evicted), twice, hints),
@@ -227,10 +281,11 @@ pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/
   let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   let all_defs = found_live.defs.reversed();
   if not has_ymm {
+    let fixed = params.param_hints(argument_registers@compiler/codegen/places(), empty_map());
+    let follows = self.passed_params(own, params, empty_map());
     allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
       [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      hinting(fixed: params.param_hints(argument_registers@compiler/codegen/places(), empty_map()),
-        follows: self.passed_params(own, params, empty_map()))),
+      hinting(fixed: fixed, follows: follows, wanted: all_defs.wanted_points(fixed, follows, empty_map()))),
       ymm_registers: empty_map(),
       unread: found_live.defs.unread_of(found_live.ends, empty_map()))
   } else {
@@ -238,11 +293,11 @@ pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/
     let ymm_defs = all_defs.filter_defs(ymm_vars, true);
     let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
       [], value_registers@compiler/codegen/places(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      hinting(fixed: mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map()));
+      hinting(fixed: mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map(), wanted: empty_map()));
     let ymm_lost = lost(all: lost_in_order.all, partial: []);
     let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
       [], ymm_value_registers(), placing(registers: empty_map(), evicted: empty_map()), found_live.twice,
-      hinting(fixed: mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map()));
+      hinting(fixed: mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_map()), follows: empty_map(), wanted: empty_map()));
     allocation(registers: gpr_regs, ymm_registers: ymm_regs,
       unread: found_live.defs.unread_of(found_live.ends, empty_map()))
   }
