@@ -751,7 +751,35 @@ fn run_timed_files(files: list[bytes], size_flag: maybe[i64], pin_cpu: i64, targ
   }
 }
 
-fn single_timed_ns(exe: bytes, held: maybe[image@std/process], args: list[bytes]) -> i64 using (io) {
+record timed_sample { ns: i64, iters: i64 }
+
+fn first_timed_sample(rows: list[bench_timed_row]) -> timed_sample {
+  match rows {
+    nil() => timed_sample(ns: 0, iters: 0),
+    cons(r, _) => match r.samples_ns {
+      nil() => timed_sample(ns: 0, iters: 0),
+      cons(ns, _) => timed_sample(ns: ns, iters: r.iters)
+    }
+  }
+}
+test first_timed_sample_reads_first_sample_and_iters {
+  let row = bench_timed_row(name: "sha/64", unit: "bytes", scale: 64, iters: 128, samples_ns: [18000, 18100]);
+  first_timed_sample([row]) == timed_sample(ns: 18000, iters: 128)
+    and first_timed_sample([]) == timed_sample(ns: 0, iters: 0)
+}
+
+fn timed_ratio_ppm(new_s: timed_sample, old_s: timed_sample) -> i64 {
+  if old_s.ns <= 0 or new_s.iters <= 0 or old_s.iters <= 0 { 0 }
+  else if new_s.iters == old_s.iters { new_s.ns * bench_ratio_scale / old_s.ns }
+  else { (new_s.ns * bench_ratio_scale / old_s.ns) * old_s.iters / new_s.iters }
+}
+test timed_ratio_ppm_normalizes_by_iters {
+  timed_ratio_ppm(timed_sample(ns: 18000, iters: 128), timed_sample(ns: 10000, iters: 64)) == 900000
+    and timed_ratio_ppm(timed_sample(ns: 12000, iters: 64), timed_sample(ns: 10000, iters: 64)) == 1200000
+    and timed_ratio_ppm(timed_sample(ns: 10000, iters: 64), timed_sample(ns: 0, iters: 64)) == 0
+}
+
+fn single_timed_sample(exe: bytes, held: maybe[image@std/process], args: list[bytes]) -> timed_sample using (io) {
   let out_path = bench_dir ++ "/.cmp.out";
   let err_path = bench_dir ++ "/.cmp.err";
   let status = match held {
@@ -760,24 +788,19 @@ fn single_timed_ns(exe: bytes, held: maybe[image@std/process], args: list[bytes]
   };
   if status != 0 { panic("timed compare binary failed with status " ++ status.to_text()) };
   let out = read_file@std/io(out_path).unwrap_or("");
-  let rows = parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, []);
-  match rows {
-    nil() => 0,
-    cons(r, _) => match r.samples_ns {
-      nil() => 0,
-      cons(ns, _) => ns
-    }
-  }
+  first_timed_sample(parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, []))
 }
 
 fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_program: image@std/process,
   args: list[bytes], acc: list[i64]) -> list[i64] using (io) {
   if remaining <= 0 { acc } else {
     let old_first = idx % 2 == 0;
-    let old_ns = if old_first { single_timed_ns(old_bin, missing(), args) } else { 0 };
-    let new_ns = single_timed_ns("", found(value: new_program), args);
-    let old_ns2 = if old_first { old_ns } else { single_timed_ns(old_bin, missing(), args) };
-    let next = if old_ns2 > 0 { cons(head: new_ns * bench_ratio_scale / old_ns2, tail: acc) } else { acc };
+    let empty = timed_sample(ns: 0, iters: 0);
+    let old_s = if old_first { single_timed_sample(old_bin, missing(), args) } else { empty };
+    let new_s = single_timed_sample("", found(value: new_program), args);
+    let old_s2 = if old_first { old_s } else { single_timed_sample(old_bin, missing(), args) };
+    let ratio = timed_ratio_ppm(new_s, old_s2);
+    let next = if ratio > 0 { cons(head: ratio, tail: acc) } else { acc };
     compare_timed_rounds(remaining - 1, idx + 1, old_bin, new_program, args, next)
   }
 }
