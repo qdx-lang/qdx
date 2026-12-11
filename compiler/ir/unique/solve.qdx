@@ -1,6 +1,7 @@
 record call_sites_info {
   indirect: map[bytes, bool],
-  called: map[bytes, bool]
+  called: map[bytes, bool],
+  has_vec: bool
 }
 
 fn call_sites(self, info: call_sites_info) -> call_sites_info derived {
@@ -17,6 +18,8 @@ fn call_sites(self: atom@compiler/ir/tree, info: call_sites_info) -> call_sites_
 fn call_sites(self: machine_op@compiler/check/builtins, info: call_sites_info) -> call_sites_info {
   match self {
     m_closure(label) => info with { indirect: info.indirect.with_entry(label, true) },
+    m_vec_empty() | m_vec_with_capacity(_) | m_vec_pushed(_) | m_vec_with_at(_) | m_vec_truncated(_) =>
+      info with { has_vec: true },
     others => derived self.call_sites(info)
   }
 }
@@ -27,6 +30,42 @@ fn call_sites(self: value@compiler/ir/tree, info: call_sites_info) -> call_sites
       args.call_sites(info with { called: info.called.with_entry(name.instance_label@compiler/source(type_args), true) }),
     v_builtin(which, args) => args.call_sites(which.call_sites(info)),
     others => derived self.call_sites(info)
+  }
+}
+
+record graph_info {
+  indirect: map[bytes, bool],
+  called: map[bytes, bool],
+  callers: map[bytes, list[bytes]],
+  seeds: list[bytes]
+}
+
+fn collect_graph(funcs: list[ir_func@compiler/ir/tree], g: graph_info) -> graph_info {
+  match funcs {
+    nil() => g,
+    cons(head, tail) => {
+      let local = head.body.call_sites(call_sites_info(indirect: g.indirect, called: empty_map(), has_vec: false));
+      let entries = local.called.map_entries();
+      let next_called = entries.folded(g.called, |m, e| m.with_entry(e.key, true));
+      let next_callers = g.callers.with_caller(head.name, entries);
+      let next_seeds = if local.has_vec { cons(head: head.name, tail: g.seeds) } else { g.seeds };
+      collect_graph(tail, graph_info(indirect: local.indirect, called: next_called, callers: next_callers, seeds: next_seeds))
+    }
+  }
+}
+
+fn relevant_ancestors(pending: list[bytes], callers: map[bytes, list[bytes]], seen: map[bytes, bool]) -> map[bytes, bool] {
+  match pending {
+    nil() => seen,
+    cons(head, tail) =>
+      if seen.contains(head) { relevant_ancestors(tail, callers, seen) }
+      else {
+        let next_pending = match callers.value_of(head) {
+          found(cs) => cs ++ tail,
+          missing() => tail
+        };
+        relevant_ancestors(next_pending, callers, seen.with_entry(head, true))
+      }
   }
 }
 
@@ -49,24 +88,24 @@ fn with_bool_at(self: list[bool], i: i64, v: bool) -> list[bool] {
   }
 }
 
-fn init_facts(funcs: list[ir_func@compiler/ir/tree], sites: call_sites_info, fields: map[bytes, i64],
-  up: map[bytes, list[bool]], fr: map[bytes, bool], ff: map[bytes, list[bool]], callers: map[bytes, list[bytes]],
-  dirty: map[bytes, bool]) -> unique_facts {
+fn init_facts(funcs: list[ir_func@compiler/ir/tree], g: graph_info, relevant: map[bytes, bool], fields: map[bytes, i64],
+  up: map[bytes, list[bool]], fr: map[bytes, bool], ff: map[bytes, list[bool]], dirty: map[bytes, bool]) -> unique_facts {
   match funcs {
     nil() => unique_facts(unique_params: up, fresh_ret: fr, fresh_fields: ff, field_counts: fields, changed: false,
-      callers: callers, dirty: dirty),
-    cons(head, tail) => {
-      let allow_params = not sites.indirect.contains(head.name) and sites.called.contains(head.name);
-      let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
-      let next_fr = fr.with_entry(head.name, true);
-      let next_ff = match fields.value_of(head.name) {
-        found(n) => ff.with_entry(head.name, repeat_bools(n, true)),
-        missing() => ff
-      };
-      let called = head.body.call_sites(call_sites_info(indirect: empty_map(), called: empty_map())).called;
-      init_facts(tail, sites, fields, next_up, next_fr, next_ff, callers.with_caller(head.name, called.map_entries()),
-        dirty.with_entry(head.name, true))
-    }
+      callers: g.callers, dirty: dirty),
+    cons(head, tail) =>
+      if not relevant.contains(head.name) {
+        init_facts(tail, g, relevant, fields, up, fr, ff, dirty)
+      } else {
+        let allow_params = not g.indirect.contains(head.name) and g.called.contains(head.name);
+        let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
+        let next_fr = fr.with_entry(head.name, true);
+        let next_ff = match fields.value_of(head.name) {
+          found(n) => ff.with_entry(head.name, repeat_bools(n, true)),
+          missing() => ff
+        };
+        init_facts(tail, g, relevant, fields, next_up, next_fr, next_ff, dirty.with_entry(head.name, true))
+      }
   }
 }
 
