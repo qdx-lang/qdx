@@ -1,6 +1,6 @@
 # Performance
 
-Status: active roadmap (revised 9 December 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
+Status: active roadmap (revised 11 December 2026). Completed passes are documented in `docs/content/internals/generated-code.md`, benchmark commands in `docs/content/tools/commands.md`, and current numbers in `docs/bench/`.
 
 ## Requirements
 
@@ -28,7 +28,9 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
 `P10a` to `P10f` are built and documented in `docs/content/internals/generated-code.md` and `docs/content/internals/compiler.md`. `P10f` left the block loops of `std/crypto` unrotated, because they keep their values in frame slots across calls, and turning such a loop around measured as more instructions with no branch saved. Their branches wait for `P12`.
 
 1. **`P10g`, parity between records and flattened parameters (`sha256_records` against `sha256_parameters`).**
-   - Inspect disassembly of `sha256_records` (`56.9/B`, `5.2 KB` heap after `P10f`) vs `sha256_parameters` (`52.2/B`, `48 B` heap) and close the remaining 4.7 insns/B and 5.2 KB heap gap via general-purpose IR/codegen passes (Requirement 1).
+   - `sha256_records` runs `55.0/B` with `5.2 KB` of heap and `sha256_parameters` `52.2/B` with `48 B`. Since `8364649` the gap no longer comes from records. Written as the library is, with no region around each block, its zero padding sliced from a constant and the whole hash in one region, `sha256_records` ran 3,370,069 instructions (`51.4/B`) with `48 B` of heap on 11 December 2026, 1.5% fewer than `sha256_parameters`.
+   - What remains is the region `sha256_records` puts around each block, 229 instructions a block. Its value is the state, passed whole to the next round, so the region copies it out with the evacuation routine instead of giving its eight fields back in registers. Both benchmarks also make the state on the heap twice a block, once as the rounds' result and once as the sum, because `blocks` carries it as one parameter and returns it whole when the loop ends.
+   - *Target:* a loop that carries a record of numbers, through a region or not, keeps its fields in registers, so neither benchmark makes its state on the heap.
 2. **`P10h`, a match on a case already decided, and small closures inlined into the copy that takes them.**
    - When a closure given to a library function such as `folded` is inlined, its `match` on a value is followed by the library's `match` on the same value, and the second one tests the case again because the first one's arms join before it. Pushing the second `match` into each arm of the first leaves one arm in each, as functional compilers do with case-of-case and a known case. Copying a `match` into each arm grows the code, so it is done only where the size it adds is measured from the arms that survive.
    - A closure that copying for known arguments has made a direct call is still called once per item, because the inliner leaves it as a call.
