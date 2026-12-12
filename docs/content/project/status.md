@@ -50,7 +50,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/testing` runner.
 - Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
-- Optional values (`maybe[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), and balanced ordered maps (`map[K, V]`).
+- Optional values (`maybe[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), hash maps (`map[K, V]`) and balanced ordered maps (`ordered_map[K, V]` in `std/collections/ordered_map`).
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
 - Files, directories, standard input (`read_stdin`, `read_stdin_line`), command-line arguments, and running other programs, returning `io_error`.
 

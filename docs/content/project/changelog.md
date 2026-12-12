@@ -5,6 +5,10 @@ weight: 2
 
 Newest first. A change that can break an existing program is marked.
 
+**13 December 2026**
+
+- `map` is a hash map, and the balanced tree that had the name is `ordered_map` in `std/collections/ordered_map`. **Breaking:** the entries of a `map` come in the order their keys were first added, not in key order, its keys need `equatable` and `hashed` in place of `ordered`, two maps can no longer be compared with `<`, `map_entries` is now `entries`, `map_height` is only on `ordered_map`, and a trait with a derived body needs an `impl` for `map`. A program that lists its entries in key order should name `ordered_map@std/collections/ordered_map`. The compiler keeps its own tables in both and builds `tasks` in about 9% less time with 9% more memory, while building itself takes about 4% longer.
+
 **11 December 2026**
 
 - Code written with records and the same code with their fields passed one by one now compile alike. The compiler puts the steps that cannot stop the program in one order worked out from what they compute, reads each field of a record once however often the source names it, and works out arithmetic on written numbers that inlining leaves. `benches/sha256_records` and `benches/sha256_parameters` run the same 3,004,148 instructions, 10.9% fewer than before, `benches/sha256_lists` runs 9.7% fewer and `benches/blake3` up to 0.6% fewer. The pass that moved a loop's arguments down is gone, since the new order places them. The compiler builds `tasks` with 0.20% more instructions.

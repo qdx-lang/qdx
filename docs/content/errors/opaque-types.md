@@ -7,15 +7,15 @@ weight: 8
 
 ```qdx
 fn main() -> i64 {
-  match empty_map[i64, i64]() {
-    map_leaf() => 0,
-    map_node(key, value, height, left, right) => 1
+  match empty_ordered_map@std/collections/ordered_map[i64, i64]() {
+    om_leaf() => 0,
+    om_node(key, value, height, left, right) => 1
   }
 }
 ```
 
 ```error
-the cases of 'map' are not visible outside core, because it is opaque
+the cases of 'ordered_map@std/collections/ordered_map' are not visible outside std/collections/ordered_map, because it is opaque
 ```
 
 An [opaque type]({{< relref "/language/modules#opaque-types" >}}) can be made, matched and read only in its own directory. The same message, with `fields`, comes from making, reading or updating an opaque record outside its directory. Use the functions its directory makes `pub`.

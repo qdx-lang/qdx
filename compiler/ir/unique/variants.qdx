@@ -65,8 +65,8 @@ record call_owners {
 }
 
 fn gained_from(args: list[atom@compiler/ir/tree], all_args: list[atom@compiler/ir/tree], index: i64, base: call_owners,
-  owned: map[bytes, bool], owned_fields: map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
-  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[bool] {
+  owned: ordered_map@std/collections/ordered_map[bytes, bool], owned_fields: ordered_map@std/collections/ordered_map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[after_block]) -> list[bool] {
   match args {
     nil() => [],
     cons(head, tail) => {
@@ -85,8 +85,8 @@ fn gained_from(args: list[atom@compiler/ir/tree], all_args: list[atom@compiler/i
 }
 
 fn call_target(self: unique_facts, name: bytes, type_args: list[ty@compiler/source], args: list[atom@compiler/ir/tree],
-  owned: map[bytes, bool], owned_fields: map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
-  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[map[bytes, bool]]) -> bytes {
+  owned: ordered_map@std/collections/ordered_map[bytes, bool], owned_fields: ordered_map@std/collections/ordered_map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[after_block]) -> bytes {
   let label = name.instance_label@compiler/source(type_args);
   match self.unique_params.value_of(label) {
     missing() => name,
@@ -102,13 +102,13 @@ fn call_target(self: unique_facts, name: bytes, type_args: list[ty@compiler/sour
   }
 }
 
-fn variant_calls(self, so_far: map[bytes, bytes]) -> map[bytes, bytes] derived {
+fn variant_calls(self, so_far: ordered_map@std/collections/ordered_map[bytes, bytes]) -> ordered_map@std/collections/ordered_map[bytes, bytes] derived {
   fold field in self from seen = so_far {
     if type_holds[field.type, value@compiler/ir/tree]() { field.value.variant_calls(seen) } else { seen }
   }
 }
 
-fn variant_calls(self: value@compiler/ir/tree, so_far: map[bytes, bytes]) -> map[bytes, bytes] {
+fn variant_calls(self: value@compiler/ir/tree, so_far: ordered_map@std/collections/ordered_map[bytes, bytes]) -> ordered_map@std/collections/ordered_map[bytes, bytes] {
   match self.kind {
     v_call(name, type_args, _) =>
       if name.is_variant() {
@@ -120,72 +120,78 @@ fn variant_calls(self: value@compiler/ir/tree, so_far: map[bytes, bytes]) -> map
 
 record variant_set {
   funcs: list[ir_func@compiler/ir/tree],
-  fields: map[bytes, i64],
-  borrowed: map[bytes, list[bool]],
-  stops: map[bytes, bool]
+  fields: ordered_map@std/collections/ordered_map[bytes, i64],
+  graph: graph_info,
+  borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]],
+  stops: ordered_map@std/collections/ordered_map[bytes, bool]
 }
 
-fn with_variant(self: variant_set, base: ir_func@compiler/ir/tree, label: bytes) -> variant_set {
-  variant_set(funcs: cons(head: base with { name: label }, tail: self.funcs),
-    fields: match self.fields.value_of(base.name) {
+record variant { func: ir_func@compiler/ir/tree, base: bytes }
+
+fn with_variant(self: variant_set, made: variant) -> variant_set {
+  let label = made.func.name;
+  self with { funcs: cons(head: made.func, tail: self.funcs),
+    fields: match self.fields.value_of(made.base) {
       found(count) => self.fields.with_entry(label, count),
       missing() => self.fields
     },
-    borrowed: self.borrowed.with_entry(label, self.borrowed.borrowed_at(base.name)),
-    stops: if self.stops.is_owned(base.name) { self.stops.with_entry(label, true) } else { self.stops })
+    borrowed: self.borrowed.with_entry(label, self.borrowed.borrowed_at(made.base)),
+    stops: if self.stops.is_owned(made.base) { self.stops.with_entry(label, true) } else { self.stops } }
 }
 
-fn with_variants_made(self: variant_set) -> variant_set {
-  let wanted = self.funcs.folded(empty_map(), |m, f| f.body.variant_calls(m));
+fn variants_wanted(self: variant_set, changed: list[ir_func@compiler/ir/tree]) -> list[variant] {
   let by_label = self.funcs.funcs_by_label@compiler/ir/tree(empty_map());
-  wanted.map_entries().folded(self, |set, e|
-    if by_label.contains(e.key) { set } else {
+  let calls = changed.folded(empty_ordered_map@std/collections/ordered_map(), |m, f| f.body.variant_calls(m));
+  calls.entries().folded([], |made, e|
+    if by_label.contains(e.key) { made } else {
       match by_label.value_of(e.value) {
-        found(base) => set.with_variant(base, e.key),
-        missing() => set
+        found(base) => cons(head: variant(func: base with { name: e.key }, base: e.value), tail: made),
+        missing() => made
       }
     })
 }
 
 fn without_unused_variants(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
-  let used = self.folded(empty_map(), |m, f| f.body.variant_calls(m));
+  let used = self.folded(empty_ordered_map@std/collections/ordered_map(), |m, f| f.body.variant_calls(m));
   self.filtered(|f| not f.name.is_variant() or used.contains(f.name))
 }
 
-fn changed_names(self: list[ir_func@compiler/ir/tree], before: list[ir_func@compiler/ir/tree], names: list[bytes]) -> list[bytes] {
-  match self {
-    nil() => names,
-    cons(head, tail) => match before {
-      nil() => names,
-      cons(old, rest) => tail.changed_names(rest, if head == old { names } else { cons(head: head.name, tail: names) })
-    }
-  }
+record redirecting { funcs: list[ir_func@compiler/ir/tree], changed: list[ir_func@compiler/ir/tree] }
+
+fn redirected(self: list[ir_func@compiler/ir/tree], facts: unique_facts) -> redirecting {
+  let walked = self.folded(redirecting(funcs: [], changed: []), |r, f|
+    if not facts.restarts.contains(f.name) { r with { funcs: cons(head: f, tail: r.funcs) } }
+    else {
+      let next = facts.rewritten_func(f);
+      redirecting(funcs: cons(head: next, tail: r.funcs),
+        changed: if next == f { r.changed } else { cons(head: next, tail: r.changed) })
+    });
+  walked with { funcs: walked.funcs.reversed() }
 }
 
 record plan { variants: variant_set, facts: unique_facts }
 
-fn planned(self: variant_set, root: bytes) -> plan { self.planned_from(root, self.solved_from(root)) }
+fn planned(self: variant_set) -> plan { self.planned_from(self.solved()) }
 
-fn planned_from(self: variant_set, root: bytes, facts: unique_facts) -> plan {
-  let redirected = region { rewrite_funcs(facts, self.funcs) };
-  match redirected.changed_names(self.funcs, []) {
-    nil() => plan(variants: self, facts: facts),
-    cons(first, rest) => {
-      let next = region { (self with { funcs: redirected }).with_variants_made() };
-      next.planned_from(root, region { next.resolved_from(root, facts, cons(head: first, tail: rest)) })
-    }
+fn planned_from(self: variant_set, facts: unique_facts) -> plan {
+  let round = region { self.funcs.redirected(facts) };
+  if round.changed == [] { plan(variants: self, facts: facts) }
+  else {
+    let moved = self with { funcs: round.funcs };
+    let made = region { moved.variants_wanted(round.changed) };
+    let copies = made.mapped(|v| v.func);
+    let grown = made.folded(moved, |set, v| set.with_variant(v));
+    let next = grown with { graph: region { collect_graph(copies ++ round.changed, self.graph) } };
+    next.planned_from(region { next.resolved_from(facts, copies, round.changed) })
   }
 }
 
-fn resolved_from(self: variant_set, root: bytes, before: unique_facts, changed: list[bytes]) -> unique_facts {
-  let g = self.funcs.graph_from(root);
-  let again = relevant_ancestors(changed, g.callers, empty_map());
-  let start = before with { callers: g.callers, borrowed: self.borrowed, stops: self.stops, restarts: empty_map() };
-  solve_unique(self.funcs.folded(start, |facts, f| facts.restarted(f, g, again)), self.funcs)
-}
-
-fn restarted(self: unique_facts, f: ir_func@compiler/ir/tree, g: graph_info, again: map[bytes, bool]) -> unique_facts {
-  if f.name.is_variant() and not self.unique_params.contains(f.name) { self.with_start(f, g) }
-  else if again.contains(f.name) and self.unique_params.contains(f.name) { self.with_returns_open(f.name) }
-  else { self }
+fn resolved_from(self: variant_set, before: unique_facts, made: list[ir_func@compiler/ir/tree],
+  changed: list[ir_func@compiler/ir/tree]) -> unique_facts {
+  let again = relevant_ancestors(changed.mapped(|f| f.name), self.graph.callers, empty_ordered_map@std/collections/ordered_map());
+  let start = before with { callers: self.graph.callers, borrowed: self.borrowed, stops: self.stops,
+    restarts: empty_ordered_map@std/collections/ordered_map() };
+  let reopened = again.entries().folded(start, |facts, e|
+    if facts.unique_params.contains(e.key) { facts.with_returns_open(e.key) } else { facts });
+  solve_unique(made.folded(reopened, |facts, f| facts.with_start(f, self.graph)), self.funcs)
 }

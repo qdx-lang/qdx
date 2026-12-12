@@ -126,7 +126,7 @@ fn main() -> i64 {
 
 ## Encoding
 
-In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build.
+In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
 
 ```text
 pub trait encoded {

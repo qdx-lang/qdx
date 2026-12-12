@@ -97,23 +97,36 @@ pub record note { name: bytes, value: note_value }
 
 ## Maps
 
-In `core/map.qdx`. A map from keys to values, kept in key order as a balanced tree. The key type is [ordered]({{< relref "/language/generics#type-parameters" >}}). A map never changes. `with_entry` returns a new map and leaves the old one unchanged, sharing all entries except those on the path to the changed key.
+A map holds values by key. There are two kinds, and neither ever changes: `with_entry` returns a new map and leaves the old one as it was.
 
-`map[K, V]` is an [opaque type]({{< relref "/language/modules#opaque-types" >}}). No program outside `core` can inspect or construct its tree directly, so every map stays balanced. Two maps are equal when they hold the same entries, whatever order the entries went in, and they are ordered by their entries in key order. Comparing them takes time that grows with the entry count.
+- **`map[K, V]`** is a hash map, written bare. It suits a table that is built and then read, which is most of them.
+- **`ordered_map[K, V]`** is a balanced tree, written with its address. It suits a table that has to list its entries in key order, or that is kept in several versions, as the names in scope of nested blocks are.
+
+Both are [opaque types]({{< relref "/language/modules#opaque-types" >}}), so only their own directories can inspect or construct what is inside them. Both give their entries as `map_entry`:
 
 ```text
 pub record map_entry[K, V] { key: K, value: V }
 ```
 
+### Hash maps
+
+In `std/collections/map/map.qdx`. The key type has `equatable` and `hashed`, as integers, `bool`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
+
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, i64] = empty_map();`. | |
-| `m.map_entries()` | `list[map_entry[K, V]]` | Every entry, in key order. Maps compare as this list does. | Grows with the entry count. |
-| `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
-| `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
-| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
-| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
-| `m.map_height()` | `i64` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | |
+| `m.len()` | `i64` | The number of entries. | Constant. |
+| `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
+| `m.entries()` | `list[map_entry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
+| `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant on average. |
+| `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Constant on average. |
+| `m.without(key: K)` | `map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
+| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Constant on average. |
+| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Constant on average. |
+
+The costs of `with_entry`, `with_first_entry` and `without` hold when nothing else still uses the map being changed. When something does, as when a program changes a map and then goes back to the earlier one, the change copies the whole map.
+
+Two maps with the same entries are equal and hash alike, whatever order the entries were added in. They can still show and encode differently, because both follow the order of `m.entries()`. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
 
 ```qdx
 fn shown(self: maybe[i64]) -> bytes {
@@ -146,35 +159,17 @@ empty: none
 same entries: yes
 ```
 
-### Hash maps (`std/collections/map`)
+### Ordered maps
 
-In `std/collections/map/map.qdx`. An insertion-ordered hash map backed by `vec` (`K: equatable + hashed`), with $O(1)$ expected lookup and in-place linear updates via static uniqueness.
-
-The constant costs below hold when nothing else still uses the map being changed. When something does, as when a program changes a map and then goes back to the earlier one, the change copies the whole map. An ordered map copies only the path to the changed entry, so it suits maps that are kept in several versions, such as the names in scope of nested blocks.
-
-Two maps with the same entries are equal and hash alike, whatever order the entries were added in. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
+In `std/collections/ordered_map/ordered_map.qdx`. The key type is [ordered]({{< relref "/language/generics#type-parameters" >}}). A changed map shares all entries with the earlier one except those on the path to the changed key, so keeping both costs little. Two ordered maps are equal when they hold the same entries, and they are ordered by their entries in key order.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `empty_map@std/collections/map()` | `map@std/collections/map[K, V]` | An empty hash map. | |
-| `m.len()` | `i64` | The number of live entries. | Constant. |
-| `m.entries()` | `list[map_entry[K, V]]` | Every live entry, in insertion order. | Grows with the entry count. |
-| `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant amortized. |
-| `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing. | Constant amortized. |
-| `m.without(key: K)` | `map[K, V]` | `m` without `key`, preserving insertion order of remaining entries. | Constant amortized. |
-| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Constant expected. |
-| `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Constant expected. |
-
-### Ordered maps (`std/collections/ordered_map`)
-
-In `std/collections/ordered_map/ordered_map.qdx`. A persistent balanced AVL tree kept in key order (`K: ordered`), addressed explicitly when sorted iteration or persistent sharing is needed.
-
-| Function | Result | Meaning | Cost |
-| --- | --- | --- | --- |
-| `empty_ordered_map@std/collections/ordered_map()` | `ordered_map@std/collections/ordered_map[K, V]` | An empty ordered map. | |
+| `empty_ordered_map@std/collections/ordered_map()` | `ordered_map@std/collections/ordered_map[K, V]` | A map with no entries. | |
+| `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
 | `m.entries()` | `list[map_entry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
-| `m.with_first_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value` if `key` held nothing. | Grows with the logarithm of the entry count. |
+| `m.with_first_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
 | `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
 | `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
-| `m.map_height()` | `i64` | The height of the balanced tree. | Constant. |
+| `m.map_height()` | `i64` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | Constant. |

@@ -1,6 +1,6 @@
 # Standard Library Organization, Prelude, Hashing and Collections
 
-Status: draft (for review).
+Status: partly built, revised 13 December 2026. Steps 1 to 5 of the order of work are built and documented in `docs/content/library/collections.md`, `docs/content/library/traits.md` and `docs/content/internals/compiler.md`, with `core/` still loaded whole. Steps 6 and 7 are open. The problem and design below describe the library as it was before that work.
 
 This document records the planned reorganization of `core/` and `std/`, the replacement of the current flat prelude mechanism with a unified trigger-based curated prelude, and the design for non-cryptographic hashing and collections (`map` and `list`).
 

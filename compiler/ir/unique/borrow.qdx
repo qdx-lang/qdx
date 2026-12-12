@@ -1,18 +1,30 @@
 record escape_walk {
-  aliases: map[bytes, bytes],
-  escaped: map[bytes, bool]
+  aliases: ordered_map@std/collections/ordered_map[bytes, bytes],
+  escaped: list[bytes],
+  held: i64
 }
 
-fn root_of(self: map[bytes, bytes], name: bytes) -> bytes {
-  match self.value_of(name) {
+const no_root = ""
+
+fn tracking(names: list[bytes]) -> escape_walk {
+  escape_walk(aliases: names.folded(empty_ordered_map@std/collections/ordered_map(), |m, name| m.with_entry(name, name)), escaped: [],
+    held: names.len())
+}
+
+fn root_of(self: escape_walk, name: bytes) -> bytes {
+  match self.aliases.value_of(name) {
     found(root) => root,
-    missing() => name
+    missing() => no_root
   }
 }
 
 fn escaping(self: escape_walk, a: atom@compiler/ir/tree) -> escape_walk {
   match a.kind {
-    a_var(name) => self with { escaped: self.escaped.with_entry(name, true).with_entry(self.aliases.root_of(name), true) },
+    a_var(name) => {
+      let root = self.root_of(name);
+      if root == no_root or self.escaped.contains(root) { self }
+      else { self with { escaped: cons(head: root, tail: self.escaped), held: self.held - 1 } }
+    },
     a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
   }
 }
@@ -22,12 +34,15 @@ fn escaping_all(self: escape_walk, atoms: list[atom@compiler/ir/tree]) -> escape
 }
 
 fn unaliased(self: escape_walk, names: list[bytes]) -> escape_walk {
-  self with { aliases: names.folded(self.aliases, |m, name| if m.contains(name) { m.with_entry(name, name) } else { m }) }
+  self with { aliases: names.folded(self.aliases, |m, name| if m.contains(name) { m.with_entry(name, no_root) } else { m }) }
 }
 
 fn aliased(self: escape_walk, name: bytes, a: atom@compiler/ir/tree) -> escape_walk {
   match a.kind {
-    a_var(source) => self with { aliases: self.aliases.with_entry(name, self.aliases.root_of(source)) },
+    a_var(source) => {
+      let root = self.root_of(source);
+      if root == no_root { self.unaliased([name]) } else { self with { aliases: self.aliases.with_entry(name, root) } }
+    },
     a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self.unaliased([name])
   }
 }
@@ -60,12 +75,15 @@ fn alias_source(self: value@compiler/ir/tree) -> maybe[atom@compiler/ir/tree] {
   }
 }
 
-fn walked_term(self: escape_walk, t: term@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> escape_walk {
-  let walked = t.steps.folded(self, |w, s| w.walked_step(s, borrowed)).walked_result(t.result, borrowed);
-  walked with { aliases: self.aliases }
+fn walked_term(self: escape_walk, t: term@compiler/ir/tree, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> escape_walk {
+  if self.held == 0 { self }
+  else {
+    let walked = t.steps.folded(self, |w, s| if w.held == 0 { w } else { w.walked_step(s, borrowed) }).walked_result(t.result, borrowed);
+    walked with { aliases: self.aliases }
+  }
 }
 
-fn walked_step(self: escape_walk, s: step@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> escape_walk {
+fn walked_step(self: escape_walk, s: step@compiler/ir/tree, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> escape_walk {
   match s {
     st_let(name, _, bound) => match bound.alias_source() {
       found(a) => self.aliased(name, a),
@@ -79,7 +97,7 @@ fn walked_step(self: escape_walk, s: step@compiler/ir/tree, borrowed: map[bytes,
   }
 }
 
-fn walked_result(self: escape_walk, v: value@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> escape_walk {
+fn walked_result(self: escape_walk, v: value@compiler/ir/tree, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> escape_walk {
   match v.alias_source() {
     found(a) => self.escaping(a),
     missing() => self.walked_value(v, borrowed)
@@ -87,12 +105,12 @@ fn walked_result(self: escape_walk, v: value@compiler/ir/tree, borrowed: map[byt
 }
 
 fn walked_arm(self: escape_walk, arm: ir_arm@compiler/ir/tree, scrutinee: atom@compiler/ir/tree,
-  borrowed: map[bytes, list[bool]]) -> escape_walk {
+  borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> escape_walk {
   let walked = arm.cases.folded(self, |w, c| w.aliased_all(c.binders, scrutinee)).walked_term(arm.body, borrowed);
   walked with { aliases: self.aliases }
 }
 
-fn walked_value(self: escape_walk, v: value@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> escape_walk {
+fn walked_value(self: escape_walk, v: value@compiler/ir/tree, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> escape_walk {
   match v.kind {
     v_atom(_) | v_get(_, _, _, _) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _)
       | v_compare(_, _, _, _) => self,
@@ -109,30 +127,37 @@ fn walked_value(self: escape_walk, v: value@compiler/ir/tree, borrowed: map[byte
   }
 }
 
-fn borrowed_at(self: map[bytes, list[bool]], label: bytes) -> list[bool] {
+fn borrowed_at(self: ordered_map@std/collections/ordered_map[bytes, list[bool]], label: bytes) -> list[bool] {
   match self.value_of(label) {
     found(flags) => flags,
     missing() => []
   }
 }
 
-fn borrowed_flags(self: ir_func@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> list[bool] {
-  let walk = escape_walk(aliases: empty_map(), escaped: empty_map()).walked_term(self.body, borrowed);
-  self.params.mapped(|p| not walk.escaped.contains(p))
+fn borrowed_flags(self: ir_func@compiler/ir/tree, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> list[bool] {
+  match self.params {
+    nil() => [],
+    cons(_, _) => {
+      let walk = tracking(self.params).walked_term(self.body, borrowed);
+      self.params.mapped(|p| not walk.escaped.contains(p))
+    }
+  }
 }
 
 record borrow_round {
-  borrowed: map[bytes, list[bool]],
-  dirty: map[bytes, bool],
+  borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]],
+  dirty: ordered_map@std/collections/ordered_map[bytes, bool],
   changed: bool
 }
 
 fn borrow_round_over(self: borrow_round, funcs: list[ir_func@compiler/ir/tree],
-  callers: map[bytes, list[bytes]]) -> borrow_round {
+  callers: ordered_map@std/collections/ordered_map[bytes, list[bytes]]) -> borrow_round {
   match funcs {
     nil() => self,
     cons(head, tail) =>
-      if not self.dirty.is_owned(head.name) { self.borrow_round_over(tail, callers) }
+      if not self.dirty.is_owned(head.name) or not self.borrowed.borrowed_at(head.name).any_true@compiler/ir/tree() {
+        self.borrow_round_over(tail, callers)
+      }
       else {
         let cleared = self with { dirty: self.dirty.with_entry(head.name, false) };
         let flags = region { head.borrowed_flags(self.borrowed) };
@@ -148,20 +173,20 @@ fn borrow_round_over(self: borrow_round, funcs: list[ir_func@compiler/ir/tree],
   }
 }
 
-fn borrow_rounds(self: borrow_round, funcs: list[ir_func@compiler/ir/tree], callers: map[bytes, list[bytes]])
-  -> map[bytes, list[bool]] {
+fn borrow_rounds(self: borrow_round, funcs: list[ir_func@compiler/ir/tree], callers: ordered_map@std/collections/ordered_map[bytes, list[bytes]])
+  -> ordered_map@std/collections/ordered_map[bytes, list[bool]] {
   let next = (self with { changed: false }).borrow_round_over(funcs, callers);
   if next.changed { next.borrow_rounds(funcs, callers) } else { next.borrowed }
 }
 
-fn borrowed_params(funcs: list[ir_func@compiler/ir/tree], callers: map[bytes, list[bytes]]) -> map[bytes, list[bool]] {
-  let start = funcs.folded(borrow_round(borrowed: empty_map(), dirty: empty_map(), changed: false), |r, f|
+fn borrowed_params(funcs: list[ir_func@compiler/ir/tree], callers: ordered_map@std/collections/ordered_map[bytes, list[bytes]]) -> ordered_map@std/collections/ordered_map[bytes, list[bool]] {
+  let start = funcs.folded(borrow_round(borrowed: empty_ordered_map@std/collections/ordered_map(), dirty: empty_ordered_map@std/collections/ordered_map(), changed: false), |r, f|
     r with { borrowed: r.borrowed.with_entry(f.name, repeat_bools(f.params.len(), true)), dirty: r.dirty.with_entry(f.name, true) });
   start.borrow_rounds(funcs, callers)
 }
 
-fn escaped_in(self: term@compiler/ir/tree, borrowed: map[bytes, list[bool]]) -> map[bytes, bool] {
-  escape_walk(aliases: empty_map(), escaped: empty_map()).walked_term(self, borrowed).escaped
+fn escapes(self: term@compiler/ir/tree, name: bytes, borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> bool {
+  tracking([name]).walked_term(self, borrowed).escaped != []
 }
 
 fn names_any(self: atom@compiler/ir/tree, names: list[bytes]) -> bool {
@@ -197,13 +222,13 @@ fn readers_done_before(self: list[step@compiler/ir/tree], result: value@compiler
 }
 
 fn only_read_as(self: value@compiler/ir/tree, name: bytes, after_steps: list[step@compiler/ir/tree],
-  after_result: value@compiler/ir/tree, owned_fields: map[bytes, field_owner], borrowed: map[bytes, list[bool]]) -> bool {
+  after_result: value@compiler/ir/tree, owned_fields: ordered_map@std/collections/ordered_map[bytes, field_owner], borrowed: ordered_map@std/collections/ordered_map[bytes, list[bool]]) -> bool {
   match self.kind {
     v_get(target, slot, _, _) => match target.kind {
       a_var(source) =>
         owned_fields.field_owner_of(source).slot_is_owned(slot)
           and after_steps.readers_done_before(after_result, source, slot, after_steps.with_readers([name]))
-          and not term@compiler/ir/tree(steps: after_steps, result: after_result).escaped_in(borrowed).contains(name),
+          and not term@compiler/ir/tree(steps: after_steps, result: after_result).escapes(name, borrowed),
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _) | v_short(_, _, _)
