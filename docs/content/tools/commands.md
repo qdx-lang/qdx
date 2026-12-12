@@ -197,7 +197,29 @@ fn main() -> i64 {
 bootstrap/qdx clean
 ```
 
-Removes everything in `build/` in the directory it runs in, except `build/libs/`, where libraries will be kept. It removes nothing when there is no `build/`.
+Removes everything in `build/` in the directory it runs in, except `build/libs/`, where libraries are kept. It removes nothing when there is no `build/`.
+
+## Libraries
+
+```sh
+bootstrap/qdx get engine ../engine
+bootstrap/qdx update engine
+bootstrap/qdx verify
+```
+
+A library is a directory kept outside the workspace and used through addresses, as `step@engine/physics(w)`, the same way as one of the workspace's own directories. Its code addresses itself with its own name, so it works wherever it is kept.
+
+- **`qdx get <name> <source>`** copies the directory `<source>` into `build/libs/<name>/` and pins it in `qdx.lock`. The name must be a module name, cannot be `core`, `std` or `build`, and cannot be the name of one of the workspace's top-level directories. Files and directories whose names start with `.`, and a `build/` directory at the library's top, are not copied.
+- **`qdx update <name>`** copies a pinned library from its source again and pins what the source holds now.
+- **`qdx verify`** checks every library in `build/libs/` against its pin and reports each one that is missing or does not match, and each directory there that no pin names.
+
+`qdx build`, `run`, `test` and `bench` first copy any pinned library missing from `build/libs/` from its source, then make the same checks as `qdx verify`, and stop before compiling when one fails.
+
+`qdx.lock` sits at the workspace root, is written only by these commands and is meant to be committed. It holds one line for each library, sorted by name, made of the name, the source, the revision and the hash, separated by spaces. A local directory has no revision, which is written `-`. The hash is the SHA-256, written in hexadecimal, of each of the library's files in order of their paths: the path, a zero byte, the file's length in decimal, a zero byte, and the file's contents.
+
+```text
+engine ../engine - 54b7b347d49cc6210c23728126020e9089593f1706d2f1a5f1a7692fc88d32b9
+```
 
 ## Exit status
 
@@ -209,7 +231,7 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace or from beside the compiler.
+The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
 
 ## What it writes
 
