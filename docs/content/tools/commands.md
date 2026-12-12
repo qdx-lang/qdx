@@ -213,7 +213,7 @@ A library is a directory kept outside the workspace and used through addresses, 
 - **`qdx update <name>`** copies a pinned library from its source again and pins what the source holds now.
 - **`qdx verify`** checks every library in `build/libs/` against its pin and reports each one that is missing or does not match, and each directory there that no pin names.
 
-`qdx build`, `run`, `test` and `bench` first copy any pinned library missing from `build/libs/` from its source, then make the same checks as `qdx verify`, and stop before compiling when one fails.
+`qdx build`, `run`, `test` and `bench` first check the name of every pin, so a `qdx.lock` cannot make them write outside `build/libs/`. They copy any pinned library missing there from its source, then make the same checks as `qdx verify`, and stop before compiling when one fails.
 
 `qdx.lock` sits at the workspace root, is written only by these commands and is meant to be committed. It holds one line for each library, sorted by name, made of the name, the source, the revision and the hash, separated by spaces. A local directory has no revision, which is written `-`. The hash is the SHA-256, written in hexadecimal, of each of the library's files in order of their paths: the path, a zero byte, the file's length in decimal, a zero byte, and the file's contents.
 
