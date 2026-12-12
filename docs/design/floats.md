@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: draft, 13 December 2026. The owner chose the five types, that they must be deterministic, and that this comes before the project manifest (`manifest.md`), whose JSON library needs a type for numbers such as `1.5`.
+Status: draft, 13 December 2026. The owner chose the five types, that they must be deterministic, and that this comes before the project manifest (`manifest.md`), whose JSON library needs a type for numbers such as `1.5`. It comes after compact storage (`storage.md`), so that small types take their own size in memory.
 
 ## Requirements
 
@@ -102,8 +102,8 @@ Conversions are written as they are for integers.
 
 ## Storage
 
-- Every integer takes one 64-bit word today, even a `u8` in a `vec`. `f16`, `bf16`, `f32` and `f64` do the same, and `f128` takes two words, so at first a `vec[f32]` is no smaller than a `vec[f64]`.
-- Data that has to be small is kept in `bytes`, with readers such as `f32_le_at` beside the integer ones, and loaded into vectors from there.
+- In a `vec` or a record, each type takes its own size, as `storage.md` describes: two bytes for `f16` and `bf16`, four for `f32`, eight for `f64` and sixteen for `f128`.
+- Files and messages are read through `bytes`, with readers such as `f32_le_at` beside the integer ones.
 - In functions, floats are kept in the `ymm` registers, which already hold SIMD values. Today a function with SIMD values loses all of them at a call, and floats make that cost common enough to measure.
 
 ## Vectors
@@ -122,9 +122,8 @@ Conversions are written as they are for integers.
 
 1. How a program avoids a stop when it expects one. `checked_div` and the like would match the integers, but they need a way to calculate without the exception.
 2. Whether code inside `ntdll.dll` can raise an exception with qdx's setting on, in which case the setting is put back around calls into Windows.
-3. Whether `vec` should store small numbers packed. It would help `u8` as much as `f32`, and belongs with `P14`.
-4. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in the same experiment.
-5. Where the game engine's `fixed` stands once floats are deterministic. It stays as it is until then.
+3. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in the same experiment.
+4. Where the game engine's `fixed` stands once floats are deterministic. It stays as it is until then.
 
 ## Order of work
 
