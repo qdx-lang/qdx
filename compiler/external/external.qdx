@@ -1,0 +1,67 @@
+const command_prefix = "qdx-"
+
+record command_naming { list_separator: u8, slash: bytes, suffix: bytes }
+
+target os {
+  linux => {
+    fn naming() -> command_naming { command_naming(list_separator: ':', slash: "/", suffix: "") }
+  },
+  windows => {
+    fn naming() -> command_naming { command_naming(list_separator: ';', slash: "\\", suffix: ".exe") }
+  }
+}
+
+fn path_entries(self: bytes, separator: u8, from: i64) -> list[bytes] {
+  if from > self.len() { [] } else {
+    let end = self.index_of_byte(separator, from);
+    let entry = self.slice(from, end);
+    let rest = self.path_entries(separator, end + 1);
+    if entry.len() == 0 { rest } else { cons(head: entry, tail: rest) }
+  }
+}
+test path_entries_splits_on_the_separator_and_skips_empty_entries {
+  "/usr/bin:/bin::/home/u/.local/bin:".path_entries(':', 0) == ["/usr/bin", "/bin", "/home/u/.local/bin"]
+    and "C:\\Windows;C:\\tools".path_entries(';', 0) == ["C:\\Windows", "C:\\tools"]
+    and "".path_entries(':', 0) == []
+}
+
+fn command_file(self: command_naming, directory: bytes, name: bytes) -> bytes {
+  directory ++ self.slash ++ command_prefix ++ name ++ self.suffix
+}
+test command_file_names_qdx_dash_the_command_in_the_directory {
+  command_naming(list_separator: ':', slash: "/", suffix: "").command_file("/home/u/.local/bin", "ir") == "/home/u/.local/bin/qdx-ir"
+    and command_naming(list_separator: ';', slash: "\\", suffix: ".exe").command_file("C:\\tools", "ir") == "C:\\tools\\qdx-ir.exe"
+}
+
+fn is_external_name(self: bytes, builtin: list[bytes]) -> bool {
+  self.len() > 0 and self.byte_at(0) != '-' and not builtin.contains(self)
+}
+test is_external_name_leaves_options_and_built_in_commands_to_qdx {
+  "ir".is_external_name(["build", "run"]) and not "build".is_external_name(["build", "run"])
+    and not "--help".is_external_name(["build"]) and not "".is_external_name([])
+}
+
+fn command_path(name: bytes) -> maybe[bytes] {
+  match environment_variable@std/process("PATH") {
+    missing() => missing(),
+    found(path) => path.path_entries(naming().list_separator, 0).mapped(|directory| naming().command_file(directory, name))
+      .first_where(|file| is_file@std/io(file))
+  }
+}
+
+pub fn ran_external(arguments: list[bytes], builtin: list[bytes]) -> maybe[i64] using (io) {
+  match arguments {
+    nil() => missing(),
+    cons(name, rest) =>
+      if not name.is_external_name(builtin) { missing() }
+      else {
+        match command_path(name) {
+          missing() => missing(),
+          found(file) => match run_program@std/process(file, rest, "", "") {
+            ok(status) => found(value: status),
+            err(_) => fail_program@compiler/report("cannot run '" ++ file ++ "', so check that it is a program this machine can start")
+          }
+        }
+      }
+  }
+}

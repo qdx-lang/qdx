@@ -109,6 +109,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `i.image_closed()` | `result[(), os_failure@std/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
+| `environment_variable(name: bytes)` | `maybe[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
 | `exec_image(program: image, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
 | `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 

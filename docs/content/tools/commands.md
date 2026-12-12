@@ -221,6 +221,14 @@ A library is a directory kept outside the workspace and used through addresses, 
 engine ../engine - 54b7b347d49cc6210c23728126020e9089593f1706d2f1a5f1a7692fc88d32b9
 ```
 
+## Commands from other programs
+
+```sh
+qdx ir show compiler placed_name
+```
+
+When the first argument is not one of the commands above and does not start with `-`, `qdx` looks for a program named `qdx-` and that argument, as `qdx-ir`, in each directory of `PATH` in order, with `.exe` after it on Windows. It runs the first it finds with the arguments after the name, and ends with that program's exit status. A tool kept in its own repository, such as one built on the compiler as a [library](#libraries), becomes a `qdx` command this way. The commands above always come first, so no program can take the place of one of them, and a name no program answers to is refused as an unknown command.
+
 ## Exit status
 
 | Status | Meaning |
