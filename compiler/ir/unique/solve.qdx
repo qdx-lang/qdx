@@ -88,25 +88,23 @@ fn with_bool_at(self: list[bool], i: i64, v: bool) -> list[bool] {
   }
 }
 
-fn init_facts(funcs: list[ir_func@compiler/ir/tree], g: graph_info, relevant: map[bytes, bool],
-  up: map[bytes, list[bool]], upf: map[bytes, list[field_owner]], fr: map[bytes, bool], ff: map[bytes, field_owner],
-  dirty: map[bytes, bool]) -> unique_facts {
-  match funcs {
-    nil() => unique_facts(unique_params: up, unique_param_fields: upf, fresh_ret: fr, fresh_fields: ff,
-      changed: false, callers: g.callers, dirty: dirty, borrowed: empty_map(), stops: empty_map(), places: false, explained: missing(), notes: []),
-    cons(head, tail) =>
-      if not relevant.contains(head.name) {
-        init_facts(tail, g, relevant, up, upf, fr, ff, dirty)
-      } else {
-        let allow_params = not g.indirect.contains(head.name) and g.called.contains(head.name);
-        let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
-        let param_fo = if allow_params { fo_all(excluded: []) } else { fo_none() };
-        let next_upf = upf.with_entry(head.name, repeat_fo(head.params.len(), param_fo));
-        let next_fr = fr.with_entry(head.name, true);
-        let next_ff = ff.with_entry(head.name, fo_all(excluded: []));
-        init_facts(tail, g, relevant, next_up, next_upf, next_fr, next_ff, dirty.with_entry(head.name, true))
-      }
-  }
+fn no_facts(g: graph_info) -> unique_facts {
+  unique_facts(unique_params: empty_map(), unique_param_fields: empty_map(), fresh_ret: empty_map(), fresh_fields: empty_map(),
+    changed: false, callers: g.callers, dirty: empty_map(), borrowed: empty_map(), stops: empty_map(), places: false,
+    restarts: empty_map(), explained: missing(), notes: [])
+}
+
+fn with_start(self: unique_facts, f: ir_func@compiler/ir/tree, g: graph_info) -> unique_facts {
+  let allow_params = not g.indirect.contains(f.name) and g.called.contains(f.name);
+  let param_fields = if allow_params { fo_all(excluded: []) } else { fo_none() };
+  (self with { unique_params: self.unique_params.with_entry(f.name, repeat_bools(f.params.len(), allow_params)),
+    unique_param_fields: self.unique_param_fields.with_entry(f.name, repeat_fo(f.params.len(), param_fields)) })
+    .with_returns_open(f.name)
+}
+
+fn with_returns_open(self: unique_facts, name: bytes) -> unique_facts {
+  self with { fresh_ret: self.fresh_ret.with_entry(name, true), fresh_fields: self.fresh_fields.with_entry(name, fo_all(excluded: [])),
+    dirty: self.dirty.with_entry(name, true), restarts: self.restarts.with_entry(name, true) }
 }
 
 fn with_caller(self: map[bytes, list[bytes]], caller: bytes, callees: list[map_entry[bytes, bool]])
@@ -208,11 +206,6 @@ fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom@compi
   match args {
     nil() => facts,
     cons(head, tail) => {
-      let shared = match head.kind {
-        a_var(v) => shared_use_of(all_args, v, after_steps, after_result, has_after, outer_read),
-        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
-      };
-      let unique_use = shared == missing();
       let held_owned = match head.kind {
         a_var(v) => owned.is_owned(v),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
@@ -221,6 +214,12 @@ fn check_call_args(facts: unique_facts, callee: bytes, all_args: list[atom@compi
         a_var(v) => owned_fields.field_owner_of(v),
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => fo_none()
       };
+      let matters = held_owned or not held_fields.fo_is_none() or facts.explained != missing();
+      let shared = match head.kind {
+        a_var(v) => if matters { shared_use_of(all_args, v, after_steps, after_result, has_after, outer_read) } else { missing() },
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
+      };
+      let unique_use = shared == missing();
       let next_facts = (if unique_use and held_owned { facts } else { facts.kill_param(callee, idx) })
         .meet_param_fields(callee, idx, if unique_use { held_fields } else { fo_none() })
         .noted(head, passed_to(callee: callee, index: idx), held_owned, held_fields, shared);

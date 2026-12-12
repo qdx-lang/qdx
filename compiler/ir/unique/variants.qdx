@@ -152,8 +152,40 @@ fn without_unused_variants(self: list[ir_func@compiler/ir/tree]) -> list[ir_func
   self.filtered(|f| not f.name.is_variant() or used.contains(f.name))
 }
 
-fn planned(self: variant_set, root: bytes) -> variant_set {
-  let redirected = region { rewrite_funcs(self.solved_from(root), self.funcs) };
-  if redirected == self.funcs { self }
-  else { region { (self with { funcs: redirected }).with_variants_made() }.planned(root) }
+fn changed_names(self: list[ir_func@compiler/ir/tree], before: list[ir_func@compiler/ir/tree], names: list[bytes]) -> list[bytes] {
+  match self {
+    nil() => names,
+    cons(head, tail) => match before {
+      nil() => names,
+      cons(old, rest) => tail.changed_names(rest, if head == old { names } else { cons(head: head.name, tail: names) })
+    }
+  }
+}
+
+record plan { variants: variant_set, facts: unique_facts }
+
+fn planned(self: variant_set, root: bytes) -> plan { self.planned_from(root, self.solved_from(root)) }
+
+fn planned_from(self: variant_set, root: bytes, facts: unique_facts) -> plan {
+  let redirected = region { rewrite_funcs(facts, self.funcs) };
+  match redirected.changed_names(self.funcs, []) {
+    nil() => plan(variants: self, facts: facts),
+    cons(first, rest) => {
+      let next = region { (self with { funcs: redirected }).with_variants_made() };
+      next.planned_from(root, region { next.resolved_from(root, facts, cons(head: first, tail: rest)) })
+    }
+  }
+}
+
+fn resolved_from(self: variant_set, root: bytes, before: unique_facts, changed: list[bytes]) -> unique_facts {
+  let g = self.funcs.graph_from(root);
+  let again = relevant_ancestors(changed, g.callers, empty_map());
+  let start = before with { callers: g.callers, borrowed: self.borrowed, stops: self.stops, restarts: empty_map() };
+  solve_unique(self.funcs.folded(start, |facts, f| facts.restarted(f, g, again)), self.funcs)
+}
+
+fn restarted(self: unique_facts, f: ir_func@compiler/ir/tree, g: graph_info, again: map[bytes, bool]) -> unique_facts {
+  if f.name.is_variant() and not self.unique_params.contains(f.name) { self.with_start(f, g) }
+  else if again.contains(f.name) and self.unique_params.contains(f.name) { self.with_returns_open(f.name) }
+  else { self }
 }
