@@ -1,6 +1,6 @@
 # Project Manifest, Module Roots and Reproducible Builds
 
-Status: draft, 13 December 2026. Revisits the manifest-free layout in `docs/design/modules.md` to remove the duality between workspace directories and `build/libs/`, introduce a mandatory `qdx.json` manifest with a `src/` source root, and close the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
+Status: draft, 13 December 2026. Revisits the manifest-free layout in `docs/design/modules.md` to remove the duality between workspace directories and `build/libs/`, introduce a mandatory `qdx.json` manifest with a `src/` source root, and close the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself. Comes after the floating-point types of `docs/design/floats.md`, which the JSON library needs.
 
 ## Requirements
 
@@ -18,6 +18,7 @@ Every qdx project and library has a `qdx.json` file at its root.
 
 - **Format:** Standard JSON (RFC 8259). Coding agents read and edit standard JSON with near-zero syntax error rate, existing tools (`jq`, editors, CI) parse it directly, and a published JSON Schema (`qdx.schema.json`) enables validation and completion. Comment syntax is not needed in the current design.
 - **General-purpose `std/encoding/json`:** Parsing and serialization live in `std/encoding/json` as a full, reusable RFC 8259 standard library module for all qdx programs, not a minimal manifest-only parser hidden inside `compiler/`. Both `qdx.json` and `qdx.lock` are built on top of `std/encoding/json`, so adding manifest support also gives the language a complete standard JSON library (general JSON value type, strict RFC 8259 parsing with duplicate-key rejection, and deterministic formatting).
+- **Numbers in JSON:** A JSON value keeps a number as the text it was written with, so large whole numbers lose no digits and writing the value back gives the same text. `as_i64` and `as_f64` read it, and give an error when it is not a whole number or does not fit, as `1e999` does not fit an `f64`. `qdx.json` and `qdx.lock` hold no numbers themselves.
 - **Mandatory:** Every `qdx build`, `run`, `test`, `add`, `update` and `verify` operates against a `qdx.json`.
 - **Scaffolding:**
   - `qdx new <name>` creates a new directory `<name>/` containing `qdx.json`, `qdx.lock` (pinned to the running compiler's hash), and `src/main.qdx`.
@@ -127,7 +128,7 @@ To guarantee `(sources + qdx.lock + target) -> identical executable bytes`:
 
 ## Order of work
 
-1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler.
+1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler. It needs `f64` with exact reading and showing, which are the first two steps of `docs/design/floats.md`.
 2. Introduce `qdx.json` (`name`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`.
 3. Update `qdx add` and `qdx update` to read the target library's `qdx.json`, copy only its `src/` tree, resolve and pin transitive dependencies (including sibling workspace members) from its `qdx.lock`/workspace, and refuse a library whose name is already taken.
 4. Embed the compiler's `compiler/` + `core/` + `std/` SHA-256 hash and the hash of `core/` + `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folders in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.
