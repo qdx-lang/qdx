@@ -1,0 +1,159 @@
+const variant_marker = "$own"
+
+fn marker_at(self: bytes, at: i64) -> i64 {
+  if at + variant_marker.len() > self.len() { -1 }
+  else if self.starts_at(variant_marker, at) { at }
+  else { self.marker_at(at + 1) }
+}
+
+fn is_variant(self: bytes) -> bool { self.marker_at(0) >= 0 }
+
+fn variant_base(self: bytes) -> bytes {
+  let at = self.marker_at(0);
+  if at < 0 { self } else { self.slice(0, at) }
+}
+test variant_base_drops_the_marker_and_the_flags_after_it {
+  "grown@app$own10".variant_base() == "grown@app" and "grown@app".variant_base() == "grown@app"
+}
+
+fn flags_text(self: list[bool]) -> bytes {
+  self.folded("", |text, flag| text ++ (if flag { "1" } else { "0" }))
+}
+
+fn flag_set_at(self: bytes, at: i64) -> bool { at < self.len() and self.byte_at(at) == '1' }
+
+fn variant_gaining(self: bytes, gained: list[bool]) -> bytes {
+  let base = self.variant_base();
+  let had = self.slice(base.len(), self.len());
+  base ++ variant_marker ++ gained.with_flags_had(had, variant_marker.len()).flags_text()
+}
+test variant_gaining_keeps_the_flags_a_variant_already_has {
+  "grown@app".variant_gaining([true, false]) == "grown@app$own10"
+    and "grown@app$own10".variant_gaining([false, true]) == "grown@app$own11"
+}
+
+fn with_flags_had(self: list[bool], had: bytes, at: i64) -> list[bool] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: head or had.flag_set_at(at), tail: tail.with_flags_had(had, at + 1))
+  }
+}
+
+fn owns_more_than(self: field_owner, held: field_owner) -> bool {
+  match self {
+    fo_all(_) => false,
+    fo_slots(flags) => flags.owns_slot_beyond(held, 0)
+  }
+}
+test owns_more_than_needs_a_slot_the_other_does_not_own {
+  fo_slots(flags: [true, false]).owns_more_than(fo_none()) and not fo_none().owns_more_than(fo_none())
+    and not fo_slots(flags: [true, false]).owns_more_than(fo_slots(flags: [true, false]))
+    and fo_slots(flags: [true, true]).owns_more_than(fo_all(excluded: [1]))
+}
+
+fn owns_slot_beyond(self: list[bool], held: field_owner, slot: i64) -> bool {
+  match self {
+    nil() => false,
+    cons(head, tail) => (head and not held.slot_is_owned(slot)) or tail.owns_slot_beyond(held, slot + 1)
+  }
+}
+
+record call_owners {
+  held: list[bool],
+  fields: list[field_owner],
+  borrowed: list[bool]
+}
+
+fn gained_from(args: list[atom@compiler/ir/tree], all_args: list[atom@compiler/ir/tree], index: i64, base: call_owners,
+  owned: map[bytes, bool], owned_fields: map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[map[bytes, bool]]) -> list[bool] {
+  match args {
+    nil() => [],
+    cons(head, tail) => {
+      let gained = match head.kind {
+        a_var(name) =>
+          not base.borrowed.bool_at(index)
+            and ((owned.is_owned(name) and not base.held.bool_at(index))
+              or owned_fields.field_owner_of(name).owns_more_than(base.fields.fo_at(index)))
+            and shared_use_of(all_args, name, after_steps, after_result, has_after, outer_read) == missing(),
+        a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+      };
+      cons(head: gained,
+        tail: gained_from(tail, all_args, index + 1, base, owned, owned_fields, after_steps, after_result, has_after, outer_read))
+    }
+  }
+}
+
+fn call_target(self: unique_facts, name: bytes, type_args: list[ty@compiler/source], args: list[atom@compiler/ir/tree],
+  owned: map[bytes, bool], owned_fields: map[bytes, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[map[bytes, bool]]) -> bytes {
+  let label = name.instance_label@compiler/source(type_args);
+  match self.unique_params.value_of(label) {
+    missing() => name,
+    found(held) => {
+      let fields = match self.unique_param_fields.value_of(label) {
+        found(states) => states,
+        missing() => []
+      };
+      let gained = gained_from(args, args, 0, call_owners(held: held, fields: fields, borrowed: self.borrowed.borrowed_at(label)),
+        owned, owned_fields, after_steps, after_result, has_after, outer_read);
+      if gained.any_true@compiler/ir/tree() { name.variant_gaining(gained) } else { name }
+    }
+  }
+}
+
+fn variant_calls(self, so_far: map[bytes, bytes]) -> map[bytes, bytes] derived {
+  fold field in self from seen = so_far {
+    if type_holds[field.type, value@compiler/ir/tree]() { field.value.variant_calls(seen) } else { seen }
+  }
+}
+
+fn variant_calls(self: value@compiler/ir/tree, so_far: map[bytes, bytes]) -> map[bytes, bytes] {
+  match self.kind {
+    v_call(name, type_args, _) =>
+      if name.is_variant() {
+        so_far.with_entry(name.instance_label@compiler/source(type_args), name.variant_base().instance_label@compiler/source(type_args))
+      } else { so_far },
+    others => derived self.variant_calls(so_far)
+  }
+}
+
+record variant_set {
+  funcs: list[ir_func@compiler/ir/tree],
+  fields: map[bytes, i64],
+  borrowed: map[bytes, list[bool]],
+  stops: map[bytes, bool]
+}
+
+fn with_variant(self: variant_set, base: ir_func@compiler/ir/tree, label: bytes) -> variant_set {
+  variant_set(funcs: cons(head: base with { name: label }, tail: self.funcs),
+    fields: match self.fields.value_of(base.name) {
+      found(count) => self.fields.with_entry(label, count),
+      missing() => self.fields
+    },
+    borrowed: self.borrowed.with_entry(label, self.borrowed.borrowed_at(base.name)),
+    stops: if self.stops.is_owned(base.name) { self.stops.with_entry(label, true) } else { self.stops })
+}
+
+fn with_variants_made(self: variant_set) -> variant_set {
+  let wanted = self.funcs.folded(empty_map(), |m, f| f.body.variant_calls(m));
+  let by_label = self.funcs.funcs_by_label@compiler/ir/tree(empty_map());
+  wanted.map_entries().folded(self, |set, e|
+    if by_label.contains(e.key) { set } else {
+      match by_label.value_of(e.value) {
+        found(base) => set.with_variant(base, e.key),
+        missing() => set
+      }
+    })
+}
+
+fn without_unused_variants(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+  let used = self.folded(empty_map(), |m, f| f.body.variant_calls(m));
+  self.filtered(|f| not f.name.is_variant() or used.contains(f.name))
+}
+
+fn planned(self: variant_set, root: bytes) -> variant_set {
+  let redirected = region { rewrite_funcs(self.solved_from(root), self.funcs) };
+  if redirected == self.funcs { self }
+  else { region { (self with { funcs: redirected }).with_variants_made() }.planned(root) }
+}

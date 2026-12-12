@@ -131,12 +131,14 @@ fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[byte
     },
     v_call(name, type_args, args) => {
       let label = name.instance_label@compiler/source(type_args);
-      let is_f = match facts.fresh_ret.value_of(label) {
-        found(b) => b,
-        missing() => false
+      let given = args.given_away(facts.borrowed.borrowed_at(label));
+      let target = facts.call_target(name, type_args, args, owned, owned_fields, after_steps, after_result, has_after, outer_read);
+      let called = if facts.places or target == name { v } else {
+        value@compiler/ir/tree(at: v.at, kind: v_call@compiler/ir/tree(name: target, type_args: type_args, args: args))
       };
-      rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-        owned_fields: owned_fields.drop_atoms_fields(args), fresh: is_f, cases: [], fields: facts.returned_fields(label))
+      rewrite_res(value: called, owned: owned.drop_atoms_owned(given), owned_cases: owned_cases.drop_atoms_cases(given),
+        owned_fields: owned_fields.drop_atoms_fields(given), fresh: facts.returns_fresh(label), cases: [],
+        fields: facts.returned_fields(label))
     },
     v_call_indirect(callee, args, _) =>
       rewrite_res(value: v, owned: owned.drop_atom_owned(callee).drop_atoms_owned(args),
@@ -147,7 +149,7 @@ fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[byte
       if which.is_pure_vec_read() {
         rewrite_res(value: v, owned: owned, owned_cases: owned_cases, owned_fields: owned_fields,
           fresh: false, cases: [], fields: fo_none())
-      } else if which.is_vec_update_op()
+      } else if facts.places and which.is_vec_update_op()
         and can_update_in_place(args, owned, after_steps, after_result, has_after, outer_read) {
         rewrite_res(
           value: value@compiler/ir/tree(at: v.at, kind: v_builtin@compiler/ir/tree(which: which.in_place_op(), args: args)),
@@ -160,7 +162,7 @@ fn rewrite_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[byte
       } else {
         rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
           owned_fields: owned_fields.drop_atoms_fields(args),
-          fresh: which.is_fresh_vec_builtin(), cases: [], fields: fo_none())
+          fresh: which.is_fresh_vec_builtin() or which.never_returns(), cases: [], fields: which.builtin_fields())
       },
     v_world(_, _, _, _, args) =>
       rewrite_res(value: v, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
@@ -260,7 +262,9 @@ fn rewrite_steps(facts: unique_facts, steps: list[step@compiler/ir/tree], result
     cons(head, tail) => {
       match head {
         st_let(name, made, bound) => {
-          let r = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          let rewritten = rewrite_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          let r = if rewritten.fresh or not bound.only_read_as(name, tail, result, owned_fields, facts.borrowed) { rewritten }
+            else { rewritten with { owned: owned, owned_cases: owned_cases, owned_fields: owned_fields } };
           let next_cases = match r.cases {
             nil() => r.owned_cases.with_entry(name, []),
             cons(_, _) => r.owned_cases.with_entry(name, r.cases)
@@ -298,7 +302,7 @@ fn rewrite_funcs(facts: unique_facts, funcs: list[ir_func@compiler/ir/tree]) -> 
   match funcs {
     nil() => [],
     cons(head, tail) =>
-      if not head.body.has_vec_update() {
+      if not facts.unique_params.contains(head.name) or (facts.places and not head.body.has_vec_update()) {
         cons(head: head, tail: rewrite_funcs(facts, tail))
       } else {
         let start = facts.start_of(head, false);

@@ -93,7 +93,7 @@ fn init_facts(funcs: list[ir_func@compiler/ir/tree], g: graph_info, relevant: ma
   dirty: map[bytes, bool]) -> unique_facts {
   match funcs {
     nil() => unique_facts(unique_params: up, unique_param_fields: upf, fresh_ret: fr, fresh_fields: ff,
-      changed: false, callers: g.callers, dirty: dirty, explained: missing(), notes: []),
+      changed: false, callers: g.callers, dirty: dirty, borrowed: empty_map(), stops: empty_map(), places: false, explained: missing(), notes: []),
     cons(head, tail) =>
       if not relevant.contains(head.name) {
         init_facts(tail, g, relevant, up, upf, fr, ff, dirty)
@@ -173,7 +173,19 @@ fn kill_ret(self: unique_facts, name: bytes) -> unique_facts {
   }
 }
 
-fn returned_fields(self: unique_facts, name: bytes) -> field_owner { self.fresh_fields.field_owner_of(name) }
+fn returned_fields(self: unique_facts, name: bytes) -> field_owner {
+  if self.stops.is_owned(name) { fo_all(excluded: []) } else { self.fresh_fields.field_owner_of(name) }
+}
+
+fn returns_fresh(self: unique_facts, name: bytes) -> bool { self.stops.is_owned(name) or self.fresh_ret.is_owned(name) }
+
+fn never_returns(self: machine_op@compiler/check/builtins) -> bool {
+  self == m_halt@compiler/check/builtins() or self == m_stop@compiler/check/builtins()
+}
+
+fn builtin_fields(self: machine_op@compiler/check/builtins) -> field_owner {
+  if self.never_returns() { fo_all(excluded: []) } else { fo_none() }
+}
 
 fn meet_returned_fields(self: unique_facts, name: bytes, returned: field_owner) -> unique_facts {
   let known = self.returned_fields(name);
@@ -282,12 +294,10 @@ fn check_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[bytes,
       let label = name.instance_label@compiler/source(type_args);
       let f2 = check_call_args(facts, label, args, args, 0, owned, owned_fields,
         after_steps, after_result, has_after, outer_read);
-      let is_f = match f2.fresh_ret.value_of(label) {
-        found(b) => b,
-        missing() => false
-      };
-      value_check(facts: f2, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-        owned_fields: owned_fields.drop_atoms_fields(args), fresh: is_f, cases: [], fields: f2.returned_fields(label))
+      let given = args.given_away(f2.borrowed.borrowed_at(label));
+      value_check(facts: f2, owned: owned.drop_atoms_owned(given), owned_cases: owned_cases.drop_atoms_cases(given),
+        owned_fields: owned_fields.drop_atoms_fields(given), fresh: f2.returns_fresh(label), cases: [],
+        fields: f2.returned_fields(label))
     },
     v_call_indirect(callee, args, _) =>
       value_check(facts: facts, owned: owned.drop_atom_owned(callee).drop_atoms_owned(args),
@@ -303,7 +313,7 @@ fn check_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[bytes,
           else { facts.noted_update(args, owned, after_steps, after_result, has_after, outer_read) };
         value_check(facts: told, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
           owned_fields: owned_fields.drop_atoms_fields(args),
-          fresh: which.is_fresh_vec_builtin(), cases: [], fields: fo_none())
+          fresh: which.is_fresh_vec_builtin() or which.never_returns(), cases: [], fields: which.builtin_fields())
       },
     v_world(_, _, _, _, args) =>
       value_check(facts: facts, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
@@ -312,7 +322,9 @@ fn check_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[bytes,
       let slots = placed_fresh_list(fields, 0, fields.len(), owned, after_steps, after_result, has_after, outer_read);
       let cs = if tagged { [case_slots(case_index: case_index, slots: slots)] } else { [] };
       let fo = if tagged { fo_none() } else { fo_slots(flags: slots) };
-      value_check(facts: facts, owned: owned.drop_placed_owned(fields),
+      let told = if facts.explained == missing() { facts }
+        else { facts.noted_made(fields, owned, owned_fields, after_steps, after_result, has_after, outer_read) };
+      value_check(facts: told, owned: owned.drop_placed_owned(fields),
         owned_cases: owned_cases.drop_placed_cases(fields), owned_fields: owned_fields.drop_placed_fields(fields),
         fresh: false, cases: cs, fields: fo)
     },
@@ -365,7 +377,9 @@ fn check_steps_val(facts: unique_facts, steps: list[step@compiler/ir/tree], resu
     cons(head, tail) => {
       match head {
         st_let(name, _, bound) => {
-          let r = check_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          let checked = check_value(facts, bound, owned, owned_cases, owned_fields, tail, result, true, reads.first_reads(), outer_read);
+          let r = if checked.fresh or not bound.only_read_as(name, tail, result, owned_fields, facts.borrowed) { checked }
+            else { checked with { owned: owned, owned_cases: owned_cases, owned_fields: owned_fields } };
           let next_owned = r.owned.with_entry(name, r.fresh);
           let next_cases = match r.cases {
             nil() => r.owned_cases.with_entry(name, []),

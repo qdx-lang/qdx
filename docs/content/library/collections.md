@@ -150,7 +150,7 @@ same entries: yes
 
 In `std/collections/map/map.qdx`. An insertion-ordered hash map backed by `vec` (`K: equatable + hashed`), with $O(1)$ expected lookup and in-place linear updates via static uniqueness.
 
-The constant costs below hold when the compiler can prove that the map being changed has no other owner, and a change copies the whole map otherwise. Today it cannot prove this when a lookup through a record field comes before the change, or when another call of the same function passes a map that is shared.
+The constant costs below hold when nothing else still uses the map being changed. When something does, as when a program changes a map and then goes back to the earlier one, the change copies the whole map. An ordered map copies only the path to the changed entry, so it suits maps that are kept in several versions, such as the names in scope of nested blocks.
 
 Two maps with the same entries are equal and hash alike, whatever order the entries were added in. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
 

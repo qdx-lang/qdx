@@ -15,7 +15,8 @@ fn shared_use_of(args: list[atom@compiler/ir/tree], name: bytes, after_steps: li
 pub union owner_use {
   passed_to(callee: bytes, index: i64),
   updated(),
-  field_read(slot: i64)
+  field_read(slot: i64),
+  put_in_record()
 }
 
 pub record owner_note {
@@ -33,7 +34,9 @@ pub record ownership {
   unique_params: map[bytes, list[bool]],
   unique_param_fields: map[bytes, list[field_owner]],
   fresh_ret: map[bytes, bool],
-  fresh_fields: map[bytes, field_owner]
+  fresh_fields: map[bytes, field_owner],
+  borrowed: map[bytes, list[bool]],
+  stops: map[bytes, bool]
 }
 
 fn noted(self: unique_facts, a: atom@compiler/ir/tree, used: owner_use, owned: bool, fields: field_owner,
@@ -76,6 +79,17 @@ fn noted_read(self: unique_facts, a: atom@compiler/ir/tree, slot: i64, owned_fie
   }
 }
 
+fn noted_made(self: unique_facts, fields: list[placed_atom@compiler/ir/tree], owned: map[bytes, bool],
+  owned_fields: map[bytes, field_owner], after_steps: list[step@compiler/ir/tree], after_result: value@compiler/ir/tree,
+  has_after: bool, outer_read: list[map[bytes, bool]]) -> unique_facts {
+  let held = fields.mapped(|f| f.value);
+  held.folded(self, |facts, a| match a.kind {
+    a_var(name) => facts.noted(a, put_in_record(), owned.is_owned(name), owned_fields.field_owner_of(name),
+      shared_use_of(held, name, after_steps, after_result, has_after, outer_read)),
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => facts
+  })
+}
+
 fn explained_funcs(facts: unique_facts, funcs: list[ir_func@compiler/ir/tree]) -> list[owner_note] {
   funcs.folded([], |notes, f|
     if not facts.unique_params.contains(f.name) { notes }
@@ -98,13 +112,19 @@ test explained_funcs_tells_why_each_vec_update_copies_or_not {
   let once = twice with { name: "once", body: term@compiler/ir/tree(steps: [], result: pushed) };
   let facts = unique_facts(unique_params: empty_map().with_entry("twice", [true]).with_entry("once", [true]),
     unique_param_fields: empty_map(), fresh_ret: empty_map(), fresh_fields: empty_map(),
-    changed: false, callers: empty_map(), dirty: empty_map(), explained: missing(), notes: []);
+    changed: false, callers: empty_map(), dirty: empty_map(), borrowed: empty_map(), stops: empty_map(), places: false, explained: missing(), notes: []);
   explained_funcs(facts, [twice, once]).mapped(|n| (n.func, n.owned, n.shared))
     == [("twice", true, found(value: read_after())), ("twice", false, missing()), ("once", true, missing())]
 }
 
+pub fn with_owned_variants(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  let planned = self.variants_of().planned(self.program_root());
+  self.with_program_layout(planned.funcs, planned.fields)
+}
+
 pub fn ownership_of(self: ir_program@compiler/ir/tree) -> ownership {
-  let facts = self.solved_facts();
+  let facts = self.variants_of().solved_from(self.program_root());
   ownership(notes: explained_funcs(facts, self.program_funcs()), unique_params: facts.unique_params,
-    unique_param_fields: facts.unique_param_fields, fresh_ret: facts.fresh_ret, fresh_fields: facts.fresh_fields)
+    unique_param_fields: facts.unique_param_fields, fresh_ret: facts.fresh_ret, fresh_fields: facts.fresh_fields,
+    borrowed: facts.borrowed, stops: facts.stops)
 }
