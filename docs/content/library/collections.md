@@ -150,6 +150,10 @@ same entries: yes
 
 In `std/collections/map/map.qdx`. An insertion-ordered hash map backed by `vec` (`K: equatable + hashed`), with $O(1)$ expected lookup and in-place linear updates via static uniqueness.
 
+The constant costs below hold when the compiler can prove that the map being changed has no other owner, and a change copies the whole map otherwise. Today it cannot prove this when a lookup through a record field comes before the change, or when another call of the same function passes a map that is shared.
+
+Two maps with the same entries are equal and hash alike, whatever order the entries were added in. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
+
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `empty_map@std/collections/map()` | `map@std/collections/map[K, V]` | An empty hash map. | |
