@@ -88,26 +88,23 @@ fn with_bool_at(self: list[bool], i: i64, v: bool) -> list[bool] {
   }
 }
 
-fn init_facts(funcs: list[ir_func@compiler/ir/tree], g: graph_info, relevant: map[bytes, bool], fields: map[bytes, i64],
-  up: map[bytes, list[bool]], upf: map[bytes, list[field_owner]], fr: map[bytes, bool], ff: map[bytes, list[bool]],
+fn init_facts(funcs: list[ir_func@compiler/ir/tree], g: graph_info, relevant: map[bytes, bool],
+  up: map[bytes, list[bool]], upf: map[bytes, list[field_owner]], fr: map[bytes, bool], ff: map[bytes, field_owner],
   dirty: map[bytes, bool]) -> unique_facts {
   match funcs {
     nil() => unique_facts(unique_params: up, unique_param_fields: upf, fresh_ret: fr, fresh_fields: ff,
-      field_counts: fields, changed: false, callers: g.callers, dirty: dirty, explained: missing(), notes: []),
+      changed: false, callers: g.callers, dirty: dirty, explained: missing(), notes: []),
     cons(head, tail) =>
       if not relevant.contains(head.name) {
-        init_facts(tail, g, relevant, fields, up, upf, fr, ff, dirty)
+        init_facts(tail, g, relevant, up, upf, fr, ff, dirty)
       } else {
         let allow_params = not g.indirect.contains(head.name) and g.called.contains(head.name);
         let next_up = up.with_entry(head.name, repeat_bools(head.params.len(), allow_params));
         let param_fo = if allow_params { fo_all(excluded: []) } else { fo_none() };
         let next_upf = upf.with_entry(head.name, repeat_fo(head.params.len(), param_fo));
         let next_fr = fr.with_entry(head.name, true);
-        let next_ff = match fields.value_of(head.name) {
-          found(n) => ff.with_entry(head.name, repeat_bools(n, true)),
-          missing() => ff
-        };
-        init_facts(tail, g, relevant, fields, next_up, next_upf, next_fr, next_ff, dirty.with_entry(head.name, true))
+        let next_ff = ff.with_entry(head.name, fo_all(excluded: []));
+        init_facts(tail, g, relevant, next_up, next_upf, next_fr, next_ff, dirty.with_entry(head.name, true))
       }
   }
 }
@@ -176,20 +173,13 @@ fn kill_ret(self: unique_facts, name: bytes) -> unique_facts {
   }
 }
 
-fn kill_field(self: unique_facts, name: bytes, slot: i64) -> unique_facts {
-  match self.fresh_fields.value_of(name) {
-    missing() => self,
-    found(flags) =>
-      if not flags.bool_at(slot) { self }
-      else {
-        self with { fresh_fields: self.fresh_fields.with_entry(name, flags.with_bool_at(slot, false)), changed: true,
-          dirty: self.callers_dirty(name) }
-      }
-  }
-}
+fn returned_fields(self: unique_facts, name: bytes) -> field_owner { self.fresh_fields.field_owner_of(name) }
 
-fn kill_all_fields(self: unique_facts, name: bytes, slot: i64, count: i64) -> unique_facts {
-  if slot >= count { self } else { self.kill_field(name, slot).kill_all_fields(name, slot + 1, count) }
+fn meet_returned_fields(self: unique_facts, name: bytes, returned: field_owner) -> unique_facts {
+  let known = self.returned_fields(name);
+  let met = meet_fo(known, returned);
+  if fo_equal(known, met) { self }
+  else { self with { fresh_fields: self.fresh_fields.with_entry(name, met), changed: true, dirty: self.callers_dirty(name) } }
 }
 
 fn count_var_in_atoms(self: list[atom@compiler/ir/tree], name: bytes) -> i64 {
@@ -296,12 +286,8 @@ fn check_value(facts: unique_facts, v: value@compiler/ir/tree, owned: map[bytes,
         found(b) => b,
         missing() => false
       };
-      let fo = match f2.fresh_fields.value_of(label) {
-        found(fl) => fo_slots(flags: fl),
-        missing() => fo_none()
-      };
       value_check(facts: f2, owned: owned.drop_atoms_owned(args), owned_cases: owned_cases.drop_atoms_cases(args),
-        owned_fields: owned_fields.drop_atoms_fields(args), fresh: is_f, cases: [], fields: fo)
+        owned_fields: owned_fields.drop_atoms_fields(args), fresh: is_f, cases: [], fields: f2.returned_fields(label))
     },
     v_call_indirect(callee, args, _) =>
       value_check(facts: facts, owned: owned.drop_atom_owned(callee).drop_atoms_owned(args),
@@ -411,22 +397,11 @@ fn check_term_val(facts: unique_facts, t: term@compiler/ir/tree, owned: map[byte
   check_steps_val(facts, t.steps, t.result, t.steps.reads_after(t.result), owned, owned_cases, owned_fields, outer_read)
 }
 
-fn merge_returned_fields(facts: unique_facts, fn_name: bytes, fo: field_owner, slot: i64, count: i64) -> unique_facts {
-  if slot >= count { facts }
-  else {
-    let next = if fo.slot_is_owned(slot) { facts } else { facts.kill_field(fn_name, slot) };
-    merge_returned_fields(next, fn_name, fo, slot + 1, count)
-  }
-}
-
 fn check_func_once(facts: unique_facts, f: ir_func@compiler/ir/tree) -> unique_facts {
   let start = facts.start_of(f, true);
   let r = check_term_val(facts, f.body, start.owned, empty_map(), start.owned_fields, []);
   let after_ret = if r.fresh { r.facts } else { r.facts.kill_ret(f.name) };
-  match after_ret.field_counts.value_of(f.name) {
-    found(count) => merge_returned_fields(after_ret, f.name, r.fields, 0, count),
-    missing() => after_ret
-  }
+  after_ret.meet_returned_fields(f.name, r.fields)
 }
 
 fn check_funcs_once(facts: unique_facts, funcs: list[ir_func@compiler/ir/tree]) -> unique_facts {
