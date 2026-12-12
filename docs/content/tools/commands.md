@@ -202,14 +202,14 @@ Removes everything in `build/` in the directory it runs in, except `build/libs/`
 ## Libraries
 
 ```sh
-bootstrap/qdx get engine ../engine
+bootstrap/qdx add engine ../engine
 bootstrap/qdx update engine
 bootstrap/qdx verify
 ```
 
 A library is a directory kept outside the workspace and used through addresses, as `step@engine/physics(w)`, the same way as one of the workspace's own directories. Its code addresses itself with its own name, so it works wherever it is kept.
 
-- **`qdx get <name> <source>`** copies the directory `<source>` into `build/libs/<name>/` and pins it in `qdx.lock`. The name must be a module name, cannot be `core`, `std` or `build`, and cannot be the name of one of the workspace's top-level directories. Files and directories whose names start with `.`, and a `build/` directory at the library's top, are not copied.
+- **`qdx add <name> <source>`** copies the directory `<source>` into `build/libs/<name>/` and pins it in `qdx.lock`. The name must be a module name, cannot be `core`, `std` or `build`, and cannot be the name of one of the workspace's top-level directories. Files and directories whose names start with `.`, and a `build/` directory at the library's top, are not copied.
 - **`qdx update <name>`** copies a pinned library from its source again and pins what the source holds now.
 - **`qdx verify`** checks every library in `build/libs/` against its pin and reports each one that is missing or does not match, and each directory there that no pin names.
 
