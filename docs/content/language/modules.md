@@ -16,7 +16,7 @@ A directory is a module. All the `.qdx` files in it share their names, with no i
 A name is written in one of two ways.
 
 - **Bare**, as `parts.joined(", ")`. It is looked up in the directory of the file, then in `core`, then in the root of `std`, the files directly in `std/`, and the first place that declares it wins. So a program can declare its own `sorted` or `found`, and a name added to `core` or `std` later can never break it. The root of `std` is read only when a bare name is found in neither the file's directory nor `core`, and a `pub` name there may not repeat one in `core`, so a bare name has one meaning.
-- **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories. The name must be declared `pub` there.
+- **With an address**, as `step@engine/physics(w)`. The address is the path of another directory, written from the workspace, which is the directory the compiler runs in. The first part of the path is a root, one of the workspace's top-level directories or a [library]({{< relref "/tools/commands#libraries" >}}) pinned in `qdx.lock`. The name must be declared `pub` there.
 
 A declaration is private to its directory unless `pub` comes before it. `pub` goes before `fn`, `record`, `union`, `const`, `ambient`, `component`, `world` and `trait`. The fields of a `pub` record and the cases of a `pub` union are public with it, and so are the functions and unions a `pub` world makes. A `pub` declaration cannot use a private type, because no other directory could name it.
 

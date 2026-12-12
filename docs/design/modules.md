@@ -1,6 +1,6 @@
 # Libraries (`M1`, `M2`)
 
-Status: open, revised 12 December 2026. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is libraries kept outside the workspace's own directories, and with them the compiler as a library that tools in other repositories build on.
+Status: open, revised 12 December 2026. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. Libraries from local paths (`M1`) are built and documented under Libraries in `docs/content/tools/commands.md`, and a program in another workspace builds against `build/libs/compiler/` with `bundled_root@compiler/workspace` bound to its checkout. What remains is libraries fetched from GitHub (`M2`).
 
 ## Requirements
 
@@ -54,7 +54,7 @@ A tool that works on qdx programs, such as one that shows what an optimiser pass
 - There is no separate stable interface. A tool pins the compiler by hash, so a change to the compiler reaches it only through `qdx update compiler`, and a change the tool did not expect then stops its build with a compile error instead of giving a wrong answer.
 - A tool that needs a fact a pass works out but does not keep, such as why a parameter is not uniquely owned, gets a `pub` function in that pass that returns it. That is a change to the compiler's interface like any other, made with the compiler's tests.
 - `core` and `std` come with the qdx that builds the tool, while the compiler library was written against the `core` and `std` of its own checkout. The two match when both come from the same checkout, which is how a tool is built while its compiler is being worked on.
-- The compiler finds the `core` and `std` it puts into a program beside the running executable or in its parent directory (`bundled_directory` in `compiler/workspace`). Inside a tool the running executable is the tool, so that place becomes an argument of the functions that load a program, and `qdx` itself passes the place it finds today. A tool passes the checkout its compiler library comes from.
+- The compiler finds the `core` and `std` it puts into a program through the ambient `bundled_root@compiler/workspace`. `qdx` binds it to the directory beside the running executable or its parent that holds `core`, and a tool binds it to the checkout its compiler library comes from, as in `with bundled_root@compiler/workspace = "../qdx/" { ... }`. Every `pub fn` that loads a program lists it in `using`.
 
 ### Trust
 
@@ -69,7 +69,7 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 
 ## Order of work
 
-1. Libraries from local paths, with `qdx.lock`. The hash is `sha256@std/crypto/sha256`, written with `hex_of`. The step is done when a tool in its own repository builds against `build/libs/compiler/` and runs the compiler's passes one at a time.
+1. Libraries from local paths, with `qdx.lock`. Built on 12 December 2026.
 2. GitHub sources, which need DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.

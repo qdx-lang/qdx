@@ -1,0 +1,68 @@
+pub const libs_directory = "build/libs"
+
+const outputs_name = "build"
+
+pub record library_file { path: bytes, content: bytes }
+
+fn is_kept_name(self: bytes, at_top: bool) -> bool {
+  self.len() > 0 and self.byte_at(0) != '.' and not (at_top and self == outputs_name)
+}
+test is_kept_name_skips_hidden_names_and_the_top_build_directory {
+  "physics".is_kept_name(true) and not ".git".is_kept_name(false)
+    and not "build".is_kept_name(true) and "build".is_kept_name(false)
+}
+
+fn files_below(base: bytes, relative: bytes, names: list[bytes]) -> list[bytes] {
+  match names {
+    nil() => [],
+    cons(head, tail) => {
+      let path = if relative.len() == 0 { head } else { relative ++ "/" ++ head };
+      let full = base ++ "/" ++ path;
+      let here = if not head.is_kept_name(relative.len() == 0) { [] }
+        else if is_directory@std/io(full) { files_below(base, path, file_names@std/io(full).unwrap()) }
+        else if is_file@std/io(full) { [path] }
+        else { [] };
+      here ++ files_below(base, relative, tail)
+    }
+  }
+}
+
+fn read_or_stop(path: bytes) -> bytes {
+  match read_file@std/io(path) {
+    ok(content) => content,
+    err(_) => fail_program@compiler/report("cannot read '" ++ path ++ "'")
+  }
+}
+
+pub fn library_files(base: bytes) -> list[library_file] using (io) {
+  files_below(base, "", file_names@std/io(base).unwrap()).sorted()
+    .mapped(|path| library_file(path: path, content: read_or_stop(base ++ "/" ++ path)))
+}
+
+pub fn files_hash(self: list[library_file]) -> bytes {
+  self.folded([], |parts, f| cons(head: f.content, tail: cons(head: "\x00", tail: cons(head: f.content.len().to_text(),
+    tail: cons(head: "\x00", tail: cons(head: f.path, tail: parts))))))
+    .reversed().joined("").sha256@std/crypto/sha256().hex_of()
+}
+test files_hash_covers_each_path_length_and_content_in_order {
+  [library_file(path: "a.qdx", content: "x"), library_file(path: "b/c.qdx", content: "yz")].files_hash()
+    == "65af83ac5f2b110f809186860b8d603017ea3a4b311d587879adaf31b0d1982b"
+}
+
+fn written_or_stop(path: bytes, content: bytes) -> i64 {
+  match write_file@std/io(path, content, mode_plain@std/io) {
+    ok(_) => 0,
+    err(_) => fail_program@compiler/report("cannot write '" ++ path ++ "'")
+  }
+}
+
+pub fn copied_to(self: list[library_file], to: bytes) -> i64 using (io) {
+  remove_tree@std/io(to);
+  make_directories@std/io(to);
+  self.folded(0, |count, f| {
+    let parent = (to ++ "/" ++ f.path).directory_part@std/io();
+    make_directories@std/io(parent.slice(0, parent.len() - 1));
+    written_or_stop(to ++ "/" ++ f.path, f.content);
+    count + 1
+  })
+}
