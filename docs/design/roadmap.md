@@ -8,8 +8,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `S1` | Active | Standard library layout (`core/` traits & primitives vs `std/` algorithms & collections), unified trigger-based curated prelude, `unique` through record fields, `std/hash`, hash `map` / `ordered_map`, and contiguous `list` / `linked_list` | `library.md` | none | Eliminates ~40–45% AVL compile-time bottleneck, single-pass lazy prelude, fast-by-default collections |
-| `M1` | Open | Local libraries, `build/libs/` and `qdx.lock` | `modules.md` | none | Pinned workspace dependencies, prerequisite for `M2` |
+| `S1` | Paused | Standard library layout (`core/` traits & primitives vs `std/` algorithms & collections), unified trigger-based curated prelude, `unique` through record fields, `std/hash`, hash `map` / `ordered_map`, and contiguous `list` / `linked_list` | `library.md` | none | Eliminates ~40–45% AVL compile-time bottleneck, single-pass lazy prelude, fast-by-default collections |
+| `M1` | Active | Local libraries, `build/libs/` and `qdx.lock`, and the compiler as a library for tools in their own repositories | `modules.md` | none | Pinned workspace dependencies, tools that run the compiler's passes one at a time to find what a pass did, prerequisite for `M2` |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx get`, drives streaming byte/hash traits |
 | `E1` | Open | Engine primitives (component queries, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | Worlds-in-engine decision | PRNG for `T3`, declarative game rules |
 | `E2` | Open | World save/load and deterministic BLAKE3 world hash | `status.md` | `E1` | Replay verification across machines, persistence |
@@ -28,15 +28,16 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Standard library, prelude & collections (`S1`).** Unified trigger-based curated prelude, `unique` through record fields, `std/hash`, hash `map` (`ordered_map` explicit) + compiler table migration, `core/`/`std/` subdirectory cleanup, then `vec` → `list` (`linked_list` explicit).
-2. **Performance Stage 1 (`P10g` to `P10i`).** Finish all remaining general-purpose optimisations first (a loop's record state kept in registers, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
-3. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
-4. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
-5. **Packages (`M1` -> `M2`).** Local library pinning first, then networking and TLS 1.3 for remote `qdx get`.
-6. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-7. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
-8. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-9. **Proposals & deferred (`L3`, `A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
+1. **Local libraries and the compiler as a library (`M1`).** Libraries from local paths pinned in `qdx.lock`, then the compiler's own `core` and `std` place passed in instead of found beside the executable, so a tool in its own repository builds against `build/libs/compiler/` and runs the passes one at a time. The first tool shows a function after each pass, bisects a miscompile by applying a pass to some functions only, and explains why `unique` kept or dropped a parameter. It comes first because finding what a pass did now takes a throwaway compiler build for every question.
+2. **Standard library, prelude & collections (`S1`).** Unified trigger-based curated prelude, `unique` through record fields, `std/hash`, hash `map` (`ordered_map` explicit) + compiler table migration, `core/`/`std/` subdirectory cleanup, then `vec` → `list` (`linked_list` explicit). Paused on 12 December 2026 with the compiler's move to the hash `map` set aside, because the self-build took twice the time and fifteen times the memory. `unique` still copies a map on insert when a lookup came before it through a record field, or when another call site of the same copy shares the map, and that work resumes with the tool from `M1`.
+3. **Performance Stage 1 (`P10g` to `P10i`).** Finish all remaining general-purpose optimisations first (a loop's record state kept in registers, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
+4. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
+5. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+6. **Remote packages (`M2`).** Networking and TLS 1.3 for remote `qdx get`, on the local libraries of `M1`.
+7. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+8. **Parallelism (`D1` worker stacks -> `P11` -> `C1` Phase 4).** Per-worker stacks, deterministic fork-join `join(f, g)`, and `ambient collect`/`reduce`.
+9. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
+10. **Proposals & deferred (`L3`, `A1`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD and floating-point SIMD (requiring a deterministic scalar float type first) remain deferred.
 
 ## Open proposals
 

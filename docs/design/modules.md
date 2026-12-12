@@ -1,6 +1,6 @@
 # Libraries (`M1`, `M2`)
 
-Status: open. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is libraries kept outside the workspace's own directories.
+Status: open, revised 12 December 2026. The module system, `embed`, the qdx commands and `tasks/` are built and documented under `docs/content/`, along with the reasons for them. What remains is libraries kept outside the workspace's own directories, and with them the compiler as a library that tools in other repositories build on.
 
 ## Requirements
 
@@ -42,8 +42,19 @@ qdx verify                check every library in build/libs/ against its pin
 
 ### Sources
 
-- **A local path**, copied with what qdx has today.
+- **A local path**, copied with what qdx has today. A local path has no revision, so its line in `qdx.lock` has `-` there and is pinned by its hash alone.
 - **A GitHub repository at a commit**, fetched as the tarball `github.com/<owner>/<repo>/archive/<commit>.tar.gz`, which redirects to `codeload.github.com`. GitHub serves only HTTPS, so qdx carries the one TLS path GitHub used when checked on 17 November 2026, which is TLS 1.3 with X25519 and ChaCha20-Poly1305 (GitHub also accepts AES-128-GCM). On top of that come HTTP/1.1 with redirects, gzip decompression and tar reading, and qdx supports no other host and no other TLS options.
+
+### The compiler as a library
+
+A tool that works on qdx programs, such as one that shows what an optimiser pass did to a function, is an ordinary program in its own repository, and it takes the compiler as a library. Go's `go/types`, C#'s Roslyn and TypeScript's compiler API work the same way. The compiler needs no bridge, no exchange format and no debugging flags for it, because the tool calls the compiler's functions and reads its values directly.
+
+- The library is the `compiler/` directory of a qdx checkout, fetched with `qdx get compiler <checkout>/compiler` into `build/libs/compiler/`. Its code already addresses itself as `@compiler/...` and needs nothing but `core` and `std`, so it works there unchanged.
+- Its interface is what is `pub`. `check_and_hash@compiler/check` goes from a program's directory to its checked and hashed program, `lowered@compiler/ir/lower` to the IR, and every pass is a function from `ir_program` to `ir_program`, so a tool can run the passes one at a time, keep the program before and after any of them, or apply one to some functions only. `optimised@compiler/ir` runs them all, `emitted_program@compiler/codegen/program` and `executable@compiler/codegen/exec` make the machine code, and every value shows itself with its derived `show()`.
+- There is no separate stable interface. A tool pins the compiler by hash, so a change to the compiler reaches it only through `qdx update compiler`, and a change the tool did not expect then stops its build with a compile error instead of giving a wrong answer.
+- A tool that needs a fact a pass works out but does not keep, such as why a parameter is not uniquely owned, gets a `pub` function in that pass that returns it. That is a change to the compiler's interface like any other, made with the compiler's tests.
+- `core` and `std` come with the qdx that builds the tool, while the compiler library was written against the `core` and `std` of its own checkout. The two match when both come from the same checkout, which is how a tool is built while its compiler is being worked on.
+- The compiler finds the `core` and `std` it puts into a program beside the running executable or in its parent directory (`bundled_directory` in `compiler/workspace`). Inside a tool the running executable is the tool, so that place becomes an argument of the functions that load a program, and `qdx` itself passes the place it finds today. A tool passes the checkout its compiler library comes from.
 
 ### Trust
 
@@ -54,11 +65,11 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 
 ## Open questions
 
-1. Whether a library can declare the oldest compiler it works with. Not needed until libraries come from outside this repository.
+1. Whether a library can declare the oldest compiler it works with. The compiler library makes this live, since it is written against the `core` and `std` of its own checkout. The first step takes no rule for it: a mismatch shows as a compile error when the tool is built, and the tool is built by the qdx of the checkout its compiler library comes from. A rule is worth having once libraries come from other repositories.
 
 ## Order of work
 
-1. Libraries from local paths, with `qdx.lock`. The hash is `sha256@std/crypto/sha256`, written with `hex_of`.
+1. Libraries from local paths, with `qdx.lock`. The hash is `sha256@std/crypto/sha256`, written with `hex_of`. The step is done when a tool in its own repository builds against `build/libs/compiler/` and runs the compiler's passes one at a time.
 2. GitHub sources, which need DNS, TCP, the TLS path above, HTTP/1.1, gzip and tar.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each.
