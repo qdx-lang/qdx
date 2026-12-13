@@ -22,6 +22,23 @@ Recorded at `9d80a4c`. Re-run `qdx bench` to refresh.
 | `map/ordered_insert/10000` | 22,276,663 | 2227.7/op | 7,279,759 | 2,014,150 | 1,088,852 | 5.5 MB |
 | `map/ordered_lookup/10000` | 1,532,211 | 153.2/op | 614,533 | 403,837 | 10,000 | 0 B |
 
+## Wall-clock (`--time`, per machine)
+
+| Machine | Commit | Benchmark | Median | IQR | Throughput |
+| --- | --- | --- | ---: | ---: | ---: |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_insert/1000` | 22.2 us | 1.4 us | 45.0 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_lookup/1000` | 5.0 us | 219 ns | 198.4 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_miss/1000` | 4.0 us | 377 ns | 247.3 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_remove/1000` | 9.8 us | 1.1 us | 102.1 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/ordered_insert/1000` | 116.3 us | 6.0 us | 8.6 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/ordered_lookup/1000` | 18.7 us | 922 ns | 53.6 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_insert/10000` | 272.4 us | 15.4 us | 36.7 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_lookup/10000` | 110.2 us | 4.6 us | 90.8 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_miss/10000` | 156.1 us | 4.0 us | 64.1 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/hash_remove/10000` | 123.1 us | 4.7 us | 81.2 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/ordered_insert/10000` | 1.6 ms | 96.6 us | 6.2 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `2919bfe` | `map/ordered_lookup/10000` | 335.4 us | 14.1 us | 29.8 Mops/s |
+
 ## Notes
 
 - Compares the default hash `map[i64, i64]` (`std/collections/map`) against the persistent AVL tree `ordered_map[i64, i64]` (`std/collections/ordered_map`).
