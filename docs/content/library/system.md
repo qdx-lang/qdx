@@ -37,9 +37,11 @@ Two kinds of raw functions work on floats rather than memory. They let a program
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `a.raw_add_bits(b)`, `a.raw_sub_bits(b)`, `a.raw_mul_bits(b)`, `a.raw_div_bits(b)`, `a.raw_sqrt_bits()` | `u32` or `u64` | The bits of `a + b`, `a - b`, `a * b`, `a / b` or the square root of `a`, which are those of an infinity or a NaN where the operation would stop. A zero keeps its sign. |
-| `x.raw_f32_bits()` | `u32` | The bits of the `f64` `x` rounded to an `f32`, which are those of an infinity where `f32(x)` would stop. |
-| `raw_f32_from_bits(bits: u32)`, `raw_f64_from_bits(bits: u64)` | `f32`, `f64` | The float with those bits. Bits of an infinity or a NaN make a value that breaks every rule of floats, so test them first. |
+| `a.raw_add(b)`, `a.raw_sub(b)`, `a.raw_mul(b)`, `a.raw_div(b)`, `a.raw_sqrt()` | the type of `a` | `a + b`, `a - b`, `a * b`, `a / b` or the square root of `a`, which is an infinity or a NaN where the operation would stop. |
+| `x.raw_f32()` | `f32` | The `f64` `x` rounded to an `f32`, which is an infinity where `f32(x)` would stop. |
+| `raw_f32_from_bits(bits: u32)`, `raw_f64_from_bits(bits: u64)` | `f32`, `f64` | The float with those bits. |
+
+An infinity or a NaN breaks every rule of floats, so test the bits before anything else reads the value. `x.float_to_bits()` gives them, and the exponent in them is all ones for these values only.
 
 A `pointer` is an address whose number pure code cannot read, since the OS places memory somewhere new on every run. Two pointers compare with `==` and `!=`, and nothing orders, adds or hashes one, so a result that depends on where memory lies can only come through `raw_number_of`, which needs a capability. A pointer shows, and a test reports it, by where it lies in a way that is the same on every run, as `heap+416` for a place in the heap, `page+16` for any other place by its position within its page, or `no_pointer()`. Two pointers into different pages at the same position show the same, so a failing test can print the same text for both sides. In machine code a pointer is one word.
 
