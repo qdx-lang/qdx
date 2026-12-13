@@ -1,0 +1,127 @@
+record decimal { digits: bytes, point: i64 }
+
+record spaced_float { whole: u64, unit: i64, is_closer_below: bool }
+
+record digit_range { value: natural, below: natural, above: natural, one: natural, has_ends: bool }
+
+record digit_found { digit: i64, rest: natural }
+
+const point_after_most_digits = 16
+
+const most_zeros_after_point = 3
+
+const log_fraction_bits = 32
+
+const log_ten_of_two = 1292913986
+
+impl[T: float] shown for T {
+  fn show(self: T) -> bytes { self.float_text() }
+}
+
+fn float_text[T: float](self: T) -> bytes {
+  if self == 0.0 { "0.0" }
+  else if self < 0.0 { "-" ++ (-self).float_text() }
+  else { u64(self.to_bits()).spaced(self.layout()).range().shortest_decimal().text() }
+}
+test float_text_is_the_shortest_that_reads_back {
+  let narrow: f32 = 0.1;
+  narrow.float_text() == "0.1" and f64(narrow).float_text() == "0.10000000149011612"
+    and (0.1 + 0.2).float_text() == "0.30000000000000004" and 1e23.float_text() == "1e23"
+    and 9007199254740993.0.float_text() == "9007199254740992.0" and 5e-324.float_text() == "5e-324"
+    and 2.2250738585072014e-308.float_text() == "2.2250738585072014e-308"
+    and 5.684341886080802e-14.float_text() == "5.684341886080802e-14"
+    and 18014398509481988.0.float_text() == "1.8014398509481988e16"
+}
+test float_text_takes_the_even_digit_when_two_are_as_near {
+  1125899906842624.25.float_text() == "1125899906842624.2" and 1125899906842624.75.float_text() == "1125899906842624.8"
+}
+test float_text_has_a_dot_or_an_exponent {
+  2.0.float_text() == "2.0" and (-0.0).float_text() == "0.0" and (-1.5).float_text() == "-1.5"
+    and 0.0001.float_text() == "0.0001" and 0.00012.float_text() == "0.00012" and 0.00001.float_text() == "1e-5"
+    and 1e15.float_text() == "1000000000000000.0" and 1e16.float_text() == "1e16" and 1.25e20.float_text() == "1.25e20"
+}
+
+fn spaced(self: u64, layout: float_layout) -> spaced_float {
+  let hidden: u64 = 1 << u64(layout.precision - 1);
+  let exponent = i64(self / hidden);
+  let fraction = self % hidden;
+  if exponent == 0 { spaced_float(whole: fraction, unit: layout.smallest_unit(), is_closer_below: false) }
+  else {
+    spaced_float(whole: fraction + hidden, unit: layout.smallest_unit() + exponent - 1,
+      is_closer_below: fraction == 0 and exponent > 1)
+  }
+}
+
+fn range(self: spaced_float) -> digit_range {
+  let halves: u64 = if self.is_closer_below { 4 } else { 2 };
+  let scale = if self.unit > 0 { self.unit } else { 0 };
+  let below = natural_of(1).times_power_of_two(scale);
+  digit_range(value: natural_of(self.whole).times(halves).times_power_of_two(scale), below: below,
+    above: if self.is_closer_below { below.times(2) } else { below },
+    one: natural_of(halves).times_power_of_two(scale - self.unit), has_ends: self.whole & 1 == 0)
+}
+
+fn shortest_decimal(self: digit_range) -> decimal {
+  let exponent = self.value.bit_length() - self.one.bit_length() - 1;
+  self.with_first_digit_at(((exponent * log_ten_of_two) >> log_fraction_bits) + 1)
+}
+
+fn with_first_digit_at(self: digit_range, point: i64) -> decimal {
+  let scaled = self.divided_by_power_of_ten(point);
+  if scaled.reaches_one() { self.with_first_digit_at(point + 1) }
+  else { decimal(digits: scaled.digits_from(""), point: point) }
+}
+
+fn divided_by_power_of_ten(self: digit_range, power: i64) -> digit_range {
+  if power >= 0 { self with { one: self.one.times_power_of_ten(power) } }
+  else {
+    self with { value: self.value.times_power_of_ten(-power), below: self.below.times_power_of_ten(-power),
+      above: self.above.times_power_of_ten(-power) }
+  }
+}
+
+fn reaches_one(self: digit_range) -> bool {
+  let against_one = self.value.plus(self.above).size_against(self.one);
+  against_one > 0 or (against_one == 0 and self.has_ends)
+}
+
+fn reaches_zero(self: digit_range) -> bool {
+  let against_below = self.value.size_against(self.below);
+  against_below < 0 or (against_below == 0 and self.has_ends)
+}
+
+fn digits_from(self: digit_range, done: bytes) -> bytes {
+  let found = self.value.times(10).digit_over(self.one, 0);
+  let next = self with { value: found.rest, below: self.below.times(10), above: self.above.times(10) };
+  let is_low = next.reaches_zero();
+  let is_high = next.reaches_one();
+  if not is_low and not is_high { next.digits_from(done ++ found.digit.digit_text()) }
+  else if is_high and (not is_low or found.rounds_up(self.one)) { done ++ (found.digit + 1).digit_text() }
+  else { done ++ found.digit.digit_text() }
+}
+
+fn digit_over(self: natural, one: natural, digit: i64) -> digit_found {
+  if self.size_against(one) < 0 { digit_found(digit: digit, rest: self) } else { self.minus(one).digit_over(one, digit + 1) }
+}
+
+fn rounds_up(self: digit_found, one: natural) -> bool {
+  let against_half = self.rest.times(2).size_against(one);
+  against_half > 0 or (against_half == 0 and self.digit % 2 == 1)
+}
+
+fn digit_text(self: i64) -> bytes { u8(u8(self) + '0').byte() }
+
+fn text(self: decimal) -> bytes {
+  let count = self.digits.len();
+  if self.point > point_after_most_digits or self.point < -most_zeros_after_point { self.text_with_exponent() }
+  else if self.point <= 0 { "0." ++ zeros_text(-self.point, "") ++ self.digits }
+  else if self.point >= count { self.digits ++ zeros_text(self.point - count, "") ++ ".0" }
+  else { self.digits.slice(0, self.point) ++ "." ++ self.digits.slice(self.point, count) }
+}
+
+fn text_with_exponent(self: decimal) -> bytes {
+  let after_first = self.digits.slice(1, self.digits.len());
+  self.digits.slice(0, 1) ++ (if after_first == "" { "" } else { "." ++ after_first }) ++ "e" ++ (self.point - 1).to_text()
+}
+
+fn zeros_text(count: i64, done: bytes) -> bytes { if count == 0 { done } else { zeros_text(count - 1, done ++ "0") } }

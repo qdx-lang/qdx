@@ -60,7 +60,7 @@ In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/m
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
 | `x.try_into()` | `option[U]` | `some` with `x` as the integer type `U` its result goes to, or `none()` when the value does not fit `U`. A float type always gives `some`, with the nearest value. | Two conversions and two comparisons. |
 | `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
-| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
+| `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
 | `b.u16_be_at(index: i64)`, `b.u32_be_at(index: i64)`, `b.u64_be_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
 | `b.i16_le_at(index: i64)`, `b.i32_le_at(index: i64)`, `b.i64_le_at(index: i64)`, `b.i16_be_at(index: i64)`, `b.i32_be_at(index: i64)`, `b.i64_be_at(index: i64)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
@@ -95,7 +95,9 @@ u32_be_at: 16909060
 
 ## Floats
 
-In `core/num/float.qdx`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt` and `mul_add` round once, to the nearest value, and the others are exact.
+In `core/num/`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+
+The closed trait `float` is `f32 | f64`, and `number` is every integer type and both float types, for code such as a sum that needs only `+`, `-` and `*`. Both float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -107,35 +109,40 @@ In `core/num/float.qdx`, for `f32` and `f64`. Every function gives the same bits
 | `x.mul_add(y, z)` | the type of `x` | `x * y + z`, rounded once where the two operators round twice. Stops if the result is too large. | One instruction. |
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`, `a.checked_div(b)`, `x.checked_sqrt()` | `option` of the type | `some` with the result, or `none()` where the plain operation would stop. | The operation, and turning the processor's float exceptions off and on around it. |
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
+| `x.show()` | `bytes` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
+| `text.parse()` | `result[T, parse_error]` | The float nearest to the number in `text`, for any number of digits, with ties to the even one. The text is digits with an optional `-` in front, an optional dot with digits on both sides, and an optional exponent such as `e5`, `E+5` or `e-5`. The type is the float type the result goes to, so write it where nothing else says it. Gives `invalid_digit(at: i64)` with the position where a digit or the end was expected, and `too_large()` or `too_small()` past the largest value. A value too close to zero gives `0.0`. | As `show`, and grows with the digits. |
+| `b.f32_le_at(index: i64)`, `b.f64_le_at(index: i64)`, `b.f32_be_at(index: i64)`, `b.f64_be_at(index: i64)` | `option[f32]`, `option[f64]` | The float in the 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
 | `x.to_bits()` | `u32` or `u64` | The bits of `x` in the format of IEEE 754. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option[f32]` or `option[f64]` | The float with the bits of a `u32` or a `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. | One comparison. |
 
 `checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/num/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 
 ```qdx
-fn shown_whole(self: option[f64]) -> bytes {
-  match self {
-    some(value) => i64(value).to_text(),
-    none() => "none()"
-  }
-}
+fn half_of[T: float](self: T) -> T { self * 0.5 }
 
 fn main() -> i64 {
   let side = 6.25.sqrt();
   let level: option[u8] = 300.5.try_into();
-  print("round: " ++ i64(side.round()).to_text() ++ "\n");
-  print("checked_div: " ++ side.checked_div(0.0).shown_whole() ++ "\n");
-  print("checked_mul: " ++ side.checked_mul(4.0).shown_whole() ++ "\n");
+  let narrow: result[f32, parse_error] = "1e-1".parse();
+  print("round: " ++ side.round().show() ++ "\n");
+  print("half_of: " ++ side.half_of().show() ++ "\n");
+  print("checked_div: " ++ side.checked_div(0.0).show() ++ "\n");
+  print("checked_mul: " ++ side.checked_mul(4.0).show() ++ "\n");
   print("try_into: " ++ level.show() ++ "\n");
+  print("parse: " ++ narrow.show() ++ "\n");
+  print("show: " ++ (0.1 + 0.2).show() ++ "\n");
   print("to_bits: " ++ side.to_bits().to_be_bytes().hex_of() ++ "\n");
   0
 }
 ```
 
 ```output
-round: 3
+round: 3.0
+half_of: 1.25
 checked_div: none()
-checked_mul: 10
+checked_mul: some(value: 10.0)
 try_into: none()
+parse: ok(value: 0.1)
+show: 0.30000000000000004
 to_bits: 4004000000000000
 ```

@@ -5,7 +5,7 @@ weight: 3
 
 ## Comparison
 
-In `core/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+In `core/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -32,7 +32,7 @@ pub trait hashed {
 }
 ```
 
-Every integer type, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+Every integer and float type, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 
@@ -104,7 +104,7 @@ In `std/hash/hash.qdx`, `fast_hasher@std/hash` provides a fast, deterministic 64
 
 ## Showing
 
-In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `some(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `some(value: [1, 2])`. Every integer and float type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -126,7 +126,7 @@ fn main() -> i64 {
 
 ## Encoding
 
-In `core/encoded/`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
+In `core/encoded/`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer and float type writes as many bytes as it is wide, lowest first, with `-0.0` written as `0.0`, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
 
 ```text
 pub trait encoded {

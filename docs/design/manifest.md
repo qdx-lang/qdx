@@ -1,7 +1,6 @@
 # Project Manifest, Module Roots and Reproducible Builds
 
-Status: draft, 13 December 2026. Revisits the manifest-free layout in `docs/design/modules.md` to remove the duality between workspace directories and `build/libs/`, introduce a mandatory `qdx.json` manifest with a `src/` source root, and close the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself. Comes after the floating-point types of `docs/design/floats.md`, which the JSON library needs.
-
+Status: draft, 13 December 2026. Revisits the manifest-free layout in `docs/design/modules.md` to remove the duality between workspace directories and `build/libs/`, introduce a mandatory `qdx.json` manifest with a `src/` source root, and close the remaining gap in bit-for-bit reproducible builds by pinning the compiler itself.
 ## Requirements
 
 In order of importance:
@@ -128,7 +127,7 @@ To guarantee `(sources + qdx.lock + target) -> identical executable bytes`:
 
 ## Order of work
 
-1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler. It needs `f64` with exact reading and showing, which are the first two steps of `docs/design/floats.md`.
+1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler. It reads and shows numbers with the `parse` and `show` of `f64`.
 2. Introduce `qdx.json` (`name`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`.
 3. Update `qdx add` and `qdx update` to read the target library's `qdx.json`, copy only its `src/` tree, resolve and pin transitive dependencies (including sibling workspace members) from its `qdx.lock`/workspace, and refuse a library whose name is already taken.
 4. Embed the compiler's `compiler/` + `core/` + `std/` SHA-256 hash and the hash of `core/` + `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folders in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.

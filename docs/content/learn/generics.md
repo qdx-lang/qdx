@@ -27,7 +27,7 @@ pair(first: "one", second: 1)
 
 ## Constraints
 
-A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `ordered` gives `<` and the other comparisons. Every integer type and `bytes` has it, and so does every record and union whose fields have it.
+A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `ordered` gives `<` and the other comparisons. Every integer and float type and `bytes` has it, and so does every record and union whose fields have it.
 
 ```qdx
 fn larger[T: ordered](a: T, b: T) -> T { if a < b { b } else { a } }

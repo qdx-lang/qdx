@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 13 December 2026. `f32` and `f64` are built with their literals, operators, conversions, constants, stops and functions, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The project manifest (`manifest.md`) waits for step 1, since its JSON library has to read and show numbers such as `1.5`.
+Status: 13 December 2026. `f32` and `f64` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
 
 ## Requirements
 
@@ -18,19 +18,12 @@ A remainder can be a library function later.
 
 ## Text
 
-`0.0` and `-0.0` are one value, so `show`, `hash` and `encode` all write `0.0`, as `to_bits` does.
-
-- **Reading** gives the nearest value to the digits, for any number of digits.
-- **Showing** writes the shortest text that reads back as the same value of the same type, always with a dot or an exponent, so a float never looks like an integer. `f64(2.0)` shows as `2.0`.
-- Both start with one exact method on whole numbers of any size, which works for all five types. The compiler already reads literals that way in `compiler/source/rounding.qdx`. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
+Reading and showing use one exact method on whole numbers of any size, in `core/num/read_float.qdx` and `core/num/show_float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
 
 ## Generics
 
-- `float` is a closed trait in `core`, as `integer` is: `pub trait float = f16 | bf16 | f32 | f64 | f128`, with each type joining as it is built.
-- `number` covers both, for code such as a `sum` that only needs `+`, `-` and `*`.
-- A type parameter whose trait lists only float types becomes `f64` when nothing decides it.
-- Every float type has `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`.
-- Files and messages are read through `bytes`, with readers such as `f32_le_at` beside the integer ones.
+- `float` and `number` in `core/marker/` gain each type as it is built, up to `f16 | bf16 | f32 | f64 | f128`.
+- Every new type has `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`, is read by `parse`, and has readers such as `f16_le_at`.
 
 ## The other types
 
@@ -59,7 +52,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 - **`f16` and `bf16`:** every pair of values, against the exact result.
 - **`f32`:** every value, for functions of one argument. On 13 December 2026 square root, rounding, `abs`, the bits and the conversions to `f64`, `i64` and `i8` gave the results of a C program on all of them.
 - **`f64` and `f128`:** the cases Berkeley TestFloat makes. They have not been run yet. On 13 December 2026 the operations on `f64` gave the results of a C program on 40 million sets of three values, half of them zeros, limits and values beside powers of two.
-- **Text:** the collected hard cases for reading, and reading back what was shown.
+- **Text:** the collected hard cases for reading, and reading back what was shown. On 13 December 2026 `f32` and `f64` gave the right result for all 5.3 million numbers of `parse-number-fxx-test-data` that qdx accepts, and 39 million `f32` and 18 million `f64` values read back as themselves. The new types have to pass both.
 - **Determinism:** one program that calculates with every type and hashes its results, with the hash written in the test, run on Linux and on Windows.
 
 ## Open questions
@@ -70,11 +63,10 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **Text and traits:** exact reading and showing, the traits above, `float` and `number`. The JSON library of `manifest.md` needs this much.
-2. **`f16` and `bf16`.**
-3. **`f128`,** with the upper half of a multiplication as a new operation.
-4. **`f32x8` and `f64x4`.**
-5. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **`f16` and `bf16`.**
+2. **`f128`,** with the upper half of a multiplication as a new operation.
+3. **`f32x8` and `f64x4`.**
+4. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 
@@ -85,3 +77,4 @@ Each step is its own set of commits, with the full suite run and the compiler re
 - Adams, "Ryu: fast float-to-string conversion", PLDI 2018. <https://doi.org/10.1145/3192366.3192369>
 - Lemire, "Number parsing at a gigabyte per second", 2021. <https://arxiv.org/abs/2101.11408>
 - Berkeley TestFloat. <http://www.jhauser.us/arithmetic/TestFloat.html>
+- Tao, `parse-number-fxx-test-data`, the collected numbers for reading. <https://github.com/nigeltao/parse-number-fxx-test-data>

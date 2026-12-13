@@ -47,8 +47,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
-- Functions for `f32` and `f64`, which are square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
+- Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer or float type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
+- Functions for `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/testing` runner.
 - Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
@@ -83,7 +83,6 @@ These are intended, and nothing below works today.
 
 **The standard library**
 
-- Text and traits for floats. `core` cannot show, parse, hash, encode or compare them through `equatable` and `ordered`.
 - Mathematical functions such as `sin`, `exp` and `log`.
 - Text handling beyond bytes, since there is no notion of characters or encodings.
 

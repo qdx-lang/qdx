@@ -80,7 +80,7 @@ fn main() -> i64 {
 
 Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `none()` instead, beside `sqrt`, `round` and the other functions on floats.
 
-A float cannot yet be shown, parsed, hashed or encoded, and a record or union holding one has no derived `==` or `<`. [Status]({{< relref "/project/status" >}}) lists what is missing.
+Floats are compared, ordered, hashed, shown and encoded like other values, so they work as map keys and inside records. `0.0` and `-0.0` are one value there too, and both are shown as `0.0`.
 
 ## Literals
 

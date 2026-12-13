@@ -1,0 +1,134 @@
+record written_decimal { negative: bool, digits: bytes, tens: i64 }
+
+record read_bits { negative: bool, bits: natural }
+
+record ratio { over: natural, under: natural }
+
+record quotient { whole: natural, rest: natural }
+
+const largest_read_exponent = 1 << 40
+
+const whole_bits_in_a_decimal_digit = 3
+
+fn read_float(self: bytes, layout: float_layout) -> result[read_bits, parse_error] {
+  let read = self.decimal_written()?;
+  match read.nearest_bits(layout) {
+    some(bits) => ok(value: read_bits(negative: read.negative, bits: bits)),
+    none() => err(error: if read.negative { too_small() } else { too_large() })
+  }
+}
+
+fn decimal_written(self: bytes) -> result[written_decimal, parse_error] {
+  let negative = self.has_byte_at('-', 0);
+  let start = if negative { 1 } else { 0 };
+  let whole_end = self.end_of_digits(start)?;
+  let dotted = self.has_byte_at('.', whole_end);
+  let digits_end = if dotted { self.end_of_digits(whole_end + 1)? } else { whole_end };
+  let exponent = self.exponent_written(digits_end)?;
+  let fraction = if dotted { self.slice(whole_end + 1, digits_end) } else { "" };
+  ok(value: written_decimal(negative: negative, digits: self.slice(start, whole_end) ++ fraction, tens: exponent - fraction.len()))
+}
+
+fn has_byte_at(self: bytes, wanted: u8, at: i64) -> bool { at < self.len() and self.byte_at(at) == wanted }
+
+fn has_digit_at(self: bytes, at: i64) -> bool {
+  at < self.len() and self.byte_at(at) >= '0' and self.byte_at(at) <= '9'
+}
+
+fn end_of_digits(self: bytes, at: i64) -> result[i64, parse_error] {
+  if self.has_digit_at(at) { ok(value: self.after_digits(at + 1)) } else { err(error: invalid_digit(at: at)) }
+}
+
+fn after_digits(self: bytes, at: i64) -> i64 { if self.has_digit_at(at) { self.after_digits(at + 1) } else { at } }
+
+fn exponent_written(self: bytes, at: i64) -> result[i64, parse_error] {
+  if at == self.len() { ok(value: 0) }
+  else if not self.has_byte_at('e', at) and not self.has_byte_at('E', at) { err(error: invalid_digit(at: at)) }
+  else {
+    let negative = self.has_byte_at('-', at + 1);
+    let start = if negative or self.has_byte_at('+', at + 1) { at + 2 } else { at + 1 };
+    let end = self.end_of_digits(start)?;
+    if end < self.len() { err(error: invalid_digit(at: end)) }
+    else {
+      let size = self.exponent_size(start, 0);
+      ok(value: if negative { -size } else { size })
+    }
+  }
+}
+
+fn exponent_size(self: bytes, at: i64, size: i64) -> i64 {
+  if at == self.len() { size }
+  else if size >= largest_read_exponent { largest_read_exponent }
+  else { self.exponent_size(at + 1, size * 10 + i64(self.byte_at(at) - '0')) }
+}
+
+fn nearest_bits(self: written_decimal, layout: float_layout) -> option[natural] {
+  let digits = self.digits.slice(self.digits.first_other_than_zero(0), self.digits.len());
+  let past_first_digit = digits.len() + self.tens;
+  if digits.len() == 0 or past_first_digit * whole_bits_in_a_decimal_digit < layout.smallest_unit() - 1 {
+    some(value: natural_of(0))
+  }
+  else if (past_first_digit - 1) * whole_bits_in_a_decimal_digit >= layout.exponent_past_largest() { none() }
+  else {
+    let kept = digits.deciding_digits(layout.most_deciding_digits());
+    kept.number_of_digits(0, natural_of(0)).ratio_of_decimal(self.tens + digits.len() - kept.len()).rounded_bits(layout)
+  }
+}
+
+fn first_other_than_zero(self: bytes, at: i64) -> i64 {
+  if self.has_byte_at('0', at) { self.first_other_than_zero(at + 1) } else { at }
+}
+
+fn most_deciding_digits(self: float_layout) -> i64 { self.precision + 2 - self.smallest_unit() }
+
+fn deciding_digits(self: bytes, most: i64) -> bytes {
+  if self.len() <= most { self }
+  else {
+    let dropped_are_zero = self.first_other_than_zero(most) == self.len();
+    self.slice(0, most) ++ (if dropped_are_zero { "0" } else { "1" })
+  }
+}
+
+fn number_of_digits(self: bytes, at: i64, so_far: natural) -> natural {
+  if at == self.len() { so_far } else { self.number_of_digits(at + 1, so_far.times_plus(10, u64(self.byte_at(at) - '0'))) }
+}
+
+fn ratio_of_decimal(self: natural, tens: i64) -> ratio {
+  if tens >= 0 { ratio(over: self.times_power_of_ten(tens), under: natural_of(1)) }
+  else { ratio(over: self, under: natural_of(1).times_power_of_ten(-tens)) }
+}
+
+fn rounded_bits(self: ratio, layout: float_layout) -> option[natural] {
+  let first_unit = self.over.bit_length() - self.under.bit_length() - layout.precision;
+  let low_unit = if first_unit < layout.smallest_unit() { layout.smallest_unit() } else { first_unit };
+  let unit = if self.in_units_of(low_unit).has_whole_part_past(layout.precision) { low_unit + 1 } else { low_unit };
+  let exponent = natural_of(u64(unit - layout.smallest_unit())).times_power_of_two(layout.precision - 1);
+  let bits = exponent.plus(self.in_units_of(unit).nearest_whole(layout.precision));
+  if bits.size_against(layout.infinity_bits()) >= 0 { none() } else { some(value: bits) }
+}
+
+fn has_whole_part_past(self: ratio, bits: i64) -> bool {
+  self.over.size_against(self.under.times_power_of_two(bits)) >= 0
+}
+
+fn in_units_of(self: ratio, unit: i64) -> ratio {
+  if unit >= 0 { self with { under: self.under.times_power_of_two(unit) } }
+  else { self with { over: self.over.times_power_of_two(-unit) } }
+}
+
+fn nearest_whole(self: ratio, bits: i64) -> natural {
+  let divisor = self.under.times_power_of_two(bits);
+  let found = divisor.divided_into(quotient(whole: natural_of(0), rest: self.over), bits);
+  let against_half = found.rest.times(2).size_against(divisor);
+  if against_half > 0 or (against_half == 0 and found.whole.is_odd()) { found.whole.plus(natural_of(1)) } else { found.whole }
+}
+
+fn divided_into(self: natural, so_far: quotient, steps: i64) -> quotient {
+  if steps == 0 { so_far }
+  else {
+    let doubled = so_far.rest.times(2);
+    let fits = doubled.size_against(self) >= 0;
+    self.divided_into(quotient(whole: so_far.whole.times_plus(2, if fits { 1 } else { 0 }),
+      rest: if fits { doubled.minus(self) } else { doubled }), steps - 1)
+  }
+}

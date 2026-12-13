@@ -9,9 +9,9 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage | `storage.md` | none | Records side by side in memory |
-| `N1` | Partial | Text and traits for `f32` and `f64`, whose operators, conversions, constants and functions are built, then `f16`, `bf16`, `f128` and float vectors | `floats.md` | none | `std/encoding/json`, `f32x8` and `f64x4` |
+| `N1` | Partial | `f16`, `bf16`, `f128`, float vectors and mathematical functions (`f32` and `f64` are built, with their text and traits) | `floats.md` | none | `f32x8` and `f64x4` |
 | `O1` | Open | Ownership and deterministic freeing outside regions (`region` + second-class `borrow`/`take` + explicit `.clone()`, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | none | General-purpose long-lived programs without leaks, lets `world` move to `engine/` |
-| `M3` | Open | Project manifest `qdx.json` with a `src/` root, workspaces, `std/encoding/json`, and a lockfile that pins the compiler | `manifest.md` | `N1` (`f64`, exact reading and showing) | One shape for every project, reproducible builds across machines |
+| `M3` | Open | Project manifest `qdx.json` with a `src/` root, workspaces, `std/encoding/json`, and a lockfile that pins the compiler | `manifest.md` | none | One shape for every project, reproducible builds across machines |
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | none | A faster compiler, cheap versions of a map for any program |
 | `S1` | Partial | Standard library layout (`core/` traits & primitives vs `std/` algorithms & collections) and contiguous `list` / `linked_list` (the prelude table, `unique` through record fields, `std/hash`, the hash `map` and `ordered_map`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx add`, drives streaming byte/hash traits |
@@ -33,10 +33,10 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Floating-point types (`N1`).** Exact reading and showing, and the traits for `f32` and `f64` first, then `f16`, `bf16`, `f128`, the vectors and the mathematical functions.
+1. **Floating-point types (`N1`).** `f16` and `bf16`, then `f128`, the vectors and the mathematical functions.
 2. **Ownership and freeing outside regions (`O1`).** Plain verb names first (`push`, `sort`, `filter`, `map`, `clone`), then second-class `borrow`/`take`, explicit `.clone()`, size-class freelist + large-block freeing, deterministic `drop`, compile-time `$reg` specialisation, and opt-in `rc[T]`/`arc[T]`. Comes early so the rest of `std/` and long-lived programs build on the final memory model.
 3. **Records inside a `vec` (`S3`),** if measuring supports it. Nothing waits for it.
-4. **Project manifest (`M3`).** `std/encoding/json`, then `qdx.json`, `src/`, workspaces and the pinned compiler. It comes after `N1` because a general JSON library needs a type for numbers such as `1.5`.
+4. **Project manifest (`M3`).** `std/encoding/json`, then `qdx.json`, `src/`, workspaces and the pinned compiler. The JSON library reads and shows its numbers as `f64`, which is built.
 5. **Map families (`S4`).** The persistent hash trie on one table first, then the rest of the compiler's scope tables if it pays. Its small nodes are possible now that fields take their own size.
 6. **A tool for the optimiser, on the compiler library.** Local libraries (`M1`) are built, so a tool in its own repository takes the compiler with `qdx add compiler` and runs its passes one at a time. The first one shows a function after each pass, bisects a miscompile by applying a pass to some functions only, and explains why `unique` kept or dropped a parameter. It is worth having early because finding what a pass did otherwise takes a throwaway compiler build for every question.
 7. **Standard library, prelude & collections (`S1`).** The compiler moved its tables to the hash `map` and `ordered_map` on 13 December 2026, and building `tasks` takes about 9% less time with 9% more memory, while the compiler building itself takes about 4% longer. A table stays ordered when the compiler goes back to an earlier version of it, as with names in scope, or carries it out of a region once for each function, since a hash map is copied whole in both cases. Moving the rules of `compiler/ir/known` to hash maps was measured and dropped, because the compiler's own build then peaked at 2.3 GiB. What remains is the `core/`/`std/` subdirectory cleanup, then `vec` → `list` (`linked_list` explicit).
