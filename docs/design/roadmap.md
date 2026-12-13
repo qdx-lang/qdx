@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `S3` | Next | Compact storage: packed `vec` items and record fields, union cases without fields kept as numbers, and no case number in list items | `storage.md` | none | Small floats at their own size, lists a third smaller, SIMD straight from a `vec` |
+| `S3` | Partial | Compact storage: union cases without fields kept as numbers, no case number in list items, and packed record fields (packed `vec` items are built) | `storage.md` | none | Small floats at their own size, lists a third smaller, SIMD straight from a `vec` |
 | `N1` | Open | Floating-point types `f16`, `bf16`, `f32`, `f64` and `f128`, the same bits on every machine and with no NaN or infinity | `floats.md` | `S3` (steps 1 and 3) | Decimal numbers in programs, `std/encoding/json`, `f32x8` and `f64x4` |
 | `M3` | Open | Project manifest `qdx.json` with a `src/` root, workspaces, `std/encoding/json`, and a lockfile that pins the compiler | `manifest.md` | `N1` (`f64`, exact reading and showing) | One shape for every project, reproducible builds across machines |
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | `S3` | A faster compiler, cheap versions of a map for any program |
@@ -32,7 +32,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Compact storage (`S3`).** Packed `vec` items, then unions, then record fields, and records inside a `vec` if measuring supports it. It comes before `N1` so that small number types take their own size from the start.
+1. **Compact storage (`S3`).** Packed `vec` items are built, so unions come next, then record fields, and records inside a `vec` if measuring supports it. It comes before `N1` so that small number types take their own size from the start.
 2. **Floating-point types (`N1`).** `f32` and `f64` first with exact reading and showing, then `f16`, `bf16`, `f128`, the vectors and the mathematical functions.
 3. **Project manifest (`M3`).** `std/encoding/json`, then `qdx.json`, `src/`, workspaces and the pinned compiler. It comes after `N1` because a general JSON library needs a type for numbers such as `1.5`.
 4. **Map families (`S4`).** The persistent hash trie on one table first, then the rest of the compiler's scope tables if it pays. It needs the small nodes that `S3` makes possible.

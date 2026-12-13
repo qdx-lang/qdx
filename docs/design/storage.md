@@ -1,6 +1,6 @@
 # Compact storage (`S3`)
 
-Status: draft, 13 December 2026. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
+Status: step 1 built on 13 December 2026, steps 2 to 4 open. Packed `vec` items are documented in `docs/content/internals/generated-code.md`, and "today" below means before that step. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
 
 ## Problem
 
@@ -81,7 +81,7 @@ The compiler keeps most of its data in lists and unions, so step 2 should matter
 
 ## Order of work
 
-1. **Packed `vec` items** for integers and `bool`.
+1. **Packed `vec` items** for integers and `bool`. Built on 13 December 2026. Pushing 4 million `u8` items went from 64 MB to 8 MB with 40% fewer instructions, and reading them kept its count. The compiler building itself kept its time and its peak of 555 MiB.
 2. **Unions:** cases without fields as numbers, and no case number where one case has fields.
 3. **Record fields** at their own size, and the one-byte case number.
 4. **Records inside a `vec`,** after measuring how often the compiler and the benchmarks take a whole record out.
