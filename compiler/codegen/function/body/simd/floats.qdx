@@ -45,8 +45,117 @@ pub fn emitted_float(self: ordered_map@std/collections/ordered_map[bytes, place@
       let too_large = at.stop_for("the float is too large for " ++ to.float_kind_name());
       let resized = scalar_resized@compiler/codegen/x86[destination@compiler/codegen/destination](from.is_wide(), dst, source.reg);
       source.load.seq(if from.is_wide() { resized.watched_for(too_large, too_large) } else { resized })
-    }
+    },
+    fo_sqrt(kind) => {
+      let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
+      let negative = at.stop_for("the square root of a negative number");
+      source.load.seq(kind.square_root(dst, source.reg).watched_for(negative, negative))
+    },
+    fo_abs(kind) => {
+      let from = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
+      from.load.seq3(kind.constant_loaded(ymm_scratch@compiler/codegen/places, kind.format_of().sign_bit().exact_low_word() - 1),
+        vpand@compiler/codegen/x86(dst, from.reg, ymm_scratch@compiler/codegen/places))
+    },
+    fo_min(kind) => self.applied_to_two(kind, scalar_smaller@compiler/codegen/x86, args, dst),
+    fo_max(kind) => self.applied_to_two(kind, scalar_larger@compiler/codegen/x86, args, dst),
+    fo_rounded(to, kind) => {
+      let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
+      source.load.seq(scalar_rounded@compiler/codegen/x86(to.rounding_mode(), kind.is_wide(), dst, source.reg))
+    },
+    fo_mul_add(kind) => self.multiplied_and_added(at, kind, args)
+      .seq(vmovdqa_ymm@compiler/codegen/x86(dst, ymm_acc@compiler/codegen/places)),
+    fo_to_bits(kind) => {
+      let acc = ymm_acc@compiler/codegen/places;
+      let zero = ymm_scratch@compiler/codegen/places;
+      let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), acc);
+      source.load.seq4(vpxor@compiler/codegen/x86(zero, zero, zero),
+        scalar_applied@compiler/codegen/x86(scalar_adding@compiler/codegen/x86, kind.is_wide(), acc, source.reg, zero),
+        word_from_scalar@compiler/codegen/x86(kind.is_wide(), rax, acc))
+    },
+    fo_from_bits(kind) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0))
+      .seq(scalar_from_word@compiler/codegen/x86(kind.is_wide(), dst, rax)),
+    fo_unstopped_bits(unstopped, kind) => self.unstopped_bits(unstopped, kind, args)
   }
+}
+
+fn square_root(self: float_kind@compiler/source, dst: i64, source: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  scalar_applied@compiler/codegen/x86(scalar_square_root@compiler/codegen/x86, self.is_wide(), dst, source, source)
+}
+
+fn rounding_mode(self: float_rounding@compiler/check/builtins) -> i64 {
+  match self {
+    fr_floor() => rounding_down@compiler/codegen/x86,
+    fr_ceil() => rounding_up@compiler/codegen/x86,
+    fr_trunc() => rounding_toward_zero@compiler/codegen/x86
+  }
+}
+
+fn applied_to_two(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], kind: float_kind@compiler/source,
+  opcode: bytes, args: list[atom@compiler/ir/tree], dst: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let two = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));
+  two.load.seq(scalar_applied@compiler/codegen/x86(opcode, kind.is_wide(), dst, two.r1, two.r2))
+}
+
+fn multiplied_and_added(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source,
+  kind: float_kind@compiler/source, args: list[atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let acc = ymm_acc@compiler/codegen/places;
+  let left = args.atom_at@compiler/codegen/function/operators(0);
+  let right = args.atom_at@compiler/codegen/function/operators(1);
+  let added = args.atom_at@compiler/codegen/function/operators(2);
+  let too_large = at.stop_for("the result is too large for " ++ kind.float_kind_name());
+  if self.is_in_ymm0(left) or self.is_in_ymm0(right) {
+    let by = self.ymm_src_reg@compiler/codegen/places(if self.is_in_ymm0(left) { right } else { left }, ymm_scratch@compiler/codegen/places);
+    by.load.seq((match self.ymm_frame_disp(added) {
+      found(disp) => multiplied_then_plus_frame@compiler/codegen/x86(kind.is_wide(), acc, by.reg, disp),
+      missing() => multiplied_then_plus@compiler/codegen/x86(kind.is_wide(), acc, by.reg, self.ymm_src_reg@compiler/codegen/places(added, acc).reg)
+    }).watched_for(too_large, too_large))
+  } else {
+    let first = self.ymm_src_reg@compiler/codegen/places(left, ymm_scratch@compiler/codegen/places);
+    self.load_ymm(acc, added).seq3(first.load, (match self.ymm_frame_disp(right) {
+      found(disp) => frame_product_added_to@compiler/codegen/x86(kind.is_wide(), acc, first.reg, disp),
+      missing() => product_added_to@compiler/codegen/x86(kind.is_wide(), acc, first.reg, self.ymm_src_reg@compiler/codegen/places(right, acc).reg)
+    }).watched_for(too_large, too_large))
+  }
+}
+
+fn ymm_frame_disp(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> maybe[i64] {
+  match self.place_of@compiler/codegen/places(a.atom_name@compiler/codegen/places()?) {
+    in_ymm_frame(disp) => found(value: disp),
+    in_frame(_) | in_register(_) | in_rax() | in_ymm(_) | in_ymm0() => missing()
+  }
+}
+
+fn control_set(mxcsr: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  float_control_loaded@compiler/codegen/x86(to_const(data: mxcsr.imm64@compiler/codegen/x86()))
+}
+
+fn unstopped_bits(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], op: unstopped_op@compiler/check/builtins,
+  kind: float_kind@compiler/source, args: list[atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let acc = ymm_acc@compiler/codegen/places;
+  let with_two: fn(bytes) -> unstopped_step = |opcode| {
+    let two = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));
+    unstopped_step(load: two.load, step: scalar_applied@compiler/codegen/x86(opcode, kind.is_wide(), acc, two.r1, two.r2))
+  };
+  let with_one: fn(fn(i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination]) -> unstopped_step = |step| {
+    let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), acc);
+    unstopped_step(load: source.load, step: step(source.reg))
+  };
+  let calculated = match op {
+    uo_add() => with_two(scalar_adding@compiler/codegen/x86),
+    uo_sub() => with_two(scalar_subtracting@compiler/codegen/x86),
+    uo_mul() => with_two(scalar_multiplying@compiler/codegen/x86),
+    uo_div() => with_two(scalar_dividing@compiler/codegen/x86),
+    uo_sqrt() => with_one(|source| kind.square_root(acc, source)),
+    uo_to_f32() => with_one(|source| scalar_resized@compiler/codegen/x86(kind.is_wide(), acc, source))
+  };
+  calculated.load.seq5(control_set(every_exception_masked@compiler/codegen/exec/floats), calculated.step,
+    control_set(stopping_mxcsr@compiler/codegen/exec/floats),
+    word_from_scalar@compiler/codegen/x86(kind.is_wide() and op != uo_to_f32@compiler/check/builtins(), rax, acc))
+}
+
+record unstopped_step {
+  load: code@compiler/codegen/x86[destination@compiler/codegen/destination],
+  step: code@compiler/codegen/x86[destination@compiler/codegen/destination]
 }
 
 fn calculated(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, kind: float_kind@compiler/source,

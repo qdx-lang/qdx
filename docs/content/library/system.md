@@ -33,6 +33,14 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_heap_offset(at: pointer)` | `i64` | How far `at` lies past the start of the heap, or -1 when it is not in the heap. The same program gives the same offset on every run. |
 | `raw_page_offset(at: pointer)` | `i64` | Where `at` lies within its page, from 0 to the page size less one. It is the same on every run for an address in the program's image, its heap or its pages. |
 
+Two kinds of raw functions work on floats rather than memory. They let a program see or make the infinity and the NaN that a float never holds.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `a.raw_add_bits(b)`, `a.raw_sub_bits(b)`, `a.raw_mul_bits(b)`, `a.raw_div_bits(b)`, `a.raw_sqrt_bits()` | `u32` or `u64` | The bits of `a + b`, `a - b`, `a * b`, `a / b` or the square root of `a`, which are those of an infinity or a NaN where the operation would stop. A zero keeps its sign. |
+| `x.raw_f32_bits()` | `u32` | The bits of the `f64` `x` rounded to an `f32`, which are those of an infinity where `f32(x)` would stop. |
+| `raw_f32_from_bits(bits: u32)`, `raw_f64_from_bits(bits: u64)` | `f32`, `f64` | The float with those bits. Bits of an infinity or a NaN make a value that breaks every rule of floats, so test them first. |
+
 A `pointer` is an address whose number pure code cannot read, since the OS places memory somewhere new on every run. Two pointers compare with `==` and `!=`, and nothing orders, adds or hashes one, so a result that depends on where memory lies can only come through `raw_number_of`, which needs a capability. A pointer shows, and a test reports it, by where it lies in a way that is the same on every run, as `heap+416` for a place in the heap, `page+16` for any other place by its position within its page, or `no_pointer()`. Two pointers into different pages at the same position show the same, so a failing test can print the same text for both sides. In machine code a pointer is one word.
 
 Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.
