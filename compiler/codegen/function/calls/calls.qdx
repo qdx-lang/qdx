@@ -15,14 +15,14 @@ pub record fixed_move { target: spot, source: atom@compiler/ir/tree }
 
 pub record tail_moves { moves: list[spot_move], fixed: list[fixed_move], direct: bool }
 
-pub fn spot_of(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> maybe[spot] {
+pub fn spot_of(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> option[spot] {
   match a.atom_name@compiler/codegen/places() {
-    missing() => missing(),
-    found(name) => match self.place_of@compiler/codegen/places(name) {
-      in_register(number) => found(value: at_register(number: number)),
-      in_rax() => found(value: at_register(number: register_rax@compiler/codegen/x86)),
-      in_frame(disp) => found(value: at_slot(disp: disp)),
-      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => missing()
+    none() => none(),
+    some(name) => match self.place_of@compiler/codegen/places(name) {
+      in_register(number) => some(value: at_register(number: number)),
+      in_rax() => some(value: at_register(number: register_rax@compiler/codegen/x86)),
+      in_frame(disp) => some(value: at_slot(disp: disp)),
+      in_ymm_frame(_) | in_ymm(_) | in_ymm0() => none()
     }
   }
 }
@@ -47,10 +47,10 @@ pub fn planned_tail(self: ordered_map@std/collections/ordered_map[bytes, place@c
       let rest = self.planned_tail(disps, later, index + 1);
       let target = disps.target_of(index);
       match self.spot_of(head) {
-        found(source) => if source == target { rest }
+        some(source) => if source == target { rest }
           else { tail_moves(moves: cons(head: spot_move(target: target, source: source), tail: rest.moves), fixed: rest.fixed,
             direct: rest.direct) },
-        missing() => tail_moves(moves: rest.moves, fixed: cons(head: fixed_move(target: target, source: head), tail: rest.fixed),
+        none() => tail_moves(moves: rest.moves, fixed: cons(head: fixed_move(target: target, source: head), tail: rest.fixed),
           direct: rest.direct and (index < register_count@compiler/codegen/places() or head.fits_slot()))
       }
     }
@@ -88,10 +88,10 @@ pub fn reads_spot(self: list[spot_move], wanted: spot) -> bool {
   }
 }
 
-pub fn unread_target(self: list[spot_move], all: list[spot_move]) -> maybe[spot_move] {
+pub fn unread_target(self: list[spot_move], all: list[spot_move]) -> option[spot_move] {
   match self {
-    nil() => missing(),
-    cons(head, tail) => if all.reads_spot(head.target) { tail.unread_target(all) } else { found(value: head) }
+    nil() => none(),
+    cons(head, tail) => if all.reads_spot(head.target) { tail.unread_target(all) } else { some(value: head) }
   }
 }
 
@@ -205,29 +205,29 @@ pub fn unread_registers(self: list[spot_move], all: list[spot_move]) -> list[i64
 
 pub record slot_copy { move: spot_move, target: i64, source: i64 }
 
-pub fn as_slot_copy(self: spot_move) -> maybe[slot_copy] {
+pub fn as_slot_copy(self: spot_move) -> option[slot_copy] {
   match self.target {
-    at_register(_) => missing(),
+    at_register(_) => none(),
     at_slot(target) => match self.source {
-      at_register(_) => missing(),
-      at_slot(source) => found(value: slot_copy(move: self, target: target, source: source))
+      at_register(_) => none(),
+      at_slot(source) => some(value: slot_copy(move: self, target: target, source: source))
     }
   }
 }
 
-pub fn unread_slot_copy(self: list[spot_move], all: list[spot_move]) -> maybe[slot_copy] {
+pub fn unread_slot_copy(self: list[spot_move], all: list[spot_move]) -> option[slot_copy] {
   match self {
-    nil() => missing(),
+    nil() => none(),
     cons(head, tail) => match head.as_slot_copy() {
-      found(copy) => if all.reads_spot(head.target) { tail.unread_slot_copy(all) } else { found(value: copy) },
-      missing() => tail.unread_slot_copy(all)
+      some(copy) => if all.reads_spot(head.target) { tail.unread_slot_copy(all) } else { some(value: copy) },
+      none() => tail.unread_slot_copy(all)
     }
   }
 }
 
 pub fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self.unread_slot_copy(self) {
-    found(copy) => {
+    some(copy) => {
       let rest = self.without_spot_move(copy.move);
       match rest.unread_registers(rest) ++ scratch {
         cons(spare, _) => mov_register_from_frame@compiler/codegen/x86(spare, copy.source).seq(mov_frame_from_register@compiler/codegen/x86(copy.target, spare))
@@ -242,7 +242,7 @@ pub fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) ->
         }
       }
     },
-    missing() => self.spot_moves_in_turn(depth, scratch)
+    none() => self.spot_moves_in_turn(depth, scratch)
   }
 }
 
@@ -250,8 +250,8 @@ pub fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64])
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
-      found(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
-      missing() => {
+      some(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
+      none() => {
         let blocked = self.cheapest_to_save(self, first).target;
         match scratch {
           cons(spare, others) => spot_moved(at_register(number: spare), blocked)

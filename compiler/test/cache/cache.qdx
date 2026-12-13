@@ -34,18 +34,18 @@ fn current_compiler_hash() -> bytes {
   region { read_file@std/io(own_path@std/process().unwrap()).unwrap().blake3@std/crypto/blake3() }
 }
 
-fn header_compiler_hash(buf: bytes, magic: bytes, st: file_stat@std/io) -> maybe[bytes] {
-  if buf.len() < cache_header_size or not buf.starts_at(magic, 0) { missing() }
+fn header_compiler_hash(buf: bytes, magic: bytes, st: file_stat@std/io) -> option[bytes] {
+  if buf.len() < cache_header_size or not buf.starts_at(magic, 0) { none() }
   else {
     let exe_size = i64(buf.u64_le_at(8));
     let sec = i64(buf.u64_le_at(16));
     let nsec = i64(buf.u64_le_at(24));
     let stored = buf.slice(32, cache_header_size);
     if exe_size == st.size and sec == st.mtime_sec and nsec == st.mtime_nsec {
-      found(value: stored)
+      some(value: stored)
     } else {
       let actual = current_compiler_hash();
-      if actual == stored { found(value: actual) } else { missing() }
+      if actual == stored { some(value: actual) } else { none() }
     }
   }
 }
@@ -75,7 +75,7 @@ fn load_key_cache(path: bytes, magic: bytes) -> results_cache {
   let st = current_exe_stat();
   match read_file@std/io(path) {
     ok(buf) => match header_compiler_hash(buf, magic, st) {
-      found(h) => {
+      some(h) => {
         let body_len = buf.len() - cache_header_size;
         if body_len % cache_key_size == 0 {
           results_cache(id: compiler_id(exe_stat: st, hash: h),
@@ -85,7 +85,7 @@ fn load_key_cache(path: bytes, magic: bytes) -> results_cache {
           results_cache(id: compiler_id(exe_stat: st, hash: h), data: "", count: 0)
         }
       },
-      missing() => results_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), data: "", count: 0)
+      none() => results_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), data: "", count: 0)
     },
     err(_) => results_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), data: "", count: 0)
   }
@@ -116,20 +116,20 @@ pub fn has_key(self: results_cache, key: bytes) -> bool {
   binary_search_key(self.data, key, 0, self.count)
 }
 
-pub fn test_cache_key(compiler_hash: bytes, target: bytes, fn_hash: bytes, stops: maybe[bytes]) -> bytes {
+pub fn test_cache_key(compiler_hash: bytes, target: bytes, fn_hash: bytes, stops: option[bytes]) -> bytes {
   let base = blake3_start@std/crypto/blake3()
     .mixed_bytes(test_key_domain)
     .mixed_bytes(compiler_hash)
     .mixed_bytes(target)
     .mixed_bytes(fn_hash);
   match stops {
-    missing() => base.mixed(0).finished(),
-    found(msg) => base.mixed(1).mixed_bytes(msg).finished()
+    none() => base.mixed(0).finished(),
+    some(msg) => base.mixed(1).mixed_bytes(msg).finished()
   }
 }
 test test_cache_key_keeps_a_pass_for_one_target_from_another {
-  test_cache_key("c", "x86_64-linux", "f", missing()) != test_cache_key("c", "x86_64-windows", "f", missing())
-    and test_cache_key("c", "x86_64-linux", "f", missing()) == test_cache_key("c", "x86_64-linux", "f", missing())
+  test_cache_key("c", "x86_64-linux", "f", none()) != test_cache_key("c", "x86_64-windows", "f", none())
+    and test_cache_key("c", "x86_64-linux", "f", none()) == test_cache_key("c", "x86_64-linux", "f", none())
 }
 
 fn merge_sorted_keys(existing: bytes, idx: i64, count: i64, added: list[bytes], out: list[bytes]) -> list[bytes] {
@@ -157,12 +157,12 @@ fn merge_sorted_keys(existing: bytes, idx: i64, count: i64, added: list[bytes], 
   }
 }
 
-fn dedup_sorted_bytes(self: list[bytes], prev: maybe[bytes]) -> list[bytes] {
+fn dedup_sorted_bytes(self: list[bytes], prev: option[bytes]) -> list[bytes] {
   match self {
     nil() => [],
     cons(head, tail) =>
-      if found(value: head) == prev { tail.dedup_sorted_bytes(prev) }
-      else { cons(head: head, tail: tail.dedup_sorted_bytes(found(value: head))) }
+      if some(value: head) == prev { tail.dedup_sorted_bytes(prev) }
+      else { cons(head: head, tail: tail.dedup_sorted_bytes(some(value: head))) }
   }
 }
 
@@ -170,7 +170,7 @@ fn save_key_cache(self: results_cache, new_keys: list[bytes], magic: bytes, tmp_
   match new_keys {
     nil() => 0,
     cons(_, _) => region {
-      let sorted_new = new_keys.sorted_by(|k| k).dedup_sorted_bytes(missing());
+      let sorted_new = new_keys.sorted_by(|k| k).dedup_sorted_bytes(none());
       let merged = merge_sorted_keys(self.data, 0, self.count, sorted_new, []).joined("");
       let content = encode_cache_header(magic, self.id) ++ merged;
       atomic_write_cache(tmp_path, final_path, content)
@@ -204,11 +204,11 @@ pub fn load_dirs_cache() -> dirs_cache using (io) {
   let st = current_exe_stat();
   match read_file@std/io(dirs_cache_path) {
     ok(buf) => match header_compiler_hash(buf, dirs_magic, st) {
-      found(h) => match buf.slice(cache_header_size, buf.len()).decoded_value[list[dir_manifest]]() {
+      some(h) => match buf.slice(cache_header_size, buf.len()).decoded_value[list[dir_manifest]]() {
         ok(entries) => dirs_cache(id: compiler_id(exe_stat: st, hash: h), entries: entries),
         err(_) => dirs_cache(id: compiler_id(exe_stat: st, hash: h), entries: [])
       },
-      missing() => dirs_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), entries: [])
+      none() => dirs_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), entries: [])
     },
     err(_) => dirs_cache(id: compiler_id(exe_stat: st, hash: current_compiler_hash()), entries: [])
   }
@@ -249,13 +249,13 @@ pub fn manifest_valid(self: dir_manifest) -> bool using (io) {
   self.dirs.dirs_valid() and self.files.files_valid()
 }
 
-pub fn find_manifest(self: list[dir_manifest], program: bytes, target: bytes) -> maybe[dir_manifest] {
+pub fn find_manifest(self: list[dir_manifest], program: bytes, target: bytes) -> option[dir_manifest] {
   self.first_where(|m| m.program == program and m.target == target)
 }
 test find_manifest_finds_a_directory_s_pass_only_for_its_target {
   let linux_pass = dir_manifest(program: "std", target: "x86_64-linux", passed: 3, dirs: [], files: []);
-  [linux_pass].find_manifest("std", "x86_64-linux") == found(value: linux_pass)
-    and [linux_pass].find_manifest("std", "x86_64-windows") == missing()
+  [linux_pass].find_manifest("std", "x86_64-linux") == some(value: linux_pass)
+    and [linux_pass].find_manifest("std", "x86_64-windows") == none()
 }
 
 fn dir_fingerprints_of(self: list[bytes]) -> list[dir_fingerprint] {
@@ -290,16 +290,16 @@ fn file_fingerprints_of(self: list[bytes], known: map[bytes, file_fingerprint]) 
     cons(head, tail) => match stat_file@std/io(head) {
       err(_) => tail.file_fingerprints_of(known),
       ok(st) => {
-        let reused: maybe[bytes] = match known.value_of(head) {
-          missing() => missing(),
-          found(prev) =>
+        let reused: option[bytes] = match known.value_of(head) {
+          none() => none(),
+          some(prev) =>
             if prev.size == st.size and prev.mtime_sec == st.mtime_sec and prev.mtime_nsec == st.mtime_nsec {
-              found(value: prev.hash)
-            } else { missing() }
+              some(value: prev.hash)
+            } else { none() }
         };
         let h = match reused {
-          found(prev_h) => prev_h,
-          missing() => region {
+          some(prev_h) => prev_h,
+          none() => region {
             match read_file@std/io(head) {
               err(_) => "",
               ok(content) => content.blake3@std/crypto/blake3()

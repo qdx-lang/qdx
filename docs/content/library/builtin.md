@@ -66,12 +66,12 @@ In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, bu
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `v.at(index: i64)` | `T` | The item at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
-| `v.get(index: i64)` | `maybe[T]` | `found` with the item at `index`, or `missing()` outside `v`. | |
+| `v.get(index: i64)` | `option[T]` | `some` with the item at `index`, or `none()` outside `v`. | |
 | `v.with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
 | `v.truncated(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `v.pop()` | `vec_pop[T]` | `vec_empty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `vec`. | |
-| `v.last()` | `maybe[T]` | `found` with the last item, or `missing()` when empty. | |
+| `v.last()` | `option[T]` | `some` with the last item, or `none()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
 | `v.cleared()` | `vec[T]` | An empty `vec` (`v.truncated(0)`). | |
 | `v.without_last()` | `vec[T]` | `v` without its last item. Stops when empty. | |
@@ -84,7 +84,7 @@ In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, bu
 | `v.filtered(keep: fn(T) -> bool)` | `vec[T]` | Items for which `keep` is true. | |
 | `v.folded(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
 | `v.any(holds: fn(T) -> bool)`, `v.all(holds: fn(T) -> bool)` | `bool` | Whether any or every item satisfies `holds`. | |
-| `v.first_where(holds: fn(T) -> bool)` | `maybe[T]` | The first item satisfying `holds`, or `missing()`. | |
+| `v.first_where(holds: fn(T) -> bool)` | `option[T]` | The first item satisfying `holds`, or `none()`. | |
 | `v.sorted()`, `v.sorted_by(key: fn(T) -> K)` | `vec[T]` | Stable merge sort by item order or by `key`. | O(n log n). |
 
 ## SIMD vectors

@@ -236,17 +236,17 @@ fn main() -> i64 { point(x: 1, y: 2).size() }
 
 A function that takes `self` belongs to its `self` type, and no directory the call looks in declares `size` for `point`. Declare `fn size(self: point) -> i64` beside the other, or call a function that `point` has.
 
-## '?' works on a result or maybe, not ...
+## '?' works on a result or option, not ...
 
 ```qdx
 fn main() -> i64 { 1? }
 ```
 
 ```error
-'?' works on a result or maybe, not i64
+'?' works on a result or option, not i64
 ```
 
-Postfix `?` unwraps `result[T, E]` or `maybe[T]`.
+Postfix `?` unwraps `result[T, E]` or `option[T]`.
 
 ## '?' cannot turn ... into ...
 
@@ -265,17 +265,17 @@ fn main() -> result[i64, second_error] { ok(value: step()?) }
 
 When `?` passes on a different error type, the enclosing function's error union must have a single case whose only field has that inner error's type.
 
-## '?' on 'maybe[...]' cannot be used in a function returning 'result[...]'
+## '?' on 'option[...]' cannot be used in a function returning 'result[...]'
 
 ```qdx
 fn main() -> result[i64, bytes] {
-  let m: maybe[i64] = missing();
+  let m: option[i64] = none();
   ok(value: m?)
 }
 ```
 
 ```error
-'?' on 'maybe[i64]' cannot be used in a function returning 'result[i64, bytes]'. Turn it into a result with '.ok_or(...)' first
+'?' on 'option[i64]' cannot be used in a function returning 'result[i64, bytes]'. Turn it into a result with '.ok_or(...)' first
 ```
 
 Call `.ok_or(error)` to attach an error before applying `?`.

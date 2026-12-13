@@ -62,8 +62,8 @@ Any `hashed` value feeds into a chosen algorithm the same way:
 fn main() -> i64 {
   let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finished();
   let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finished();
-  if a != b and found(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
-      == found(value: "a").hash(sha256_start@std/crypto/sha256()).finished() { 0 } else { 1 }
+  if a != b and some(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
+      == some(value: "a").hash(sha256_start@std/crypto/sha256()).finished() { 0 } else { 1 }
 }
 ```
 
@@ -104,7 +104,7 @@ In `std/hash/hash.qdx`, `fast_hasher@std/hash` provides a fast, deterministic 64
 
 ## Showing
 
-In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `some(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -116,12 +116,12 @@ pub trait shown {
 record point { x: i64, y: i64 }
 
 fn main() -> i64 {
-  print([found(value: point(x: 1, y: -2)), missing()].show() ++ " " ++ "tab\t".show() ++ "\n")
+  print([some(value: point(x: 1, y: -2)), none()].show() ++ " " ++ "tab\t".show() ++ "\n")
 }
 ```
 
 ```output
-[found(value: point(x: 1, y: -2)), missing()] "tab\t"
+[some(value: point(x: 1, y: -2)), none()] "tab\t"
 ```
 
 ## Encoding

@@ -28,14 +28,14 @@ Nothing is converted automatically from one type to another. The one exception i
 
 Arithmetic on every integer type wraps around past either end in every build. Code that needs overflow detection uses `checked_add`, `saturating_add` and the rest on [the library page]({{< relref "/library/bytes#integers" >}}), which cost a check only where they are called. Two integer types never mix, so `+`, `==` and every other operator require two values of the same type, and an error names both.
 
-A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `missing()` instead when the value does not fit the type its result goes to.
+A conversion is a call with the type's name, as in `u32(x)` or `i64(x)`. It keeps the lowest bits that fit the new type and reads them as that type, so `u8(300)` is 44 and `i8(u8(200))` is -56, and widening a signed value fills with copies of its sign. `x.try_into()` gives `none()` instead when the value does not fit the type its result goes to.
 
 ```qdx
 fn main() -> i64 {
   let small: u8 = 200;
   let wrapped: u8 = small + 100;
-  let fitted: maybe[i8] = small.try_into();
-  if wrapped == 44 and i8(small) == -56 and fitted == missing() { 0 } else { 1 }
+  let fitted: option[i8] = small.try_into();
+  if wrapped == 44 and i8(small) == -56 and fitted == none() { 0 } else { 1 }
 }
 ```
 
@@ -78,7 +78,7 @@ fn main() -> i64 {
 0
 ```
 
-Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `missing()` instead, beside `sqrt`, `round` and the other functions on floats.
+Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `none()` instead, beside `sqrt`, `round` and the other functions on floats.
 
 A float cannot yet be shown, parsed, hashed or encoded, and a record or union holding one has no derived `==` or `<`. [Status]({{< relref "/project/status" >}}) lists what is missing.
 

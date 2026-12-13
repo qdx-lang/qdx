@@ -1,6 +1,6 @@
 # Nested union patterns
 
-Status: deferred, 24 November 2026. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. What is left is nested union patterns (`U3`), recounted after `G1` and `F1b` at 118 arms across the workspace (69 `cons`, 31 `found`, 18 other, with 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`found(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`.
+Status: deferred, 24 November 2026. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. What is left is nested union patterns (`U3`), recounted after `G1` and `F1b` at 118 arms across the workspace (69 `cons`, 31 `some`, 18 other, with 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`some(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`.
 
 When an arm of a `match` only opens a second `match` on a field it bound, the code repeats the outer case and indents the real work a level deeper.
 
@@ -29,16 +29,16 @@ Every union case is written with parentheses, as `nil()` is, while a binder such
 
 ```qdx
 match self.declared_named(name) {
-  found(d_record(decl)) => found(value: decl),
-  missing() | found(d_builtin_type() | d_builtin_function(_) | d_world(_)
+  some(d_record(decl)) => some(value: decl),
+  none() | some(d_builtin_type() | d_builtin_function(_) | d_world(_)
     | d_union(_) | d_case(_, _, _) | d_constant() | d_function(_)
-    | d_test() | d_trait(_) | d_family(_, _)) => missing()
+    | d_test() | d_trait(_) | d_family(_, _)) => none()
 }
 ```
 
 - **Union and tuple patterns (`L2`).** A nested pattern looks at a union case inside a field of a union case. Tuples are built, so the same pattern matrix and Maranget decision tree naturally extend to tuple patterns such as `match (xs, ys) { (nil(), nil()) => ..., (cons(hx, tx), cons(hy, ty)) => ... }`, collapsing parallel multi-list matches across `compiler/` and `core/`. Records and literals remain outside patterns, so reading a record's field stays a dot expression in the arm's body.
 - **Top-level cases are still all named.** Every outer case must appear at the top level of the `match`, and `_ =>` stays forbidden, while `_` and nested case patterns may appear in field positions.
-- **Usefulness checking.** The checker runs Maranget's usefulness check over the pattern matrix. It refuses a missing combination with a pattern that shows it, as in `match on 'maybe[declared]' is missing: found(d_test())`, and an arm that earlier arms already cover, as in `pattern 'cons(_, tail)' is already covered`.
+- **Usefulness checking.** The checker runs Maranget's usefulness check over the pattern matrix. It refuses a missing combination with a pattern that shows it, as in `match on 'option[declared]' is missing: some(d_test())`, and an arm that earlier arms already cover, as in `pattern 'cons(_, tail)' is already covered`.
 - **Order inside nested matches.** Because `_` may appear in a field, as in `cons(st_let(name, _, _), tail)` followed by `cons(_, tail)`, arms that overlap match from top to bottom and the first that matches wins.
 
 ## Code

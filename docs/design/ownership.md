@@ -44,7 +44,7 @@ Because most functions only read their arguments, **parameters are borrowed by d
 
 ```qdx
 pub fn len(self: vec[T]) -> i64
-pub fn find(self: list[T], key: K) -> maybe[i64]
+pub fn find(self: list[T], key: K) -> option[i64]
 ```
 
 A parameter whose value is stored into a returned structure, passed to another `take` parameter, or updated in place is marked `take`:

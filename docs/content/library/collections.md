@@ -1,5 +1,5 @@
 ---
-title: Lists, results, maybe and maps
+title: Lists, results, option and maps
 weight: 4
 ---
 
@@ -19,7 +19,7 @@ In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, a
 | `items.folded(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
 | `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
 | `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
-| `items.first_where(holds: fn(T) -> bool)` | `maybe[T]` | `found` with the first item for which `holds` is true, or `missing()`. | Grows with the length. |
+| `items.first_where(holds: fn(T) -> bool)` | `option[T]` | `some` with the first item for which `holds` is true, or `none()`. | Grows with the length. |
 | `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
@@ -62,20 +62,20 @@ union result[T, E] { ok(value: T), err(error: E) }
 | `r.mapped(f: fn(T) -> U)` | `result[U, E]` | `ok` with `f(value)`, or the `err` unchanged. |
 | `r.mapped_err(f: fn(E) -> F)` | `result[T, F]` | `err` with `f(error)`, or the `ok` unchanged. |
 
-## Maybe
+## Option
 
-In `core/maybe/`. A value that may be missing:
+In `core/option/`. A value that may be missing:
 
 ```text
-union maybe[T] { missing(), found(value: T) }
+union option[T] { none(), some(value: T) }
 ```
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `m.unwrap()` | `T` | The value of `found`, or stops the program if `m` is `missing`. |
-| `m.unwrap_or(fallback: T)` | `T` | The value of `found`, or `fallback` when `m` is `missing`. |
-| `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `missing`. |
-| `m.mapped(f: fn(T) -> U)` | `maybe[U]` | `found` with `f(value)`, or `missing()`. |
+| `m.unwrap()` | `T` | The value of `some`, or stops the program if `m` is `none`. |
+| `m.unwrap_or(fallback: T)` | `T` | The value of `some`, or `fallback` when `m` is `none`. |
+| `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `none`. |
+| `m.mapped(f: fn(T) -> U)` | `option[U]` | `some` with `f(value)`, or `none()`. |
 
 ## Cases and notes
 
@@ -88,12 +88,12 @@ pub record note { name: bytes, value: note_value }
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `case_named[T](name: bytes)` | `maybe[i64]` | The number of the case of `T` called `name`, counted from 0, or `missing()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
+| `case_named[T](name: bytes)` | `option[i64]` | The number of the case of `T` called `name`, counted from 0, or `none()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
 | `notes.has_note(name: bytes)` | `bool` | Whether `notes` (`list[note]`) contains a note named `name`. | Grows with the length. |
-| `notes.note_of(name: bytes)` | `maybe[note_value]` | `found` with the first value for `name`, or `missing()`. | Grows with the length. |
-| `notes.note_text_of(name: bytes)` | `maybe[bytes]` | `found` with the text value of the first `note_text` named `name`, or `missing()`. | Grows with the length. |
-| `notes.note_int_of(name: bytes)` | `maybe[i64]` | `found` with the `i64` value of the first `note_int` named `name`, or `missing()`. | Grows with the length. |
-| `notes.note_bool_of(name: bytes)` | `maybe[bool]` | `found` with the `bool` value of the first `note_bool` named `name`, or `missing()`. | Grows with the length. |
+| `notes.note_of(name: bytes)` | `option[note_value]` | `some` with the first value for `name`, or `none()`. | Grows with the length. |
+| `notes.note_text_of(name: bytes)` | `option[bytes]` | `some` with the text value of the first `note_text` named `name`, or `none()`. | Grows with the length. |
+| `notes.note_int_of(name: bytes)` | `option[i64]` | `some` with the `i64` value of the first `note_int` named `name`, or `none()`. | Grows with the length. |
+| `notes.note_bool_of(name: bytes)` | `option[bool]` | `some` with the `bool` value of the first `note_bool` named `name`, or `none()`. | Grows with the length. |
 
 ## Maps
 
@@ -121,7 +121,7 @@ In `std/collections/map/map.qdx`. The key type has `equatable` and `hashed`, as 
 | `m.with_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Constant on average. |
 | `m.with_first_entry(key: K, value: V)` | `map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Constant on average. |
 | `m.without(key: K)` | `map[K, V]` | `m` without `key`. The other entries keep their order. | Constant on average. |
-| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Constant on average. |
+| `m.value_of(key: K)` | `option[V]` | The value `key` holds, or `none()`. | Constant on average. |
 | `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Constant on average. |
 
 The costs of `with_entry`, `with_first_entry` and `without` hold when nothing else still uses the map being changed. When something does, as when a program changes a map and then goes back to the earlier one, the change copies the whole map.
@@ -129,10 +129,10 @@ The costs of `with_entry`, `with_first_entry` and `without` hold when nothing el
 Two maps with the same entries are equal and hash alike, whatever order the entries were added in. They can still show and encode differently, because both follow the order of `m.entries()`. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
 
 ```qdx
-fn shown(self: maybe[i64]) -> bytes {
+fn shown(self: option[i64]) -> bytes {
   match self {
-    missing() => "none",
-    found(value) => value.to_text()
+    none() => "none",
+    some(value) => value.to_text()
   }
 }
 
@@ -170,6 +170,6 @@ In `std/collections/ordered_map/ordered_map.qdx`. The key type is [ordered]({{< 
 | `m.entries()` | `list[map_entry[K, V]]` | Every entry, in key order. | Grows with the entry count. |
 | `m.with_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value`, replacing any value it held. | Grows with the logarithm of the entry count. |
 | `m.with_first_entry(key: K, value: V)` | `ordered_map[K, V]` | `m` with `key` holding `value` if `key` held nothing, and `m` itself if it did. | Grows with the logarithm of the entry count. |
-| `m.value_of(key: K)` | `maybe[V]` | The value `key` holds, or `missing()`. | Grows with the logarithm of the entry count. |
+| `m.value_of(key: K)` | `option[V]` | The value `key` holds, or `none()`. | Grows with the logarithm of the entry count. |
 | `m.contains(key: K)` | `bool` | Whether `m` holds an entry for `key`. | Grows with the logarithm of the entry count. |
 | `m.map_height()` | `i64` | The number of levels in the tree: 0 for an empty map, and at most about 1.44 times the base-2 logarithm of the entry count. It describes the tree, not the entries, so two equal maps can have different heights. It exists to check the balance. | Constant. |

@@ -17,7 +17,7 @@ From loosest to tightest:
 | `++` | two `bytes`, two lists of one type, or two `vec`s of one type | the same |
 | `*` `/` `%` | two integers of one type (and `*` and `/` on floats, and `*` on 16- and 32-bit SIMD vectors) | that type |
 | `-` `~` before a value | an integer (and `-` on a float, and `~` on a SIMD vector) | its type |
-| `.field`, `.0`, `?` | a record, a tuple, or a `result` or `maybe` | the field's or element's type, or its unwrapped value |
+| `.field`, `.0`, `?` | a record, a tuple, or a `result` or `option` | the field's or element's type, or its unwrapped value |
 
 The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 

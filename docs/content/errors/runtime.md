@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`. `checked_add`, `checked_mul` and the others give `missing()` instead.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`. `checked_add`, `checked_mul` and the others give `none()` instead.
 
 ## the square root of a negative number
 
@@ -136,7 +136,7 @@ A library function that cannot do what it was asked calls `panic`. These message
 | Message | From |
 | --- | --- |
 | `unwrap on err: ...` | `result.unwrap`, showing the unwrapped error |
-| `unwrap on missing` | `maybe.unwrap` |
+| `unwrap on none` | `option.unwrap` |
 | `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
 | `write failed` | `print` when writing to standard output fails |
 | `sliced: range is outside the vec` | `vec.sliced`, when `start` or `end` is outside `0..len` |

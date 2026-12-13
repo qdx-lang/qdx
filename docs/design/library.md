@@ -46,7 +46,7 @@ In order of importance:
 
 - **`core/`** is no longer required to be a flat directory. It is organized by topic, just like `std/`, and holds only language-level vocabulary:
   - primitives & machine facts (`integer`, `bytes`, `pointer`, `simd`, `machine`)
-  - fundamental value types (`maybe`, `result`, `list`, `vec`, `stop`, `function`) and reflection (`reflect`)
+  - fundamental value types (`option`, `result`, `list`, `vec`, `stop`, `function`) and reflection (`reflect`)
   - traits (`compare`, `hashed`, `shown`, `encoded`) — **traits only, no concrete hash algorithms**
 - **`std/`** holds concrete implementations, organized in shallow 1–2 level directories:
   - `std/collections/` — concrete map/set/container implementations (`map`, `ordered_map`, future `set`, `deque`, `heap`)
@@ -63,14 +63,14 @@ Instead of treating flat `core/` as always-loaded and flat `std/` root as a spec
 ==, !=, <, <=, >, >=          -> core/compare
 [, list, nil, cons            -> core/list
 ++                            -> core/list, core/bytes
-?                             -> core/result, core/maybe
+?                             -> core/result, core/option
 
 # Bare identifier triggers (examples — final list to be confirmed)
 equatable, ordered            -> core/compare
 hashed, hasher, hash          -> core/hashed
 shown, show                   -> core/shown
 encoded, decoded              -> core/encoded
-maybe, found, missing         -> core/maybe
+option, some, none            -> core/option
 result, ok, err               -> core/result
 vec, empty_vec                -> core/vec
 panic                         -> core/stop
@@ -88,7 +88,7 @@ How it works in the compiler:
   - A program using `map` loads `std/collections/map` (and transitively `std/hash/...`, `core/hashed`, `core/compare`, `core/vec`) without loading `std/sys/fs`.
   - No `prelude_missed` ambient and no second parse/resolve pass in `compiler/check/check.qdx`.
 - **Primitive `impl` invariant:** primitive trait `impl`s (for integers, `bool`, `bytes`) live in the **trait's own module** (which QDX already does in `core/compare`, `core/hashed`, `core/shown`, `core/encoded`). That guarantees that whenever a module requires `hashed` or `equatable`, transitive loading automatically brings in all primitive `impl`s with no special-case "always load `core`" rule.
-- **Compiler-internal hooks (6 verified touchpoints):** the compiler only references 6 `core` names internally — `part` (`compiler/check/check.qdx`), `panic` & `appended` (`compiler/check/declare/entry.qdx`), `function` (`compiler/check/context/symbols.qdx`), `?` → `result`/`maybe` (`compiler/check/context/try.qdx`), operator/method lookup (`compiler/check/context/homes.qdx`, `compiler/check/func/infer/expressions.qdx`), and diagnostic name stripping (`compiler/source/names.qdx`). Each points to its specific `core/...` submodule rather than flat `"core"`.
+- **Compiler-internal hooks (6 verified touchpoints):** the compiler only references 6 `core` names internally — `part` (`compiler/check/check.qdx`), `panic` & `appended` (`compiler/check/declare/entry.qdx`), `function` (`compiler/check/context/symbols.qdx`), `?` → `result`/`option` (`compiler/check/context/try.qdx`), operator/method lookup (`compiler/check/context/homes.qdx`, `compiler/check/func/infer/expressions.qdx`), and diagnostic name stripping (`compiler/source/names.qdx`). Each points to its specific `core/...` submodule rather than flat `"core"`.
 - **Resolution (`compiler/resolve`):** `bare_resolved` checks in order:
   1. Current directory (`own`)
   2. Compiler builtins
@@ -159,7 +159,7 @@ Because QDX dispatches methods by receiver type, `map[K, V]` and `ordered_map[K,
 
 | Method | Result | Notes |
 | --- | --- | --- |
-| `m.value_of(key)` | `maybe[V]` | $O(1)$ expected (`map`) / $O(\log n)$ (`ordered_map`) |
+| `m.value_of(key)` | `option[V]` | $O(1)$ expected (`map`) / $O(\log n)$ (`ordered_map`) |
 | `m.contains(key)` | `bool` | membership check |
 | `m.with_entry(key, value)` | same map type | insert or replace |
 | `m.with_first_entry(key, value)` | same map type | insert only if absent |
@@ -174,7 +174,7 @@ Switching a table between `map` and `ordered_map` is a 1–2 line change at its 
 Checking the rest of the library for the same "specialized/slow type owning a bare name" mistake:
 
 - **`bytes`** — already a contiguous byte buffer (`len`, indexing, slicing); fast by default, no competing type.
-- **`maybe[T]`**, **`result[T, E]`**, **`integer`**, **`bool`**, **`pointer`**, **`function`** — minimal value/primitive representations, no competing variants.
+- **`option[T]`**, **`result[T, E]`**, **`integer`**, **`bool`**, **`pointer`**, **`function`** — minimal value/primitive representations, no competing variants.
 - **Specialized items removed from bare scope (with concrete homes):**
 
 | Item | Current location | Target location & visibility |

@@ -50,7 +50,7 @@ When the error inside `?` has a different type from the function's own, and the 
 
 ## A value that may be missing
 
-`maybe[T]` is either `found(value: ...)` or `missing()`. Searching a list gives one, and `unwrap_or` gives a fallback for the missing case.
+`option[T]` is either `some(value: ...)` or `none()`. Searching a list gives one, and `unwrap_or` gives a fallback for the missing case.
 
 ```qdx
 fn main() -> i64 {
@@ -61,10 +61,10 @@ fn main() -> i64 {
 ```
 
 ```output
-found(value: 8) missing() 0
+some(value: 8) none() 0
 ```
 
-`?` works on a `maybe` too, returning `missing()` from the function. Inside a function that returns a `result`, `.ok_or(error)` turns the `maybe` into a `result` first.
+`?` works on an `option` too, returning `none()` from the function. Inside a function that returns a `result`, `.ok_or(error)` turns the `option` into a `result` first.
 
 ## When main fails
 

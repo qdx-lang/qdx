@@ -60,24 +60,24 @@ The library's `reversed` flips any list in constant stack.
 
 ## A value that may be missing
 
-A function that may have nothing to return says so in its type, with the library's `maybe[T]`: `missing()`, or `found(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
+A function that may have nothing to return says so in its type, with the library's `option[T]`: `none()`, or `some(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
 
 ```qdx
 record result { player: bytes, points: i64 }
 
-fn points_of(self: bytes, all: list[result]) -> maybe[i64] {
+fn points_of(self: bytes, all: list[result]) -> option[i64] {
   match all {
-    nil() => missing(),
+    nil() => none(),
     cons(head, tail) =>
-      if head.player == self { found(value: head.points) }
+      if head.player == self { some(value: head.points) }
       else { self.points_of(tail) }
   }
 }
 
 fn standing(self: bytes, all: list[result]) -> bytes {
   match self.points_of(all) {
-    missing() => self ++ " has not played",
-    found(points) => self ++ " has " ++ points.to_text()
+    none() => self ++ " has not played",
+    some(points) => self ++ " has " ++ points.to_text()
   }
 }
 
@@ -92,7 +92,7 @@ mira has 17
 ines has not played
 ```
 
-Use `maybe` when a missing value is an ordinary outcome, and `result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
+Use `option` when a missing value is an ordinary outcome, and `result[T, E]` (propagated with `?`) when a missing or failing outcome needs to say why. Use `panic` when it means the program or its input is broken. When an outcome has several distinct shapes of its own, declare a union with a case for each reason.
 
 To look values up by a key, keep them in a [map]({{< relref "/library/collections#maps" >}}) instead of a list.
 

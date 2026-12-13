@@ -28,7 +28,7 @@ pub union io_error {
 | --- | --- | --- |
 | `read_file@std/io(path: bytes)` | `result[bytes, io_error@std/io]` | The whole content of a file. |
 | `read_stdin@std/io()` | `result[bytes, io_error@std/io]` | All bytes from standard input until end of input. |
-| `read_stdin_line@std/io()` | `result[maybe[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `missing()` at end of input. |
+| `read_stdin_line@std/io()` | `result[option[bytes], io_error@std/io]` | The next line from standard input without its trailing `\n`, or `none()` at end of input. |
 | `write_file@std/io(path: bytes, content: bytes, mode: i64)` | `result[(), io_error@std/io]` | Replaces the file at `path` with `content`, with the given permissions. A device or a pipe at `path`, such as `/dev/null`, is written in place and kept. A directory gives `is_a_directory`. |
 | `make_directory@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory, giving `already_exists` if it exists. |
 | `make_directories@std/io(path: bytes)` | `result[(), io_error@std/io]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
@@ -95,7 +95,7 @@ The rest is in `std/process/process.qdx`. Every name here takes the address `@st
 | `own_image@std/process()` | `result[image@std/process, io_error@std/io]` | An image of this program's own executable, so it can run itself again. |
 | `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
 | `own_id@std/process()` | `i64` | This program's process id, which no other running program shares. |
-| `environment_variable@std/process(name: bytes)` | `maybe[bytes]` | The value of the environment variable `name` this program was started with, or `missing()` when it has none. |
+| `environment_variable@std/process(name: bytes)` | `option[bytes]` | The value of the environment variable `name` this program was started with, or `none()` when it has none. |
 | `close_image@std/process(program: image@std/process)` | `result[(), io_error@std/io]` | Lets go of an image once nothing will run it again. |
 | `exec_image@std/process(program: image@std/process, arguments: list[bytes])` | `io_error@std/io` | Replaces this program with the executable in `program`, keeping the environment, so `arguments` start with the name the program sees as its own. It returns only when that fails, giving the reason. |
 | `run_image@std/process(program: image@std/process, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable in `program`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |

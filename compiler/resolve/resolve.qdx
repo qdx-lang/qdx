@@ -7,8 +7,8 @@ record resolver {
 
 fn refused_elsewhere(self: resolver, at: pos@compiler/source, identity: bytes) -> i64 {
   match self.elsewhere.value_of(identity) {
-    missing() => 0,
-    found(oses) => fail@compiler/report(at, "'" ++ identity.bare_name@compiler/source() ++ "' is declared only in a branch for "
+    none() => 0,
+    some(oses) => fail@compiler/report(at, "'" ++ identity.bare_name@compiler/source() ++ "' is declared only in a branch for "
       ++ oses.joined(", ") ++ ", so code outside such a branch cannot use it")
   }
 }
@@ -45,8 +45,8 @@ fn world_union_decls(self: list[world_decl@compiler/source]) -> list[union_decl@
 
 fn is_public(self: program@compiler/source, identity: bytes) -> bool {
   match self.public.value_of(identity) {
-    missing() => false,
-    found(value) => value
+    none() => false,
+    some(value) => value
   }
 }
 
@@ -62,8 +62,8 @@ fn func_places(self: program@compiler/source, funcs: list[func@compiler/source],
     cons(head, tail) => {
       let public = self.is_public(head.name);
       let in_family = match head.impl_of {
-        missing() => head.name,
-        found(_) => head.name.unlabelled@compiler/source()
+        none() => head.name,
+        some(_) => head.name.unlabelled@compiler/source()
       };
       self.func_places(tail, places.placed(head.at, head.name, public).family_placed(head.at, in_family, public))
     }
@@ -76,8 +76,8 @@ fn family_placed(self: ordered_map@std/collections/ordered_map[bytes, place], at
   else {
     let family = identity.unlabelled@compiler/source();
     let earlier = match self.value_of(family) {
-      missing() => false,
-      found(value) => value.public
+      none() => false,
+      some(value) => value.public
     };
     self.placed(at, family, public or earlier)
   }
@@ -197,17 +197,17 @@ fn in_module(self: resolver, module: bytes) -> resolver {
   self with { module: module }
 }
 
-fn place_in(self: resolver, identity: bytes, module: bytes) -> maybe[place] {
+fn place_in(self: resolver, identity: bytes, module: bytes) -> option[place] {
   match self.places.value_of(identity) {
-    missing() => missing(),
-    found(value) => if value.module == module { found(value: value) } else { missing() }
+    none() => none(),
+    some(value) => if value.module == module { some(value: value) } else { none() }
   }
 }
 
 fn public_place_in(self: resolver, identity: bytes, module: bytes) -> bool {
   match self.place_in(identity, module) {
-    missing() => false,
-    found(value) => value.public
+    none() => false,
+    some(value) => value.public
   }
 }
 
@@ -224,30 +224,30 @@ fn addressed(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
   else {
     let identity = path.identity_in@compiler/source(self.program_module, bare);
     match self.place_in(identity, path) {
-      missing() => {
+      none() => {
         self.refused_elsewhere(at, identity);
         fail@compiler/report(at, "'" ++ bare ++ "' is not declared in " ++ path)
       },
-      found(value) =>
+      some(value) =>
         if value.public or path == self.module { identity }
         else { fail@compiler/report(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
     }
   }
 }
 
-fn bare_resolved(self: resolver, name: bytes) -> maybe[bytes] {
+fn bare_resolved(self: resolver, name: bytes) -> option[bytes] {
   let own = self.module.identity_in@compiler/source(self.program_module, name);
   match self.place_in(own, self.module) {
-    found(_) => found(value: own),
-    missing() =>
-      if self.is_builtin(name) { found(value: name) }
+    some(_) => some(value: own),
+    none() =>
+      if self.is_builtin(name) { some(value: name) }
       else {
         match self.prelude.value_of(name) {
-          found(mod) => {
+          some(mod) => {
             let listed = mod.identity_in@compiler/source(self.program_module, name);
-            if self.public_place_in(listed, mod) { found(value: listed) } else { missing() }
+            if self.public_place_in(listed, mod) { some(value: listed) } else { none() }
           },
-          missing() => missing()
+          none() => none()
         }
       }
   }
@@ -255,26 +255,22 @@ fn bare_resolved(self: resolver, name: bytes) -> maybe[bytes] {
 
 test bare_resolved_looks_in_its_directory_then_the_prelude {
   let both = "pub fn print() -> i64 { 1 }";
-  prelude_test_resolver("", both, "").bare_resolved("print") == found(value: "print@std")
-    and prelude_test_resolver("", "pub fn greeting() -> i64 { 1 }", "").bare_resolved("greeting") == missing()
-    and prelude_test_resolver("pub fn panic() -> i64 { 1 }", "", "").bare_resolved("panic") == found(value: "panic@core/panic")
-    and prelude_test_resolver(both, "", "").bare_resolved("print") == missing()
-    and prelude_test_resolver("", both, "fn print() -> i64 { 3 }").bare_resolved("print") == found(value: "print")
-    and prelude_test_resolver("", "fn print() -> i64 { 1 }", "").bare_resolved("print") == missing()
+  prelude_test_resolver("", both, "").bare_resolved("print") == some(value: "print@std")
+    and prelude_test_resolver("", "pub fn greeting() -> i64 { 1 }", "").bare_resolved("greeting") == none()
+    and prelude_test_resolver("pub fn panic() -> i64 { 1 }", "", "").bare_resolved("panic") == some(value: "panic@core/panic")
+    and prelude_test_resolver(both, "", "").bare_resolved("print") == none()
+    and prelude_test_resolver("", both, "fn print() -> i64 { 3 }").bare_resolved("print") == some(value: "print")
+    and prelude_test_resolver("", "fn print() -> i64 { 1 }", "").bare_resolved("print") == none()
     and (prelude_test_resolver("", both, "") with { builtins: empty_map().with_entry("print", true) })
-      .bare_resolved("print") == found(value: "print")
-}
-
-fn either_name(self: resolver, renamed: bytes, name: bytes) -> bytes {
-  if self.public_place_in("core/option".identity_in@compiler/source(self.program_module, renamed), "core/option") { renamed } else { name }
+      .bare_resolved("print") == some(value: "print")
 }
 
 fn name_resolved(self: resolver, at: pos@compiler/source, name: bytes) -> bytes {
   if name.has_address@compiler/source() { self.addressed(at, name) }
   else {
     match self.bare_resolved(name) {
-      found(identity) => identity,
-      missing() => {
+      some(identity) => identity,
+      none() => {
         let identity = self.module.identity_in@compiler/source(self.program_module, name);
         self.refused_elsewhere(at, identity);
         identity
@@ -324,7 +320,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[bytes]) -> e
       other: other.resolved_by(r, bound)) },
     e_try(operand, names) => self with { kind: e_try(operand: operand.resolved_by(r, bound),
       names: try_names@compiler/source(ok: r.name_resolved(at, names.ok), err: r.name_resolved(at, names.err),
-        found: r.name_resolved(at, r.either_name("some", names.found)), missing: r.name_resolved(at, r.either_name("none", names.missing)))) },
+        some: r.name_resolved(at, names.some), none: r.name_resolved(at, names.none))) },
     e_assign(name, value) =>
       self with { kind: e_assign(name: r.variable_resolved(at, name, bound), value: value.resolved_by(r, bound)) },
     e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) => self,
@@ -445,8 +441,8 @@ fn private_type_used(self: resolver, owner_module: bytes, t: ty@compiler/source)
 
 fn private_named(self: resolver, owner_module: bytes, name: bytes, args: list[ty@compiler/source]) -> bytes {
   match self.place_in(name, owner_module) {
-    found(value) => if value.public { self.private_in_types(owner_module, args) } else { name },
-    missing() => self.private_in_types(owner_module, args)
+    some(value) => if value.public { self.private_in_types(owner_module, args) } else { name },
+    none() => self.private_in_types(owner_module, args)
   }
 }
 
@@ -552,8 +548,8 @@ fn suggested(self: map[bytes, bytes], identity: bytes, public: bool, at: pos@com
   } else {
     let bare = identity.bare_name@compiler/source();
     match self.value_of(bare) {
-      missing() => self.with_entry(bare, bare ++ address_mark@compiler/source ++ module),
-      found(_) => self.with_entry(bare, "")
+      none() => self.with_entry(bare, bare ++ address_mark@compiler/source ++ module),
+      some(_) => self.with_entry(bare, "")
     }
   }
 }
@@ -668,14 +664,14 @@ test program_suggestions_indexes_unique_public_items {
   let b = "pub fn dup() -> i64 { 2 }\n";
   let combined = [tokenize@compiler/lex("mod_a/a.qdx", a), tokenize@compiler/lex("mod_b/b.qdx", b)].parse_program@compiler/parse("app", linux_os@compiler/source);
   let sug = combined.with_names_resolved("app").program.program_suggestions();
-  sug.value_of("k") == found(value: "k@mod_a")
-    and sug.value_of("pt") == found(value: "pt@mod_a")
-    and sug.value_of("yes") == found(value: "yes@mod_a")
-    and sug.value_of("w_new") == found(value: "w_new@mod_a")
-    and sug.value_of("show") == found(value: "show@mod_a")
-    and sug.value_of("helper") == found(value: "helper@mod_a")
-    and sug.value_of("dup") == found(value: "")
-    and sug.value_of("secret") == missing()
+  sug.value_of("k") == some(value: "k@mod_a")
+    and sug.value_of("pt") == some(value: "pt@mod_a")
+    and sug.value_of("yes") == some(value: "yes@mod_a")
+    and sug.value_of("w_new") == some(value: "w_new@mod_a")
+    and sug.value_of("show") == some(value: "show@mod_a")
+    and sug.value_of("helper") == some(value: "helper@mod_a")
+    and sug.value_of("dup") == some(value: "")
+    and sug.value_of("secret") == none()
 }
 
 fn trait_func_types(self: list[trait_func@compiler/source]) -> list[ty@compiler/source] {
@@ -697,12 +693,12 @@ fn check_public_traits(self: resolver, prog: program@compiler/source, traits: li
 
 fn view_resolved(self: resolver, hidden: hiding@compiler/source, t: ty@compiler/source) -> hiding@compiler/source {
   match hidden.view {
-    missing() => hidden,
-    found(v) => {
+    none() => hidden,
+    some(v) => {
       let label = v.function.impl_label@compiler/source(t);
       let here = self.in_module(v.at.file.module_of@compiler/source());
       hiding@compiler/source(opaque: hidden.opaque,
-        view: found(value: v with {
+        view: some(value: v with {
           function: if self.places.contains(label) { label } else { v.function },
           order_trait: here.name_resolved(v.at, v.order_trait)
         }))

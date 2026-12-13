@@ -61,20 +61,20 @@ note 'version' on main must be one to four dot-separated numbers, each at most 6
 
 The notes on `main` name the program in its executable, and the compiler reads them. Only `name` and `version` are allowed (`a note on main is 'name' or 'version'`), each at most once (`duplicate note 'name' on main`), both together (`main notes 'name' without 'version'. Give both`), and both must be `bytes` values (`note 'name' on main is bytes, as in #[name = "..."]`). The `name` value must be printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory can set them (`notes on main are read only in the program's own directory`).
 
-## '?' requires this function to return a result or maybe
+## '?' requires this function to return a result or option
 
 ```qdx
 fn main() -> i64 {
-  let x = found(value: 1)?;
+  let x = some(value: 1)?;
   x
 }
 ```
 
 ```error
-'?' on 'maybe[i64]' requires this function to return a maybe, but it returns i64
+'?' on 'option[i64]' requires this function to return an option, but it returns i64
 ```
 
-Change the enclosing function's return type to `result[T, E]` or `maybe[T]` to match the operand of `?`, or handle the `err`/`missing` case with `match`.
+Change the enclosing function's return type to `result[T, E]` or `option[T]` to match the operand of `?`, or handle the `err`/`none` case with `match`.
 
 ## values of type ... do not support ...
 

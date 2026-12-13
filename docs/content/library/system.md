@@ -112,14 +112,14 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `spawn_image_watched(program: image, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `program` inside `directory` with no environment, reading its standard input from `input_path` unless that is empty, and watches for this program being interrupted while it runs. |
 | `c.wait_status()` | `result[i64, os_failure@std/sys/fs]` | Waits for a child and gives its status. |
 | `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
-| `w.wait_watched(timeout_ms: maybe[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `w.wait_watched(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
 | `image_of(code: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
 | `image_at(path: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable at `path`. |
 | `own_image()` | `result[image, os_failure@std/sys/fs]` | An image of this program's own executable. |
 | `i.image_closed()` | `result[(), os_failure@std/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
-| `environment_variable(name: bytes)` | `maybe[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
+| `environment_variable(name: bytes)` | `option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
 | `exec_image(program: image, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
 | `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
@@ -233,7 +233,7 @@ Each number is a [constant]({{< relref "/language/functions#constants" >}}) hold
 | `standard_handle(parameter_at: i64)` | `i64` | The handle at `parameter_at` in this program's process parameters, such as its standard output. Uses `io`. |
 | `wide_text(text: bytes)` | `bytes` | The UTF-16 form of `text` read as UTF-8, ending in a zero unit, as Windows takes names and paths, and no longer than that. Uses `io`. |
 | `unicode_string_of(buffer: pointer, length: i64, most: i64)` | `pointer` | A `UNICODE_STRING` over `buffer`, holding `length` bytes with room for `most`. |
-| `environment_variable(name: bytes)` | `maybe[bytes]` | The value of the variable `name` in this program's environment, or `missing()` if it has none. Uses `io`. |
+| `environment_variable(name: bytes)` | `option[bytes]` | The value of the variable `name` in this program's environment, or `none()` if it has none. Uses `io`. |
 | `narrow_text(wide: pointer, wide_bytes: i64)` | `bytes` | The UTF-8 form of the `wide_bytes` bytes of UTF-16 at `wide`. Uses `io`. |
 | `most_text_bytes(wide_bytes: i64)` | `i64` | The most bytes of UTF-8 that `wide_bytes` bytes of UTF-16 can become, three for each unit. |
 | `nt_path(path: bytes)` | `result[pointer, u32]` | The NT path of `path`, resolved from this program's directory, as a `UNICODE_STRING` that `RtlFreeUnicodeString` frees, or the status that refused it. Uses `io`. |

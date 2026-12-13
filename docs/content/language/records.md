@@ -100,7 +100,7 @@ fn main() -> i64 {
 
 ## Errors and `?`
 
-A function that can fail returns `result[T, E]` (`ok(value: T)` or `err(error: E)`), and one that succeeds with nothing to give returns `result[(), E]` with `ok(value: ())`. Postfix `?` unwraps a `result` or `maybe`: on `ok(value)` or `found(value)` it evaluates to `value`, and on `err(error)` or `missing()` it returns that failure from the enclosing function, including from inside calls, `if`, `match`, blocks, and `region`s. To use `?` on a `maybe` inside a function returning a `result`, convert it first with `.ok_or(error)`.
+A function that can fail returns `result[T, E]` (`ok(value: T)` or `err(error: E)`), and one that succeeds with nothing to give returns `result[(), E]` with `ok(value: ())`. Postfix `?` unwraps a `result` or `option`: on `ok(value)` or `some(value)` it evaluates to `value`, and on `err(error)` or `none()` it returns that failure from the enclosing function, including from inside calls, `if`, `match`, blocks, and `region`s. To use `?` on an `option` inside a function returning a `result`, convert it first with `.ok_or(error)`.
 
 When the error inside `?` differs from the enclosing function's error type `E`, and `E` is a union with exactly one case whose single field has that inner error's type, `?` automatically wraps the inner error in that case. `main` may return `result[i64, E]` for any `E` with `shown` (or `never`).
 
