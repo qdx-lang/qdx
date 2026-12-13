@@ -51,7 +51,7 @@ with_byte_replaced: a+b+c
 
 ## Integers
 
-In `core/integer.qdx`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+In `core/integer.qdx`, with `checked_add`, `try_into` and their like in `core/checked.qdx` and `parse` in `core/parse.qdx`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
