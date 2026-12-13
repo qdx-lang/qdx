@@ -394,6 +394,46 @@ fn unpacked_loose_ptr(self: taking, t: term@compiler/ir/tree, loose: list[field_
     result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0, fields: ptr.read_fields(at, 0, loose))))
 }
 
+fn placed_var_names(self: list[placed_atom@compiler/ir/tree]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match head.value.kind {
+      a_var(name) => cons(head: name, tail: tail.placed_var_names()),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.placed_var_names()
+    }
+  }
+}
+
+fn steps_read_name(self: list[step@compiler/ir/tree], target: bytes) -> bool {
+  self.any(|s| s.names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map()).contains(target))
+}
+
+fn split_bound_make(self: list[step@compiler/ir/tree], target: bytes, prefix: list[step@compiler/ir/tree])
+  -> option[(list[step@compiler/ir/tree], value@compiler/ir/tree)] {
+  match self {
+    nil() => none(),
+    cons(head, tail) => match head {
+      st_let(name, _, bound) =>
+        if name == target and not tail.binds(target) {
+          match bound.kind {
+            v_make(form, _, fields) =>
+              if not form.is_case() and fields.len() > 0 and fields.len() <= return_registers_count
+                and fields.every_slot(0) and not fields.any(|f| f.place.stored.is_vector())
+                and not tail.steps_read_name(target)
+                and not fields.placed_var_names().any(|v| tail.binds(v)) {
+                some(value: (prefix.reversed() ++ tail, bound))
+              } else { none() },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
+              | v_builtin(_, _) | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => none()
+          }
+        } else { tail.split_bound_make(target, cons(head: head, tail: prefix)) },
+      st_run(_) | st_fields(_, _) => tail.split_bound_make(target, cons(head: head, tail: prefix))
+    }
+  }
+}
+
 fn unpacked_loose(self: taking, t: term@compiler/ir/tree, loose: list[field_place@compiler/check/checked]) -> term@compiler/ir/tree {
   match t.result.kind {
     v_if(cond, then_term, else_term) => {
@@ -416,14 +456,47 @@ fn unpacked_loose(self: taking, t: term@compiler/ir/tree, loose: list[field_plac
       let label = callee.call_label@compiler/ir/tree(type_args);
       if self.counts.contains(label) and not self.cased.contains(label) { t } else { self.unpacked_loose_ptr(t, loose) }
     },
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+    v_atom(a) => match a.kind {
+      a_var(name) => match t.steps.split_bound_make(name, []) {
+        some(pair) => {
+          let (rest_steps, made) = pair;
+          match made.kind {
+            v_make(_, _, fields) => if fields.len() == loose.len() {
+              term@compiler/ir/tree(steps: rest_steps, result: made)
+            } else { self.unpacked_loose_ptr(t, loose) },
+            v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+              | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
+              | v_builtin(_, _) | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
+              | v_switch(_, _) => self.unpacked_loose_ptr(t, loose)
+          }
+        },
+        none() => self.unpacked_loose_ptr(t, loose)
+      },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self.unpacked_loose_ptr(t, loose)
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
       | v_get(_, _, _) => self.unpacked_loose_ptr(t, loose)
   }
 }
 
 fn loose_branch_term(self: taking, t: term@compiler/ir/tree) -> list[field_place@compiler/check/checked] {
-  self.loose_branch_value(t.result)
+  match t.result.kind {
+    v_atom(a) => match a.kind {
+      a_var(name) => match t.steps.split_bound_make(name, []) {
+        some(pair) => {
+          let (_, made) = pair;
+          self.loose_branch_value(made)
+        },
+        none() => []
+      },
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => []
+    },
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
+      | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _)
+      | v_region(_, _, _) | v_switch(_, _) => self.loose_branch_value(t.result)
+  }
 }
 
 fn loose_branch_arms(self: taking, arms: list[ir_arm@compiler/ir/tree]) -> list[field_place@compiler/check/checked] {
@@ -467,6 +540,39 @@ fn taken_plain_result(self: taking, v: value@compiler/ir/tree, bound: ordered_ma
 fn has_loose(self) -> bool derived {
   fold field in self from seen = false {
     if seen { seen } else if type_holds[field.type, value@compiler/ir/tree]() { field.value.has_loose() } else { seen }
+  }
+}
+
+fn has_loose_make_term(self: term@compiler/ir/tree) -> bool {
+  match self.result.kind {
+    v_make(form, _, fields) =>
+      not form.is_case() and fields.len() > 0 and fields.len() <= return_registers_count
+        and fields.every_slot(0) and not fields.any(|f| f.place.stored.is_vector()),
+    v_atom(a) => match a.kind {
+      a_var(name) => self.steps.split_bound_make(name, []) != none(),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
+    },
+    v_if(_, t, e) => t.has_loose_make_term() or e.has_loose_make_term(),
+    v_switch(_, arms) => arms.any(|a| a.body.has_loose_make_term()),
+    v_block(b) => b.has_loose_make_term(),
+    v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+      | v_world(_, _, _, _, _) | v_get(_, _, _) | v_region(_, _, _) => false
+  }
+}
+
+fn has_loose(self: step@compiler/ir/tree) -> bool {
+  match self {
+    st_let(_, _, v) => match v.kind {
+      v_if(_, t, e) => t.has_loose_make_term() or e.has_loose_make_term() or v.has_loose(),
+      v_switch(_, arms) => arms.any(|a| a.body.has_loose_make_term()) or v.has_loose(),
+      v_block(b) => b.has_loose_make_term() or v.has_loose(),
+      v_region(b, _, loose) => loose != [] or b.has_loose(),
+      v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
+        | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) => v.has_loose()
+    },
+    others => derived self.has_loose()
   }
 }
 
