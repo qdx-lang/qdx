@@ -82,7 +82,7 @@ The compiler keeps most of its data in lists and unions, so step 2 should matter
 ## Order of work
 
 1. **Packed `vec` items** for integers and `bool`. Built on 13 December 2026. Pushing 4 million `u8` items went from 64 MB to 8 MB with 40% fewer instructions, and reading them kept its count. The compiler building itself kept its time and its peak of 555 MiB.
-2. **Unions:** cases without fields as numbers, and no case number where one case has fields. Built on 13 December 2026. The compiler building itself went from a peak of 555 MiB to 539 MiB with the first half and 473 MiB with both, and takes about 7% less time.
+2. **Unions:** cases without fields as numbers, and no case number where one case has fields. Built on 13 December 2026. The compiler building itself went from a peak of 555 MiB to 539 MiB with the first half and 473 MiB with both, and takes about 5% less time.
 3. **Record fields** at their own size, and the one-byte case number.
 4. **Records inside a `vec`,** after measuring how often the compiler and the benchmarks take a whole record out.
 

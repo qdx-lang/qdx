@@ -3,7 +3,7 @@ title: Status
 weight: 1
 ---
 
-What exists and what does not. These pages describe the `main` branch as of 8 December 2026. The language has no version numbers yet, and the [changelog]({{< relref "/project/changelog" >}}) lists what has changed.
+What exists and what does not. These pages describe the `main` branch as of 8 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 

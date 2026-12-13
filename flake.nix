@@ -79,7 +79,6 @@
         "internals/numbers"
         "project/_index"
         "project/status"
-        "project/changelog"
         "project/building"
       ];
 
