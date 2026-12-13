@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **13 December 2026**
 
+- A `vec` changed on the right of `and` or `or` is copied when the program still reads it afterwards. The compiler looked for later reads inside the right side only, so `n > 0 and v.pushed(9).len() == 4 and v.len() == 3` could change `v` itself and give a wrong answer.
+
 - `vec_with_capacity` stops with `out of memory` when its items could not fit in memory at all. The size used to wrap around to a small one, so a `vec` asked for 2^61 whole numbers got room for none and wrote its items over other values. Decoding a `vec` from bytes with such a length could cause it too.
 
 - `map` is a hash map, and the balanced tree that had the name is `ordered_map` in `std/collections/ordered_map`. **Breaking:** the entries of a `map` come in the order their keys were first added, not in key order, its keys need `equatable` and `hashed` in place of `ordered`, two maps can no longer be compared with `<`, `map_entries` is now `entries`, `map_height` is only on `ordered_map`, and a trait with a derived body needs an `impl` for `map`. A program that lists its entries in key order should name `ordered_map@std/collections/ordered_map`. The compiler keeps its own tables in both and builds `tasks` in about 9% less time with 9% more memory, while building itself takes about 4% longer.
