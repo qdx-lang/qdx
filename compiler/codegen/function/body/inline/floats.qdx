@@ -1,0 +1,117 @@
+const rax = register_rax@compiler/codegen/x86
+
+const rcx = register_rcx@compiler/codegen/x86
+
+const first_vector = ymm_acc@compiler/codegen/places
+
+const second_vector = ymm_scratch@compiler/codegen/places
+
+const top_bit = 0x8000000000000000
+
+const two_to_the_63_as_f32 = 0x5F000000
+
+const two_to_the_63_as_f64 = 0x43E0000000000000
+
+fn is_wide(self: float_kind@compiler/source) -> bool { self == fk_f64@compiler/source() }
+
+pub fn takes_two(self: float_op@compiler/check/builtins) -> bool {
+  match self {
+    fo_add(_) | fo_sub(_) | fo_mul(_) | fo_div(_) | fo_compare(_, _) => true,
+    fo_neg(_) | fo_from_int(_, _) | fo_to_int(_, _) | fo_resized(_, _) => false
+  }
+}
+
+pub fn float_body(self: float_op@compiler/check/builtins, at: pos@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match self {
+    fo_add(kind) => kind.calculated(at, scalar_adding@compiler/codegen/x86),
+    fo_sub(kind) => kind.calculated(at, scalar_subtracting@compiler/codegen/x86),
+    fo_mul(kind) => kind.calculated(at, scalar_multiplying@compiler/codegen/x86),
+    fo_div(kind) => kind.calculated(at, scalar_dividing@compiler/codegen/x86),
+    fo_neg(kind) => mov_register_number@compiler/codegen/x86(rcx, kind.format_of().sign_bit().exact_low_word())
+      .seq(flipping@compiler/codegen/x86().with_rcx()),
+    fo_compare(by, kind) => kind.operands_in_vectors()
+      .seq3(scalar_compared@compiler/codegen/x86(kind.is_wide(), first_vector, second_vector), flag_value@compiler/codegen/x86(by.flag_read())),
+    fo_from_int(from, to) => from.converted_to(to),
+    fo_to_int(from, to) => from.whole_part_as(at, to),
+    fo_resized(from, to) => from.resized_to(at, to)
+  }
+}
+
+fn flag_read(self: float_comparison@compiler/check/builtins) -> bytes {
+  match self {
+    fc_equal() => if_equal@compiler/codegen/x86,
+    fc_not_equal() => if_not_equal@compiler/codegen/x86,
+    fc_less() => if_unsigned_below@compiler/codegen/x86,
+    fc_less_or_equal() => if_unsigned_below_or_equal@compiler/codegen/x86,
+    fc_greater() => if_unsigned_above@compiler/codegen/x86,
+    fc_greater_or_equal() => if_unsigned_above_or_equal@compiler/codegen/x86
+  }
+}
+
+fn operands_in_vectors(self: float_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  scalar_from_word@compiler/codegen/x86(self.is_wide(), first_vector, rax)
+    .seq(scalar_from_word@compiler/codegen/x86(self.is_wide(), second_vector, rcx))
+}
+
+fn result_in_rax(self: float_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  word_from_scalar@compiler/codegen/x86(self.is_wide(), rax, first_vector)
+}
+
+fn calculated(self: float_kind@compiler/source, at: pos@compiler/source, opcode: bytes) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  self.operands_in_vectors().seq3(
+    scalar_applied@compiler/codegen/x86(opcode, self.is_wide(), first_vector, first_vector, second_vector)
+      .watched_for(at.stop_for("the result is too large for " ++ self.float_kind_name()), at.stop_for("division by zero")),
+    self.result_in_rax())
+}
+
+fn stop_for(self: pos@compiler/source, what: bytes) -> destination@compiler/codegen/destination {
+  to_stop(message: stop_message@compiler/codegen/exec/start(self, what))
+}
+
+fn converted_to(self: int_kind@compiler/source, to: float_kind@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let direct = scalar_from_int@compiler/codegen/x86[destination@compiler/codegen/destination](to.is_wide(), first_vector, rax);
+  let converted = if self != ik_u64@compiler/source() { direct } else {
+    let halved = mov_rcx_rax@compiler/codegen/x86[destination@compiler/codegen/destination]()
+      .seq5(shifted_into@compiler/codegen/x86(rax, shift_right_zero_kind@compiler/codegen/x86, 1),
+        masking@compiler/codegen/x86().immediate_applied(rcx, 1), merging@compiler/codegen/x86().with_rcx(), direct)
+      .seq3(scalar_applied@compiler/codegen/x86(scalar_adding@compiler/codegen/x86, to.is_wide(), first_vector, first_vector, first_vector),
+        jmp_over@compiler/codegen/x86(direct.size()));
+    test_rax_rax@compiler/codegen/x86()
+      .seq4(jump_over@compiler/codegen/x86(opposite_jump@compiler/codegen/x86(if_negative@compiler/codegen/x86), halved.size()), halved, direct)
+  };
+  converted.seq(to.result_in_rax())
+}
+
+fn whole_part_as(self: float_kind@compiler/source, at: pos@compiler/source, to: int_kind@compiler/source)
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let misfit = "the float does not fit in " ++ to.int_kind_name();
+  let outside = at.stop_for(misfit);
+  let truncated = truncated_into@compiler/codegen/x86[destination@compiler/codegen/destination](self.is_wide(), rax, second_vector)
+    .watched_for(outside, outside);
+  scalar_from_word@compiler/codegen/x86(self.is_wide(), second_vector, rax).seq(match to {
+    ik_u8() | ik_u16() | ik_u32() | ik_i8() | ik_i16() | ik_i32() => truncated
+      .seq5(mov_rcx_rax@compiler/codegen/x86(), extend_reg_into@compiler/codegen/function/operators(rcx, rcx, to), cmp_rax_rcx@compiler/codegen/x86(),
+        stop_unless@compiler/codegen/exec/start(if_zero@compiler/codegen/x86, at, misfit)),
+    ik_i64() => truncated,
+    ik_u64() => {
+      let fits = test_rax_rax@compiler/codegen/x86[destination@compiler/codegen/destination]()
+        .seq(stop_when@compiler/codegen/exec/start(if_negative@compiler/codegen/x86, stop_message@compiler/codegen/exec/start(at, misfit)));
+      let upper = scalar_applied@compiler/codegen/x86[destination@compiler/codegen/destination](scalar_subtracting@compiler/codegen/x86, self.is_wide(), first_vector, second_vector, first_vector)
+        .seq4(truncated_into@compiler/codegen/x86(self.is_wide(), rax, first_vector).watched_for(outside, outside),
+          mov_register_number@compiler/codegen/x86(rcx, top_bit), flipping@compiler/codegen/x86().with_rcx());
+      let lower = truncated.seq3(fits, jmp_over@compiler/codegen/x86(upper.size()));
+      mov_register_number@compiler/codegen/x86(rcx, if self.is_wide() { two_to_the_63_as_f64 } else { two_to_the_63_as_f32 })
+        .seq6(scalar_from_word@compiler/codegen/x86(self.is_wide(), first_vector, rcx),
+          scalar_compared@compiler/codegen/x86(self.is_wide(), second_vector, first_vector),
+          jump_over@compiler/codegen/x86(if_above_or_equal@compiler/codegen/x86, lower.size()), lower, upper)
+    }
+  })
+}
+
+fn resized_to(self: float_kind@compiler/source, at: pos@compiler/source, to: float_kind@compiler/source)
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let too_large = at.stop_for("the float is too large for " ++ to.float_kind_name());
+  let resized = scalar_resized@compiler/codegen/x86[destination@compiler/codegen/destination](self.is_wide(), first_vector, second_vector);
+  scalar_from_word@compiler/codegen/x86(self.is_wide(), second_vector, rax)
+    .seq3(if self.is_wide() { resized.watched_for(too_large, too_large) } else { resized }, to.result_in_rax())
+}

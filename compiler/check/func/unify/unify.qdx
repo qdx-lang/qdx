@@ -24,6 +24,21 @@ pub fn is_fixed_int(self: itype@compiler/check/context) -> bool {
   }
 }
 
+pub fn is_fixed_float(self: itype@compiler/check/context) -> bool {
+  match self {
+    iv_fixed(t) => t.is_float_type(),
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => false
+  }
+}
+
+pub fn is_float_itype(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> bool {
+  let t = self.resolve(raw);
+  match t {
+    iv_var(id) => self.var_of(id).kind == vk_float@compiler/check/context(),
+    iv_fixed(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => t.is_fixed_float()
+  }
+}
+
 fn itype_list_text(self: solver@compiler/check/context, args: list[itype@compiler/check/context], acc: list[bytes]) -> bytes {
   match args {
     nil() => acc.reversed().joined(", "),
@@ -43,6 +58,7 @@ pub fn itype_name(self: solver@compiler/check/context, raw: itype@compiler/check
   match t {
     iv_var(id) => match self.var_of(id).kind {
       vk_int() => "i64",
+      vk_float() => "f64",
       vk_general() => "_"
     },
     iv_record(name, args) | iv_union(name, args) => match args {
@@ -83,16 +99,20 @@ fn origin_priority(self: var_origin@compiler/check/context) -> i64 {
   match self {
     o_empty_list(_) => 4,
     o_type_param(_, _, _) => 3,
-    o_int(_) => 2,
+    o_int(_) | o_float(_) => 2,
     o_result(_) => 1
   }
 }
 
 fn merge_kind(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> var_kind@compiler/check/context {
   match a {
-    vk_int() => vk_int(),
+    vk_int() | vk_float() => a,
     vk_general() => b
   }
+}
+
+fn are_unlike_numbers(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> bool {
+  a != b and a != vk_general@compiler/check/context() and b != vk_general@compiler/check/context()
 }
 
 fn merged_bound_at(target: var_info@compiler/check/context, other: var_info@compiler/check/context, at: pos@compiler/source) -> maybe[pos@compiler/source] {
@@ -102,34 +122,32 @@ fn merged_bound_at(target: var_info@compiler/check/context, other: var_info@comp
       found(_) => other.bound_at,
       missing() => match target.kind {
         vk_general() => match other.kind {
-          vk_int() => found(value: at),
+          vk_int() | vk_float() => found(value: at),
           vk_general() => missing()
         },
-        vk_int() => missing()
+        vk_int() | vk_float() => missing()
       }
     }
   }
 }
 
+fn bound_to(self: solver@compiler/check/context, id: i64, t: itype@compiler/check/context, at: pos@compiler/source) -> unify_res@compiler/check/context {
+  let updated = self.var_of(id) with { bound: found(value: t), bound_at: found(value: at) };
+  u_ok(state: self with { vars: self.vars.with_entry(id, updated) })
+}
+
 fn bind_var_to_concrete(self: solver@compiler/check/context, id: i64, t: itype@compiler/check/context, at: pos@compiler/source) -> unify_res@compiler/check/context {
   let info = self.var_of(id);
   match info.kind {
-    vk_int() =>
-      if t.is_fixed_int() {
-        let updated = info with { bound: found(value: t), bound_at: found(value: at) };
-        u_ok(state: self with { vars: self.vars.with_entry(id, updated) })
-      } else { u_mismatch(decided_at: info.bound_at) },
-    vk_general() =>
-      if self.contains_var(id, t) { u_occurs() }
-      else {
-        let updated = info with { bound: found(value: t), bound_at: found(value: at) };
-        u_ok(state: self with { vars: self.vars.with_entry(id, updated) })
-      }
+    vk_int() => if t.is_fixed_int() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
+    vk_float() => if t.is_fixed_float() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
+    vk_general() => if self.contains_var(id, t) { u_occurs() } else { self.bound_to(id, t, at) }
   }
 }
 
 fn bind_two_vars(self: solver@compiler/check/context, a: i64, b: i64, at: pos@compiler/source) -> unify_res@compiler/check/context {
   if a == b { u_ok(state: self) }
+  else if are_unlike_numbers(self.var_of(a).kind, self.var_of(b).kind) { u_mismatch(decided_at: missing()) }
   else {
     let ia = self.var_of(a);
     let ib = self.var_of(b);

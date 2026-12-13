@@ -1,5 +1,6 @@
 pub union token_kind {
   tk_int(text: bytes, value: exact_int@compiler/source, hex: bool),
+  tk_float(text: bytes, value: exact_decimal@compiler/source),
   tk_bytes(text: bytes),
   tk_ident(name: bytes),
   tk_keyword(word: bytes),
@@ -15,7 +16,7 @@ record lexed { kind: token_kind, next: i64 }
 pub fn address_path_of(self: token) -> bytes {
   match self.kind {
     tk_address(path) => path,
-    tk_int(_, _, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
+    tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
   }
 }
 
@@ -129,6 +130,52 @@ fn digits_end(self: bytes, i: i64) -> i64 {
     or (self.byte_at(i) == '_' and i + 1 < self.len() and self.byte_at(i + 1).is_digit())) {
     self.digits_end(i + 1)
   } else { i }
+}
+
+fn has_digit_at(self: bytes, i: i64) -> bool { i < self.len() and self.byte_at(i).is_digit() }
+
+fn fraction_end(self: bytes, i: i64) -> i64 {
+  if i < self.len() and self.byte_at(i) == '.' and self.has_digit_at(i + 1) { self.digits_end(i + 1) } else { i }
+}
+
+fn exponent_digits_start(self: bytes, i: i64) -> i64 {
+  if i < self.len() and (self.byte_at(i) == '-' or self.byte_at(i) == '+') { i + 1 } else { i }
+}
+
+fn exponent_end(self: bytes, i: i64) -> i64 {
+  if i < self.len() and self.byte_at(i) == 'e' and self.has_digit_at(self.exponent_digits_start(i + 1)) {
+    self.digits_end(self.exponent_digits_start(i + 1))
+  } else { i }
+}
+
+fn exponent_value(self: bytes, i: i64, end: i64) -> i64 {
+  if i == end { 0 }
+  else {
+    let digits = self.slice(self.exponent_digits_start(i + 1), end).without_underscores();
+    let size = exact_from_decimal@compiler/source(digits).exact_clamped(largest_written_exponent);
+    if self.byte_at(i + 1) == '-' { -size } else { size }
+  }
+}
+
+const largest_written_exponent = 1 << 40
+
+fn lex_decimal(at: pos@compiler/source, src: bytes, i: i64, is_position: bool) -> lexed {
+  let whole = src.digits_end(i);
+  let fraction = if is_position { whole } else { src.fraction_end(whole) };
+  let end = if is_position { whole } else { src.exponent_end(fraction) };
+  if end < src.len() and src.byte_at(end).is_ident_start() {
+    fail@compiler/report(at, "a number cannot be followed directly by a letter")
+  } else {
+    let text = src.slice(i, end);
+    let before = src.slice(i, whole).without_underscores();
+    if end == whole { lexed(kind: tk_int(text: text, value: exact_from_decimal@compiler/source(before), hex: false), next: end) }
+    else {
+      let after = if fraction == whole { "" } else { src.slice(whole + 1, fraction).without_underscores() };
+      let value = exact_decimal@compiler/source(digits: exact_from_decimal@compiler/source(before ++ after),
+        tens: src.exponent_value(fraction, end) - after.len());
+      lexed(kind: tk_float(text: text, value: value), next: end)
+    }
+  }
 }
 
 fn ident_end(self: bytes, i: i64) -> i64 {
@@ -275,18 +322,17 @@ fn lowercase_from(self: bytes, index: i64, end: i64) -> bool {
 
 fn byte_after(self: bytes, i: i64) -> u8 { if i + 1 < self.len() { self.byte_at(i + 1) } else { 0 } }
 
-fn lex_token(at: pos@compiler/source, src: bytes, i: i64, c: u8) -> lexed {
+fn ends_with_dot(self: list[token]) -> bool {
+  match self {
+    nil() => false,
+    cons(head, _) => head.kind == tk_symbol(text: ".")
+  }
+}
+
+fn lex_token(at: pos@compiler/source, src: bytes, i: i64, c: u8, after_dot: bool) -> lexed {
   let next = src.byte_after(i);
   if c == '0' and next == 'x' { lex_hex(at, src, i) }
-  else if c.is_digit() {
-    let j = src.digits_end(i);
-    if j < src.len() and src.byte_at(j).is_ident_start() {
-      fail@compiler/report(at, "a number cannot be followed directly by a letter")
-    } else {
-      let text = src.slice(i, j);
-      lexed(kind: tk_int(text: text, value: exact_from_decimal@compiler/source(text.without_underscores()), hex: false), next: j)
-    }
-  }
+  else if c.is_digit() { lex_decimal(at, src, i, after_dot) }
   else if c == '"' {
     let j = bytes_literal_end(at, src, i + 1);
     lexed(kind: tk_bytes(text: src.unescaped(i + 1, j - 1)), next: j)
@@ -329,7 +375,7 @@ fn lex(file: bytes, src: bytes, i: i64, line: i64, col: i64, acc: list[token]) -
     else if c == ' ' or c == '\t' or c == '\x0D' { lex(file, src, i + 1, line, col + 1, acc) }
     else {
       let at = pos@compiler/source(file: file, line: line, col: col);
-      let t = lex_token(at, src, i, c);
+      let t = lex_token(at, src, i, c, acc.ends_with_dot());
       lex(file, src, t.next, line, col + (t.next - i),
         cons(head: token(kind: t.kind, at: at, written: src.slice(i, t.next)), tail: acc))
     }
@@ -342,6 +388,19 @@ pub fn tokenize(file: bytes, src: bytes) -> list[token] {
 test tokenize_reads_hex_chars_addresses_and_end_token {
   let tokens = tokenize("sample.qdx", "step@engine/physics 0xff_00 1_000_000 '\\n'");
   tokens.len() == 6 and tokens.head_token(1).address_path_of() == "engine/physics"
+}
+test tokenize_reads_floats_with_a_fraction_or_an_exponent {
+  tokenize("a.qdx", "1.5 2e10 1_0.2_5e-3 7").mapped(|t| t.kind) == [
+    tk_float(text: "1.5", value: exact_decimal@compiler/source(digits: 15.exact_from_int@compiler/source(), tens: -1)),
+    tk_float(text: "2e10", value: exact_decimal@compiler/source(digits: 2.exact_from_int@compiler/source(), tens: 10)),
+    tk_float(text: "1_0.2_5e-3", value: exact_decimal@compiler/source(digits: 1025.exact_from_int@compiler/source(), tens: -5)),
+    tk_int(text: "7", value: 7.exact_from_int@compiler/source(), hex: false),
+    tk_end()
+  ]
+}
+test tokenize_reads_numbers_after_a_dot_as_positions {
+  tokenize("a.qdx", "t.0.1").mapped(|t| t.written) == ["t", ".", "0", ".", "1", ""]
+    and tokenize("a.qdx", "1.show").mapped(|t| t.written) == ["1", ".", "show", ""]
 }
 
 fn head_token(self: list[token], index: i64) -> token {

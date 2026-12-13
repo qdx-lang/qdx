@@ -73,9 +73,53 @@ fn concrete_int_kind(self: solver@compiler/check/context, t: itype@compiler/chec
   match self.concrete_ty(t) {
     t_int(kind) => kind,
     t_never() => ik_i64@compiler/source(),
-    t_bool() | t_bytes() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
+    t_float(_) | t_bool() | t_bytes() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
       | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => panic("expected an integer type in finalize")
   }
+}
+
+fn float_bits(at: pos@compiler/source, value: written_float@compiler/source, shown: bytes, kind: float_kind@compiler/source) -> i64 {
+  match value.calculated_as(kind.format_of()) {
+    fv_value(bits) => bits.exact_low_word(),
+    fv_too_large() => fail@compiler/report(at, shown ++ " is too large for " ++ kind.float_kind_name()),
+    fv_divided_by_zero() => fail@compiler/report(at, shown ++ " divides by zero as " ++ kind.float_kind_name())
+  }
+}
+test float_bits_sets_the_sign_of_every_value_but_zero {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let minus_two = wf_literal@compiler/source(value: exact_decimal@compiler/source(digits: (-2).exact_from_int@compiler/source(), tens: 0));
+  let nothing = wf_negated@compiler/source(of: wf_literal@compiler/source(value: exact_decimal@compiler/source(digits: exact_zero@compiler/source(), tens: -1)));
+  float_bits(at, minus_two, "-2.0", fk_f64@compiler/source()) == i64(u64(0xC000000000000000))
+    and float_bits(at, minus_two, "-2.0", fk_f32@compiler/source()) == 0xC0000000
+    and float_bits(at, nothing, "-0.0", fk_f64@compiler/source()) == 0
+}
+
+fn converted(from: ty@compiler/source, to: ty@compiler/source, operand: expr@compiler/check/checked) -> expr_kind@compiler/check/checked {
+  match to {
+    t_int(into) => match from.float_kind_of() {
+      found(kind) => k_builtin(which: m_float@compiler/check/builtins(op: fo_to_int(from: kind, to: into)), args: [operand]),
+      missing() => k_cast(from: from.int_kind_of().unwrap_or(ik_i64@compiler/source()), to: into, operand: operand)
+    },
+    t_float(into) => match from.float_kind_of() {
+      found(kind) => if kind == into { operand.kind }
+        else { k_builtin(which: m_float@compiler/check/builtins(op: fo_resized(from: kind, to: into)), args: [operand]) },
+      missing() => k_builtin(which: m_float@compiler/check/builtins(op: fo_from_int(from: from.int_kind_of().unwrap_or(ik_i64@compiler/source()), to: into)),
+        args: [operand])
+    },
+    t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
+      | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => panic("a conversion to a type that is not a number")
+  }
+}
+
+fn float_op(self: arith_op@compiler/check/checked, kind: float_kind@compiler/source) -> machine_op@compiler/check/builtins {
+  m_float@compiler/check/builtins(op: match self {
+    arith_add() => fo_add(kind: kind),
+    arith_sub() => fo_sub(kind: kind),
+    arith_mul() => fo_mul(kind: kind),
+    arith_div() => fo_div(kind: kind),
+    arith_mod() | arith_append() | arith_and() | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+      | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => panic("unsupported float operator in finalize")
+  })
 }
 
 fn finalized_literal(self: solver@compiler/check/context, at: pos@compiler/source, value: exact_int@compiler/source,
@@ -120,6 +164,10 @@ fn finalized_captures(self: solver@compiler/check/context, captures: list[p_capt
 pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/check/context) -> expr@compiler/check/checked {
   expr@compiler/check/checked(at: e.at, kind: match e.kind {
     pe_int(value, hex, text, of) => self.finalized_literal(e.at, value, hex, text, of),
+    pe_float(value, shown, of) => match self.concrete_ty(of).float_kind_of() {
+      found(kind) => k_int(value: float_bits(e.at, value, shown, kind)),
+      missing() => panic("a float literal has a type that is not a float")
+    },
     pe_bool(value) => k_bool(value: value),
     pe_bytes(text) => k_bytes(text: text),
     pe_var(name) => k_var(name: name),
@@ -130,10 +178,13 @@ pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/che
     },
     pe_closure(name, type_args, fn_type, captures) => k_fn(name: name, type_args: type_args,
       fn_type: self.concrete_ty(fn_type), captures: self.finalized_captures(captures)),
-    pe_neg(operand, of) => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand)),
+    pe_neg(operand, of) => match self.concrete_ty(of).float_kind_of() {
+      found(kind) => k_builtin(which: m_float@compiler/check/builtins(op: fo_neg(kind: kind)), args: [self.finalize_expr(operand)]),
+      missing() => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand))
+    },
     pe_complement(operand, of) => match self.concrete_ty(of) {
       t_simd(_) => k_builtin(which: m_simd_not@compiler/check/builtins(), args: [self.finalize_expr(operand)]),
-      t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
+      t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
         | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) => {
         let kind = self.concrete_int_kind(of);
         k_binary(op: arith_bit_xor@compiler/check/checked(), kind: kind, shift_signed: false,
@@ -156,6 +207,7 @@ pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/che
         arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() =>
           panic("unsupported simd binary operator in finalize")
       }, args: [self.finalize_expr(left), self.finalize_expr(right)]),
+      t_float(kind) => k_builtin(which: op.float_op(kind), args: [self.finalize_expr(left), self.finalize_expr(right)]),
       t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _)
         | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_tuple(_) =>
         if op.is_bool_or_append_arith() {
@@ -168,7 +220,7 @@ pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/che
         }
     },
     pe_cast(from, to, operand) =>
-      k_cast(from: self.concrete_int_kind(from), to: to, operand: self.finalize_expr(operand)),
+      converted(self.concrete_ty(from), to, self.finalize_expr(operand)),
     pe_compare(ctx, kind, by, left_at, right_at, compared, left, right) =>
       self.finalize_compare(e.at, ctx, kind, by, left_at, right_at, compared, left, right).kind,
     pe_if(cond, then_block, else_block) => k_if(cond: self.finalize_expr(cond),

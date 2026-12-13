@@ -38,6 +38,24 @@ fn typed_literal(self: context@compiler/check/context, at: pos@compiler/source, 
   }
 }
 
+fn typed_float_literal(at: pos@compiler/source, value: written_float@compiler/source, shown: bytes,
+  expected: maybe[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
+  let wanted: maybe[itype@compiler/check/context] = match expected {
+    found(raw) => if st.resolve(raw).is_fixed_float@compiler/check/func/unify() { found(value: st.resolve(raw)) } else { missing() },
+    missing() => missing()
+  };
+  match wanted {
+    found(t) => typed@compiler/check/context(type: t,
+      value: p_expr@compiler/check/context(at: at, kind: pe_float(value: value, shown: shown, of: t)), state: st),
+    missing() => {
+      let fv = st.fresh_var@compiler/check/func/unify(vk_float(), o_float(at: at));
+      let t = iv_var@compiler/check/context(id: fv.id);
+      typed@compiler/check/context(type: t,
+        value: p_expr@compiler/check/context(at: at, kind: pe_float(value: value, shown: shown, of: t)), state: fv.state)
+    }
+  }
+}
+
 fn trait_method_candidates(self: context@compiler/check/context, candidates: list[bytes], t: ty@compiler/source) -> list[bytes] {
   match candidates {
     nil() => [],
@@ -48,7 +66,7 @@ fn trait_method_candidates(self: context@compiler/check/context, candidates: lis
 fn operator_candidates(self: context@compiler/check/context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
   let constrained = match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => []
   };
   constrained
@@ -60,7 +78,7 @@ fn operator_candidates(self: context@compiler/check/context, t: ty@compiler/sour
 fn operator_homes(self: context@compiler/check/context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
   match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => self.home_candidates(t, op_name)
   }
 }
@@ -92,7 +110,8 @@ fn typed_unary_op(self: context@compiler/check/context, env: ordered_map@std/col
       } {
         typed@compiler/check/context(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
       } else {
-        let next = o.state.require_int(operand.at, "operand of '" ++ sym ++ "'", rt);
+        let what = "operand of '" ++ sym ++ "'";
+        let next = if is_complement { o.state.require_int(operand.at, what, rt) } else { o.state.require_number(operand.at, what, rt) };
         let final_t = if next.errors.len() != o.state.errors.len() { iv_fixed@compiler/check/context(t: t_never()) } else { next.resolve(rt) };
         let kind = if is_complement { pe_complement@compiler/check/context(operand: o.value, of: final_t) }
           else { pe_neg(operand: o.value, of: final_t) };
@@ -105,6 +124,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
   expected: maybe[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match e.kind {
     e_int(value, hex, text) => self.typed_literal(e.at, value, hex, text, expected, st),
+    e_float(value, shown) => typed_float_literal(e.at, value, shown, expected, st),
     e_bool(value) => typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_bool(value: value)), state: st),
     e_bytes(text) => typed@compiler/check/context(type: iv_fixed(t: t_bytes()), value: e.p_rebuilt(pe_bytes(text: text)), state: st),
     e_var(name) => match env.value_of(name) {
@@ -128,6 +148,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
         } else {
           self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
         },
+      e_float(value, shown) => typed_float_literal(e.at, wf_negated@compiler/source(of: value), shown, expected, st),
       e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
@@ -402,7 +423,7 @@ fn named_as_expected(self: context@compiler/check/context, name: bytes, expected
             if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
           t_union(union_name, _) =>
             self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
-          t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_)
+          t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_)
             | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => name
         },
         iv_var(_) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => name
@@ -440,7 +461,7 @@ fn list_of(self: list_names, item: itype@compiler/check/context) -> itype@compil
 fn head_param_name(self: list_names) -> bytes {
   match self.head {
     t_param(name) => name,
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => ""
   }
 }
@@ -560,6 +581,14 @@ fn is_shift(self: binop@compiler/source) -> bool {
   }
 }
 
+fn works_on_floats(self: binop@compiler/source) -> bool {
+  match self {
+    op_add() | op_sub() | op_mul() | op_div() => true,
+    op_mod() | op_append(_) | op_compare(_, _) | op_and() | op_or() | op_bit_and() | op_bit_or() | op_bit_xor()
+      | op_shift_left() | op_shift_right() | op_shift_right_zero() => false
+  }
+}
+
 fn is_bit_bool_hint(self: binop@compiler/source) -> maybe[bytes] {
   match self {
     op_bit_and() => found(value: "and"),
@@ -673,7 +702,18 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
                       of: lr, right_of: lr, left: l.value, right: r.value)), state: next)
                   }
                 },
-                missing() => {
+                missing() => if l.state.is_float_itype@compiler/check/func/unify(lr) {
+                  if not op.works_on_floats() {
+                    fail@compiler/report(left.at, "values of type '" ++ l.state.itype_name@compiler/check/func/unify(lr)
+                      ++ "' do not support '" ++ op.op_symbol() ++ "'")
+                  } else {
+                    let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
+                    let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", lr, r.type);
+                    let of = next.resolve(lr);
+                    typed@compiler/check/context(type: of, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
+                      of: of, right_of: of, left: l.value, right: r.value)), state: next)
+                  }
+                } else {
                   let next1 = l.state.require_int(left.at, "left operand", lr);
                   let left_bad = next1.errors.len() != l.state.errors.len();
                   let right_exp: maybe[itype@compiler/check/context] = if shift or left_bad or next1.resolve(l.type).is_never_itype@compiler/check/func/unify() { missing() }
@@ -749,7 +789,7 @@ pub fn is_int_var(st: solver@compiler/check/context, t: itype@compiler/check/con
   match t {
     iv_var(id) => match st.var_of(id).kind {
       vk_int() => true,
-      vk_general() => false
+      vk_float() | vk_general() => false
     },
     iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
   }

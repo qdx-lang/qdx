@@ -1,0 +1,231 @@
+pub record exact_decimal { digits: exact_int, tens: i64 }
+
+pub record float_format { precision: i64, exponent_bits: i64 }
+
+pub fn f16_format() -> float_format { float_format(precision: 11, exponent_bits: 5) }
+
+pub fn bf16_format() -> float_format { float_format(precision: 8, exponent_bits: 8) }
+
+pub fn f32_format() -> float_format { float_format(precision: 24, exponent_bits: 8) }
+
+pub fn f64_format() -> float_format { float_format(precision: 53, exponent_bits: 11) }
+
+pub fn f128_format() -> float_format { float_format(precision: 113, exponent_bits: 15) }
+
+fn exponent_past_largest(self: float_format) -> i64 { 1 << (self.exponent_bits - 1) }
+
+fn smallest_unit(self: float_format) -> i64 { 3 - self.exponent_past_largest() - self.precision }
+
+pub fn sign_bit(self: float_format) -> exact_int {
+  1.exact_from_int().exact_shl(self.precision - 1 + self.exponent_bits)
+}
+
+fn infinity_bits(self: float_format) -> exact_int {
+  ((1 << self.exponent_bits) - 1).exact_from_int().exact_shl(self.precision - 1)
+}
+test formats_have_the_limits_of_ieee_754 {
+  f64_format().exponent_past_largest() == 1024 and f64_format().smallest_unit() == -1074
+    and f32_format().smallest_unit() == -149 and f16_format().smallest_unit() == -24
+    and f64_format().infinity_bits() == exact_from_hex("7FF0000000000000")
+    and f128_format().infinity_bits() == exact_from_hex("7FFF0000000000000000000000000000")
+}
+
+record ratio { over: exact_int, under: exact_int }
+
+fn in_units_of(self: ratio, exponent: i64) -> ratio {
+  if exponent >= 0 { self with { under: self.under.exact_shl(exponent) } }
+  else { self with { over: self.over.exact_shl(-exponent) } }
+}
+
+fn whole_part(self: ratio) -> exact_int { self.over.exact_div(self.under) }
+
+fn rounded_to_even(self: ratio) -> exact_int {
+  let whole = self.whole_part();
+  let twice_rest = self.over.exact_rem(self.under).exact_shl(1);
+  let against_half = twice_rest.exact_cmp(self.under);
+  let one = 1.exact_from_int();
+  let is_odd = not whole.exact_bit_and(one).exact_is_zero();
+  if against_half > 0 or (against_half == 0 and is_odd) { whole.exact_add(one) } else { whole }
+}
+
+fn power_of_ten(exponent: i64) -> exact_int {
+  if exponent == 0 { 1.exact_from_int() }
+  else {
+    let half = power_of_ten(exponent / 2);
+    let square = half.exact_mul(half);
+    if exponent % 2 == 0 { square } else { square.exact_mul(10.exact_from_int()) }
+  }
+}
+
+fn decimal_ratio(digits: exact_int, tens: i64) -> ratio {
+  if tens >= 0 { ratio(over: digits.exact_mul(power_of_ten(tens)), under: 1.exact_from_int()) }
+  else { ratio(over: digits, under: power_of_ten(-tens)) }
+}
+
+fn larger_of(self: i64, other: i64) -> i64 { if self > other { self } else { other } }
+
+fn unit_of(self: ratio, format: float_format) -> i64 {
+  let magnitude = self.over.exact_bit_len() - self.under.exact_bit_len();
+  let unit = (magnitude - format.precision).larger_of(format.smallest_unit());
+  if self.in_units_of(unit).whole_part().exact_bit_len() > format.precision { unit + 1 } else { unit }
+}
+
+fn nearest_bits(self: ratio, format: float_format) -> maybe[exact_int] {
+  let unit = self.unit_of(format);
+  let exponent = (unit - format.smallest_unit()).exact_from_int().exact_shl(format.precision - 1);
+  let bits = exponent.exact_add(self.in_units_of(unit).rounded_to_even());
+  if bits.exact_cmp(format.infinity_bits()) >= 0 { missing() } else { found(value: bits) }
+}
+
+const whole_bits_in_a_decimal_digit = 3
+
+pub fn float_bits_of_decimal(digits: exact_int, tens: i64, format: float_format) -> maybe[exact_int] {
+  let bits = digits.exact_bit_len();
+  let scale = tens * whole_bits_in_a_decimal_digit;
+  if bits == 0 { found(value: exact_zero()) }
+  else if tens > 0 and bits - 1 + scale >= format.exponent_past_largest() { missing() }
+  else if tens < 0 and bits + scale < format.smallest_unit() { found(value: exact_zero()) }
+  else { decimal_ratio(digits, tens).nearest_bits(format) }
+}
+
+pub union float_step { fs_add(), fs_sub(), fs_mul(), fs_div() }
+
+pub union written_float {
+  wf_literal(value: exact_decimal),
+  wf_negated(of: written_float),
+  wf_calculated(step: float_step, left: written_float, right: written_float)
+}
+
+pub union float_outcome { fv_value(bits: exact_int), fv_too_large(), fv_divided_by_zero() }
+
+record scaled { whole: exact_int, unit: i64 }
+
+fn scaled_value(self: exact_int, format: float_format) -> scaled {
+  let without_sign = if self.exact_cmp(format.sign_bit()) >= 0 { self.exact_sub(format.sign_bit()) } else { self };
+  let one = 1.exact_from_int();
+  let hidden = one.exact_shl(format.precision - 1);
+  let exponent = without_sign.exact_shr(format.precision - 1);
+  let fraction = without_sign.exact_bit_and(hidden.exact_sub(one));
+  let size = if exponent.exact_is_zero() { scaled(whole: fraction, unit: format.smallest_unit()) }
+    else { scaled(whole: fraction.exact_add(hidden), unit: format.smallest_unit() + exponent.exact_low_word() - 1) };
+  if without_sign == self { size } else { size with { whole: size.whole.exact_neg() } }
+}
+
+fn rounded_quotient(over: exact_int, under: exact_int, unit: i64, format: float_format) -> float_outcome {
+  if over.exact_is_zero() { fv_value(bits: exact_zero()) }
+  else {
+    let size = ratio(over: over.exact_magnitude(), under: under.exact_magnitude()).in_units_of(-unit);
+    match size.nearest_bits(format) {
+      missing() => fv_too_large(),
+      found(bits) => fv_value(bits: if over.neg == under.neg or bits.exact_is_zero() { bits } else { bits.exact_add(format.sign_bit()) })
+    }
+  }
+}
+
+fn aligned_to(self: scaled, unit: i64) -> exact_int { self.whole.exact_shl(self.unit - unit) }
+
+fn stepped(step: float_step, a: scaled, b: scaled, format: float_format) -> float_outcome {
+  let one = 1.exact_from_int();
+  let unit = if a.unit < b.unit { a.unit } else { b.unit };
+  match step {
+    fs_add() => rounded_quotient(a.aligned_to(unit).exact_add(b.aligned_to(unit)), one, unit, format),
+    fs_sub() => rounded_quotient(a.aligned_to(unit).exact_sub(b.aligned_to(unit)), one, unit, format),
+    fs_mul() => rounded_quotient(a.whole.exact_mul(b.whole), one, a.unit + b.unit, format),
+    fs_div() => if b.whole.exact_is_zero() { fv_divided_by_zero() }
+      else { rounded_quotient(a.whole, b.whole, a.unit - b.unit, format) }
+  }
+}
+
+pub fn calculated_as(self: written_float, format: float_format) -> float_outcome {
+  match self {
+    wf_literal(value) => match float_bits_of_decimal(value.digits.exact_magnitude(), value.tens, format) {
+      missing() => fv_too_large(),
+      found(bits) => fv_value(bits: if value.digits.neg and not bits.exact_is_zero() { bits.exact_add(format.sign_bit()) } else { bits })
+    },
+    wf_negated(of) => match of.calculated_as(format) {
+      fv_value(bits) => {
+        let value = bits.scaled_value(format);
+        rounded_quotient(value.whole.exact_neg(), 1.exact_from_int(), value.unit, format)
+      },
+      fv_too_large() => fv_too_large(),
+      fv_divided_by_zero() => fv_divided_by_zero()
+    },
+    wf_calculated(step, left, right) => match left.calculated_as(format) {
+      fv_value(a) => match right.calculated_as(format) {
+        fv_value(b) => stepped(step, a.scaled_value(format), b.scaled_value(format), format),
+        fv_too_large() => fv_too_large(),
+        fv_divided_by_zero() => fv_divided_by_zero()
+      },
+      fv_too_large() => fv_too_large(),
+      fv_divided_by_zero() => fv_divided_by_zero()
+    }
+  }
+}
+
+pub fn bits_compared(a: exact_int, b: exact_int, format: float_format) -> i64 {
+  let left = a.scaled_value(format);
+  let right = b.scaled_value(format);
+  let unit = if left.unit < right.unit { left.unit } else { right.unit };
+  left.aligned_to(unit).exact_cmp(right.aligned_to(unit))
+}
+test bits_compared_orders_values_and_not_their_bits {
+  let minus_two = exact_from_hex("C0000000");
+  let half = exact_from_hex("3F000000");
+  bits_compared(minus_two, half, f32_format()) == -1 and bits_compared(half, minus_two, f32_format()) == 1
+    and bits_compared(half, half, f32_format()) == 0
+}
+
+fn literal(digits: i64, tens: i64) -> written_float { wf_literal(value: exact_decimal(digits: digits.exact_from_int(), tens: tens)) }
+
+fn calculates_to(step: float_step, left: written_float, right: written_float, format: float_format, hex: bytes) -> bool {
+  wf_calculated(step: step, left: left, right: right).calculated_as(format) == fv_value(bits: exact_from_hex(hex))
+}
+test calculated_steps_round_as_the_processor_does {
+  calculates_to(fs_add(), literal(1, -1), literal(2, -1), f64_format(), "3FD3333333333334")
+    and calculates_to(fs_add(), literal(1, -1), literal(2, -1), f32_format(), "3E99999A")
+    and calculates_to(fs_div(), literal(1, 0), literal(3, 0), f64_format(), "3FD5555555555555")
+    and calculates_to(fs_sub(), literal(1, 0), literal(3, 0), f64_format(), "C000000000000000")
+    and calculates_to(fs_mul(), literal(-15, -1), literal(2, 0), f32_format(), "C0400000")
+    and calculates_to(fs_mul(), literal(1, -200), literal(1, -200), f64_format(), "0")
+}
+
+fn is_too_large(digits: bytes, tens: i64, format: float_format) -> bool {
+  float_bits_of_decimal(exact_from_decimal(digits), tens, format) == missing()
+}
+
+fn reads_as(digits: bytes, tens: i64, format: float_format, hex: bytes) -> bool {
+  float_bits_of_decimal(exact_from_decimal(digits), tens, format) == found(value: exact_from_hex(hex))
+}
+test decimals_round_to_the_nearest_value {
+  reads_as("15", -1, f64_format(), "3FF8000000000000")
+    and reads_as("1", -1, f64_format(), "3FB999999999999A")
+    and reads_as("1", -1, f32_format(), "3DCCCCCD")
+    and reads_as("1", -1, f16_format(), "2E66")
+    and reads_as("1", 0, bf16_format(), "3F80")
+    and reads_as("1", 0, f128_format(), "3FFF0000000000000000000000000000")
+    and reads_as("0", 5, f64_format(), "0")
+}
+test a_decimal_halfway_between_two_values_takes_the_even_one {
+  reads_as("9007199254740993", 0, f64_format(), "4340000000000000")
+    and reads_as("9007199254740995", 0, f64_format(), "4340000000000002")
+    and reads_as("16777217", 0, f32_format(), "4B800000")
+}
+test a_decimal_just_past_halfway_is_not_rounded_twice {
+  reads_as("1000000059604644775390626", -24, f32_format(), "3F800001")
+    and reads_as("1000000059604644775390625", -24, f32_format(), "3F800000")
+}
+test the_largest_values_are_kept_and_larger_ones_are_missing {
+  reads_as("17976931348623157", 292, f64_format(), "7FEFFFFFFFFFFFFF")
+    and is_too_large("17976931348623159", 292, f64_format())
+    and reads_as("65519", 0, f16_format(), "7BFF")
+    and is_too_large("65520", 0, f16_format())
+    and is_too_large("1", 1000000000, f128_format())
+}
+test the_smallest_values_lose_digits_and_then_become_zero {
+  reads_as("5", -324, f64_format(), "1")
+    and reads_as("24703282292062328", -340, f64_format(), "1")
+    and reads_as("24703282292062327", -340, f64_format(), "0")
+    and reads_as("22250738585072014", -324, f64_format(), "10000000000000")
+    and reads_as("22250738585072011", -324, f64_format(), "FFFFFFFFFFFFF")
+    and reads_as("1", -1000000000, f128_format(), "0")
+}
