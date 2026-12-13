@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **13 December 2026**
 
+- Decoding a `vec` whose length is larger than its input holds gives `unexpected_end()`, as decoding a list does. It used to reserve room for the whole length first, which could stop the program with `out of memory`.
+
 - The items of a `vec` take the size of their type, one byte for `u8`, `i8` and `bool`, two for `u16` and `i16` and four for `u32` and `i32`, where each took eight. Pushing 4 million `u8` items uses 8 MB in place of 64 MB and runs 40% fewer instructions, and reading them takes as many as before. The compiler builds itself in the same time and memory, since its own `vec`s hold few small items.
 
 - A `vec` changed on the right of `and` or `or` is copied when the program still reads it afterwards. The compiler looked for later reads inside the right side only, so `n > 0 and v.pushed(9).len() == 4 and v.len() == 3` could change `v` itself and give a wrong answer.
