@@ -28,7 +28,7 @@ bootstrap/qdx run tasks -- seed
 
 Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
-Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
+Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
 
 ```sh
 bootstrap/qdx bench benches/

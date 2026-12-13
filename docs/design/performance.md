@@ -15,7 +15,7 @@ Status: active roadmap (revised 11 December 2026). Completed passes are document
 
 - **Deterministic gate:** `bootstrap/qdx bench benches/ --save before` before a change and `--compare before --fail-on-regression` after. Instruction counts, `P1a` classes (`push_pop`, `mem`, `branch`, `call`, `div`, `rep`), and `heap` bytes are exact and machine-independent (0.00% noise).
 - **Wall-clock gate:** `bootstrap/qdx bench benches/ --time --pin-cpu <core> --compare before --layout-seeds 3` runs 30 interleaved A/B pairs pinned to one core with 95% binomial confidence intervals across seeded code layouts (`--layout-seed`).
-- **Benchmarks:** Programs in `benches/`, one directory each (`allocation`, `blake3`, `sha256`, `vec`), with current machine-independent and per-machine numbers in `docs/bench/`.
+- **Benchmarks:** Programs in `benches/`, one directory each (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), with current machine-independent and per-machine numbers in `docs/bench/`.
 
 ## Roadmap
 
