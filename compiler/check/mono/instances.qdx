@@ -54,28 +54,49 @@ fn case_names_bare(self: list[case_decl@compiler/source]) -> list[bytes] {
   }
 }
 
-fn note_value_checked(at: pos@compiler/source, kind: note_kind@compiler/source) -> expr@compiler/check/checked {
-  let form = numbered_case_form@compiler/check/checked();
+record note_types { listed: ty@compiler/source, note: ty@compiler/source, value: ty@compiler/source }
+
+fn note_types_of(self: substitution, shape_types: list[ty@compiler/source]) -> note_types {
+  match shape_types {
+    cons(_, rest) => match rest {
+      cons(listed, _) => match listed.args_of@compiler/check/checked() {
+        cons(note, _) => match self.shapes.field_types_of(note) {
+          cons(_, later) => match later {
+            cons(value, _) => note_types(listed: listed, note: note, value: value),
+            nil() => panic("a note lost its value")
+          },
+          nil() => panic("a note lost its fields")
+        },
+        nil() => panic("a list of notes lost its type")
+      },
+      nil() => panic("a shape call lost its list of notes")
+    },
+    nil() => panic("a shape call lost its type")
+  }
+}
+
+fn note_value_checked(self: note_types, at: pos@compiler/source, kind: note_kind@compiler/source) -> expr@compiler/check/checked {
+  let of = self.value;
   expr(at: at, kind: match kind {
-    nk_flag() => k_make(form: form, case_index: 0, fields: []),
-    nk_text(v) => k_make(form: form, case_index: 1, fields: [placed(slot: 0, value: expr(at: at, kind: k_bytes(text: v)))]),
-    nk_int(v) => k_make(form: form, case_index: 2, fields: [placed(slot: 0, value: expr(at: at, kind: k_int(value: v)))]),
-    nk_bool(v) => k_make(form: form, case_index: 3, fields: [placed(slot: 0, value: expr(at: at, kind: k_bool(value: v)))]),
+    nk_flag() => k_make(of: of, case_index: 0, fields: []),
+    nk_text(v) => k_make(of: of, case_index: 1, fields: [placed(slot: 0, value: expr(at: at, kind: k_bytes(text: v)))]),
+    nk_int(v) => k_make(of: of, case_index: 2, fields: [placed(slot: 0, value: expr(at: at, kind: k_int(value: v)))]),
+    nk_bool(v) => k_make(of: of, case_index: 3, fields: [placed(slot: 0, value: expr(at: at, kind: k_bool(value: v)))]),
     nk_expr(_) => panic("an unevaluated note reached instantiation")
   })
 }
 
-fn note_list_checked(at: pos@compiler/source, notes: list[note_decl@compiler/source]) -> expr@compiler/check/checked {
+fn note_list_checked(self: note_types, at: pos@compiler/source, notes: list[note_decl@compiler/source]) -> expr@compiler/check/checked {
   match notes {
-    nil() => expr(at: at, kind: k_make(form: numbered_case_form@compiler/check/checked(), case_index: 0, fields: [])),
+    nil() => expr(at: at, kind: k_make(of: self.listed, case_index: 0, fields: [])),
     cons(head, tail) => {
-      let item = expr@compiler/check/checked(at: at, kind: k_make(form: record_form@compiler/check/checked(), case_index: 0, fields: [
+      let item = expr@compiler/check/checked(at: at, kind: k_make(of: self.note, case_index: 0, fields: [
         placed(slot: 0, value: expr(at: at, kind: k_bytes(text: head.name))),
-        placed(slot: 1, value: note_value_checked(at, head.kind))
+        placed(slot: 1, value: self.note_value_checked(at, head.kind))
       ]));
-      expr(at: at, kind: k_make(form: lone_case_form@compiler/check/checked(), case_index: 1, fields: [
+      expr(at: at, kind: k_make(of: self.listed, case_index: 1, fields: [
         placed(slot: 0, value: item),
-        placed(slot: 1, value: note_list_checked(at, tail))
+        placed(slot: 1, value: self.note_list_checked(at, tail))
       ]))
     }
   }
@@ -111,24 +132,24 @@ fn shape_case_notes(self: substitution, t: ty@compiler/source) -> list[list[note
   }
 }
 
-fn notes_chain(self: list[list[note_decl@compiler/source]], at: pos@compiler/source, index: i64) -> expr@compiler/check/checked {
+fn notes_chain(self: list[list[note_decl@compiler/source]], of: note_types, at: pos@compiler/source, index: i64) -> expr@compiler/check/checked {
   match self {
-    nil() => note_list_checked(at, []),
+    nil() => of.note_list_checked(at, []),
     cons(head, tail) => expr(at: at, kind: k_if(
       cond: expr(at: at, kind: k_compare(op: cmp_eq(), compared: t_i64@compiler/source(),
         left: expr(at: at, kind: k_var(name: shape_index_local)), right: expr(at: at, kind: k_int(value: index)))),
-      then_block: block(stmts: [], result: note_list_checked(at, head)),
-      else_block: block(stmts: [], result: tail.notes_chain(at, index + 1))))
+      then_block: block(stmts: [], result: of.note_list_checked(at, head)),
+      else_block: block(stmts: [], result: tail.notes_chain(of, at, index + 1))))
   }
 }
 
-fn shape_notes_arms(self: list[case_decl@compiler/source], at: pos@compiler/source, index: i64)
+fn shape_notes_arms(self: list[case_decl@compiler/source], of: note_types, at: pos@compiler/source, index: i64)
   -> list[arm@compiler/check/checked] {
   match self {
     nil() => [],
     cons(head, tail) => cons(
-      head: only_case@compiler/check/checked(index, head.fields.ignored_binders(), note_list_checked(at, head.notes)),
-      tail: tail.shape_notes_arms(at, index + 1))
+      head: only_case@compiler/check/checked(index, head.fields.ignored_binders(), of.note_list_checked(at, head.notes)),
+      tail: tail.shape_notes_arms(of, at, index + 1))
   }
 }
 
@@ -167,7 +188,7 @@ fn shape_substituted(self: substitution, at: pos@compiler/source, name: bytes, w
   }
   else if t.is_fn_type() {
     if name == type_name_shape@compiler/check/builtins { k_bytes(text: t.type_name()) }
-    else if name == type_notes_shape@compiler/check/builtins { note_list_checked(at, []).kind }
+    else if name == type_notes_shape@compiler/check/builtins { self.note_types_of(types).note_list_checked(at, []).kind }
     else if name == case_index_shape@compiler/check/builtins { k_builtin(which: m_fn_case_index@compiler/check/builtins(), args: args) }
     else if name == case_count_shape@compiler/check/builtins { k_builtin(which: m_function_count@compiler/check/builtins(table: t.type_name()), args: []) }
     else if name == case_notes_at_shape@compiler/check/builtins or name == case_notes_shape@compiler/check/builtins {
@@ -179,7 +200,7 @@ fn shape_substituted(self: substitution, at: pos@compiler/source, name: bytes, w
     }
   }
   else if name == type_name_shape@compiler/check/builtins { k_bytes(text: t.bare_type_name()) }
-  else if name == type_notes_shape@compiler/check/builtins { note_list_checked(at, self.type_notes_of(t)).kind }
+  else if name == type_notes_shape@compiler/check/builtins { self.note_types_of(types).note_list_checked(at, self.type_notes_of(t)).kind }
   else if self.shapes.is_opaque(t) {
     fail@compiler/report(at, "'" ++ name ++ "' looks at the cases of '" ++ t.type_name()
       ++ "', which is opaque, so its cases are hidden")
@@ -197,18 +218,19 @@ fn shape_substituted(self: substitution, at: pos@compiler/source, name: bytes, w
     }
     else if name == case_notes_at_shape@compiler/check/builtins {
       k_block(body: block(stmts: [s_bind(name: shape_index_local, value: first)],
-        result: self.shape_case_notes(t).notes_chain(at, 0)))
+        result: self.shape_case_notes(t).notes_chain(self.note_types_of(types), at, 0)))
     }
     else if t.is_union_type() {
       let cases = self.shapes.cases_of(t.base_name@compiler/check/context(), t.args_of@compiler/check/checked());
       if name == case_notes_shape@compiler/check/builtins {
-        k_switch(scrutinee: first, arms: cases.shape_notes_arms(at, 0), of: t)
+        k_switch(scrutinee: first, arms: cases.shape_notes_arms(self.note_types_of(types), at, 0), of: t)
       } else {
         k_switch(scrutinee: first, arms: cases.shape_arms(at, 0, name == case_name_shape@compiler/check/builtins), of: t)
       }
     }
     else if name == case_notes_shape@compiler/check/builtins {
-      k_block(body: block(stmts: [s_run(value: first)], result: note_list_checked(at, self.type_notes_of(t))))
+      k_block(body: block(stmts: [s_run(value: first)],
+        result: self.note_types_of(types).note_list_checked(at, self.type_notes_of(t))))
     }
     else {
       k_block(body: block(stmts: [s_run(value: first)],
@@ -216,14 +238,6 @@ fn shape_substituted(self: substitution, at: pos@compiler/source, name: bytes, w
           k_bytes(text: match names { nil() => "", cons(head, _) => head })
         } else { k_int(value: 0) })))
     }
-  }
-}
-
-fn is_union_type(self: ty@compiler/source) -> bool {
-  match self {
-    t_union(_, _) => true,
-    t_param(_) | t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer()
-      | t_record(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
   }
 }
 

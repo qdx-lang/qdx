@@ -8,8 +8,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `S3` | Partial | Compact storage: packed record fields and a one-byte case number (packed `vec` items, union cases without fields as numbers, and list items without a case number are built) | `storage.md` | none | Small floats at their own size, SIMD straight from a `vec` |
-| `N1` | Open | Floating-point types `f16`, `bf16`, `f32`, `f64` and `f128`, the same bits on every machine and with no NaN or infinity | `floats.md` | `S3` (steps 1 and 3) | Decimal numbers in programs, `std/encoding/json`, `f32x8` and `f64x4` |
+| `S3` | Partial | Compact storage: records held inside a `vec` (packed `vec` items and fields, union cases without fields as numbers, and list items without a case number are built) | `storage.md` | none | Records side by side in memory |
+| `N1` | Open | Floating-point types `f16`, `bf16`, `f32`, `f64` and `f128`, the same bits on every machine and with no NaN or infinity | `floats.md` | none | Decimal numbers in programs, `std/encoding/json`, `f32x8` and `f64x4` |
 | `M3` | Open | Project manifest `qdx.json` with a `src/` root, workspaces, `std/encoding/json`, and a lockfile that pins the compiler | `manifest.md` | `N1` (`f64`, exact reading and showing) | One shape for every project, reproducible builds across machines |
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | `S3` | A faster compiler, cheap versions of a map for any program |
 | `S1` | Partial | Standard library layout (`core/` traits & primitives vs `std/` algorithms & collections) and contiguous `list` / `linked_list` (the prelude table, `unique` through record fields, `std/hash`, the hash `map` and `ordered_map`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
@@ -32,7 +32,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Compact storage (`S3`).** Packed `vec` items and unions are built, so record fields come next, and records inside a `vec` if measuring supports it. It comes before `N1` so that small number types take their own size from the start.
+1. **Compact storage (`S3`).** Packed `vec` items, unions and fields are built, so small number types take their own size from the start. What is left is records inside a `vec`, if measuring supports it, and `N1` does not wait for it.
 2. **Floating-point types (`N1`).** `f32` and `f64` first with exact reading and showing, then `f16`, `bf16`, `f128`, the vectors and the mathematical functions.
 3. **Project manifest (`M3`).** `std/encoding/json`, then `qdx.json`, `src/`, workspaces and the pinned compiler. It comes after `N1` because a general JSON library needs a type for numbers such as `1.5`.
 4. **Map families (`S4`).** The persistent hash trie on one table first, then the rest of the compiler's scope tables if it pays. It needs the small nodes that `S3` makes possible.

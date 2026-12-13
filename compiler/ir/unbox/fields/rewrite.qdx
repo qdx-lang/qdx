@@ -20,12 +20,12 @@ pub fn fields_returned_funcs(self: list[ir_func@compiler/ir/tree], plan: field_p
   match self {
     nil() => [],
     cons(head, tail) => cons(head: match plan.counts.value_of(head.name) {
-      found(count) => {
+      found(_) => {
         let params: list[bytes] = match plan.forced.value_of(head.name) {
           found(names) => names,
           missing() => []
         };
-        head with { body: head.body.returned_as_fields(params, count) }
+        head with { body: head.body.returned_as_fields(params, head.ret_places) }
       },
       missing() => head
     }, tail: tail.fields_returned_funcs(plan))
@@ -36,9 +36,12 @@ fn result_names(self: bytes, slot: i64, count: i64) -> list[bytes] {
   if slot == count { [] } else { cons(head: self ++ result_field_mark ++ slot.to_text(), tail: self.result_names(slot + 1, count)) }
 }
 
-fn result_atoms(self: bytes, at: pos@compiler/source, slot: i64, count: i64) -> list[placed_atom@compiler/ir/tree] {
-  self.read_fields(at, slot, count)
+fn rebuilt_record(self: taking, label: bytes, name: bytes, at: pos@compiler/source) -> value@compiler/ir/tree {
+  value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0,
+    fields: name.read_fields(at, 0, self.places_of(label))))
 }
+
+fn places_of(self: taking, label: bytes) -> list[field_place@compiler/check/checked] { self.places.value_of(label).unwrap_or([]) }
 
 ambient mut fields_next: i64
 
@@ -49,7 +52,8 @@ fn fresh_field_id() -> i64 {
 }
 
 record taking { counts: ordered_map@std/collections/ordered_map[bytes, i64], origins: ordered_map@std/collections/ordered_map[bytes, bytes], whole: ordered_map@std/collections/ordered_map[bytes, bool],
-  cased: ordered_map@std/collections/ordered_map[bytes, list[case_shape]], cased_names: ordered_map@std/collections/ordered_map[bytes, bool] }
+  cased: ordered_map@std/collections/ordered_map[bytes, list[case_shape]], cased_names: ordered_map@std/collections/ordered_map[bytes, bool],
+  places: ordered_map@std/collections/ordered_map[bytes, list[field_place@compiler/check/checked]] }
 
 fn without_whole(self: ordered_map@std/collections/ordered_map[bytes, bool], name: bytes) -> ordered_map@std/collections/ordered_map[bytes, bool] {
   if self.contains(name) { self.with_entry(name, false) } else { self }
@@ -92,8 +96,7 @@ fn taken_steps(self: taking, steps: list[step@compiler/ir/tree], bound: ordered_
                 cased.taken_steps(tail, bound.with_entry(name, count), cons(head: fields, tail: done), result, tail_of_fields)
               }
             } else if term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
-              let rebuilt = st_let@compiler/ir/tree(name: name, made: made, value: value@compiler/ir/tree(at: v.at,
-                kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0, fields: name.result_atoms(v.at, 0, count))));
+              let rebuilt = st_let@compiler/ir/tree(name: name, made: made, value: self.rebuilt_record(label, name, v.at));
               let kept = self with { whole: self.whole.with_entry(name, true), cased_names: self.cased_names.without_whole(name) };
               kept.taken_steps(tail, bound.with_entry(name, count), cons(head: rebuilt, tail: cons(head: fields, tail: done)),
                 result, tail_of_fields)
@@ -115,34 +118,34 @@ fn taken_steps(self: taking, steps: list[step@compiler/ir/tree], bound: ordered_
             self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
         },
         v_region(body, kept, loose) =>
-          if loose > 0 and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
+          if loose != [] and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
             let b = self.taken_term(body, bound, true);
             let u = self.unpacked_loose(b, loose);
-            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose),
+            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()),
               value: value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: u, kept: kept, loose: loose)));
             let taken = self with {
               whole: self.whole.without_whole(name), cased_names: self.cased_names.without_whole(name) };
-            taken.taken_steps(tail, bound.with_entry(name, loose), cons(head: fields, tail: done), result, tail_of_fields)
+            taken.taken_steps(tail, bound.with_entry(name, loose.len()), cons(head: fields, tail: done), result, tail_of_fields)
           } else {
-            self.taken_plain(name, made, value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: body, kept: kept, loose: 0)),
+            self.taken_plain(name, made, value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: body, kept: kept, loose: [])),
               tail, bound, done, result, tail_of_fields)
           },
         v_if(_, _, _) | v_switch(_, _) | v_block(_) => {
           let loose = self.loose_branch_value(v);
-          if loose > 0 and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
+          if loose != [] and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
             let r = self.taken_result(v, bound, true);
             let u = self.unpacked_loose(r, loose);
-            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose), value: u.as_value(v.at));
+            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()), value: u.as_value(v.at));
             let taken = self with {
               whole: self.whole.without_whole(name), cased_names: self.cased_names.without_whole(name) };
-            taken.taken_steps(tail, bound.with_entry(name, loose), cons(head: fields, tail: done), result, tail_of_fields)
+            taken.taken_steps(tail, bound.with_entry(name, loose.len()), cons(head: fields, tail: done), result, tail_of_fields)
           } else {
             self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
           }
         },
         v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
           | v_compare(_, _, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-          | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) =>
+          | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) =>
           self.taken_plain(name, made, v, tail, bound, done, result, tail_of_fields)
       },
       st_run(ran) => {
@@ -164,7 +167,7 @@ fn taken_plain(self: taking, name: bytes, made: bool, v: value@compiler/ir/tree,
 
 fn taken_value(self: taking, v: value@compiler/ir/tree, bound: ordered_map@std/collections/ordered_map[bytes, i64]) -> value@compiler/ir/tree {
   match v.kind {
-    v_get(target, index, _, _) => match target.kind {
+    v_get(target, index, _) => match target.kind {
       a_var(name) => if bound.is_bound(name) {
         value@compiler/ir/tree(at: v.at,
           kind: v_atom@compiler/ir/tree(a: atom@compiler/ir/tree(at: target.at, kind: a_var@compiler/ir/tree(name: self.origin_of(name) ++ result_field_mark ++ index.to_text()))))
@@ -179,7 +182,7 @@ fn taken_value(self: taking, v: value@compiler/ir/tree, bound: ordered_map@std/c
     v_switch(scrutinee, arms) => self.switched(v.at, scrutinee, arms, bound, false).as_value(v.at),
     v_block(body) => value@compiler/ir/tree(at: v.at, kind: v_block@compiler/ir/tree(body: self.taken_term(body, bound, false))),
     v_short(op, left, right) => value@compiler/ir/tree(at: v.at, kind: v_short@compiler/ir/tree(op: op, left: left, right: self.taken_term(right, bound, false))),
-    v_region(body, kept, _) => value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: self.taken_term(body, bound, false), kept: kept, loose: 0)),
+    v_region(body, kept, _) => value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: self.taken_term(body, bound, false), kept: kept, loose: [])),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_compare(_, _, _, _)
       | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _) | v_make(_, _, _) => v
   }
@@ -249,10 +252,11 @@ fn tested(self: taking, origin: bytes, at: pos@compiler/source, cases: list[ir_c
   }
 }
 
-fn case_words(self: bytes, at: pos@compiler/source, slot: i64, count: i64) -> list[placed_atom@compiler/ir/tree] {
-  if slot == count { [] } else {
-    cons(head: placed_atom@compiler/ir/tree(slot: slot, value: self.result_word(at, union_tag_words@compiler/check/checked + slot)),
-      tail: self.case_words(at, slot + 1, count))
+fn case_words(self: bytes, at: pos@compiler/source, slot: i64, places: list[field_place@compiler/check/checked]) -> list[placed_atom@compiler/ir/tree] {
+  match places {
+    nil() => [],
+    cons(place, later) => cons(head: placed_atom@compiler/ir/tree(slot: slot, place: place,
+      value: self.result_word(at, union_tag_words@compiler/check/checked + slot)), tail: self.case_words(at, slot + 1, later))
   }
 }
 
@@ -261,11 +265,11 @@ fn rebuilt_union(self: taking, origin: bytes, at: pos@compiler/source, shapes: l
     nil() => panic("a union result has no case to rebuild"),
     cons(head, tail) => {
       let made = value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: head.form, case_index: head.case_index,
-        fields: origin.case_words(at, 0, head.fields)));
+        fields: origin.case_words(at, 0, head.places)));
       match tail {
         nil() => made,
         cons(_, _) => {
-          let test = self.tested(origin, at, [ir_case@compiler/ir/tree(case_index: head.case_index, binders: [], offsets: [], ymm: [])]);
+          let test = self.tested(origin, at, [ir_case@compiler/ir/tree(case_index: head.case_index, form: head.form, binders: [], places: [])]);
           let rest = self.rebuilt_union(origin, at, tail);
           value@compiler/ir/tree(at: at, kind: v_block@compiler/ir/tree(body: term@compiler/ir/tree(steps: test.steps,
             result: value@compiler/ir/tree(at: at, kind: v_if@compiler/ir/tree(cond: test.cond, then_term: term@compiler/ir/tree(steps: [], result: made),
@@ -347,7 +351,7 @@ fn taken_result(self: taking, v: value@compiler/ir/tree, bound: ordered_map@std/
         } else {
           let name = rebuilt_mark ++ fresh_field_id().to_text();
           term@compiler/ir/tree(steps: [st_fields@compiler/ir/tree(names: name.result_names(0, count), value: v)],
-            result: value@compiler/ir/tree(at: v.at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0, fields: name.result_atoms(v.at, 0, count))))
+            result: self.rebuilt_record(callee.call_label@compiler/ir/tree(type_args), name, v.at))
         },
       missing() => term@compiler/ir/tree(steps: [], result: v)
     },
@@ -358,20 +362,20 @@ fn taken_result(self: taking, v: value@compiler/ir/tree, bound: ordered_map@std/
     },
     v_switch(scrutinee, arms) => self.switched(v.at, scrutinee, arms, bound, tail_of_fields),
     v_block(body) => term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: v.at, kind: v_block@compiler/ir/tree(body: self.taken_term(body, bound, tail_of_fields)))),
-    v_region(body, kept, loose) => if tail_of_fields and loose > 0 {
+    v_region(body, kept, loose) => if tail_of_fields and loose != [] {
       let b = self.taken_term(body, bound, true);
       let u = self.unpacked_loose(b, loose);
       term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: u, kept: kept, loose: loose)))
     } else {
-      self.taken_plain_result(value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: body, kept: kept, loose: 0)), bound)
+      self.taken_plain_result(value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: body, kept: kept, loose: [])), bound)
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => self.taken_plain_result(v, bound)
+      | v_make(_, _, _) | v_get(_, _, _) => self.taken_plain_result(v, bound)
   }
 }
 
-fn unpacked_loose_arms(self: taking, arms: list[ir_arm@compiler/ir/tree], loose: i64) -> list[ir_arm@compiler/ir/tree] {
+fn unpacked_loose_arms(self: taking, arms: list[ir_arm@compiler/ir/tree], loose: list[field_place@compiler/check/checked]) -> list[ir_arm@compiler/ir/tree] {
   match arms {
     nil() => [],
     cons(head, tail) => {
@@ -382,7 +386,7 @@ fn unpacked_loose_arms(self: taking, arms: list[ir_arm@compiler/ir/tree], loose:
   }
 }
 
-fn unpacked_loose_ptr(self: taking, t: term@compiler/ir/tree, loose: i64) -> term@compiler/ir/tree {
+fn unpacked_loose_ptr(self: taking, t: term@compiler/ir/tree, loose: list[field_place@compiler/check/checked]) -> term@compiler/ir/tree {
   let ptr = rebuilt_mark ++ fresh_field_id().to_text();
   let at = t.result.at;
   term@compiler/ir/tree(
@@ -390,7 +394,7 @@ fn unpacked_loose_ptr(self: taking, t: term@compiler/ir/tree, loose: i64) -> ter
     result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0, fields: ptr.read_fields(at, 0, loose))))
 }
 
-fn unpacked_loose(self: taking, t: term@compiler/ir/tree, loose: i64) -> term@compiler/ir/tree {
+fn unpacked_loose(self: taking, t: term@compiler/ir/tree, loose: list[field_place@compiler/check/checked]) -> term@compiler/ir/tree {
   match t.result.kind {
     v_if(cond, then_term, else_term) => {
       let th = self.unpacked_loose(then_term, loose);
@@ -402,52 +406,52 @@ fn unpacked_loose(self: taking, t: term@compiler/ir/tree, loose: i64) -> term@co
         kind: v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: self.unpacked_loose_arms(arms, loose)))),
     v_block(body) =>
       term@compiler/ir/tree(steps: t.steps, result: value@compiler/ir/tree(at: t.result.at, kind: v_block@compiler/ir/tree(body: self.unpacked_loose(body, loose)))),
-    v_region(body, kept, inner_loose) => if inner_loose > 0 {
+    v_region(body, kept, inner_loose) => if inner_loose != [] {
       term@compiler/ir/tree(steps: t.steps, result: value@compiler/ir/tree(at: t.result.at,
         kind: v_region@compiler/ir/tree(body: self.unpacked_loose(body, inner_loose), kept: kept, loose: inner_loose)))
     } else { self.unpacked_loose_ptr(t, loose) },
     v_make(form, _, fields) =>
-      if not form.is_case() and fields.len() == loose { t } else { self.unpacked_loose_ptr(t, loose) },
+      if not form.is_case() and fields.len() == loose.len() { t } else { self.unpacked_loose_ptr(t, loose) },
     v_call(callee, type_args, _) => {
       let label = callee.call_label@compiler/ir/tree(type_args);
       if self.counts.contains(label) and not self.cased.contains(label) { t } else { self.unpacked_loose_ptr(t, loose) }
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_get(_, _, _, _) => self.unpacked_loose_ptr(t, loose)
+      | v_get(_, _, _) => self.unpacked_loose_ptr(t, loose)
   }
 }
 
-fn loose_branch_term(self: taking, t: term@compiler/ir/tree) -> i64 {
+fn loose_branch_term(self: taking, t: term@compiler/ir/tree) -> list[field_place@compiler/check/checked] {
   self.loose_branch_value(t.result)
 }
 
-fn loose_branch_arms(self: taking, arms: list[ir_arm@compiler/ir/tree]) -> i64 {
+fn loose_branch_arms(self: taking, arms: list[ir_arm@compiler/ir/tree]) -> list[field_place@compiler/check/checked] {
   match arms {
-    nil() => 0,
+    nil() => [],
     cons(head, tail) => {
       let c = self.loose_branch_term(head.body);
-      if c > 0 { c } else { self.loose_branch_arms(tail) }
+      if c != [] { c } else { self.loose_branch_arms(tail) }
     }
   }
 }
 
-fn loose_branch_value(self: taking, v: value@compiler/ir/tree) -> i64 {
+fn loose_branch_value(self: taking, v: value@compiler/ir/tree) -> list[field_place@compiler/check/checked] {
   match v.kind {
     v_region(_, _, loose) => loose,
     v_call(callee, type_args, _) => {
       let label = callee.call_label@compiler/ir/tree(type_args);
-      if self.cased.contains(label) { 0 } else { self.counts.count_of(label) }
+      if self.cased.contains(label) { [] } else { self.places_of(label) }
     },
     v_if(_, then_term, else_term) => {
       let t = self.loose_branch_term(then_term);
-      if t > 0 { t } else { self.loose_branch_term(else_term) }
+      if t != [] { t } else { self.loose_branch_term(else_term) }
     },
     v_switch(_, arms) => self.loose_branch_arms(arms),
     v_block(body) => self.loose_branch_term(body),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
-      | v_make(_, _, _) | v_get(_, _, _, _) => 0
+      | v_make(_, _, _) | v_get(_, _, _) => []
   }
 }
 
@@ -463,7 +467,7 @@ fn has_loose(self) -> bool derived {
 
 fn has_loose(self: value@compiler/ir/tree) -> bool {
   match self.kind {
-    v_region(b, _, loose) => loose > 0 or b.has_loose(),
+    v_region(b, _, loose) => loose != [] or b.has_loose(),
     others => derived self.has_loose()
   }
 }
@@ -474,7 +478,8 @@ pub fn fields_taken_funcs(self: list[ir_func@compiler/ir/tree], plan: field_plan
     cons(head, tail) => cons(head: if not head.body.calls_any_of@compiler/ir/tree(plan.counts) and not head.body.has_loose() { head } else {
       head with { body: with mut fields_next = 0 {
         taking(counts: plan.counts, origins: empty_ordered_map@std/collections/ordered_map(),
-          whole: empty_ordered_map@std/collections/ordered_map(), cased: plan.cased, cased_names: empty_ordered_map@std/collections/ordered_map())
+          whole: empty_ordered_map@std/collections/ordered_map(), cased: plan.cased, cased_names: empty_ordered_map@std/collections/ordered_map(),
+          places: plan.places)
           .taken_term(head.body, empty_ordered_map@std/collections/ordered_map(), plan.counts.contains(head.name))
       } }
     }, tail: tail.fields_taken_funcs(plan))

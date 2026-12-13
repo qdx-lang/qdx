@@ -1,73 +1,50 @@
-pub const union_tag_bytes = word_size@core/machine * union_tag_words
-
-pub const record_tag_bytes = word_size@core/machine * record_tag_words
-
 pub const closure_header_bytes = word_size@core/machine * closure_header_words
 
 pub const vec_header_bytes = 2 * word_size@core/machine
 
 pub const vec_cap_offset = word_size@core/machine
 
-pub fn tag_bytes(self: block_form) -> i64 { word_size@core/machine * self.tag_words() }
-
-pub union reg_class { rc_gpr(), rc_ymm(), rc_mem() }
-
-pub record type_layout {
-  size: i64,
-  align: i64,
-  class: reg_class
-}
-
-pub record field_spec {
-  type: ty@compiler/source,
-  layout: type_layout
-}
-
-pub record field_layout {
-  index: i64,
-  offset: i64,
-  type: ty@compiler/source,
-  layout: type_layout
-}
-
-pub record block_layout {
-  size: i64,
-  align: i64,
-  fields: list[field_layout]
-}
-
-pub fn aligned_up(self: i64, align: i64) -> i64 {
-  (self + align - 1) & (~(align - 1))
-}
-test aligned_up_rounds_to_power_of_two {
-  0.aligned_up(8) == 0
-    and 1.aligned_up(8) == 8
-    and 8.aligned_up(8) == 8
-    and 9.aligned_up(8) == 16
-    and 8.aligned_up(32) == 32
-    and 32.aligned_up(32) == 32
-    and 33.aligned_up(32) == 64
-}
-
-pub fn gpr_layout() -> type_layout {
-  type_layout(size: word_size@core/machine, align: word_size@core/machine, class: rc_gpr())
-}
-
-pub fn ymm_layout() -> type_layout {
-  type_layout(size: 32, align: 32, class: rc_ymm())
-}
-
-pub fn layout_of(self: shapes, t: ty@compiler/source) -> type_layout {
-  match t {
-    t_param(_) => panic("a type parameter reached layout"),
-    t_simd(_) | t_world(_) => ymm_layout(),
-    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer()
-      | t_record(_, _) | t_union(_, _) | t_fn(_, _) | t_vec(_) | t_tuple(_) => gpr_layout()
+pub fn number_stored(self: block_form) -> maybe[stored_as] {
+  match self {
+    record_form() | lone_case_form() => missing(),
+    numbered_case_form() => found(value: as_u8()),
+    wide_case_form() => found(value: as_word())
   }
 }
-test layout_of_puts_a_vector_and_a_world_version_in_a_ymm_register {
-  no_shapes().layout_of(t_simd@compiler/source(elem: ik_u32@compiler/source())) == ymm_layout()
-    and no_shapes().layout_of(t_world@compiler/source(name: "w")) == ymm_layout()
+
+pub fn tag_bytes(self: block_form) -> i64 {
+  match self.number_stored() {
+    missing() => 0,
+    found(stored) => stored.stored_size()
+  }
+}
+test tag_bytes_counts_the_number_only_where_a_block_has_one {
+  numbered_case_form().tag_bytes() == 1 and wide_case_form().tag_bytes() == 8
+    and lone_case_form().tag_bytes() == 0 and record_form().tag_bytes() == 0
+}
+
+pub record field_layout { type: ty@compiler/source, place: field_place }
+
+pub record block_layout { size: i64, fields: list[field_layout] }
+
+pub fn places(self: block_layout) -> list[field_place] { self.fields.mapped(|f| f.place) }
+
+pub fn field_at(self: block_layout, index: i64) -> field_place { self.places().place_at(index) }
+
+pub fn place_at(self: list[field_place], index: i64) -> field_place {
+  match self {
+    nil() => panic("field index out of range in block layout"),
+    cons(head, tail) => if index == 0 { head } else { tail.place_at(index - 1) }
+  }
+}
+
+pub fn storage_of(self: shapes, t: ty@compiler/source) -> stored_as {
+  if t.lives_in_ymm() { as_vector() } else { stored_number(self.stored_type(t).stored_kind()) }
+}
+test storage_of_keeps_a_vector_and_a_world_version_whole {
+  no_shapes().storage_of(t_simd@compiler/source(elem: ik_u32@compiler/source())) == as_vector()
+    and no_shapes().storage_of(t_world@compiler/source(name: "w")) == as_vector()
+    and no_shapes().storage_of(t_bool@compiler/source()) == as_u8()
 }
 
 pub fn stored_kind(self: ty@compiler/source) -> int_kind@compiler/source {
@@ -82,7 +59,7 @@ pub fn stored_kind(self: ty@compiler/source) -> int_kind@compiler/source {
 }
 
 pub fn item_size(self: ty@compiler/source) -> i64 {
-  if self.lives_in_ymm() { ymm_layout().size } else { self.stored_kind().int_bits() / bits_per_byte@core/machine }
+  (if self.lives_in_ymm() { as_vector() } else { stored_number(self.stored_kind()) }).stored_size()
 }
 test item_size_is_the_size_of_the_type {
   t_int@compiler/source(kind: ik_u8@compiler/source()).item_size() == 1
@@ -116,64 +93,128 @@ pub fn stored_type(self: shapes, t: ty@compiler/source) -> ty@compiler/source {
   }
 }
 
+fn packed_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> block_layout {
+  types.laid_out(types.mapped(|t| self.storage_of(t)).packed_places(start), start)
+}
+
+fn word_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> block_layout {
+  types.laid_out(types.mapped(|t| self.storage_of(t)).word_places(start), start)
+}
+
+fn laid_out(self: list[ty@compiler/source], places: list[field_place], start: i64) -> block_layout {
+  block_layout(size: places.placed_size(start), fields: self.with_places(places))
+}
+
+fn with_places(self: list[ty@compiler/source], places: list[field_place]) -> list[field_layout] {
+  match self {
+    nil() => [],
+    cons(type, types) => match places {
+      nil() => panic("a block has fewer places than fields"),
+      cons(place, later) => cons(head: field_layout(type: type, place: place), tail: types.with_places(later))
+    }
+  }
+}
+
+pub fn record_block_layout(self: shapes, name: bytes, args: list[ty@compiler/source]) -> block_layout {
+  let types = self.fields_of(name, args).param_types@compiler/source();
+  if self.components.contains(name) { self.word_layout(types, 0) } else { self.packed_layout(types, 0) }
+}
+test record_block_layout_packs_a_record_but_not_a_component {
+  let small = [t_bool@compiler/source(), t_i64@compiler/source(), t_bool@compiler/source()].fields_of_types();
+  let plain = shapes_with_record("r", small);
+  let in_a_world = plain with { components: empty_map().with_entry("r", true) };
+  plain.record_block_layout("r", []).places().mapped(|p| p.offset) == [8, 0, 9]
+    and plain.record_block_layout("r", []).size == 16
+    and in_a_world.record_block_layout("r", []).places().mapped(|p| p.offset) == [0, 8, 16]
+}
+
+pub fn tuple_block_layout(self: shapes, items: list[ty@compiler/source]) -> block_layout { self.packed_layout(items, 0) }
+
+pub fn case_block_layout(self: shapes, form: block_form, fields: list[param@compiler/source]) -> block_layout {
+  self.packed_layout(fields.param_types@compiler/source(), form.tag_bytes())
+}
+test case_block_layout_places_fields_after_the_number_if_there_is_one {
+  let fields = [t_i64@compiler/source(), t_bool@compiler/source()].fields_of_types();
+  no_shapes().case_block_layout(numbered_case_form(), fields).places().mapped(|p| p.offset) == [8, 7]
+    and no_shapes().case_block_layout(lone_case_form(), fields).places().mapped(|p| p.offset) == [0, 8]
+}
+
+pub record made_block { form: block_form, layout: block_layout }
+
+pub fn case_block(self: shapes, cases: list[case_decl@compiler/source], case_index: i64) -> made_block {
+  let form = cases.form_of_case(case_index);
+  made_block(form: form, layout: self.case_block_layout(form, cases.fields_of_case(case_index)))
+}
+
+pub fn made_block_of(self: shapes, of: ty@compiler/source, case_index: i64) -> made_block {
+  match of {
+    t_record(name, args) => made_block(form: record_form(), layout: self.record_block_layout(name, args)),
+    t_tuple(items) => made_block(form: record_form(), layout: self.tuple_block_layout(items)),
+    t_union(name, args) => self.case_block(self.cases_of(name, args), case_index),
+    t_fn(captures, _) => made_block(form: record_form(), layout: self.closure_block_layout(captures)),
+    t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_) | t_vec(_)
+      | t_simd(_) => panic("only a record, a tuple, a union case or a closure has fields")
+  }
+}
+
+pub fn closure_block_layout(self: shapes, captures: list[ty@compiler/source]) -> block_layout {
+  self.word_layout(captures, closure_header_bytes)
+}
+test closure_block_layout_places_captures_after_the_header {
+  no_shapes().closure_block_layout([t_bool@compiler/source(), t_bool@compiler/source()]).places()
+    == [word_place(1), word_place(2)]
+}
+
+pub fn closure_kinds_places(in_ymm: list[bool]) -> list[field_place] {
+  in_ymm.mapped(|y| if y { as_vector() } else { as_word() }).word_places(closure_header_bytes)
+}
+test closure_kinds_places_puts_captures_where_the_typed_layout_does {
+  let captures = [t_bytes@compiler/source(), t_simd@compiler/source(elem: ik_u8@compiler/source()), t_i64@compiler/source()];
+  closure_kinds_places([false, true, false]) == no_shapes().closure_block_layout(captures).places()
+}
+
+pub fn closure_read_type(captures: list[ty@compiler/source]) -> ty@compiler/source {
+  t_fn@compiler/source(params: captures, ret: t_never@compiler/source())
+}
+
 pub const loose_words_most = 11
 
-fn all_scalar(self: list[param@compiler/source]) -> bool {
-  match self {
-    nil() => true,
-    cons(head, tail) => match head.type {
-      t_int(_) | t_bool() => tail.all_scalar(),
-      t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_union(_, _) | t_fn(_, _) | t_vec(_)
-        | t_simd(_) | t_param(_) | t_tuple(_) => false
-    }
-  }
+fn all_scalar(self: list[ty@compiler/source]) -> bool {
+  self.all(|t| match t {
+    t_int(_) | t_bool() => true,
+    t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_union(_, _) | t_fn(_, _) | t_vec(_)
+      | t_simd(_) | t_param(_) | t_tuple(_) => false
+  })
 }
 
-fn all_scalar_types(self: list[ty@compiler/source]) -> bool {
-  match self {
-    nil() => true,
-    cons(head, tail) => match head {
-      t_int(_) | t_bool() => tail.all_scalar_types(),
-      t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_union(_, _) | t_fn(_, _) | t_vec(_)
-        | t_simd(_) | t_param(_) | t_tuple(_) => false
-    }
-  }
-}
-
-pub fn loose_words(self: shapes, t: ty@compiler/source) -> i64 {
-  match t {
-    t_record(name, args) => {
-      let fields = self.fields_of(name, args);
-      if fields.len() <= loose_words_most and fields.all_scalar() { fields.len() } else { 0 }
-    },
-    t_tuple(items) =>
-      if items.len() <= loose_words_most and items.all_scalar_types() { items.len() } else { 0 },
+pub fn loose_places(self: shapes, t: ty@compiler/source) -> list[field_place] {
+  let layout: maybe[block_layout] = match t {
+    t_record(name, args) => found(value: self.record_block_layout(name, args)),
+    t_tuple(items) => found(value: self.tuple_block_layout(items)),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_union(_, _) | t_fn(_, _) | t_vec(_)
-      | t_simd(_) | t_param(_) => 0
+      | t_simd(_) | t_param(_) => missing()
+  };
+  match layout {
+    missing() => [],
+    found(block) => if block.fields.len() <= loose_words_most and block.fields.mapped(|f| f.type).all_scalar() { block.places() }
+      else { [] }
   }
 }
-test loose_words_counts_the_fields_of_an_all_scalar_record {
-  shapes_with_record("r", scalar_types(2).fields_of_types()).loose_words(record_named("r")) == 2
+test loose_places_holds_the_fields_of_an_all_scalar_record {
+  shapes_with_record("r", scalar_types(2).fields_of_types()).loose_places(record_named("r")) == [word_place(0), word_place(1)]
 }
-test loose_words_refuses_a_record_with_a_pointer_field {
+test loose_places_refuses_a_record_with_a_pointer_field {
   let fields = [t_i64@compiler/source(), t_bytes@compiler/source()].fields_of_types();
-  shapes_with_record("r", fields).loose_words(record_named("r")) == 0
+  shapes_with_record("r", fields).loose_places(record_named("r")) == []
 }
-test loose_words_takes_records_of_at_most_loose_words_most_fields {
+test loose_places_takes_records_of_at_most_loose_words_most_fields {
   shapes_with_record("r", scalar_types(loose_words_most).fields_of_types())
-      .loose_words(record_named("r")) == loose_words_most
+      .loose_places(record_named("r")).len() == loose_words_most
     and shapes_with_record("r", scalar_types(loose_words_most + 1).fields_of_types())
-      .loose_words(record_named("r")) == 0
+      .loose_places(record_named("r")) == []
 }
-test loose_words_counts_the_items_of_an_all_scalar_tuple {
-  no_shapes().loose_words(t_tuple@compiler/source(items: scalar_types(2))) == 2
-}
-test loose_words_refuses_a_tuple_with_a_pointer_item {
-  no_shapes().loose_words(t_tuple@compiler/source(items: [t_i64@compiler/source(), t_bytes@compiler/source()])) == 0
-}
-test loose_words_takes_tuples_of_at_most_loose_words_most_items {
-  no_shapes().loose_words(t_tuple@compiler/source(items: scalar_types(loose_words_most))) == loose_words_most
-    and no_shapes().loose_words(t_tuple@compiler/source(items: scalar_types(loose_words_most + 1))) == 0
+test loose_places_holds_the_items_of_an_all_scalar_tuple {
+  no_shapes().loose_places(t_tuple@compiler/source(items: scalar_types(2))).len() == 2
 }
 
 fn no_shapes() -> shapes { [].shapes_of([], empty_map(), []) }
@@ -193,177 +234,4 @@ fn shapes_with_record(name: bytes, fields: list[param@compiler/source]) -> shape
   [record_decl@compiler/source(at: pos@compiler/source(file: "a.qdx", line: 1, col: 1), name: name,
     params: [], fields: fields, hidden: hiding@compiler/source(opaque: false, view: missing()), notes: [])]
     .shapes_of([], empty_map(), [])
-}
-
-pub fn size_of(self: shapes, t: ty@compiler/source) -> i64 { self.layout_of(t).size }
-
-pub fn align_of(self: shapes, t: ty@compiler/source) -> i64 { self.layout_of(t).align }
-
-fn max_align(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
-
-fn place_specs(specs: list[field_spec], index: i64, offset: i64, align: i64,
-  done: list[field_layout]) -> block_layout {
-  match specs {
-    nil() => block_layout(
-      size: if offset == 0 { 0 } else { offset.aligned_up(align) },
-      align: align,
-      fields: done.reversed()
-    ),
-    cons(head, tail) => {
-      let off = offset.aligned_up(head.layout.align);
-      let next_align = max_align(align, head.layout.align);
-      let placed = field_layout(index: index, offset: off, type: head.type, layout: head.layout);
-      place_specs(tail, index + 1, off + head.layout.size, next_align, cons(head: placed, tail: done))
-    }
-  }
-}
-
-pub fn layout_from_specs(specs: list[field_spec], start_offset: i64, start_align: i64) -> block_layout {
-  place_specs(specs, 0, start_offset, start_align, [])
-}
-test layout_from_specs_pads_multi_word_fields {
-  let gpr = gpr_layout();
-  let ymm = type_layout(size: 32, align: 32, class: rc_ymm());
-  let t = t_i64@compiler/source();
-  let empty = layout_from_specs([], 0, 8);
-  let mixed = layout_from_specs([
-    field_spec(type: t, layout: gpr),
-    field_spec(type: t, layout: ymm),
-    field_spec(type: t, layout: gpr)
-  ], 0, 8);
-  let tagged_mixed = layout_from_specs([
-    field_spec(type: t, layout: ymm)
-  ], union_tag_bytes, 8);
-  empty.size == 0
-    and empty.align == 8
-    and mixed.size == 96
-    and mixed.align == 32
-    and mixed.field_offset(0) == 0
-    and mixed.field_offset(1) == 32
-    and mixed.field_offset(2) == 64
-    and tagged_mixed.size == 64
-    and tagged_mixed.align == 32
-    and tagged_mixed.field_offset(0) == 32
-}
-
-fn param_specs(self: shapes, fields: list[param@compiler/source]) -> list[field_spec] {
-  match fields {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: field_spec(type: head.type, layout: self.layout_of(head.type)),
-      tail: self.param_specs(tail)
-    )
-  }
-}
-
-fn type_specs(self: shapes, types: list[ty@compiler/source]) -> list[field_spec] {
-  match types {
-    nil() => [],
-    cons(head, tail) => cons(
-      head: field_spec(type: head, layout: self.layout_of(head)),
-      tail: self.type_specs(tail)
-    )
-  }
-}
-
-pub fn record_block_layout(self: shapes, name: bytes, args: list[ty@compiler/source]) -> block_layout {
-  layout_from_specs(self.param_specs(self.fields_of(name, args)), record_tag_bytes, word_size@core/machine)
-}
-test record_block_layout_places_fields_after_the_record_tag {
-  shapes_with_record("r", scalar_types(1).fields_of_types()).record_block_layout("r", []).field_offset(0)
-    == record_tag_bytes
-}
-
-pub fn tuple_block_layout(self: shapes, items: list[ty@compiler/source]) -> block_layout {
-  layout_from_specs(self.type_specs(items), record_tag_bytes, word_size@core/machine)
-}
-test tuple_block_layout_places_items_after_the_record_tag {
-  no_shapes().tuple_block_layout(scalar_types(1)).field_offset(0) == record_tag_bytes
-}
-
-pub fn case_block_layout(self: shapes, form: block_form, fields: list[param@compiler/source]) -> block_layout {
-  layout_from_specs(self.param_specs(fields), form.tag_bytes(), word_size@core/machine)
-}
-test case_block_layout_places_fields_after_the_number_if_there_is_one {
-  let fields = scalar_types(1).fields_of_types();
-  no_shapes().case_block_layout(numbered_case_form(), fields).field_offset(0) == union_tag_bytes
-    and no_shapes().case_block_layout(lone_case_form(), fields).field_offset(0) == 0
-}
-
-pub fn closure_block_layout(self: shapes, captures: list[ty@compiler/source]) -> block_layout {
-  layout_from_specs(self.type_specs(captures), closure_header_bytes, word_size@core/machine)
-}
-test closure_block_layout_places_captures_after_the_header {
-  no_shapes().closure_block_layout(scalar_types(1)).field_offset(0) == closure_header_bytes
-}
-
-pub fn closure_kinds_layout(in_ymm: list[bool]) -> block_layout {
-  let specs = in_ymm.mapped(|y| field_spec(type: t_i64@compiler/source(), layout: if y { ymm_layout() } else { gpr_layout() }));
-  layout_from_specs(specs, closure_header_bytes, word_size@core/machine)
-}
-test closure_kinds_layout_places_captures_where_the_typed_layout_does {
-  let captures = [t_bytes@compiler/source(), t_simd@compiler/source(elem: ik_u8@compiler/source()), t_i64@compiler/source()];
-  let typed = no_shapes().closure_block_layout(captures);
-  let kinds = closure_kinds_layout([false, true, false]);
-  kinds.size == typed.size and kinds.field_offset(0) == typed.field_offset(0)
-    and kinds.field_offset(1) == typed.field_offset(1) and kinds.field_offset(2) == typed.field_offset(2)
-}
-
-fn closure_header_slots(count: i64) -> list[ty@compiler/source] {
-  if count == 0 { [] } else { cons(head: t_i64@compiler/source(), tail: closure_header_slots(count - 1)) }
-}
-
-pub fn closure_read_type(captures: list[ty@compiler/source]) -> ty@compiler/source {
-  t_tuple@compiler/source(items: closure_header_slots(closure_header_words) ++ captures)
-}
-test closure_read_type_places_each_capture_where_the_closure_block_does {
-  let captures = [t_i64@compiler/source(), t_simd@compiler/source(elem: ik_u8@compiler/source()), t_i64@compiler/source()];
-  let block = no_shapes().closure_block_layout(captures);
-  let items = closure_header_slots(closure_header_words) ++ captures;
-  let read = no_shapes().tuple_block_layout(items);
-  closure_read_type(captures) == t_tuple@compiler/source(items: items)
-    and read.field_offset(closure_header_words) == block.field_offset(0)
-    and read.field_offset(closure_header_words + 1) == block.field_offset(1)
-    and read.field_offset(closure_header_words + 2) == block.field_offset(2)
-}
-
-fn offset_in(fields: list[field_layout], index: i64) -> i64 {
-  match fields {
-    nil() => panic("field index out of range in block layout"),
-    cons(head, tail) => if head.index == index { head.offset } else { offset_in(tail, index) }
-  }
-}
-
-pub fn field_offset(self: block_layout, index: i64) -> i64 { offset_in(self.fields, index) }
-
-pub fn scalar_field_offset(form: block_form, slot: i64) -> i64 {
-  form.tag_bytes() + slot * word_size@core/machine
-}
-test scalar_field_offset_matches_word_slots {
-  scalar_field_offset(record_form(), 0) == 0
-    and scalar_field_offset(record_form(), 3) == 24
-    and scalar_field_offset(numbered_case_form(), 0) == 8
-    and scalar_field_offset(numbered_case_form(), 2) == 24
-    and scalar_field_offset(lone_case_form(), 2) == 16
-}
-
-pub fn scalar_block_size(form: block_form, count: i64) -> i64 {
-  form.tag_bytes() + count * word_size@core/machine
-}
-test scalar_block_size_counts_tag_and_fields {
-  scalar_block_size(record_form(), 3) == 24 and scalar_block_size(numbered_case_form(), 3) == 32
-}
-
-pub fn closure_capture_offset(index: i64) -> i64 {
-  closure_header_bytes + index * word_size@core/machine
-}
-test closure_capture_offset_starts_after_header {
-  closure_capture_offset(0) == 8 and closure_capture_offset(2) == 24
-}
-
-pub fn closure_block_size(captures: i64) -> i64 {
-  closure_header_bytes + captures * word_size@core/machine
-}
-test closure_block_size_includes_header_and_captures {
-  closure_block_size(0) == 8 and closure_block_size(2) == 24
 }

@@ -34,7 +34,7 @@ fn main() -> i64 {
 3
 ```
 
-**Values.** Every scalar value is one 64-bit word, except that an integer, a `bool` or a union without fields in a `vec` takes only the bytes it needs. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. A union case without fields is its number, counted from 0. An `entity` and a world version are numbers looked up in the world's storage, which lives outside the heap. Bytes, records, union values with fields, `vec`s and closures are the address of a block of memory, so passing one to a function copies nothing. The eight SIMD vector types are 256-bit (32-byte) values kept in `ymm` registers and stored inline in records, unions and `vec`s.
+**Values.** Every scalar value is one 64-bit word, except that an integer, a `bool` or a union without fields takes only the bytes it needs in a `vec`, a record, a tuple or a union case. A block is rounded up to a multiple of 8 bytes, so a record of four `u8` takes 8. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. A union case without fields is its number, counted from 0. An `entity` and a world version are numbers looked up in the world's storage, which lives outside the heap. Bytes, records, union values with fields, `vec`s and closures are the address of a block of memory, so passing one to a function copies nothing. The eight SIMD vector types are 256-bit (32-byte) values kept in `ymm` registers and stored inline in records, unions and `vec`s.
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region]({{< relref "/language/regions" >}}) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 

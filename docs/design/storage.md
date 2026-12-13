@@ -1,6 +1,6 @@
 # Compact storage (`S3`)
 
-Status: steps 1 and 2 built on 13 December 2026, steps 3 and 4 open. Packed `vec` items and the new unions are documented in `docs/content/internals/generated-code.md`, and "today" below means before step 1. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
+Status: steps 1 to 3 built on 13 December 2026, step 4 open. Packed `vec` items, the new unions and packed fields are documented in `docs/content/internals/generated-code.md`, and "today" below means before step 1. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
 
 ## Problem
 
@@ -44,7 +44,7 @@ A `vec[u32]` then has the layout a `u32x8` is loaded from, so SIMD code can read
 
 ### Records
 
-Fields are placed from the largest to the smallest, and in the order they are declared when sizes are equal. That leaves no gaps between them, and the block is rounded up to a whole word. The order in memory is the compiler's own business: building, matching, showing, comparing and encoding all follow the declaration as before.
+Fields are placed from the largest to the smallest. That leaves no gaps between them, and the block is rounded up to a whole word. The order in memory is the compiler's own business: building, matching, showing, comparing and encoding all follow the declaration as before.
 
 ### Unions
 
@@ -71,7 +71,7 @@ Worlds and their components, the captured values of closures, and frame slots ke
 
 ## Risks
 
-- **Reading back a wider value than was written.** When a program stores four bytes one at a time and then loads them as one word, the processor waits for the stores to finish. Copying a record just after it was made can do this, so the copy routine is the place to measure.
+- **Reading back a wider value than was written.** When a program stores four bytes one at a time and then loads them as one word, the processor waits for the stores to finish. Copying a record just after it was made can do this, so the copy routine is the place to measure. Step 3 measured it, and writing the small fields of a new record as whole words made no difference. What was slow was `rep movsb` on blocks under 32 bytes, whatever their fields, so regions now copy small blocks a word at a time.
 - **An extra instruction.** `add rax, [field]` works for a whole word, while a small field has to be loaded first. Tight loops over small fields may grow by one instruction.
 - **A mistake here corrupts memory** instead of failing a check. Each step therefore gets a test program that fills every shape of record and union with known values, takes it through regions and `vec`s, and compares the result, with the shapes generated and not chosen by hand.
 
@@ -83,7 +83,7 @@ The compiler keeps most of its data in lists and unions, so step 2 should matter
 
 1. **Packed `vec` items** for integers and `bool`. Built on 13 December 2026. Pushing 4 million `u8` items went from 64 MB to 8 MB with 40% fewer instructions, and reading them kept its count. The compiler building itself kept its time and its peak of 555 MiB.
 2. **Unions:** cases without fields as numbers, and no case number where one case has fields. Built on 13 December 2026. The compiler building itself went from a peak of 555 MiB to 539 MiB with the first half and 473 MiB with both, and takes about 5% less time.
-3. **Record fields** at their own size, and the one-byte case number.
+3. **Record fields** at their own size, and the one-byte case number. Built on 13 December 2026. A record of three `u8` and a `bool` takes 8 bytes in place of 32. The compiler building the same source takes the same time and 0.8% less memory, since few of its records hold several small fields. Keeping a 16-byte record out of a region takes 67% less time, because of the new way to copy small blocks.
 4. **Records inside a `vec`,** after measuring how often the compiler and the benchmarks take a whole record out.
 
 `floats.md` needs steps 1 and 3, so `f32` is packed from its first day. Each step is its own set of commits, with the full suite run, the memory and time of the compiler's own build compared, and the compiler reseeded at the end.

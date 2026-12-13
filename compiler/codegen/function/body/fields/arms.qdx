@@ -1,42 +1,21 @@
-pub record binder_slot { name: bytes, offset: i64, ymm: bool }
+pub record binder_slot { name: bytes, place: field_place@compiler/check/checked }
 
-fn named_slots_in(binders: list[bytes], offsets: list[i64], ymms: list[bool]) -> list[binder_slot] {
+fn named_slots_in(binders: list[bytes], places: list[field_place@compiler/check/checked]) -> list[binder_slot] {
   match binders {
     nil() => [],
-    cons(head, tail) => match offsets {
+    cons(head, tail) => match places {
       nil() => [],
-      cons(off, ot) => match ymms {
-        nil() => [],
-        cons(is_ymm, yt) =>
-          if head == ignored_field@compiler/source { named_slots_in(tail, ot, yt) }
-          else { cons(head: binder_slot(name: head, offset: off, ymm: is_ymm), tail: named_slots_in(tail, ot, yt)) }
-      }
+      cons(place, later) =>
+        if head == ignored_field@compiler/source { named_slots_in(tail, later) }
+        else { cons(head: binder_slot(name: head, place: place), tail: named_slots_in(tail, later)) }
     }
   }
 }
 
-fn named_slots(self: ir_case@compiler/ir/tree) -> list[binder_slot] {
-  named_slots_in(self.binders, self.offsets, self.ymm)
-}
-
-fn same_binder_slots(left: list[binder_slot], right: list[binder_slot]) -> bool {
-  match left {
-    nil() => match right {
-      nil() => true,
-      cons(_, _) => false
-    },
-    cons(lh, lt) => match right {
-      nil() => false,
-      cons(rh, rt) => lh.name == rh.name and lh.offset == rh.offset and lh.ymm == rh.ymm and same_binder_slots(lt, rt)
-    }
-  }
-}
+fn named_slots(self: ir_case@compiler/ir/tree) -> list[binder_slot] { named_slots_in(self.binders, self.places) }
 
 fn same_slots_as(self: list[ir_case@compiler/ir/tree], want: list[binder_slot]) -> bool {
-  match self {
-    nil() => true,
-    cons(head, tail) => same_binder_slots(want, head.named_slots()) and tail.same_slots_as(want)
-  }
+  self.all(|each| each.named_slots() == want)
 }
 
 pub fn same_layout(self: list[ir_case@compiler/ir/tree]) -> bool {
@@ -52,7 +31,14 @@ pub record case_word { loaded: code@compiler/codegen/x86[destination@compiler/co
 
 record case_check { compared: code@compiler/codegen/x86[destination@compiler/codegen/destination], hit: bytes, miss: bytes }
 
-fn has_fields(self: ir_case@compiler/ir/tree) -> bool { self.offsets != [] }
+fn has_fields(self: ir_case@compiler/ir/tree) -> bool { self.places != [] }
+
+fn number_place_of(self: list[ir_case@compiler/ir/tree]) -> field_place@compiler/check/checked {
+  match self {
+    nil() => panic("a match on blocks has no case with fields"),
+    cons(head, tail) => if head.has_fields() { head.form.number_place@compiler/codegen/function/operators() } else { tail.number_place_of() }
+  }
+}
 
 fn past_every_number(self: list[ir_case@compiler/ir/tree]) -> i64 {
   self.folded(0, |past, c| if c.case_index >= past { c.case_index + 1 } else { past })
@@ -78,8 +64,9 @@ pub fn case_word_of(self: subject, cases: list[ir_case@compiler/ir/tree]) -> cas
       in_subject_frame(slot) => case_word(loaded: mov_rax_from_frame@compiler/codegen/x86(slot), register: rax, blocks: test)
     }
   } else {
-    let from_block = field_into@compiler/codegen/x86[destination@compiler/codegen/destination](rax, rax, 0);
-    let loaded = if numbers == [] { self.word_into(rax, 0) } else {
+    let number = cases.number_place_of();
+    let from_block = place_loaded@compiler/codegen/function/operators(rax, rax, number);
+    let loaded = if numbers == [] { self.word_into(rax, number) } else {
       self.itself_into(rax).seq4(compared_with_number@compiler/codegen/x86(rax, numbers.past_every_number()),
         jump_over@compiler/codegen/x86(if_below@compiler/codegen/x86, from_block.size()), from_block)
     };
@@ -147,12 +134,12 @@ pub fn arm_targets(self: fn_info@compiler/codegen/function/state, names: list[by
   }
 }
 
-fn binder_offset_of(binders: list[bytes], offsets: list[i64], wanted: bytes) -> i64 {
+fn binder_place_of(binders: list[bytes], places: list[field_place@compiler/check/checked], wanted: bytes) -> field_place@compiler/check/checked {
   match binders {
     nil() => panic("binder missing from case pattern"),
-    cons(head, tail) => match offsets {
-      nil() => panic("offset missing from case pattern"),
-      cons(off, ot) => if head == wanted { off } else { binder_offset_of(tail, ot, wanted) }
+    cons(head, tail) => match places {
+      nil() => panic("place missing from case pattern"),
+      cons(place, later) => if head == wanted { place } else { binder_place_of(tail, later, wanted) }
     }
   }
 }
@@ -162,13 +149,13 @@ fn fields_into_targets_pass(self: fn_info@compiler/codegen/function/state, canon
   match canonical {
     nil() => c_empty(),
     cons(head, tail) => {
-      let disp = binder_offset_of(c.binders, c.offsets, head);
+      let place = binder_place_of(c.binders, c.places, head);
       let piece = if self.ymm_vars.contains(head) {
         if overwriting { c_empty@compiler/codegen/x86() } else {
           match self.ymm_registers.value_of(head) {
-            found(number) => from.ymm_into(number, disp),
+            found(number) => from.ymm_into(number, place.offset),
             missing() => match slots.value_of(head) {
-              found(slot_depth) => from.ymm_into(ymm_acc@compiler/codegen/places, disp).seq(ymm_slot_stored@compiler/codegen/places(slot_depth, ymm_acc@compiler/codegen/places)),
+              found(slot_depth) => from.ymm_into(ymm_acc@compiler/codegen/places, place.offset).seq(ymm_slot_stored@compiler/codegen/places(slot_depth, ymm_acc@compiler/codegen/places)),
               missing() => panic("missing frame slot for ymm arm binder")
             }
           }
@@ -178,11 +165,11 @@ fn fields_into_targets_pass(self: fn_info@compiler/codegen/function/state, canon
           found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
             c_empty()
           } else {
-            from.word_into(number, disp)
+            from.word_into(number, place)
           },
           missing() => if overwriting { c_empty() } else {
             match slots.value_of(head) {
-              found(slot_depth) => from.word_into(register_rax@compiler/codegen/x86, disp).seq(slot_stored@compiler/codegen/function/calls(slot_depth, register_rax@compiler/codegen/x86)),
+              found(slot_depth) => from.word_into(register_rax@compiler/codegen/x86, place).seq(slot_stored@compiler/codegen/function/calls(slot_depth, register_rax@compiler/codegen/x86)),
               missing() => panic("missing frame slot for arm binder")
             }
           }
@@ -283,7 +270,7 @@ fn slot_atom(self: list[placed_atom@compiler/ir/tree], slot: i64) -> atom@compil
   }
 }
 
-pub fn in_slot_order(self: list[placed_atom@compiler/ir/tree], slot: i64) -> list[atom@compiler/ir/tree] {
+fn in_slot_order(self: list[placed_atom@compiler/ir/tree], slot: i64) -> list[atom@compiler/ir/tree] {
   if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
 }
 
@@ -305,10 +292,11 @@ pub fn subject_of(self: ordered_map@std/collections/ordered_map[bytes, place@com
   }
 }
 
-pub fn word_into(self: subject, target: i64, disp: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub fn word_into(self: subject, target: i64, place: field_place@compiler/check/checked) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self {
-    in_subject_frame(slot) => mov_rax_from_frame@compiler/codegen/x86(slot).seq(field_into@compiler/codegen/x86(target, register_rax@compiler/codegen/x86, disp)),
-    in_subject_register(number) => field_into@compiler/codegen/x86(target, number, disp)
+    in_subject_frame(slot) => mov_rax_from_frame@compiler/codegen/x86(slot)
+      .seq(place_loaded@compiler/codegen/function/operators(target, register_rax@compiler/codegen/x86, place)),
+    in_subject_register(number) => place_loaded@compiler/codegen/function/operators(target, number, place)
   }
 }
 
@@ -338,45 +326,42 @@ fn any_overwriting(self: fn_info@compiler/codegen/function/state, binders: list[
   }
 }
 
-pub fn fields_bound(self: fn_info@compiler/codegen/function/state, binders: list[bytes], offsets: list[i64], ymms: list[bool], from: subject,
+pub fn fields_bound(self: fn_info@compiler/codegen/function/state, binders: list[bytes], places: list[field_place@compiler/check/checked], from: subject,
   depth: i64, done: bound_fields, overwriting: bool) -> bound_fields {
   match binders {
     nil() => done,
-    cons(head, tail) => match offsets {
+    cons(head, tail) => match places {
       nil() => done,
-      cons(disp, ot) => match ymms {
-        nil() => done,
-        cons(is_ymm, yt) => {
-          let next = if head == ignored_field@compiler/source or self.unread.contains(head) { done }
-            else if is_ymm {
-              if overwriting { done } else {
-                match self.ymm_registers.value_of(head) {
-                  found(number) => bound_fields(
-                    code: done.code.seq(from.ymm_into(number, disp)),
-                    env: done.env.with_entry(head, in_ymm(number: number)),
-                    pushed: done.pushed),
-                  missing() => bound_fields(
-                    code: done.code.seq(from.ymm_into(ymm_acc@compiler/codegen/places, disp)).seq(ymm_slot_stored@compiler/codegen/places(depth + done.pushed, ymm_acc@compiler/codegen/places)),
-                    env: done.env.with_entry(head, in_ymm_frame(disp: ymm_local_disp@compiler/codegen/places(depth + done.pushed))),
-                    pushed: done.pushed + simd_words@compiler/codegen/places)
-                }
+      cons(place, later) => {
+        let next = if head == ignored_field@compiler/source or self.unread.contains(head) { done }
+          else if place.stored.is_vector() {
+            if overwriting { done } else {
+              match self.ymm_registers.value_of(head) {
+                found(number) => bound_fields(
+                  code: done.code.seq(from.ymm_into(number, place.offset)),
+                  env: done.env.with_entry(head, in_ymm(number: number)),
+                  pushed: done.pushed),
+                missing() => bound_fields(
+                  code: done.code.seq(from.ymm_into(ymm_acc@compiler/codegen/places, place.offset)).seq(ymm_slot_stored@compiler/codegen/places(depth + done.pushed, ymm_acc@compiler/codegen/places)),
+                  env: done.env.with_entry(head, in_ymm_frame(disp: ymm_local_disp@compiler/codegen/places(depth + done.pushed))),
+                  pushed: done.pushed + simd_words@compiler/codegen/places)
               }
-            } else {
-              match self.registers.value_of(head) {
-                found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
-                  done
-                } else {
-                  bound_fields(code: done.code.seq(from.word_into(number, disp)),
-                    env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
-                },
-                missing() => if overwriting { done } else {
-                  bound_fields(code: done.code.seq(from.word_into(register_rax@compiler/codegen/x86, disp)).seq(slot_stored@compiler/codegen/function/calls(depth + done.pushed, register_rax@compiler/codegen/x86)),
-                    env: done.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))), pushed: done.pushed + 1)
-                }
+            }
+          } else {
+            match self.registers.value_of(head) {
+              found(number) => if from.overwrites(number) != overwriting or (overwriting and self.any_overwriting(tail, from)) {
+                done
+              } else {
+                bound_fields(code: done.code.seq(from.word_into(number, place)),
+                  env: done.env.with_entry(head, in_register(number: number)), pushed: done.pushed)
+              },
+              missing() => if overwriting { done } else {
+                bound_fields(code: done.code.seq(from.word_into(register_rax@compiler/codegen/x86, place)).seq(slot_stored@compiler/codegen/function/calls(depth + done.pushed, register_rax@compiler/codegen/x86)),
+                  env: done.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))), pushed: done.pushed + 1)
               }
-            };
-          self.fields_bound(tail, ot, yt, from, depth, next, overwriting)
-        }
+            }
+          };
+        self.fields_bound(tail, later, from, depth, next, overwriting)
       }
     }
   }

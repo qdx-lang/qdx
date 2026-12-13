@@ -8,7 +8,7 @@ const saved_mark = "%saved"
 
 record known { name: bytes, fields: list[placed_atom@compiler/ir/tree] }
 
-union param_plan { p_kept(), p_split(indexes: list[i64]) }
+union param_plan { p_kept(), p_split(uses: list[field_use@compiler/ir/tree]) }
 
 record got_splice { done: list[step@compiler/ir/tree], renames: ordered_map@std/collections/ordered_map[bytes, bytes] }
 
@@ -39,7 +39,7 @@ fn block_body(self: value@compiler/ir/tree) -> maybe[term@compiler/ir/tree] {
     v_block(body) => found(value: body),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) | v_region(_, _, _)
       | v_switch(_, _) => missing()
   }
 }
@@ -49,7 +49,7 @@ fn record_fields(self: value@compiler/ir/tree) -> maybe[list[placed_atom@compile
     v_make(form, _, fields) => if form.is_case() { missing() } else { found(value: fields) },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
       | v_switch(_, _) => missing()
   }
 }
@@ -66,7 +66,7 @@ fn is_quiet_op(self: arith_op@compiler/check/checked) -> bool {
 fn is_quiet(self: value@compiler/ir/tree) -> bool {
   match self.kind {
     v_atom(_) | v_neg(_, _) | v_not(_) | v_cast(_, _, _) | v_compare(_, _, _, _) | v_make(_, _, _)
-      | v_get(_, _, _, _) => true,
+      | v_get(_, _, _) => true,
     v_binary(op, _, _, _, _) => op.is_quiet_op(),
     v_short(_, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
       | v_world(_, _, _, _, _) | v_block(_) | v_region(_, _, _) | v_switch(_, _) => false
@@ -77,10 +77,10 @@ fn makes_record(self: term@compiler/ir/tree) -> bool {
   match self.result.record_fields() {
     found(_) => true,
     missing() => match self.result.kind {
-      v_region(_, _, loose) => loose > 0,
+      v_region(_, _, loose) => loose != [],
       v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
         | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_switch(_, _) => false
+        | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _) | v_switch(_, _) => false
     }
   }
 }
@@ -168,8 +168,8 @@ fn read_at_join(self: value@compiler/ir/tree, name: bytes, later: list[step@comp
   match later {
     cons(_, _) => missing(),
     nil() => match result.kind {
-      v_get(target, index, _, is_ymm) => match target.kind {
-        a_var(read) => if is_ymm or read != name { missing() } else { self.read_in_branches(index) },
+      v_get(target, index, place) => match target.kind {
+        a_var(read) => if place.stored.is_vector() or read != name { missing() } else { self.read_in_branches(index) },
         a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => missing()
       },
       v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
@@ -190,7 +190,7 @@ fn joins_records(self: value@compiler/ir/tree) -> bool {
     v_switch(_, arms) => arms.all(|arm| arm.body.result.joins_records()),
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => false
+      | v_world(_, _, _, _, _) | v_get(_, _, _) | v_region(_, _, _) => false
   }
 }
 
@@ -213,7 +213,7 @@ fn read_in_branches(self: value@compiler/ir/tree, index: i64) -> maybe[value@com
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _, _) | v_region(_, _, _) => missing()
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) | v_region(_, _, _) => missing()
   }
 }
 
@@ -253,12 +253,12 @@ fn read_in_branches(self: list[ir_arm@compiler/ir/tree], index: i64, done: list[
   }
 }
 
-fn without_repeats(self: list[i64]) -> list[i64] {
+fn without_repeats(self: list[field_use@compiler/ir/tree]) -> list[field_use@compiler/ir/tree] {
   match self {
     nil() => [],
     cons(head, tail) => match tail {
       nil() => [head],
-      cons(next, _) => if head == next { tail.without_repeats() } else { cons(head: head, tail: tail.without_repeats()) }
+      cons(next, _) => if head.index == next.index { tail.without_repeats() } else { cons(head: head, tail: tail.without_repeats()) }
     }
   }
 }
@@ -266,7 +266,7 @@ fn without_repeats(self: list[i64]) -> list[i64] {
 fn param_plan_of(self: bytes, body: term@compiler/ir/tree) -> param_plan {
   let u = body.param_use_in@compiler/ir/tree(self, param_use@compiler/ir/tree(whole: false, fields: []));
   if u.whole or body.names_bound@compiler/ir/tree([]).contains(self) { p_kept() }
-  else { p_split(indexes: u.fields.sorted().without_repeats()) }
+  else { p_split(uses: u.fields.sorted_by(|f| f.index).without_repeats()) }
 }
 
 fn param_plans(self: list[bytes], body: term@compiler/ir/tree, made_at_every_call: list[bool], forced: list[bytes]) -> list[param_plan] {
@@ -335,7 +335,7 @@ fn unbox_sites(self: ir_arm@compiler/ir/tree, env: list[known], s: scan) -> scan
 fn unbox_sites(self: value@compiler/ir/tree, env: list[known], s: scan) -> scan {
   match self.kind {
     v_call(name, type_args, args) => s.with_call(name.call_label@compiler/ir/tree(type_args), args, env),
-    v_get(target, index, _, _) => match env.known_field(target, index) {
+    v_get(target, index, _) => match env.known_field(target, index) {
       found(_) => scan(sites: s.sites, forwards: true),
       missing() => s
     },
@@ -399,12 +399,7 @@ fn plans_of(self: list[ir_func@compiler/ir/tree], fixed: ordered_map@std/collect
   }
 }
 
-fn field_params(self: bytes, indexes: list[i64]) -> list[bytes] {
-  match indexes {
-    nil() => [],
-    cons(head, tail) => cons(head: self.field_name(head), tail: self.field_params(tail))
-  }
-}
+fn field_params(self: bytes, uses: list[field_use@compiler/ir/tree]) -> list[bytes] { uses.mapped(|u| self.field_name(u.index)) }
 
 fn planned_params(self: list[bytes], plans: list[param_plan]) -> list[bytes] {
   match self {
@@ -413,7 +408,7 @@ fn planned_params(self: list[bytes], plans: list[param_plan]) -> list[bytes] {
       nil() => panic("a function lost a parameter plan"),
       cons(plan, later) => match plan {
         p_kept() => cons(head: head, tail: tail.planned_params(later)),
-        p_split(indexes) => head.field_params(indexes) ++ tail.planned_params(later)
+        p_split(uses) => head.field_params(uses) ++ tail.planned_params(later)
       }
     }
   }
@@ -541,10 +536,10 @@ fn split_field(self: rewriting, target: atom@compiler/ir/tree, index: i64) -> ma
   }
 }
 
-fn field_args(self: list[i64], arg: atom@compiler/ir/tree, env: list[known], args: list[atom@compiler/ir/tree]) -> list[atom@compiler/ir/tree] {
+fn field_args(self: list[field_use@compiler/ir/tree], arg: atom@compiler/ir/tree, env: list[known], args: list[atom@compiler/ir/tree]) -> list[atom@compiler/ir/tree] {
   match self {
     nil() => args,
-    cons(head, tail) => match env.known_field(arg, head) {
+    cons(head, tail) => match env.known_field(arg, head.index) {
       found(field) => {
         unbox_pinned = env.pinned_from(arg, unbox_pinned);
         tail.field_args(arg, env, cons(head: field, tail: args))
@@ -552,8 +547,7 @@ fn field_args(self: list[i64], arg: atom@compiler/ir/tree, env: list[known], arg
       missing() => {
         let name = got_field_mark ++ fresh_unbox_id().to_text();
         emit_unbox_step(st_let@compiler/ir/tree(name: name, made: true,
-          value: value@compiler/ir/tree(at: arg.at, kind: v_get@compiler/ir/tree(target: arg, index: head,
-            offset: scalar_field_offset@compiler/check/checked(record_form@compiler/check/checked(), head), ymm: false))));
+          value: value@compiler/ir/tree(at: arg.at, kind: v_get@compiler/ir/tree(target: arg, index: head.index, place: head.place))));
         tail.field_args(arg, env, cons(head: atom@compiler/ir/tree(at: arg.at, kind: a_var@compiler/ir/tree(name: name)), tail: args))
       }
     }
@@ -567,7 +561,7 @@ fn expanded_args(self: list[atom@compiler/ir/tree], plans: list[param_plan], env
       nil() => panic("a call has more arguments than its function"),
       cons(plan, later) => match plan {
         p_kept() => tail.expanded_args(later, env, cons(head: head, tail: args)),
-        p_split(indexes) => tail.expanded_args(later, env, indexes.field_args(head, env, args))
+        p_split(uses) => tail.expanded_args(later, env, uses.field_args(head, env, args))
       }
     }
   }
@@ -585,7 +579,7 @@ fn rewritten_arms(self: rewriting, arms: list[ir_arm@compiler/ir/tree], env: lis
 
 fn rewritten_value(self: rewriting, v: value@compiler/ir/tree, env: list[known]) -> value@compiler/ir/tree {
   match v.kind {
-    v_get(target, index, _, _) => match self.split_field(target, index) {
+    v_get(target, index, _) => match self.split_field(target, index) {
       found(field) => value@compiler/ir/tree(at: v.at, kind: v_atom@compiler/ir/tree(a: field)),
       missing() => match env.known_field(target, index) {
         found(field) => {
@@ -770,12 +764,7 @@ fn planned_param_ymm(self: list[bool], plans: list[param_plan]) -> list[bool] {
   }
 }
 
-fn split_false_bools(self: list[i64]) -> list[bool] {
-  match self {
-    nil() => [],
-    cons(_, tail) => cons(head: false, tail: tail.split_false_bools())
-  }
-}
+fn split_false_bools(self: list[field_use@compiler/ir/tree]) -> list[bool] { self.mapped(|_| false) }
 
 fn unboxed_func(self: ir_func@compiler/ir/tree, plans: ordered_map@std/collections/ordered_map[bytes, list[param_plan]]) -> ir_func@compiler/ir/tree {
   let own: list[param_plan] = match plans.value_of(self.name) {

@@ -25,6 +25,46 @@ pub fn field_into[T](target: i64, base: i64, disp: i64) -> code[T] {
     ++ sib ++ disp.imm32()).raw()
 }
 
+fn small_load_opcode(width: width, signed: bool) -> bytes {
+  match width {
+    w8() => if signed { "\x0F\xBE" } else { "\x0F\xB6" },
+    w16() => if signed { "\x0F\xBF" } else { "\x0F\xB7" },
+    w32() => if signed { "\x63" } else { load_opcode },
+    w64() => load_opcode
+  }
+}
+
+fn field_operand(reg: i64, base: i64, disp: i64) -> bytes {
+  let sib = if (base & register_low_bits) == stack_pointer_low_bits { sib_base_only.byte() } else { "" };
+  u8(rm_frame_base | reg_bits(reg) | (base & register_low_bits)).byte() ++ sib ++ disp.imm32()
+}
+
+pub fn field_loaded[T](target: i64, base: i64, disp: i64, width: width, signed: bool) -> code[T] {
+  let rex = if signed or width == w64() { u8(rex_for(true, target, base)).byte() } else { narrow_rex(target, base) };
+  (rex ++ small_load_opcode(width, signed) ++ field_operand(target, base, disp)).raw()
+}
+test field_loaded_fills_the_whole_register_from_a_small_field {
+  field_loaded[i64](register_rax, register_rdx, 4, w32(), true) == "\x48\x63\x82\x04\x00\x00\x00".raw()
+    and field_loaded[i64](register_r8, register_r12, 1, w8(), false) == "\x45\x0F\xB6\x84\x24\x01\x00\x00\x00".raw()
+    and field_loaded[i64](register_rax, register_rdx, 8, w64(), false) == field_into(register_rax, register_rdx, 8)
+}
+
+pub fn field_stored[T](base: i64, disp: i64, source: i64, width: width) -> code[T] {
+  let opcode = match width {
+    w8() => u8(rex_for(false, source, base)).byte() ++ "\x88",
+    w16() => operand_size_prefix ++ narrow_rex(source, base) ++ store_to_rm,
+    w32() => narrow_rex(source, base) ++ store_to_rm,
+    w64() => u8(rex_for(true, source, base)).byte() ++ store_to_rm
+  };
+  (opcode ++ field_operand(source, base, disp)).raw()
+}
+test field_stored_writes_only_the_width_of_the_field {
+  field_stored[i64](register_rax, 1, register_rsi, w8()) == "\x40\x88\xB0\x01\x00\x00\x00".raw()
+    and field_stored[i64](register_rax, 2, register_rcx, w16()) == "\x66\x89\x88\x02\x00\x00\x00".raw()
+    and field_stored[i64](register_rax, 4, register_rcx, w32()) == "\x89\x88\x04\x00\x00\x00".raw()
+    and field_stored[i64](register_rax, 8, register_rcx, w64()) == stored(register_rax, 8, register_rcx)
+}
+
 pub fn loaded_from_thread[T](target: i64, at: i64) -> code[T] {
   (thread_segment ++ u8(rex_for(true, target, 0)).byte() ++ load_opcode ++ thread_operand(target, at)).raw()
 }
@@ -112,13 +152,7 @@ pub fn stored[T](base: i64, disp: i64, source: i64) -> code[T] {
 }
 
 pub fn loaded_from_index[T](target: i64, base: i64, index: i64, width: width, signed: bool, disp: i64) -> code[T] {
-  let opcode = match width {
-    w8() => if signed { "\x0F\xBE" } else { "\x0F\xB6" },
-    w16() => if signed { "\x0F\xBF" } else { "\x0F\xB7" },
-    w32() => if signed { "\x63" } else { load_opcode },
-    w64() => load_opcode
-  };
-  (lea_rex(signed or width == w64(), target, index, base) ++ opcode ++ indexed_operand(target, base, index, width, disp)).raw()
+  (lea_rex(signed or width == w64(), target, index, base) ++ small_load_opcode(width, signed) ++ indexed_operand(target, base, index, width, disp)).raw()
 }
 test loaded_from_index_fills_the_whole_register_from_a_small_item {
   loaded_from_index[i64](register_rax, register_rax, register_rcx, w32(), true, 16) == "\x48\x63\x44\x88\x10".raw()

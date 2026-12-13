@@ -1,10 +1,12 @@
 const result_field_mark = "%r"
 
-pub record case_shape { form: block_form@compiler/check/checked, case_index: i64, fields: i64 }
+pub record case_shape { form: block_form@compiler/check/checked, case_index: i64,
+  places: list[field_place@compiler/check/checked] }
 
 union leaf_kind { l_make(count: i64), l_case(shape: case_shape), l_param(name: bytes), l_call(label: bytes), l_other() }
 
-pub record field_plan { counts: ordered_map@std/collections/ordered_map[bytes, i64], forced: ordered_map@std/collections/ordered_map[bytes, list[bytes]], cased: ordered_map@std/collections/ordered_map[bytes, list[case_shape]] }
+pub record field_plan { counts: ordered_map@std/collections/ordered_map[bytes, i64], forced: ordered_map@std/collections/ordered_map[bytes, list[bytes]], cased: ordered_map@std/collections/ordered_map[bytes, list[case_shape]],
+  places: ordered_map@std/collections/ordered_map[bytes, list[field_place@compiler/check/checked]] }
 
 fn slot_count(self: list[placed_atom@compiler/ir/tree], slot: i64) -> bool {
   match self {
@@ -35,7 +37,7 @@ fn complete_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collect
       } else { missing() },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
       | v_switch(_, _) => missing()
   }
 }
@@ -44,11 +46,11 @@ fn case_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections
   match self.kind {
     v_make(form, case_index, fields) =>
       if form.is_case() and fields.every_slot(0) and not fields.any_ymm_field(ymm_vars) {
-        found(value: case_shape(form: form, case_index: case_index, fields: fields.len()))
+        found(value: case_shape(form: form, case_index: case_index, places: fields.sorted_by(|f| f.slot).mapped(|f| f.place)))
       } else { missing() },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
       | v_switch(_, _) => missing()
   }
 }
@@ -66,7 +68,8 @@ fn make_leaf(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections
 fn shifted(self: list[placed_atom@compiler/ir/tree], by: i64) -> list[placed_atom@compiler/ir/tree] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: placed_atom@compiler/ir/tree(slot: head.slot + by, value: head.value), tail: tail.shifted(by))
+    cons(head, tail) => cons(head: placed_atom@compiler/ir/tree(slot: head.slot + by, place: word_place@compiler/check/checked(head.slot + by),
+      value: head.value), tail: tail.shifted(by))
   }
 }
 
@@ -74,12 +77,12 @@ fn as_returned(self: value@compiler/ir/tree) -> value@compiler/ir/tree {
   match self.kind {
     v_make(form, case_index, fields) => if not form.is_case() { self } else {
       value@compiler/ir/tree(at: self.at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0,
-        fields: cons(head: placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: self.at, kind: a_int@compiler/ir/tree(value: case_index))),
+        fields: cons(head: placed_atom@compiler/ir/tree(slot: 0, place: word_place@compiler/check/checked(0), value: atom@compiler/ir/tree(at: self.at, kind: a_int@compiler/ir/tree(value: case_index))),
           tail: fields.shifted(union_tag_words@compiler/check/checked))))
     },
     v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _)
+      | v_world(_, _, _, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _)
       | v_switch(_, _) => self
   }
 }
@@ -111,59 +114,62 @@ fn binds(self: list[step@compiler/ir/tree], name: bytes) -> bool {
   }
 }
 
-fn field_reads(self: bytes, at: pos@compiler/source, slot: i64, count: i64) -> list[step@compiler/ir/tree] {
-  if slot == count { [] } else {
-    cons(head: st_let@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text(), made: true,
-      value: value@compiler/ir/tree(at: at, kind: v_get@compiler/ir/tree(target: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: self)), index: slot,
-        offset: scalar_field_offset@compiler/check/checked(record_form@compiler/check/checked(), slot), ymm: false))),
-      tail: self.field_reads(at, slot + 1, count))
+fn field_reads(self: bytes, at: pos@compiler/source, slot: i64, places: list[field_place@compiler/check/checked]) -> list[step@compiler/ir/tree] {
+  match places {
+    nil() => [],
+    cons(place, later) => cons(head: st_let@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text(), made: true,
+      value: value@compiler/ir/tree(at: at, kind: v_get@compiler/ir/tree(target: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: self)),
+        index: slot, place: place))),
+      tail: self.field_reads(at, slot + 1, later))
   }
 }
 
-fn read_fields(self: bytes, at: pos@compiler/source, slot: i64, count: i64) -> list[placed_atom@compiler/ir/tree] {
-  if slot == count { [] } else {
-    cons(head: placed_atom@compiler/ir/tree(slot: slot, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))),
-      tail: self.read_fields(at, slot + 1, count))
+fn read_fields(self: bytes, at: pos@compiler/source, slot: i64, places: list[field_place@compiler/check/checked]) -> list[placed_atom@compiler/ir/tree] {
+  match places {
+    nil() => [],
+    cons(place, later) => cons(head: placed_atom@compiler/ir/tree(slot: slot, place: place,
+      value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: self ++ result_field_mark ++ slot.to_text()))),
+      tail: self.read_fields(at, slot + 1, later))
   }
 }
 
-fn returned_as_fields(self: term@compiler/ir/tree, params: list[bytes], count: i64) -> term@compiler/ir/tree {
+fn returned_as_fields(self: term@compiler/ir/tree, params: list[bytes], places: list[field_place@compiler/check/checked]) -> term@compiler/ir/tree {
   match self.result.kind {
     v_if(cond, then_term, else_term) => term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at,
-      kind: v_if@compiler/ir/tree(cond: cond, then_term: then_term.returned_as_fields(params, count),
-        else_term: else_term.returned_as_fields(params, count)))),
+      kind: v_if@compiler/ir/tree(cond: cond, then_term: then_term.returned_as_fields(params, places),
+        else_term: else_term.returned_as_fields(params, places)))),
     v_switch(scrutinee, arms) => term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at,
-      kind: v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: arms.arms_returned_as_fields(params, count)))),
+      kind: v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: arms.arms_returned_as_fields(params, places)))),
     v_block(body) => term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at,
-      kind: v_block@compiler/ir/tree(body: body.returned_as_fields(params, count)))),
+      kind: v_block@compiler/ir/tree(body: body.returned_as_fields(params, places)))),
     v_atom(a) => match a.kind {
       a_var(name) => match self.steps.make_bound_last(name, empty_ordered_map@std/collections/ordered_map(), missing()) {
         found(made) => term@compiler/ir/tree(steps: self.steps, result: made.as_returned()),
         missing() => if params.contains(name) and not self.steps.binds(name) {
           term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at, kind: v_block@compiler/ir/tree(body: term@compiler/ir/tree(
-            steps: name.field_reads(a.at, 0, count),
+            steps: name.field_reads(a.at, 0, places),
             result: value@compiler/ir/tree(at: self.result.at, kind: v_make@compiler/ir/tree(form: record_form@compiler/check/checked(), case_index: 0,
-              fields: name.read_fields(a.at, 0, count)))))))
+              fields: name.read_fields(a.at, 0, places)))))))
         } else { self }
       },
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => self
     },
     v_make(_, _, _) => term@compiler/ir/tree(steps: self.steps, result: self.result.as_returned()),
-    v_region(body, kept, loose) => if loose > 0 {
+    v_region(body, kept, loose) => if loose != [] {
       term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at,
-        kind: v_region@compiler/ir/tree(body: body.returned_as_fields(params, count), kept: kept, loose: loose)))
+        kind: v_region@compiler/ir/tree(body: body.returned_as_fields(params, places), kept: kept, loose: loose)))
     } else { self },
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_get(_, _, _, _) => self
+      | v_world(_, _, _, _, _) | v_get(_, _, _) => self
   }
 }
 
-fn arms_returned_as_fields(self: list[ir_arm@compiler/ir/tree], params: list[bytes], count: i64) -> list[ir_arm@compiler/ir/tree] {
+fn arms_returned_as_fields(self: list[ir_arm@compiler/ir/tree], params: list[bytes], places: list[field_place@compiler/check/checked]) -> list[ir_arm@compiler/ir/tree] {
   match self {
     nil() => [],
     cons(head, tail) => cons(head: ir_arm@compiler/ir/tree(cases: head.cases,
-      body: head.body.returned_as_fields(params, count)), tail: tail.arms_returned_as_fields(params, count))
+      body: head.body.returned_as_fields(params, places)), tail: tail.arms_returned_as_fields(params, places))
   }
 }
 
@@ -182,7 +188,7 @@ fn whole_use(self: atom@compiler/ir/tree, names: list[bytes]) -> bool {
 
 fn whole_use(self: value@compiler/ir/tree, names: list[bytes]) -> bool {
   match self.kind {
-    v_get(_, _, _, _) => false,
+    v_get(_, _, _) => false,
     v_switch(_, arms) => arms.whole_use(names),
     others => derived self.whole_use(names)
   }
@@ -202,7 +208,7 @@ fn alias_source(self: value@compiler/ir/tree, names: list[bytes]) -> bool {
     v_atom(a) => a.whole_use(names),
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
       | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _)
       | v_region(_, _, _) | v_switch(_, _) => false
   }
 }

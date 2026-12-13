@@ -313,34 +313,43 @@ pub fn placed_atoms(self: list[placed_atom@compiler/ir/tree]) -> list[atom@compi
   }
 }
 
-pub fn const_make_fields(fields: list[placed_atom@compiler/ir/tree], slot: i64) -> maybe[bytes] {
-  match fields {
-    nil() => found(value: ""),
-    cons(head, tail) => if head.slot != slot { missing() } else {
-      let word_bytes: maybe[bytes] = match head.value.kind {
-        a_int(n) => found(value: n.imm64@compiler/codegen/x86()),
-        a_bool(b) => found(value: b.bool_value().imm64@compiler/codegen/x86()),
-        a_bytes(_) | a_fn(_) | a_var(_) => missing()
-      };
-      match word_bytes {
-        missing() => missing(),
-        found(w) => match const_make_fields(tail, slot + 1) {
-          missing() => missing(),
-          found(rest) => found(value: w ++ rest)
-        }
-      }
+fn zeros(count: i64) -> bytes { if count <= 0 { "" } else { "\x00" ++ zeros(count - 1) } }
+
+fn const_fields_after(self: list[placed_atom@compiler/ir/tree], done: bytes) -> maybe[bytes] {
+  match self {
+    nil() => found(value: done),
+    cons(head, tail) => {
+      let number = head.value.const_number()?;
+      tail.const_fields_after(done ++ zeros(head.place.offset - done.len())
+        ++ number.imm64@compiler/codegen/x86().slice(0, head.place.stored.stored_size()))
     }
+  }
+}
+
+fn const_number(self: atom@compiler/ir/tree) -> maybe[i64] {
+  match self.kind {
+    a_int(n) => found(value: n),
+    a_bool(b) => found(value: b.bool_value()),
+    a_bytes(_) | a_fn(_) | a_var(_) => missing()
   }
 }
 
 pub fn const_make_bytes(form: block_form@compiler/check/checked, case_index: i64, fields: list[placed_atom@compiler/ir/tree]) -> maybe[bytes] {
   if fields == [] { missing() }
   else {
-    match const_make_fields(fields, 0) {
-      missing() => missing(),
-      found(body) => found(value: if form.has_number() { case_index.imm64@compiler/codegen/x86() ++ body } else { body })
-    }
+    let number = case_index.imm64@compiler/codegen/x86().slice(0, form.tag_bytes());
+    let filled = fields.sorted_by(|f| f.place.offset).const_fields_after(number)?;
+    let size = fields.mapped(|f| f.place).placed_size@compiler/check/checked(form.tag_bytes());
+    found(value: filled ++ zeros(size - filled.len()))
   }
+}
+test const_make_bytes_puts_each_field_at_its_place {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let field: fn(i64, i64, stored_as@compiler/check/checked) -> placed_atom@compiler/ir/tree = |value, offset, stored|
+    placed_atom@compiler/ir/tree(slot: 0, place: field_place@compiler/check/checked(offset: offset, stored: stored),
+      value: atom@compiler/ir/tree(at: at, kind: a_int@compiler/ir/tree(value: value)));
+  const_make_bytes(numbered_case_form@compiler/check/checked(), 2, [field(-1, 8, as_word@compiler/check/checked()), field(7, 6, as_u8@compiler/check/checked())])
+    == found(value: "\x02\x00\x00\x00\x00\x00\x07\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF")
 }
 
 pub fn return_registers() -> list[i64] {

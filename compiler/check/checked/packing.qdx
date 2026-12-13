@@ -1,0 +1,124 @@
+pub union stored_as { as_u8(), as_i8(), as_u16(), as_i16(), as_u32(), as_i32(), as_word(), as_vector() }
+
+pub record field_place { offset: i64, stored: stored_as }
+
+const vector_bytes = 32
+
+pub fn word_place(index: i64) -> field_place { field_place(offset: index * word_size@core/machine, stored: as_word()) }
+
+pub fn is_vector(self: stored_as) -> bool { self == as_vector() }
+
+pub fn stored_number(kind: int_kind@compiler/source) -> stored_as {
+  match kind {
+    ik_u8() => as_u8(),
+    ik_i8() => as_i8(),
+    ik_u16() => as_u16(),
+    ik_i16() => as_i16(),
+    ik_u32() => as_u32(),
+    ik_i32() => as_i32(),
+    ik_u64() | ik_i64() => as_word()
+  }
+}
+
+pub fn stored_size(self: stored_as) -> i64 {
+  match self {
+    as_u8() | as_i8() => 1,
+    as_u16() | as_i16() => 2,
+    as_u32() | as_i32() => 4,
+    as_word() => word_size@core/machine,
+    as_vector() => vector_bytes
+  }
+}
+
+pub fn aligned_up(self: i64, align: i64) -> i64 {
+  (self + align - 1) & (~(align - 1))
+}
+test aligned_up_rounds_to_power_of_two {
+  0.aligned_up(8) == 0
+    and 1.aligned_up(8) == 8
+    and 8.aligned_up(8) == 8
+    and 9.aligned_up(8) == 16
+    and 8.aligned_up(32) == 32
+    and 32.aligned_up(32) == 32
+    and 33.aligned_up(32) == 64
+}
+
+record slot_stored { slot: i64, stored: stored_as }
+
+record slot_placed { slot: i64, place: field_place }
+
+record packing { gap_start: i64, gap_end: i64, end: i64, placed: list[slot_placed] }
+
+fn with_slots(self: list[stored_as], slot: i64) -> list[slot_stored] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: slot_stored(slot: slot, stored: head), tail: tail.with_slots(slot + 1))
+  }
+}
+
+fn with_placed(self: packing, field: slot_stored, offset: i64) -> packing {
+  self with { placed: cons(head: slot_placed(slot: field.slot, place: field_place(offset: offset, stored: field.stored)),
+    tail: self.placed) }
+}
+
+fn with_field(self: packing, field: slot_stored) -> packing {
+  let size = field.stored.stored_size();
+  let in_gap = self.gap_end - size;
+  if in_gap >= self.gap_start { self.with_placed(field, in_gap) with { gap_end: in_gap } }
+  else {
+    let offset = self.end.aligned_up(size);
+    let placed = self.with_placed(field, offset) with { end: offset + size };
+    if offset > self.end { placed with { gap_start: self.end, gap_end: offset } } else { placed }
+  }
+}
+
+pub fn packed_places(self: list[stored_as], start: i64) -> list[field_place] {
+  if self.all(|s| s == as_word()) { self.word_places(start) }
+  else {
+    self.with_slots(0)
+      .sorted_by(|f| (-f.stored.stored_size(), f.slot))
+      .folded(packing(gap_start: 0, gap_end: 0, end: start, placed: []), |p, f| p.with_field(f))
+      .placed.sorted_by(|p| p.slot).mapped(|p| p.place)
+  }
+}
+test packed_places_puts_the_largest_fields_first {
+  [as_u8(), as_word(), as_i32(), as_u8()].packed_places(0).mapped(|p| p.offset) == [12, 0, 8, 13]
+}
+test packed_places_fills_the_word_of_the_case_number_with_small_fields {
+  [as_word(), as_u8(), as_u32()].packed_places(1).mapped(|p| p.offset) == [8, 3, 4]
+    and [as_u32(), as_u32()].packed_places(1).mapped(|p| p.offset) == [4, 8]
+}
+test packed_places_fills_the_room_before_a_vector {
+  [as_word(), as_vector(), as_word()].packed_places(1).mapped(|p| p.offset) == [24, 32, 16]
+}
+
+pub fn word_places(self: list[stored_as], start: i64) -> list[field_place] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let stored = if head.is_vector() { head } else { as_word() };
+      let at = start.aligned_up(stored.stored_size());
+      cons(head: field_place(offset: at, stored: stored), tail: tail.word_places(at + stored.stored_size()))
+    }
+  }
+}
+test word_places_gives_each_field_a_word_in_the_order_they_are_declared {
+  [as_u8(), as_vector(), as_u8()].word_places(8) == [
+    field_place(offset: 8, stored: as_word()),
+    field_place(offset: 32, stored: as_vector()),
+    field_place(offset: 64, stored: as_word())
+  ]
+}
+
+pub fn placed_size(self: list[field_place], start: i64) -> i64 {
+  let end = self.folded(start, |end, p| end.larger_of(p.offset + p.stored.stored_size()));
+  end.aligned_up(self.folded(word_size@core/machine, |align, p| align.larger_of(p.stored.stored_size())))
+}
+test placed_size_rounds_a_block_up_to_its_largest_field_and_at_least_a_word {
+  [as_u8(), as_u8()].packed_places(0).placed_size(0) == 8
+    and [].placed_size(0) == 0
+    and [as_word(), as_u8()].packed_places(1).placed_size(1) == 16
+    and [as_vector(), as_u8()].packed_places(0).placed_size(0) == 64
+}
+
+fn larger_of(self: i64, other: i64) -> i64 { if self > other { self } else { other } }
