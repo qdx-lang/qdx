@@ -12,7 +12,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `b.len()` | `i64` | The number of bytes in `b`. Given a `vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
 | `empty_vec[T]()` | `vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
-| `vec_with_capacity[T](cap: i64)` | `vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative. | One allocation. |
+| `vec_with_capacity[T](cap: i64)` | `vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative, or more than memory can hold. | One allocation. |
 | `v.vec_at(index: i64)` | `T` | The item of `v` at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
 | `v.vec_with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
 | `v.vec_pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |

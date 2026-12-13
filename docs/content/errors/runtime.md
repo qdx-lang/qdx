@@ -68,7 +68,7 @@ Check the index against `len` or `arg_count()` first.
 error: out of memory
 ```
 
-Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. Wrap temporary work in a [region]({{< relref "/language/regions" >}}) so its memory is given back.
+Raised when the program needs more heap and the kernel will not give it, for example because of a limit set with `ulimit -d`. It has no position, because any allocation can raise it. A `vec_with_capacity` whose items would not fit in the addresses a program has raises it without asking the kernel. Wrap temporary work in a [region]({{< relref "/language/regions" >}}) so its memory is given back.
 
 ## this program needs an x86-64-v3 processor and Linux 5.14 or later
 
