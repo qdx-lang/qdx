@@ -46,14 +46,79 @@ pub fn same_layout(self: list[ir_case@compiler/ir/tree]) -> bool {
   }
 }
 
-pub fn tag_dispatch(self: list[ir_case@compiler/ir/tree], arm_size: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub union block_test { by_its_number(), as_any_but(number: i64), from_lowest(address: i64) }
+
+pub record case_word { loaded: code@compiler/codegen/x86[destination@compiler/codegen/destination], register: i64, blocks: block_test }
+
+record case_check { compared: code@compiler/codegen/x86[destination@compiler/codegen/destination], hit: bytes, miss: bytes }
+
+fn has_fields(self: ir_case@compiler/ir/tree) -> bool { self.offsets != [] }
+
+fn past_every_number(self: list[ir_case@compiler/ir/tree]) -> i64 {
+  self.folded(0, |past, c| if c.case_index >= past { c.case_index + 1 } else { past })
+}
+
+fn block_test_beside(numbers: list[ir_case@compiler/ir/tree]) -> block_test {
+  match numbers {
+    nil() => from_lowest(address: 0),
+    cons(only, later) => match later {
+      nil() => as_any_but(number: only.case_index),
+      cons(_, _) => from_lowest(address: numbers.past_every_number())
+    }
+  }
+}
+
+pub fn case_word_of(self: subject, cases: list[ir_case@compiler/ir/tree]) -> case_word {
+  let rax = register_rax@compiler/codegen/x86;
+  let numbers = cases.filtered(|c| not c.has_fields());
+  if cases.len() - numbers.len() <= 1 {
+    let test = block_test_beside(numbers);
+    match self {
+      in_subject_register(number) => case_word(loaded: c_empty(), register: number, blocks: test),
+      in_subject_frame(slot) => case_word(loaded: mov_rax_from_frame@compiler/codegen/x86(slot), register: rax, blocks: test)
+    }
+  } else {
+    let from_block = field_into@compiler/codegen/x86[destination@compiler/codegen/destination](rax, rax, 0);
+    let loaded = if numbers == [] { self.word_into(rax, 0) } else {
+      self.itself_into(rax).seq4(compared_with_number@compiler/codegen/x86(rax, numbers.past_every_number()),
+        jump_over@compiler/codegen/x86(if_below@compiler/codegen/x86, from_block.size()), from_block)
+    };
+    case_word(loaded: loaded, register: rax, blocks: by_its_number())
+  }
+}
+
+fn itself_into(self: subject, target: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match self {
+    in_subject_frame(slot) => mov_register_from_frame@compiler/codegen/x86(target, slot),
+    in_subject_register(number) => mov_registers@compiler/codegen/x86(target, number)
+  }
+}
+
+fn check_of(self: case_word, c: ir_case@compiler/ir/tree) -> case_check {
+  let number_check = case_check(compared: compared_with_number@compiler/codegen/x86(self.register, c.case_index),
+    hit: if_zero@compiler/codegen/x86, miss: if_not_zero@compiler/codegen/x86);
+  if not c.has_fields() { number_check } else {
+    match self.blocks {
+      by_its_number() => number_check,
+      as_any_but(number) => case_check(compared: compared_with_number@compiler/codegen/x86(self.register, number),
+        hit: if_not_zero@compiler/codegen/x86, miss: if_zero@compiler/codegen/x86),
+      from_lowest(address) => case_check(compared: compared_with_number@compiler/codegen/x86(self.register, address),
+        hit: if_above_or_equal@compiler/codegen/x86, miss: if_below@compiler/codegen/x86)
+    }
+  }
+}
+
+pub fn arm_chosen(self: case_word, cases: list[ir_case@compiler/ir/tree], arm_size: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match cases {
     nil() => c_empty(),
-    cons(head, tail) => match tail {
-      nil() => cmp_rax_number@compiler/codegen/x86(head.case_index).seq(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, arm_size)),
-      cons(_, _) => {
-        let rest = tail.tag_dispatch(arm_size);
-        cmp_rax_number@compiler/codegen/x86(head.case_index).seq3(jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, rest.size()), rest)
+    cons(head, tail) => {
+      let check = self.check_of(head);
+      match tail {
+        nil() => check.compared.seq(jump_over@compiler/codegen/x86(check.miss, arm_size)),
+        cons(_, _) => {
+          let rest = self.arm_chosen(tail, arm_size);
+          check.compared.seq3(jump_over@compiler/codegen/x86(check.hit, rest.size()), rest)
+        }
       }
     }
   }
@@ -136,24 +201,25 @@ fn fields_into_targets(self: fn_info@compiler/codegen/function/state, canonical:
 
 pub record stub_chain { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], before_body: i64 }
 
-pub fn general_stubs(self: fn_info@compiler/codegen/function/state, cases: list[ir_case@compiler/ir/tree], canonical: list[bytes], from: subject,
+pub fn general_stubs(self: fn_info@compiler/codegen/function/state, word: case_word, cases: list[ir_case@compiler/ir/tree], canonical: list[bytes], from: subject,
   slots: ordered_map@std/collections/ordered_map[bytes, i64], shared_body_size: i64, is_last: bool) -> stub_chain {
   match cases {
     nil() => stub_chain(code: c_empty(), before_body: 0),
     cons(head, tail) => {
       let stub = self.fields_into_targets(canonical, head, from, slots);
+      let check = word.check_of(head);
       match tail {
         nil() => if is_last {
           stub_chain(code: stub, before_body: stub.size())
         } else {
-          let check = cmp_rax_number@compiler/codegen/x86(head.case_index)
-            .seq3(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, stub.size() + shared_body_size), stub);
-          stub_chain(code: check, before_body: check.size())
+          let checked = check.compared
+            .seq3(jump_over@compiler/codegen/x86(check.miss, stub.size() + shared_body_size), stub);
+          stub_chain(code: checked, before_body: checked.size())
         },
         cons(_, _) => {
-          let rest = self.general_stubs(tail, canonical, from, slots, shared_body_size, is_last);
+          let rest = self.general_stubs(word, tail, canonical, from, slots, shared_body_size, is_last);
           let hit = stub.seq(jmp_over@compiler/codegen/x86(rest.before_body));
-          let whole = cmp_rax_number@compiler/codegen/x86(head.case_index).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, hit.size()), hit, rest.code);
+          let whole = check.compared.seq4(jump_over@compiler/codegen/x86(check.miss, hit.size()), hit, rest.code);
           stub_chain(code: whole, before_body: whole.size())
         }
       }

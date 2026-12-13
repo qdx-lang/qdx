@@ -28,12 +28,12 @@ fn main() -> i64 {
 ```
 
 ```output
-6 80
+6 72
 ```
 
-The region made 100,004 list cells. Only the four that make up its value are kept: three cells of 24 bytes and the end of the list, 8 bytes.
+The region made 100,003 list cells. Only the three that make up its value are kept, at 24 bytes each. The end of the list, `ints_end()`, has no fields, so it is a number and takes no memory.
 
-- The value can have any type. A value of an integer type, `bool`, `never`, `entity` or a world keeps nothing.
+- The value can have any type. A value of an integer type, `bool`, `never`, `entity`, a world or a union whose cases have no fields keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.
 - Leaving a region does not clear the space the region used. When the value stays on the heap, it reserves scratch memory of twice what the region used (plus a bitmap of one bit per word), copies the kept part once, and moves it down to the mark. When the value stays off the heap, such as an `i64` or a world, it reserves nothing.
 - Removing a region never changes what a program computes, only how much memory it holds. To see what each region uses and keeps, compile with [`--profile-regions`]({{< relref "/tools/commands#profile-regions" >}}).

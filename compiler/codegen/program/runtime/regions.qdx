@@ -18,18 +18,18 @@ pub fn is_fn_copy(self: ty@compiler/source) -> bool {
   }
 }
 
-fn capacity_trimmed(self: ty@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  match self {
+fn capacity_trimmed(self: shapes@compiler/check/checked, t: ty@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match t {
     t_vec(elem) => loaded@compiler/codegen/x86(register_rdx@compiler/codegen/x86, register_r11@compiler/codegen/x86, 0)
-      .seq3(room_of_whole_words@compiler/codegen/places(register_rdx@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)),
+      .seq3(room_of_whole_words@compiler/codegen/places(register_rdx@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(self.stored_type(elem))),
         stored@compiler/codegen/x86(register_r11@compiler/codegen/x86, vec_cap_disp@compiler/codegen/places, register_rdx@compiler/codegen/x86)),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _) | t_union(_, _) | t_world(_)
       | t_param(_) | t_fn(_, _) | t_simd(_) | t_tuple(_) => c_empty()
   }
 }
 
-fn vec_block_size(length: i64, elem: ty@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let shift = vec_elem_shift@compiler/codegen/places(elem);
+fn vec_block_size(self: shapes@compiler/check/checked, length: i64, elem: ty@compiler/source) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let shift = vec_elem_shift@compiler/codegen/places(self.stored_type(elem));
   room_of_whole_words@compiler/codegen/places(length, shift)
     .seq3(shifted_into@compiler/codegen/x86(length, shift_left_kind@compiler/codegen/x86, shift),
       plus_number@compiler/codegen/x86(length, vec_hdr@compiler/codegen/places))
@@ -72,7 +72,7 @@ pub fn copy_routine(self: shapes@compiler/check/checked, t: ty@compiler/source) 
     .seq4(minus@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rbx@compiler/codegen/x86), shifted_into@compiler/codegen/x86(register_rsi@compiler/codegen/x86, shift_right_zero_kind@compiler/codegen/x86, word_shift@compiler/codegen/x86),
     bit_set_at_r8_rsi());
   let fresh = if t.is_fn_copy() { closure_fresh() } else {
-    self.block_size_in_rcx(t).seq5(copy_block, t.capacity_trimmed(), record_block, add_r11_rcx@compiler/codegen/x86().seq(mov_rax_rdx@compiler/codegen/x86()))
+    self.block_size_in_rcx(t).seq5(copy_block, self.capacity_trimmed(t), record_block, add_r11_rcx@compiler/codegen/x86().seq(mov_rax_rdx@compiler/codegen/x86()))
   };
   let found = mov_rax_at_rax().seq(ret@compiler/codegen/x86());
   let inside = mov_rdx_rax@compiler/codegen/x86()
@@ -92,7 +92,7 @@ pub fn block_size_in_rcx(self: shapes@compiler/check/checked, t: ty@compiler/sou
     t_bytes() => mov_rcx_at_rax@compiler/codegen/x86()
       .seq3(add_rcx_imm8@compiler/codegen/x86(bytes_block_rounding),
       and_rcx_imm8@compiler/codegen/x86(-word)),
-    t_vec(elem) => mov_rcx_at_rax@compiler/codegen/x86().seq(vec_block_size(register_rcx@compiler/codegen/x86, elem)),
+    t_vec(elem) => mov_rcx_at_rax@compiler/codegen/x86().seq(self.vec_block_size(register_rcx@compiler/codegen/x86, elem)),
     t_never() => panic("never reached a region copy"),
     t_entity() => panic("an entity reached a region copy"),
     t_pointer() => panic("a pointer reached a region copy"),
@@ -102,11 +102,23 @@ pub fn block_size_in_rcx(self: shapes@compiler/check/checked, t: ty@compiler/sou
     t_param(_) => panic("a type parameter reached a region copy"),
     t_fn(_, _) => panic("a function reached a region copy"),
     t_simd(_) => panic("a simd vector reached a region copy"),
-    t_union(name, args) => mov_rdx_at_rax@compiler/codegen/x86().seq(self.case_sizes_in_rcx(self.cases_of(name, args), 0))
+    t_union(name, args) => mov_rdx_at_rax@compiler/codegen/x86().seq(self.case_sizes_in_rcx(self.cases_of(name, args).cases_with_fields(0)))
   }
 }
 
-pub fn case_sizes_in_rcx(self: shapes@compiler/check/checked, cases: list[case_decl@compiler/source], index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+record numbered_case { number: i64, fields: list[param@compiler/source] }
+
+fn cases_with_fields(self: list[case_decl@compiler/source], number: i64) -> list[numbered_case] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let later = tail.cases_with_fields(number + 1);
+      if head.fields == [] { later } else { cons(head: numbered_case(number: number, fields: head.fields), tail: later) }
+    }
+  }
+}
+
+fn case_sizes_in_rcx(self: shapes@compiler/check/checked, cases: list[numbered_case]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match cases {
     nil() => c_empty(),
     cons(head, tail) => {
@@ -114,9 +126,9 @@ pub fn case_sizes_in_rcx(self: shapes@compiler/check/checked, cases: list[case_d
       match tail {
         nil() => set_size,
         cons(_, _) => {
-          let rest = self.case_sizes_in_rcx(tail, index + 1);
+          let rest = self.case_sizes_in_rcx(tail);
           let this_case = set_size.seq(jmp_over@compiler/codegen/x86(rest.size()));
-          cmp_rdx_imm32@compiler/codegen/x86(index).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, this_case.size()), this_case, rest)
+          cmp_rdx_imm32@compiler/codegen/x86(head.number).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, this_case.size()), this_case, rest)
         }
       }
     }
@@ -154,11 +166,11 @@ pub fn scan_body(self: shapes@compiler/check/checked, t: ty@compiler/source) -> 
     },
     t_union(name, args) => mov_rdx_at_rsp@compiler/codegen/x86()
       .seq3(mov_rax_at_rdx@compiler/codegen/x86(),
-      self.case_scans(self.cases_of(name, args), 0))
+      self.case_scans(self.cases_of(name, args).cases_with_fields(0)))
   }
 }
 
-pub fn case_scans(self: shapes@compiler/check/checked, cases: list[case_decl@compiler/source], index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+fn case_scans(self: shapes@compiler/check/checked, cases: list[numbered_case]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match cases {
     nil() => c_empty(),
     cons(head, tail) => {
@@ -168,9 +180,9 @@ pub fn case_scans(self: shapes@compiler/check/checked, cases: list[case_decl@com
       match tail {
         nil() => this_scan,
         cons(_, _) => {
-          let rest = self.case_scans(tail, index + 1);
+          let rest = self.case_scans(tail);
           let this_case = this_scan.seq(jmp_over@compiler/codegen/x86(rest.size()));
-          cmp_rax_number@compiler/codegen/x86(index).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, this_case.size()), this_case, rest)
+          cmp_rax_number@compiler/codegen/x86(head.number).seq4(jump_over@compiler/codegen/x86(if_not_zero@compiler/codegen/x86, this_case.size()), this_case, rest)
         }
       }
     }
@@ -310,7 +322,7 @@ pub fn scan_vec_body(self: shapes@compiler/check/checked, elem: ty@compiler/sour
   if not self.moves_blocks@compiler/codegen/places(elem) {
     mov_rdx_at_rsp@compiler/codegen/x86()
       .seq3(loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_rdx@compiler/codegen/x86, 0),
-        vec_block_size(register_rax@compiler/codegen/x86, elem))
+        self.vec_block_size(register_rax@compiler/codegen/x86, elem))
   } else {
     let setup = mov_rdx_at_rsp@compiler/codegen/x86()
       .seq6(loaded@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_rdx@compiler/codegen/x86, 0),

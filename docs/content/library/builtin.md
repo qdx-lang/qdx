@@ -55,7 +55,7 @@ fn main() -> i64 { i64("abc".byte_at(3)) }
 
 ## Dynamic arrays
 
-In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` four and an `i64` eight. A record, a union value or `bytes` takes eight for its address.
+In `core/vec.qdx`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
