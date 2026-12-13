@@ -204,7 +204,7 @@ fn record_field_info(self: shapes@compiler/check/checked, of: ty@compiler/source
     t_tuple(items) => field_info_in(self.tuple_block_layout(items).fields, index),
     t_int(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_)
       | t_union(_, _) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) =>
-      got_field_info(offset: scalar_field_offset@compiler/check/checked(false, index), ymm: false)
+      got_field_info(offset: scalar_field_offset@compiler/check/checked(record_form@compiler/check/checked(), index), ymm: false)
   }
 }
 
@@ -232,7 +232,7 @@ fn field_ymms(self: list[field_layout@compiler/check/checked]) -> list[bool] {
 fn scalar_case_offsets(self: list[bytes], index: i64) -> list[i64] {
   match self {
     nil() => [],
-    cons(_, tail) => cons(head: scalar_field_offset@compiler/check/checked(true, index),
+    cons(_, tail) => cons(head: scalar_field_offset@compiler/check/checked(numbered_case_form@compiler/check/checked(), index),
       tail: tail.scalar_case_offsets(index + 1))
   }
 }
@@ -251,8 +251,8 @@ fn lower_cases(self: list[case_match@compiler/check/checked], shapes: shapes@com
     cons(head, tail) => {
       let c = match of {
         t_union(name, args) => {
-          let decl = shapes.cases_of(name, args).case_at(head.case_index);
-          let layout = shapes.case_block_layout(decl.fields);
+          let cases = shapes.cases_of(name, args);
+          let layout = shapes.case_block_layout(cases.form_of_case@compiler/check/checked(head.case_index), cases.case_at(head.case_index).fields);
           ir_case@compiler/ir/tree(case_index: head.case_index, binders: head.binders,
             offsets: layout.fields.field_offsets(), ymm: layout.fields.field_ymms())
         },
@@ -286,7 +286,7 @@ fn ok_bool_term(at: pos@compiler/source, flag: bool, sh: try_shape@compiler/chec
   let bool_name = fresh_lower_name();
   let val = value@compiler/ir/tree(at: at, kind: v_atom@compiler/ir/tree(a: atom@compiler/ir/tree(at: at, kind: a_bool@compiler/ir/tree(value: flag))));
   term@compiler/ir/tree(steps: [st_let@compiler/ir/tree(name: bool_name, made: true, value: val)],
-    result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(tagged: true, case_index: sh.ok_index,
+    result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: sh.forms.ok, case_index: sh.ok_index,
       fields: [placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: bool_name)))])))
 }
 
@@ -430,8 +430,8 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
     k_world(op, name, component_index, layout, args) =>
       self.valued(v_world@compiler/ir/tree(op: op, name: name, component_index: component_index,
         layout: layout, args: args.lower_atoms(env))),
-    k_make(tagged, case_index, fields) =>
-      self.valued(v_make@compiler/ir/tree(tagged: tagged, case_index: case_index, fields: fields.lower_placed(env))),
+    k_make(form, case_index, fields) =>
+      self.valued(v_make@compiler/ir/tree(form: form, case_index: case_index, fields: fields.lower_placed(env))),
     k_block(body) => {
       let body_sh: maybe[try_shape@compiler/check/checked] = match wrap_ok {
         found(sh) => found(value: sh.unwrapped()),
@@ -526,14 +526,14 @@ fn finish_wrapped(result: value@compiler/ir/tree, wrap_ok: maybe[try_shape@compi
       else {
         match result.kind {
           v_atom(a) => term@compiler/ir/tree(steps: [],
-            result: value@compiler/ir/tree(at: result.at, kind: v_make@compiler/ir/tree(tagged: true, case_index: sh.ok_index,
+            result: value@compiler/ir/tree(at: result.at, kind: v_make@compiler/ir/tree(form: sh.forms.ok, case_index: sh.ok_index,
               fields: [placed_atom@compiler/ir/tree(slot: 0, value: a)]))),
           v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _) | v_compare(_, _, _, _)
             | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _) | v_world(_, _, _, _, _)
             | v_make(_, _, _) | v_block(_) | v_get(_, _, _, _) | v_region(_, _, _) | v_switch(_, _) => {
             let val_name = fresh_lower_name();
             term@compiler/ir/tree(steps: [st_let@compiler/ir/tree(name: val_name, made: true, value: result)],
-              result: value@compiler/ir/tree(at: result.at, kind: v_make@compiler/ir/tree(tagged: true, case_index: sh.ok_index,
+              result: value@compiler/ir/tree(at: result.at, kind: v_make@compiler/ir/tree(form: sh.forms.ok, case_index: sh.ok_index,
                 fields: [placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: result.at, kind: a_var@compiler/ir/tree(name: val_name)))])))
           }
         }
@@ -543,22 +543,26 @@ fn finish_wrapped(result: value@compiler/ir/tree, wrap_ok: maybe[try_shape@compi
 
 fn try_err_term(at: pos@compiler/source, shape: try_shape@compiler/check/checked, err_name: bytes) -> term@compiler/ir/tree {
   if not shape.has_error {
-    term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(tagged: true, case_index: shape.err_index, fields: [])))
+    term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: shape.forms.err, case_index: shape.err_index, fields: [])))
   } else {
     match shape.wrap_case {
       missing() => term@compiler/ir/tree(steps: [],
-        result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(tagged: true, case_index: shape.err_index,
+        result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: shape.forms.err, case_index: shape.err_index,
           fields: [placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: err_name)))]))),
       found(wrap_idx) => {
         let wrap_name = fresh_lower_name();
         term@compiler/ir/tree(steps: [st_let@compiler/ir/tree(name: wrap_name, made: true,
-            value: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(tagged: true, case_index: wrap_idx,
+            value: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: shape.forms.wrapped, case_index: wrap_idx,
               fields: [placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: err_name)))])))],
-          result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(tagged: true, case_index: shape.err_index,
+          result: value@compiler/ir/tree(at: at, kind: v_make@compiler/ir/tree(form: shape.forms.err, case_index: shape.err_index,
             fields: [placed_atom@compiler/ir/tree(slot: 0, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: wrap_name)))])))
       }
     }
   }
+}
+
+fn only_field_offset(self: block_form@compiler/check/checked, field: ty@compiler/source) -> i64 {
+  self.tag_bytes().aligned_up@compiler/check/checked(if field.lives_in_ymm() { ymm_layout@compiler/check/checked().align } else { word_size@core/machine })
 }
 
 fn finish_term(raw: list[raw_step], result: value@compiler/ir/tree, wrap_ok: maybe[try_shape@compiler/check/checked]) -> term@compiler/ir/tree {
@@ -574,9 +578,9 @@ fn finish_term(raw: list[raw_step], result: value@compiler/ir/tree, wrap_ok: may
         let err_name = if shape.has_error { fresh_lower_name() } else { "" };
         let err_res = try_err_term(at, shape, err_name);
         let ok_ymm = shape.ok_type.lives_in_ymm();
-        let ok_off = if ok_ymm { 32 } else { union_tag_bytes@compiler/check/checked };
+        let ok_off = shape.forms.ok.only_field_offset(shape.ok_type);
         let err_ymm = shape.error_type.lives_in_ymm();
-        let err_off = if err_ymm { 32 } else { union_tag_bytes@compiler/check/checked };
+        let err_off = shape.forms.err.only_field_offset(shape.error_type);
         let err_binders: list[bytes] = if shape.has_error { [err_name] } else { [] };
         let err_offsets: list[i64] = if shape.has_error { [err_off] } else { [] };
         let err_ymms: list[bool] = if shape.has_error { [err_ymm] } else { [] };

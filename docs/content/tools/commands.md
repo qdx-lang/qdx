@@ -43,8 +43,8 @@ bootstrap/qdx run <program> --profile-regions [-- <argument>...]
 `--profile-regions` may appear anywhere before `--`, and cannot be given with `--count-instructions` or `--symbols`. The program it makes counts, for each [region]({{< relref "/language/regions" >}}) in the source, how many times it ran, how many bytes it used in all, the most it used in one run, and how many bytes its values kept. When `main` returns, it writes one line per region to standard error:
 
 ```text
-game.qdx:9:5: region runs 3, bytes used 1464, most at once 728, kept 0
-game.qdx:16:14: region runs 1, bytes used 2464, most at once 2464, kept 56
+game.qdx:9:5: region runs 3, bytes used 960, most at once 480, kept 0
+game.qdx:16:14: region runs 1, bytes used 1632, most at once 1632, kept 32
 ```
 
 The position is the `region` keyword. What an inner region keeps stays on the outer heap and counts toward the outer region's use, while what it freed does not. Lines come in the order the compiler wrote the regions, which puts an inner region before the one around it. A program that ends through `halt`, `panic` or a runtime error writes no report.

@@ -23,7 +23,7 @@ fn main() -> i64 {
 ```
 
 ```output
-5000050000 2400000
+5000050000 1600000
 ```
 
 ## Regions
@@ -51,4 +51,4 @@ When the value is a list or a record, the region moves it down to where the heap
 
 ## Seeing what a region keeps
 
-`bootstrap/qdx run program.qdx --profile-regions` prints what each region used and kept. For the program above it reports `region runs 1, bytes used 2400000, most at once 2400000, kept 0`. [Regions]({{< relref "/language/regions" >}}) in the reference has the exact rules, and [the engine]({{< relref "/guides/engine" >}}) keeps state that lasts a whole run outside the heap.
+`bootstrap/qdx run program.qdx --profile-regions` prints what each region used and kept. For the program above it reports `region runs 1, bytes used 1600000, most at once 1600000, kept 0`. [Regions]({{< relref "/language/regions" >}}) in the reference has the exact rules, and [the engine]({{< relref "/guides/engine" >}}) keeps state that lasts a whole run outside the heap.

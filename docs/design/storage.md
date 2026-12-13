@@ -1,6 +1,6 @@
 # Compact storage (`S3`)
 
-Status: step 1 built on 13 December 2026, steps 2 to 4 open. Packed `vec` items are documented in `docs/content/internals/generated-code.md`, and "today" below means before that step. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
+Status: steps 1 and 2 built on 13 December 2026, steps 3 and 4 open. Packed `vec` items and the new unions are documented in `docs/content/internals/generated-code.md`, and "today" below means before step 1. The owner asked for this before the floating-point types (`floats.md`), so that `f16`, `bf16` and `f32` take the space their names promise from the start.
 
 ## Problem
 
@@ -77,12 +77,12 @@ Worlds and their components, the captured values of closures, and frame slots ke
 
 ## Expected gain
 
-The compiler keeps most of its data in lists and unions, so step 2 should matter most. In a C program with the same two list layouts, summing 10 million items took 1.21 ns an item without the case word and 1.49 ns with it, on a Core i7-14650HX. With 1,000 items, which fit in the cache, there was no difference. How much memory the compiler itself saves has not been measured.
+The compiler keeps most of its data in lists and unions, so step 2 should matter most. In a C program with the same two list layouts, summing 10 million items took 1.21 ns an item without the case word and 1.49 ns with it, on a Core i7-14650HX. With 1,000 items, which fit in the cache, there was no difference. What the compiler itself saves is recorded with each step below.
 
 ## Order of work
 
 1. **Packed `vec` items** for integers and `bool`. Built on 13 December 2026. Pushing 4 million `u8` items went from 64 MB to 8 MB with 40% fewer instructions, and reading them kept its count. The compiler building itself kept its time and its peak of 555 MiB.
-2. **Unions:** cases without fields as numbers, and no case number where one case has fields.
+2. **Unions:** cases without fields as numbers, and no case number where one case has fields. Built on 13 December 2026. The compiler building itself went from a peak of 555 MiB to 539 MiB with the first half and 473 MiB with both, and takes about 7% less time.
 3. **Record fields** at their own size, and the one-byte case number.
 4. **Records inside a `vec`,** after measuring how often the compiler and the benchmarks take a whole record out.
 

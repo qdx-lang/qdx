@@ -28,10 +28,10 @@ fn main() -> i64 {
 ```
 
 ```output
-6 72
+6 48
 ```
 
-The region made 100,003 list cells. Only the three that make up its value are kept, at 24 bytes each. The end of the list, `ints_end()`, has no fields, so it is a number and takes no memory.
+The region made 100,003 list cells. Only the three that make up its value are kept, at 16 bytes each, 8 for the value and 8 for the address of the next one. The end of the list, `ints_end()`, has no fields, so it is a number and takes no memory.
 
 - The value can have any type. A value of an integer type, `bool`, `never`, `entity`, a world or a union whose cases have no fields keeps nothing.
 - A part of the value made before the region began is not moved. A part the value reaches twice is moved once and stays shared.

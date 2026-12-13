@@ -7,6 +7,8 @@ Newest first. A change that can break an existing program is marked.
 
 **13 December 2026**
 
+- A union in which only one case has fields, such as a list or a `maybe`, no longer stores a case number, so an item of a `list[i64]` takes 16 bytes where it took 24. The compiler builds itself with 12.6% less memory in the same time.
+
 - A union case without fields, such as `nil()` or `missing()`, is a number in the value itself and takes no memory, and a `match` on a list or a `maybe` no longer reads memory to tell its cases apart. A `vec` of a union whose cases have no fields takes one byte an item. `benches/sha256_lists` runs 7.2% fewer instructions, and the compiler builds itself in 3% less time with 3% less memory.
 
 - Decoding a `vec` whose length is larger than its input holds gives `unexpected_end()`, as decoding a list does. It used to reserve room for the whole length first, which could stop the program with `out of memory`.
