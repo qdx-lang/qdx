@@ -13,7 +13,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`). A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
 
 ## operand of 'not' or '-' must be ...
 
@@ -25,7 +25,7 @@ fn main() -> i64 { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, `-` before a value takes an integer type, and `~` takes an integer or SIMD vector type. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
+`not` takes a `bool`, `-` before a value takes an integer or float type, and `~` takes an integer or SIMD vector type. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
 
 ## works on integers, not bool
 
@@ -69,7 +69,7 @@ fn main() -> i64 {
 values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
 ```
 
-`<`, `<=`, `>` and `>=` work on every integer type, `bytes`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity`, SIMD vectors and worlds have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity`, SIMD vectors and worlds have no order. To sort by some fields only, compare those fields.
 
 ## condition of 'if' must be bool
 

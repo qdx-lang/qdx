@@ -49,7 +49,21 @@ fn main() -> i64 { share }
 constant 'share' divides by zero
 ```
 
-`%` by zero gives the same message.
+`%` by zero gives the same message, and so does a float constant divided by `0.0`.
+
+## constant ... is too large for ...
+
+```qdx
+const big = 1e300 * 1e300
+
+fn main() -> i64 { if big > 1.0 { 0 } else { 1 } }
+```
+
+```error
+constant 'big' is too large for f64
+```
+
+A float constant must fit `f64`, and any type it is used as. One that fits `f64` and not `f32` is refused where it is used as an `f32`.
 
 ## constant ... shifts by a negative count
 

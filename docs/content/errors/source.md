@@ -75,6 +75,21 @@ number 9223372036854775808 does not fit in i64 (-9223372036854775808 to 92233720
 
 A decimal literal must fit the range of its integer type (from `-9223372036854775808` to `9223372036854775807` for `i64`, and up to `18446744073709551615` for `u64`). A hexadecimal literal must fit the type's width (`0xFF` for `u8`, up to 16 digits for 64-bit types).
 
+## number ... is too large for ...
+
+```qdx
+fn main() -> i64 {
+  let distance: f32 = 1e39;
+  if distance > 0.0 { 0 } else { 1 }
+}
+```
+
+```error
+number 1e39 is too large for f32
+```
+
+A float literal must be at most the largest value of its type, about 3.4e38 for `f32` and 1.8e308 for `f64`. One with more digits than its type holds is rounded, and one too close to zero becomes zero.
+
 ## a bytes literal must end on the line it starts on
 
 ```qdx

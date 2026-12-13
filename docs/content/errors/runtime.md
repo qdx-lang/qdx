@@ -17,7 +17,35 @@ fn main() -> i64 { average(17, 0) }
 1:48: error: division by zero
 ```
 
-Raised by `/` and `%` when the right side is zero. The position is the operator in the source. Check the divisor before dividing.
+Raised by `/` and `%` when the right side is zero, for integers and floats, where `-0.0` is zero too. The position is the operator in the source. Check the divisor before dividing.
+
+## the result is too large for ...
+
+```qdx
+fn scaled(value: f64, by: f64) -> f64 { value * by }
+
+fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
+```
+
+```stops
+1:47: error: the result is too large for f64
+```
+
+Raised by `+`, `-`, `*` and `/` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`.
+
+## the float does not fit in ...
+
+```qdx
+fn whole(value: f64) -> u8 { u8(value) }
+
+fn main() -> i64 { i64(whole(256.0)) }
+```
+
+```stops
+1:30: error: the float does not fit in u8
+```
+
+Raised by a conversion from a float to an integer type that cannot hold the part before the dot. Compare the value with the bounds of the type first.
 
 ## shift count is negative
 

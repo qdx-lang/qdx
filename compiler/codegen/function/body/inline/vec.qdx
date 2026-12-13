@@ -161,44 +161,87 @@ pub fn vec_truncated_in_place_body(at: pos@compiler/source) -> code@compiler/cod
       jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, store_len.size()), store_len)
 }
 
-pub fn gen_vec_at_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, dst: i64,
+pub fn gen_vec_at_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, elem: ty@compiler/source, dst: i64,
   vec_arg: atom@compiler/ir/tree, idx_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   env.loaded_operands@compiler/codegen/places(vec_arg, idx_arg)
     .seq5(cmp_rcx_length_at_rax@compiler/codegen/x86(),
       stop_unless@compiler/codegen/exec/start(if_below@compiler/codegen/x86, at, "at: index is outside the vec"),
-      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places),
+      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)),
       add_rax_rcx@compiler/codegen/x86())
-    .seq(vmovdqu_load_mem@compiler/codegen/x86(dst, register_rax@compiler/codegen/x86, vec_hdr@compiler/codegen/places))
+    .seq(elem.storage_from_ymm@compiler/check/checked().ymm_from_memory@compiler/codegen/function/operators(dst, register_rax@compiler/codegen/x86, vec_hdr@compiler/codegen/places))
 }
 
-pub fn gen_vec_with_at_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source,
+fn ymm_item_loaded(elem: ty@compiler/source, dst: i64, base: i64, index: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  match elem.float_kind_of() {
+    found(kind) => scalar_loaded_from_index@compiler/codegen/x86(kind == fk_f64@compiler/source(), dst, base, index, vec_hdr@compiler/codegen/places),
+    missing() => moved_unless_same(register_rcx@compiler/codegen/x86, index)
+      .seq5(moved_unless_same(register_rax@compiler/codegen/x86, base),
+        shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)),
+        add_rax_rcx@compiler/codegen/x86(),
+        elem.storage_from_ymm@compiler/check/checked().ymm_from_memory@compiler/codegen/function/operators(dst, register_rax@compiler/codegen/x86, vec_hdr@compiler/codegen/places))
+  }
+}
+
+fn moved_unless_same(target: i64, source: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  if target == source { c_empty() } else { mov_registers@compiler/codegen/x86(target, source) }
+}
+
+pub fn gen_vec_at_unchecked_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], elem: ty@compiler/source, dst: i64,
+  vec_arg: atom@compiler/ir/tree, idx_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let held = elem.is_float_type() and env.in_a_register(vec_arg) and env.in_a_register(idx_arg);
+  if held { ymm_item_loaded(elem, dst, env.register_of(vec_arg), env.register_of(idx_arg)) }
+  else {
+    env.loaded_operands@compiler/codegen/places(vec_arg, idx_arg)
+      .seq(ymm_item_loaded(elem, dst, register_rax@compiler/codegen/x86, register_rcx@compiler/codegen/x86))
+  }
+}
+
+fn register_of(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> i64 {
+  match self.source_of@compiler/codegen/function/operators(a).unwrap() {
+    from_register(number) => number,
+    from_frame(_) | from_immediate(_) => panic("an operand expected in a register is not in one")
+  }
+}
+
+fn in_a_register(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> bool {
+  match self.source_of@compiler/codegen/function/operators(a) {
+    found(s) => match s {
+      from_register(_) => true,
+      from_frame(_) | from_immediate(_) => false
+    },
+    missing() => false
+  }
+}
+
+pub fn gen_vec_with_at_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, elem: ty@compiler/source,
   vec_arg: atom@compiler/ir/tree, idx_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let src = env.ymm_src_reg@compiler/codegen/places(val_arg, ymm_acc@compiler/codegen/places);
   let alloc_and_copy = push_rcx@compiler/codegen/x86()
-    .seq7(push_rax@compiler/codegen/x86(), mov_rax_from_rax_plus@compiler/codegen/x86(0), push_rax@compiler/codegen/x86(),
-      shifted_into@compiler/codegen/x86(register_rax@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places), add_rax_imm8@compiler/codegen/x86(vec_hdr@compiler/codegen/places), push_rax@compiler/codegen/x86())
+    .seq7(push_rax@compiler/codegen/x86(), mov_rax_from_rax_plus@compiler/codegen/x86(0),
+      room_of_whole_words@compiler/codegen/places(register_rax@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)).seq(push_rax@compiler/codegen/x86()),
+      shifted_into@compiler/codegen/x86(register_rax@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)), add_rax_imm8@compiler/codegen/x86(vec_hdr@compiler/codegen/places), push_rax@compiler/codegen/x86())
     .seq7(c_call(to: to_alloc@compiler/codegen/destination()), pop_rcx@compiler/codegen/x86(), pop_rdx@compiler/codegen/x86(), pop_rsi@compiler/codegen/x86(), mov_rdi_rax@compiler/codegen/x86(), push_rax@compiler/codegen/x86())
     .seq7(push_rdx@compiler/codegen/x86(), rep_movsb@compiler/codegen/x86(), pop_rcx@compiler/codegen/x86(), pop_rax@compiler/codegen/x86(), mov_rax_plus_from_rcx@compiler/codegen/x86(vec_cap_disp@compiler/codegen/places), pop_rcx@compiler/codegen/x86())
-    .seq5(shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places), moved@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
-      plus@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rcx@compiler/codegen/x86), vmovdqu_store_mem@compiler/codegen/x86(register_rsi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg));
+    .seq5(shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)), moved@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+      plus@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rcx@compiler/codegen/x86), elem.storage_from_ymm@compiler/check/checked().ymm_into_memory@compiler/codegen/function/operators(register_rsi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg));
   src.load
     .seq5(env.loaded_operands@compiler/codegen/places(vec_arg, idx_arg), cmp_rcx_length_at_rax@compiler/codegen/x86(),
       stop_unless@compiler/codegen/exec/start(if_below@compiler/codegen/x86, at, "with_at: index is outside the vec"),
       alloc_and_copy)
 }
 
-pub fn gen_vec_with_at_in_place_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source,
+pub fn gen_vec_with_at_in_place_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, elem: ty@compiler/source,
   vec_arg: atom@compiler/ir/tree, idx_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let src = env.ymm_src_reg@compiler/codegen/places(val_arg, ymm_acc@compiler/codegen/places);
   src.load
     .seq7(env.loaded_operands@compiler/codegen/places(vec_arg, idx_arg), cmp_rcx_length_at_rax@compiler/codegen/x86(),
       stop_unless@compiler/codegen/exec/start(if_below@compiler/codegen/x86, at, "with_at: index is outside the vec"),
-      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places), moved@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)), moved@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
       plus@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rcx@compiler/codegen/x86))
-    .seq(vmovdqu_store_mem@compiler/codegen/x86(register_rsi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg))
+    .seq(elem.storage_from_ymm@compiler/check/checked().ymm_into_memory@compiler/codegen/function/operators(register_rsi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg))
 }
 
-pub fn gen_vec_pushed_ymm_body(src_reg: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub fn gen_vec_pushed_ymm_body(elem: ty@compiler/source, src_reg: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let set_one = mov_ecx_imm32@compiler/codegen/x86(1);
   let double_cap = shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, 1).seq(jmp_over@compiler/codegen/x86(set_one.size()));
   let grow_cap = test_rcx_rcx@compiler/codegen/x86().seq4(jump_over@compiler/codegen/x86(if_zero@compiler/codegen/x86, double_cap.size()), double_cap, set_one);
@@ -206,33 +249,34 @@ pub fn gen_vec_pushed_ymm_body(src_reg: i64) -> code@compiler/codegen/x86[destin
   push_rax@compiler/codegen/x86()
     .seq7(loaded@compiler/codegen/x86(register_rdx@compiler/codegen/x86, register_rax@compiler/codegen/x86, 0), push_rdx@compiler/codegen/x86(),
       loaded@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86, vec_cap_disp@compiler/codegen/places),
-      plus_number@compiler/codegen/x86(register_rdx@compiler/codegen/x86, 1), choose_cap, push_rcx@compiler/codegen/x86())
+      plus_number@compiler/codegen/x86(register_rdx@compiler/codegen/x86, 1), choose_cap,
+      room_of_whole_words@compiler/codegen/places(register_rcx@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)).seq(push_rcx@compiler/codegen/x86()))
     .seq7(moved@compiler/codegen/x86(register_rax@compiler/codegen/x86, register_rcx@compiler/codegen/x86),
-      shifted_into@compiler/codegen/x86(register_rax@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places), add_rax_imm8@compiler/codegen/x86(vec_hdr@compiler/codegen/places),
+      shifted_into@compiler/codegen/x86(register_rax@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)), add_rax_imm8@compiler/codegen/x86(vec_hdr@compiler/codegen/places),
       c_call(to: to_alloc@compiler/codegen/destination()), pop_rdx@compiler/codegen/x86(), pop_rcx@compiler/codegen/x86())
     .seq7(pop_rsi@compiler/codegen/x86(), mov_rdi_rax@compiler/codegen/x86(), push_rax@compiler/codegen/x86(), push_rcx@compiler/codegen/x86(), push_rdx@compiler/codegen/x86(),
-      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places).seq(plus_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, vec_hdr@compiler/codegen/places)))
+      shifted_into@compiler/codegen/x86(register_rcx@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)).seq(plus_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, vec_hdr@compiler/codegen/places)))
     .seq7(rep_movsb@compiler/codegen/x86(), pop_rdx@compiler/codegen/x86(), pop_rcx@compiler/codegen/x86(), pop_rax@compiler/codegen/x86(),
-      moved@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rcx@compiler/codegen/x86).seq3(shifted_into@compiler/codegen/x86(register_rdi@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places),
+      moved@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rcx@compiler/codegen/x86).seq3(shifted_into@compiler/codegen/x86(register_rdi@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)),
         plus@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rax@compiler/codegen/x86)),
-      vmovdqu_store_mem@compiler/codegen/x86(register_rdi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src_reg))
+      elem.storage_from_ymm@compiler/check/checked().ymm_into_memory@compiler/codegen/function/operators(register_rdi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src_reg))
     .seq4(plus_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, 1),
       stored@compiler/codegen/x86(register_rax@compiler/codegen/x86, 0, register_rcx@compiler/codegen/x86),
       stored@compiler/codegen/x86(register_rax@compiler/codegen/x86, vec_cap_disp@compiler/codegen/places, register_rdx@compiler/codegen/x86))
 }
 
-pub fn gen_vec_pushed_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], vec_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub fn gen_vec_pushed_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], elem: ty@compiler/source, vec_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let src = env.ymm_src_reg@compiler/codegen/places(val_arg, ymm_acc@compiler/codegen/places);
-  src.load.seq3(env.load_rax@compiler/codegen/places(vec_arg), gen_vec_pushed_ymm_body(src.reg))
+  src.load.seq3(env.load_rax@compiler/codegen/places(vec_arg), gen_vec_pushed_ymm_body(elem, src.reg))
 }
 
-pub fn gen_vec_pushed_in_place_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], vec_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+pub fn gen_vec_pushed_in_place_ymm(env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], elem: ty@compiler/source, vec_arg: atom@compiler/ir/tree, val_arg: atom@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let src = env.ymm_src_reg@compiler/codegen/places(val_arg, ymm_acc@compiler/codegen/places);
   let fast_path = moved@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rcx@compiler/codegen/x86)
-    .seq6(shifted_into@compiler/codegen/x86(register_rdi@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, simd_shift@compiler/codegen/places), plus@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
-      vmovdqu_store_mem@compiler/codegen/x86(register_rdi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg), plus_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, 1),
+    .seq6(shifted_into@compiler/codegen/x86(register_rdi@compiler/codegen/x86, shift_left_kind@compiler/codegen/x86, vec_elem_shift@compiler/codegen/places(elem)), plus@compiler/codegen/x86(register_rdi@compiler/codegen/x86, register_rax@compiler/codegen/x86),
+      elem.storage_from_ymm@compiler/check/checked().ymm_into_memory@compiler/codegen/function/operators(register_rdi@compiler/codegen/x86, vec_hdr@compiler/codegen/places, src.reg), plus_number@compiler/codegen/x86(register_rcx@compiler/codegen/x86, 1),
       stored@compiler/codegen/x86(register_rax@compiler/codegen/x86, 0, register_rcx@compiler/codegen/x86));
-  let slow_path = gen_vec_pushed_ymm_body(src.reg).seq(jmp_over@compiler/codegen/x86(fast_path.size()));
+  let slow_path = gen_vec_pushed_ymm_body(elem, src.reg).seq(jmp_over@compiler/codegen/x86(fast_path.size()));
   src.load
     .seq6(env.load_rax@compiler/codegen/places(vec_arg), loaded@compiler/codegen/x86(register_rcx@compiler/codegen/x86, register_rax@compiler/codegen/x86, 0),
       loaded@compiler/codegen/x86(register_rsi@compiler/codegen/x86, register_rax@compiler/codegen/x86, vec_cap_disp@compiler/codegen/places),

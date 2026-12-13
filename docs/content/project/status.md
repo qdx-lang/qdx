@@ -3,7 +3,7 @@ title: Status
 weight: 1
 ---
 
-What exists and what does not. These pages describe the `main` branch as of 8 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
+What exists and what does not. These pages describe the `main` branch as of 13 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -17,6 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
 - The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
+- Floating-point types `f32` and `f64`, with literals, `+`, `-`, `*`, `/`, negation, comparisons and conversions, the same bits on every machine, and no NaN or infinity, because a calculation that would give one stops the program.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
 - Results (`result[T, E]`, with `result[(), E]` for success with nothing to return), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
@@ -67,6 +68,7 @@ These are intended, and nothing below works today.
 
 **The language**
 
+- The floating-point types `f16`, `bf16` and `f128`, and vectors of floats.
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
 
@@ -80,6 +82,7 @@ These are intended, and nothing below works today.
 
 **The standard library**
 
+- Functions for floats. `core` cannot show, parse, hash, encode or compare them through `equatable` and `ordered`, and there is no `sqrt`, rounding or `checked_add` for them.
 - Text handling beyond bytes, since there is no notion of characters or encodings.
 
 **The engine**

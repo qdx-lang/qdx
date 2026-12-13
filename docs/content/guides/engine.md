@@ -12,7 +12,7 @@ There is no renderer, no input and no game language on top yet. [Status]({{< rel
 
 It is built to guarantee three things:
 
-- **The same inputs give the same world.** There are no floating-point numbers, no clocks and no hidden state, so the same changes from the same start always give the same world.
+- **The same inputs give the same world.** Components hold no floating-point numbers, and there are no clocks and no hidden state, so the same changes from the same start always give the same world.
 - **A version of the world never changes.** A tick makes a new version, and any version still kept can be read or restored.
 - **Keeping old versions costs almost nothing.** Versions share their memory until one of them changes it.
 

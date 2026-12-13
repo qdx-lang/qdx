@@ -122,7 +122,7 @@ A trait is the form for behaviour that belongs to a type, so `items.sorted()` so
 
 ## Constants
 
-A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, while a number constant is untyped. It is computed with exact precision and no wrapping, and each use gives it a type just like a literal written there, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. It is used by its name, without parentheses.
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, while a number constant is untyped, and each use gives it a type just like a literal written there. A whole number is computed with exact precision and no wrapping, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. A float constant is computed in the type of each use, rounding after every step as the program itself would, so `const sum = 0.1 + 0.2` gives the same bits as that sum at run time. A comparison of floats in a constant is made as `f64`. A constant is used by its name, without parentheses.
 
 ```qdx
 const page = 4096

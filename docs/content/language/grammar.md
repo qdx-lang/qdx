@@ -10,6 +10,9 @@ letter  = "a" ... "z" | "A" ... "Z" | "_" ;
 digit   = "0" ... "9" ;
 name    = letter { letter | digit } ;
 integer = digit { digit | "_" } | "0x" hex { hex | "_" } ;
+digits  = digit { digit | "_" } ;
+float   = digits ( "." digits [ exponent ] | exponent ) ;
+exponent = "e" [ "+" | "-" ] digits ;
 bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
 escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
 character = "'" ( any byte except "'", "\" and line end | character-escape ) "'" ;
@@ -75,7 +78,7 @@ multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
 unary          = ( "-" | "~" ) unary | update ;
 update         = access { "with" "{" name ":" expression { "," name ":" expression } "}" } ;
 access         = primary { "." ( call | name | integer ) | "(" [ expression { "," expression } ] ")" | "?" } ;
-primary        = integer | bytes | character | "true" | "false" | reference [ type-args ]
+primary        = integer | float | bytes | character | "true" | "false" | reference [ type-args ]
                | assign | call | make | closure | if | match | with-expr | region | block | list | tuple | fold | build
                | "(" expression ")" ;
 assign         = reference "=" expression ;

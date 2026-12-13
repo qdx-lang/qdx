@@ -7,6 +7,7 @@ weight: 2
 | --- | --- |
 | `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
 | `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
+| `f32` `f64` | [Floating-point numbers]({{< relref "/language/types#floating-point-types" >}}) of 32 and 64 bits. |
 | `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 32, 16, 8 or 4 integer lanes. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, usually text. |
@@ -44,9 +45,46 @@ fn main() -> i64 {
 
 A number with no written type takes its type from how it is used across the function, so `let x = 5` followed by a use that needs a `u32` makes `x` a `u32`. If nothing constrains its type, a number defaults to `i64`. Before a dot, it takes the integer type that declares the called function, so `65.byte()` is a `u8`. Counts and positions, such as `len()`, `slice` and `arg_count()`, stay `i64`.
 
+## Floating-point types
+
+| Type | Bits | Significant decimal digits | Largest value |
+| --- | --- | --- | --- |
+| `f32` | 32 | about 7 | about 3.4e38 |
+| `f64` | 64 | about 16 | about 1.8e308 |
+
+Both are the binary formats of IEEE 754. `+`, `-`, `*` and `/` give the representable value nearest to the exact result, with ties to the even one, so the same calculation gives the same bits on every machine and OS. `0.1 + 0.2` is therefore `0.30000000000000004` as an `f64`, as in other languages.
+
+A float is always a number, because there is no NaN and no infinity. Dividing by zero, or a result too large for the type, stops the program with a message naming the place. A result too small for the type becomes one of the smallest values or zero, and does not stop. `0.0` and `-0.0` are equal and have the same order.
+
+The two float types never mix, and a float never mixes with an integer. `%` and the bit operators are not defined for floats. A conversion is a call with the type's name:
+
+| Conversion | Result |
+| --- | --- |
+| `f64(x)` from an `f32` | The same value. |
+| `f32(x)` from an `f64` | The nearest value, or a stop when it is too large. |
+| `f64(n)` or `f32(n)` from an integer | The nearest value. |
+| `i64(x)`, `u8(x)` and the rest from a float | The part before the dot, so `i64(-2.7)` is -2, or a stop when the type cannot hold it. |
+
+```qdx
+fn average(total: f64, count: i64) -> f64 { total / f64(count) }
+
+fn main() -> i64 {
+  let third: f32 = 1.0 / 3.0;
+  if average(10.0, 4) == 2.5 and i64(-2.7) == -2 and f64(third) != 1.0 / 3.0 { 0 } else { 1 }
+}
+```
+
+```status
+0
+```
+
+`core` has no functions for floats yet, so a float cannot be shown, parsed, hashed or encoded, and a record or union holding one has no derived `==` or `<`. [Status]({{< relref "/project/status" >}}) lists what is missing.
+
 ## Literals
 
-A number literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
+A float literal has digits on both sides of a dot, an exponent after `e`, or both, as in `1.5`, `2e10`, `1.5e-3` and `1_000.25`. It takes its type from how it is used, and is an `f64` when nothing decides it. Its digits are rounded once, to that type, and a literal too large for the type is refused. `1` is always a whole number, so a float is written `1.0`. After a dot, digits are a position in a tuple, so `t.0.1` reads an element of an element.
+
+An integer literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
 
 ```qdx
 fn main() -> i64 { "a\tb\n\\\"\x41".len() }

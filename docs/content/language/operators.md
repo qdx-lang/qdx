@@ -13,15 +13,17 @@ From loosest to tightest:
 | `==` `!=` | two values of one type that can be [compared]({{< relref "/language/operators#comparing-values" >}}) | `bool` |
 | `<` `<=` `>` `>=` | two values of one type that has an [order]({{< relref "/language/operators#comparing-values" >}}) | `bool` |
 | `&` `\|` `^` `<<` `>>` `>>>` | two integers or SIMD vectors of one type (16-, 32- and 64-bit lanes for shifts), or for a shift any integer count | the type of the left side |
-| `+` `-` | two integers or SIMD vectors of one type | that type |
+| `+` `-` | two integers, floats or SIMD vectors of one type | that type |
 | `++` | two `bytes`, two lists of one type, or two `vec`s of one type | the same |
-| `*` `/` `%` | two integers of one type (and `*` on 16- and 32-bit SIMD vectors) | that type |
-| `-` `~` before a value | an integer (and `~` on a SIMD vector) | its type |
+| `*` `/` `%` | two integers of one type (and `*` and `/` on floats, and `*` on 16- and 32-bit SIMD vectors) | that type |
+| `-` `~` before a value | an integer (and `-` on a float, and `~` on a SIMD vector) | its type |
 | `.field`, `.0`, `?` | a record, a tuple, or a `result` or `maybe` | the field's or element's type, or its unwrapped value |
 
 The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
 `/` rounds toward zero and `%` has the sign of its left side. Dividing by zero stops the program, and the smallest value of a signed type divided by -1 gives itself. An unsigned type compares by its unsigned value.
+
+On floats, `/` gives the nearest value to the exact quotient. Dividing by zero, and a result of `+`, `-`, `*` or `/` too large for the type, stop the program, as [floating-point types]({{< relref "/language/types#floating-point-types" >}}) describes.
 
 The bit operators work on the bits of their type's width:
 
@@ -79,6 +81,7 @@ fn main() -> i64 {
 | Type | Same when | Order |
 | --- | --- | --- |
 | an integer type | Same number | By value (unsigned for `u8` to `u64`) |
+| a float type | Same number, with `0.0` and `-0.0` the same | By value |
 | `bool` | Same value | None |
 | `entity` | Same entity | None |
 | `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
@@ -91,7 +94,7 @@ fn main() -> i64 {
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by its address in memory, so two records made apart with the same fields are equal. Comparing two values takes time that grows with the part they share.
 
-Integer types, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
+Integer and float types, `bool`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
 
 ```qdx
 record point { x: i64, y: i64 }

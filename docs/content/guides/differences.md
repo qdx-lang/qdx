@@ -271,7 +271,7 @@ The words are `and`, `or` and `not`. Chained comparisons like `a < b < c` are no
 
 ## Hexadecimal, fractions and digit separators
 
-Numbers are whole numbers, written in decimal or as `0xFF`, with `_` allowed between digits as in `1_000` or `0xff_00`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `1.5` and no `0b101`. Fractions in the engine are [fixed-point numbers]({{< relref "/guides/engine#fixed-point-numbers" >}}).
+Whole numbers are written in decimal or as `0xFF`, with `_` allowed between digits as in `1_000` or `0xff_00`. A hexadecimal literal gives the bits of its integer type (up to 64 bits), so `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`, as in Java. There is no `0b101`. A float has digits on both sides of its dot, so `1.` and `.5` are not accepted, and `1` is never a float. There is no NaN and no infinity, so `1.0 / 0.0` [stops the program]({{< relref "/language/types#floating-point-types" >}}). Fractions in the engine are [fixed-point numbers]({{< relref "/guides/engine#fixed-point-numbers" >}}).
 
 ## import, modules and private
 
