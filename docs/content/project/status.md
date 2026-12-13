@@ -17,7 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions, written once in a trait with `fold` and `build` over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
 - The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
-- Floating-point types `f32` and `f64`, with literals, `+`, `-`, `*`, `/`, negation, comparisons and conversions, the same bits on every machine, and no NaN or infinity, because a calculation that would give one stops the program.
+- Floating-point types `f16`, `bf16`, `f32` and `f64`, with literals, `+`, `-`, `*`, `/`, negation, comparisons and conversions, the same bits on every machine, and no NaN or infinity, because a calculation that would give one stops the program.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
 - Results (`result[T, E]`, with `result[(), E]` for success with nothing to return), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
@@ -48,7 +48,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The standard library**
 
 - Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer or float type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
-- Functions for `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
+- Functions for `f16`, `bf16`, `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/testing` runner.
 - Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
@@ -69,7 +69,7 @@ These are intended, and nothing below works today.
 
 **The language**
 
-- The floating-point types `f16`, `bf16` and `f128`, and vectors of floats.
+- The floating-point type `f128`, and vectors of floats.
 - Freeing memory outside regions. A value kept from before a region is never freed, except the state a function calling itself last keeps through a region each round, which replaces the last round's.
 - Loops are not planned. Repetition stays a function that calls itself.
 

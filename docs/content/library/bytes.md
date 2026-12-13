@@ -58,7 +58,7 @@ In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/m
 | `largest[T]()`, `smallest[T]()` | `T` | The largest and smallest value of the integer type `T`. | A few instructions. |
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `option[T]` | `some` with the result, or `none()` where the operator would wrap. | One overflow check. |
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
-| `x.try_into()` | `option[U]` | `some` with `x` as the integer type `U` its result goes to, or `none()` when the value does not fit `U`. A float type always gives `some`, with the nearest value. | Two conversions and two comparisons. |
+| `x.try_into()` | `option[U]` | `some` with `x` as the integer type `U` its result goes to, or `none()` when the value does not fit `U`. `f32`, `f64` and `bf16` always give `some`, with the nearest value; `f16` gives `none()` when `x` is too large. | Two conversions and two comparisons. |
 | `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
@@ -95,9 +95,9 @@ u32_be_at: 16909060
 
 ## Floats
 
-In `core/num/`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+In `core/num/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
 
-The closed trait `float` is `f32 | f64`, and `number` is every integer type and both float types, for code such as a sum that needs only `+`, `-` and `*`. Both float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
+The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -111,9 +111,9 @@ The closed trait `float` is `f32 | f64`, and `number` is every integer type and 
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
 | `x.show()` | `bytes` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
 | `text.parse()` | `result[T, parse_error]` | The float nearest to the number in `text`, for any number of digits, with ties to the even one. The text is digits with an optional `-` in front, an optional dot with digits on both sides, and an optional exponent such as `e5`, `E+5` or `e-5`. The type is the float type the result goes to, so write it where nothing else says it. Gives `invalid_digit(at: i64)` with the position where a digit or the end was expected, and `too_large()` or `too_small()` past the largest value. A value too close to zero gives `0.0`. | As `show`, and grows with the digits. |
-| `b.f32_le_at(index: i64)`, `b.f64_le_at(index: i64)`, `b.f32_be_at(index: i64)`, `b.f64_be_at(index: i64)` | `option[f32]`, `option[f64]` | The float in the 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
-| `x.to_bits()` | `u32` or `u64` | The bits of `x` in the format of IEEE 754. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
-| `bits.from_bits()` | `option[f32]` or `option[f64]` | The float with the bits of a `u32` or a `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. | One comparison. |
+| `b.f16_le_at(index: i64)`, `b.f16_be_at(index: i64)`, `b.bf16_le_at(index: i64)`, `b.bf16_be_at(index: i64)`, `b.f32_le_at(index: i64)`, `b.f64_le_at(index: i64)`, `b.f32_be_at(index: i64)`, `b.f64_be_at(index: i64)` | `option` of the type | The float in the 2, 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
+| `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
+| `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
 
 `checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/num/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 

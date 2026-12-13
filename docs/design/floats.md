@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 13 December 2026. `f32` and `f64` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
+Status: 13 December 2026. `f16`, `bf16`, `f32` and `f64` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
 
 ## Requirements
 
@@ -25,19 +25,13 @@ Reading and showing use one exact method on whole numbers of any size, in `core/
 - `float` and `number` in `core/marker/` gain each type as it is built, up to `f16 | bf16 | f32 | f64 | f128`.
 - Every new type has `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`, is read by `parse`, and has readers such as `f16_le_at`.
 
-## The other types
+## `f128`
 
 | Type | Bits | Significant decimal digits | Largest value | How it is calculated |
 | --- | --- | --- | --- | --- |
-| `f16` | 16 | about 3 | 65,504 | In `f32`, then rounded once |
-| `bf16` | 16 | about 2 | about 3.4e38 | In `f32`, then rounded once |
 | `f128` | 128 | about 34 | about 1.2e4932 | By library code in qdx |
 
-`f16` and `f128` are binary formats of IEEE 754. `bf16` is the upper half of an `f32`, which machine learning uses. In memory they take two, two and sixteen bytes. Rust still has `f16` and `f128` as experimental types.
-
-**Small types through `f32`.** x86-64-v3, the processor level qdx needs, has no arithmetic for `f16` or `bf16`, only conversions between `f16` and `f32`. Calculating in `f32` and rounding once more gives exactly the result of rounding once, because an `f32` holds more than twice the digits of either type plus two (Figueroa, 1995). On 13 December 2026 a test of 224 million pairs, one in 37 of all pairs, found no wrong result for `+`, `-`, `*` and `/` in either type. The processor converts to `f16` by itself and raises the exception for a value too large. Rounding to `bf16` is done on the bits, since the processor's own instruction for it needs a later level and drops the smallest values, so `bf16` needs a test of its own for a result too large.
-
-**`f128` in the library.** No x86-64 processor calculates with `f128`. Its operations are functions in `core`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. They need the upper half of a 64-bit multiplication, which qdx has no operation for today, and tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
+`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `core`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. They need the upper half of a 64-bit multiplication, which qdx has no operation for today, and tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
 
 ## Vectors
 
@@ -63,10 +57,9 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`f16` and `bf16`.**
-2. **`f128`,** with the upper half of a multiplication as a new operation.
-3. **`f32x8` and `f64x4`.**
-4. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **`f128`,** with the upper half of a multiplication as a new operation.
+2. **`f32x8` and `f64x4`.**
+3. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 
