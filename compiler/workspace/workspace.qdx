@@ -117,35 +117,35 @@ fn explicit_addresses_in_files(self: list[list[token@compiler/lex]], uses: list[
   }
 }
 
-fn addresses_in(self: list[token@compiler/lex], uses: list[address_use]) -> list[address_use] {
+fn addresses_in(self: list[token@compiler/lex], prelude: map[bytes, bytes], uses: list[address_use]) -> list[address_use] {
   match self {
     nil() => uses,
     cons(head, tail) =>
       match head.kind {
-        tk_address(path) => tail.addresses_in(cons(head: address_use(path: path, at: head.at), tail: uses)),
+        tk_address(path) => tail.addresses_in(prelude, cons(head: address_use(path: path, at: head.at), tail: uses)),
         tk_ident(name) =>
-          if tail.starts_with_address() { tail.addresses_in(uses) }
+          if tail.starts_with_address() { tail.addresses_in(prelude, uses) }
           else {
-            match prelude_module_of@compiler/source(name) {
-              found(path) => tail.addresses_in(cons(head: address_use(path: path, at: head.at), tail: uses)),
-              missing() => tail.addresses_in(uses)
+            match prelude.value_of(name) {
+              found(path) => tail.addresses_in(prelude, cons(head: address_use(path: path, at: head.at), tail: uses)),
+              missing() => tail.addresses_in(prelude, uses)
             }
           },
-        tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => tail.addresses_in(uses)
+        tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => tail.addresses_in(prelude, uses)
       }
   }
 }
 test addresses_in_finds_explicit_and_bare_prelude_modules {
   let tokens = tokenize@compiler/lex("app/main.qdx", "fn main() -> i64 { print(\"hi\"); print@other(); read_file@std/io(\"a\") }");
-  let paths = tokens.addresses_in([]).mapped(|u| u.path);
+  let paths = tokens.addresses_in(prelude_loaded_on_use@compiler/source(), []).mapped(|u| u.path);
   paths == ["std/io", "other", "std"]
 }
 
-fn addresses_in_files(self: list[list[token@compiler/lex]], uses: list[address_use])
+fn addresses_in_files(self: list[list[token@compiler/lex]], prelude: map[bytes, bytes], uses: list[address_use])
   -> list[address_use] {
   match self {
     nil() => uses,
-    cons(head, tail) => tail.addresses_in_files(head.addresses_in(uses))
+    cons(head, tail) => tail.addresses_in_files(prelude, head.addresses_in(prelude, uses))
   }
 }
 
@@ -166,20 +166,22 @@ fn is_loaded(self: map[bytes, bool], module: bytes) -> bool {
   }
 }
 
-fn reached(self: list[address_use], loaded: map[bytes, bool]) -> module_loaded {
+fn reached(self: list[address_use], prelude: map[bytes, bytes], loaded: map[bytes, bool]) -> module_loaded {
   match self {
-    nil() => module_loaded(files: [], dirs: [], file_paths: []),
+    nil() => nothing_loaded(),
     cons(head, tail) =>
-      if loaded.is_loaded(head.path) { tail.reached(loaded) }
+      if loaded.is_loaded(head.path) { tail.reached(prelude, loaded) }
       else {
         let one = module_tokens(head.path, head.checked_directory());
-        let rest = one.files.addresses_in_files(tail).reached(loaded.with_entry(head.path, true));
-        module_loaded(
-          files: one.files ++ rest.files,
-          dirs: one.dirs ++ rest.dirs,
-          file_paths: one.file_paths ++ rest.file_paths)
+        one.joined_with(one.files.addresses_in_files(prelude, tail).reached(prelude, loaded.with_entry(head.path, true)))
       }
   }
+}
+
+fn nothing_loaded() -> module_loaded { module_loaded(files: [], dirs: [], file_paths: []) }
+
+fn joined_with(self: module_loaded, other: module_loaded) -> module_loaded {
+  module_loaded(files: self.files ++ other.files, dirs: self.dirs ++ other.dirs, file_paths: self.file_paths ++ other.file_paths)
 }
 
 record program_source {
@@ -204,17 +206,12 @@ fn program_source_of(path: bytes) -> program_source {
   }
 }
 
-fn core_tokens() -> module_loaded {
-  let directory = core_module@compiler/source.bundled_directory();
-  if not is_directory@std/io(directory) {
+fn language_beside(program_module: bytes) -> module_loaded {
+  if not is_directory@std/io(core_module@compiler/source.bundled_directory()) {
     fail_program@compiler/report("cannot find the '" ++ core_module@compiler/source ++ "' directory beside the compiler")
-  } else { module_tokens(core_module@compiler/source, directory) }
-}
-
-fn libraries_under(program_module: bytes) -> module_loaded {
-  if program_module == core_module@compiler/source {
-    module_loaded(files: [], dirs: [], file_paths: [])
-  } else { core_tokens() }
+  };
+  language_modules@compiler/source().filtered(|module| module != program_module and is_directory@std/io(module.bundled_directory()))
+    .folded(nothing_loaded(), |done, module| done.joined_with(module_tokens(module, module.bundled_directory())))
 }
 
 pub record loaded_program {
@@ -227,14 +224,14 @@ pub record loaded_program {
 pub fn loaded_program_at(path: bytes, root: bytes) -> loaded_program using (bundled_root, io) {
   let source = program_source_of(path);
   let none_loaded: map[bytes, bool] = empty_map();
-  let loaded = none_loaded.with_entry(source.module, true)
-    .with_entry(core_module@compiler/source, true);
-  let libs = libraries_under(source.module);
+  let loaded = language_modules@compiler/source().folded(none_loaded.with_entry(source.module, true), |done, module| done.with_entry(module, true));
+  let prelude = prelude_loaded_on_use@compiler/source();
+  let libs = language_beside(source.module);
   let own_files = libs.files ++ source.files;
   let root_uses: list[address_use] = if root.has_address@compiler/source() {
     [address_use(path: root.address_part@compiler/source(), at: pos@compiler/source(file: "", line: 0, col: 0))]
   } else { [] };
-  let extra = source.files.addresses_in_files(libs.files.explicit_addresses_in_files(root_uses)).reached(loaded);
+  let extra = source.files.addresses_in_files(prelude, libs.files.explicit_addresses_in_files(root_uses)).reached(prelude, loaded);
   loaded_program(
     module: source.module,
     files: own_files ++ extra.files,
