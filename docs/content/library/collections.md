@@ -5,7 +5,7 @@ weight: 4
 
 ## Lists
 
-In `core/list.qdx`. Declares the type `list[T]`, with its cases `nil` and `cons`, the record `part[V, S]` that `fold` and `build` carry their state in, and the functions on lists. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
+In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, and the functions on lists. The record `part[V, S]` that `fold` and `build` carry their state in is in `core/marker/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ lines: one | two
 
 ## Results
 
-In `core/result.qdx`. A value that is either a result or an error. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`.
+In `core/result/`. A value that is either a result or an error. A function that succeeds with nothing to return gives `result[(), E]` and `ok(value: ())`.
 
 ```text
 union result[T, E] { ok(value: T), err(error: E) }
@@ -64,7 +64,7 @@ union result[T, E] { ok(value: T), err(error: E) }
 
 ## Maybe
 
-In `core/maybe.qdx`. A value that may be missing:
+In `core/maybe/`. A value that may be missing:
 
 ```text
 union maybe[T] { missing(), found(value: T) }
@@ -79,7 +79,7 @@ union maybe[T] { missing(), found(value: T) }
 
 ## Cases and notes
 
-In `core/cases.qdx` and `core/note.qdx`, written over the [shape functions]({{< relref "/language/generics#derived-functions" >}}) and [notes]({{< relref "/language/generics#notes-and-refusals" >}}).
+In `core/reflect/`, written over the [shape functions]({{< relref "/language/generics#derived-functions" >}}) and [notes]({{< relref "/language/generics#notes-and-refusals" >}}).
 
 ```text
 pub union note_value { note_flag(), note_text(value: bytes), note_int(value: i64), note_bool(value: bool) }

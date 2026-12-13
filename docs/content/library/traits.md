@@ -5,7 +5,7 @@ weight: 3
 
 ## Comparison
 
-In `core/compare.qdx`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+In `core/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -19,7 +19,7 @@ pub trait ordered {
 
 ## Hashing
 
-In `core/hashed.qdx`, the trait `hasher` names what a hash state does, without choosing an algorithm, and the trait `hashed` feeds any value into any `H: hasher`.
+In `core/hash/`, the trait `hasher` names what a hash state does, without choosing an algorithm, and the trait `hashed` feeds any value into any `H: hasher`.
 
 ```text
 pub trait hasher {
@@ -104,7 +104,7 @@ In `std/hash/hash.qdx`, `fast_hasher@std/hash` provides a fast, deterministic 64
 
 ## Showing
 
-In `core/shown.qdx`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `found(value: [1, 2])`. Every integer type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -126,7 +126,7 @@ fn main() -> i64 {
 
 ## Encoding
 
-In `core/encoded.qdx`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
+In `core/encoded/`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer type writes as many bytes as it is wide, lowest first, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
 
 ```text
 pub trait encoded {
@@ -162,7 +162,7 @@ fn main() -> i64 {
 
 ## Function values
 
-In `core/function.qdx`. The record `function` stands for every function type in an `impl`, so `impl shown for function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "/language/functions#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.
+In `core/function/`. The record `function` stands for every function type in an `impl`, so `impl shown for function` gives `show` to `fn(i64) -> i64` and every other [function type]({{< relref "/language/functions#function-values" >}}). It is opaque and never made. Its impls are written over the shape functions, and each function type used gets its own copy.
 
 | Trait | For a function value or closure |
 | --- | --- |

@@ -97,4 +97,4 @@ The last line counts the tests that passed and failed.
 
 [The language]({{< relref "/language" >}}) has every rule, one topic to a page. If you already program in another language, [Coming from other languages]({{< relref "/guides/differences" >}}) is shorter and lists what differs.
 
-To see how real programs are written, read the source in the repository. `core/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.
+To see how real programs are written, read the source in the repository. `core/list/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.

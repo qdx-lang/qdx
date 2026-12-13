@@ -24,11 +24,11 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_pages_freed(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
 | `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
 | `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
-| `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `core/pointer.qdx`. |
+| `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `core/ptr/`. |
 | `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. |
 | `raw_pointer_word(at: pointer)` | `pointer` | The 64-bit value at `at`, read as a pointer. |
-| `raw_number_of(at: pointer)` | `i64` | The number of the address, which changes from one run to the next. It is reached only through an `extern qdx` block that names a capability, and `core/io.qdx` declares it under `io`. |
-| `raw_pointer_at(number: i64)` | `pointer` | The address with that number. It is reached only through an `extern qdx` block that names a capability, and `core/io.qdx` declares it under `io`. |
+| `raw_number_of(at: pointer)` | `i64` | The number of the address, which changes from one run to the next. It is reached only through an `extern qdx` block that names a capability, and `core/capability/` declares it under `io`. |
+| `raw_pointer_at(number: i64)` | `pointer` | The address with that number. It is reached only through an `extern qdx` block that names a capability, and `core/capability/` declares it under `io`. |
 | `no_pointer()` | `pointer` | The pointer that is no address. `raw_pages` gives it when the OS gives no memory, and it ends the lists the kernel reads. |
 | `raw_heap_offset(at: pointer)` | `i64` | How far `at` lies past the start of the heap, or -1 when it is not in the heap. The same program gives the same offset on every run. |
 | `raw_page_offset(at: pointer)` | `i64` | Where `at` lies within its page, from 0 to the page size less one. It is the same on every run for an address in the program's image, its heap or its pages. |

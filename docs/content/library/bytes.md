@@ -5,7 +5,7 @@ weight: 2
 
 ## Bytes
 
-In `core/bytes.qdx`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+In `core/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ with_byte_replaced: a+b+c
 
 ## Integers
 
-In `core/integer.qdx`, with `checked_add`, `try_into` and their like in `core/checked.qdx` and `parse` in `core/parse.qdx`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/marker/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -95,7 +95,7 @@ u32_be_at: 16909060
 
 ## Floats
 
-In `core/float.qdx`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt` and `mul_add` round once, to the nearest value, and the others are exact.
+In `core/num/float.qdx`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt` and `mul_add` round once, to the nearest value, and the others are exact.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -110,7 +110,7 @@ In `core/float.qdx`, for `f32` and `f64`. Every function gives the same bits on 
 | `x.to_bits()` | `u32` or `u64` | The bits of `x` in the format of IEEE 754. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `maybe[f32]` or `maybe[f64]` | The float with the bits of a `u32` or a `u64`, or `missing()` for the bits of an infinity or a NaN, which files and other programs can hold. | One comparison. |
 
-`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
+`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/num/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 
 ```qdx
 fn shown_whole(self: maybe[f64]) -> bytes {

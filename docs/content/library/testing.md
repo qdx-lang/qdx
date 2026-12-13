@@ -5,7 +5,7 @@ weight: 6
 
 ## Testing
 
-In `core/report.qdx`, the trait `reported`, `report_file`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]`, `vec[T]`, `simd` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
+In `core/report/`, the trait `reported`, `report_file`, the `difference` and `outcome` unions, and the claim helpers build test failure reports without IO. Every integer type, `bool`, `bytes`, `list[T]`, `vec[T]`, `simd` and `function` has an `impl` of `reported`, and records and unions derive it from their fields.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

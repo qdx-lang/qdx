@@ -5,7 +5,7 @@ weight: 5
 
 ## Input and output
 
-Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/stop.qdx`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `core/io.qdx` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
+Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `core/capability/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `std/arguments.qdx`, in the root of `std`, and written bare. Both functions use the capability `arguments: ()` from `core/arguments.qdx`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
+The arguments a program was started with are in `std/arguments.qdx`, in the root of `std`, and written bare. Both functions use the capability `arguments: ()` from `core/capability/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
