@@ -6,8 +6,8 @@ Status: draft proposal, 24 November 2026. Not yet approved or scheduled. Builds 
 
 SHA-256 (`std/crypto/sha256`), BLAKE3 (`std/crypto/blake3`), future `M2` codecs (`gzip` sliding windows, Huffman tables, TLS/ChaCha20 state) and `engine` grids all need small, fixed-size indexed buffers such as 16 `u32` words. Today a qdx author has only two choices:
 
-1. **Flatten by hand into 16 to 25 function parameters** (as `std/crypto/sha256` does with `w0..w15`, copying 14 stack slots every round, or `std/crypto/blake3` packing `u32` pairs into `u64`).
-2. **Use `list[T]`** (heap-allocated linked list with O(n) indexing, ~11× more instructions and ~12.5× slower wall-clock in `sha256_lists`).
+1. **Name every word by hand** (as `std/crypto/sha256` does with the fields `w0` to `w15` of its `window` record, or `std/crypto/blake3` packing `u32` pairs into `u64`).
+2. **Use `list[T]`** (heap-allocated linked list with O(n) indexing, which took about 10 times the instructions in a SHA-256 benchmark since removed).
 
 Neither satisfies requirement 1 of `performance.md` (clean code is never slower than hand-flattened code).
 
