@@ -1,6 +1,6 @@
 # Map and set families for the standard library and compiler (`S4`)
 
-Status: draft, revised 13 December 2026 after measuring its first step. Bare `map[K, V]` is the flat hash map in `std/collections/map`, and `std/collections/ordered_map` holds the persistent balanced tree. An audit of `compiler/` shows about 1,800 map type annotations with distinct access patterns: single-owner tables, boolean sets, branching scope environments, dense integer tables, small local maps and ordered outputs. This document defines the structures needed so each workload uses a fitting one. It comes after compact storage (`storage.md`), because the small nodes of the trie below depend on it.
+Status: draft, revised 13 December 2026 after measuring its first step. Bare `map[K, V]` is the flat hash map in `std/collections/map`, and `std/collections/ordered_map` holds the persistent balanced tree. An audit of `compiler/` shows about 1,800 map type annotations with distinct access patterns: single-owner tables, boolean sets, branching scope environments, dense integer tables, small local maps and ordered outputs. This document defines the structures needed so each workload uses a fitting one. The small nodes of the trie below depend on fields taking their own size, which is built.
 
 ## Problem
 
@@ -56,7 +56,7 @@ The differences in time are within the noise. Moving the rules of `ir/known` had
 ### 3. Sets (`std/collections/set`, `std/collections/persistent_set`)
 
 - **Best for:** Membership tables such as `seen`, `visited`, `done`, `keep`, `called`, `dirty`, `stops`, `on_stack` and `mut_locals`.
-- **Gain:** Code that says what it means, as `seen.with(name)` in place of `seen.with_entry(name, true)`. It saves little memory once `storage.md` is built: an entry of `map[K, bool]` is then its hash, its key and two one-byte values, which is 24 bytes with or without the `bool`.
+- **Gain:** Code that says what it means, as `seen.with(name)` in place of `seen.with_entry(name, true)`. It saves little memory, since fields take their own size: an entry of `map[K, bool]` is its hash, its key and two one-byte values, which is 24 bytes with or without the `bool`.
 - Both are thin layers over the map and the trie, not structures of their own.
 
 ### 4. Dense tables (`vec[T]`)
