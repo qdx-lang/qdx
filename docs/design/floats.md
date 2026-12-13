@@ -59,6 +59,8 @@ Integer arithmetic wraps instead of stopping, and the difference is deliberate. 
 
 **The processor can check this by itself.** It raises an exception for exactly these cases when a setting called MXCSR asks for it. Measured on 13 December 2026 on a Core i7-14650HX, 600 million operations took 0.39 s with the exceptions on and 0.40 s without. The exceptions caught every case in the table for `f32` and `f64`, too large a conversion to `f16` or `i64`, and one bad lane among eight in a vector. On Linux the exception arrives as `SIGFPE`, and qdx already has a signal handler for its growing stack. The handler needs a table from the address of each float instruction to its place in the source. `bf16` and `f128` need tests of their own, because their last step is not a float instruction.
 
+**A program that expects a stop can avoid it.** `checked_add`, `checked_sub`, `checked_mul`, `checked_div` and `checked_sqrt` give a `maybe`, with `missing()` where the plain operation would stop. The first three have the names the integers use. Each turns the exceptions off for one instruction, turns them on again and tests the exponent of the result, which is all ones only for infinity and NaN. Measured on the same machine, this added about 0.6 ns to an addition and nothing measurable to a division. Letting the exception happen and going on from the handler costs nothing when the operation succeeds, but about 0.9 µs each time it fails, against a few nanoseconds here, so it was not chosen.
+
 ### Zero
 
 IEEE 754 has `0.0` and `-0.0`, which are equal but have different bits. In qdx they are one value: `==` says they are equal, and `show`, `hash`, `encode` and `to_bits` all write `0.0`. The usual way to tell them apart, dividing by them, stops the program.
@@ -120,10 +122,9 @@ Conversions are written as they are for integers.
 
 ## Open questions
 
-1. How a program avoids a stop when it expects one. `checked_div` and the like would match the integers, but they need a way to calculate without the exception.
-2. Whether code inside `ntdll.dll` can raise an exception with qdx's setting on, in which case the setting is put back around calls into Windows.
-3. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in the same experiment.
-4. Where the game engine's `fixed` stands once floats are deterministic. It stays as it is until then.
+1. Whether code inside `ntdll.dll` can raise an exception with qdx's setting on, in which case the setting is put back around calls into Windows.
+2. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in the same experiment.
+3. Where the game engine's `fixed` stands once floats are deterministic. It stays as it is until then.
 
 ## Order of work
 
