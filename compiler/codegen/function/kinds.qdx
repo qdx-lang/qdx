@@ -1,0 +1,100 @@
+const vector_mark = "%vector"
+
+record kinds_seen {
+  spelled: ordered_map@std/collections/ordered_map[bytes, bytes], vectors: ordered_map@std/collections/ordered_map[bytes, bool],
+  sigs: simd_sigs@compiler/codegen/function/state
+}
+
+fn spelled_by_kind(name: bytes, is_vector: bool) -> bytes {
+  if is_vector and name != ignored_field@compiler/source { name ++ vector_mark } else { name }
+}
+
+fn binding(self: kinds_seen, name: bytes, is_vector: bool) -> kinds_seen {
+  let spelling = spelled_by_kind(name, is_vector);
+  self with {
+    spelled: self.spelled.with_entry(name, spelling),
+    vectors: if is_vector { self.vectors.with_entry(spelling, true) } else { self.vectors }
+  }
+}
+
+fn binding_params(self: kinds_seen, params: list[bytes], flags: list[bool]) -> kinds_seen {
+  match params {
+    nil() => self,
+    cons(head, tail) => match flags {
+      nil() => self.binding(head, false).binding_params(tail, []),
+      cons(is_vector, later) => self.binding(head, is_vector).binding_params(tail, later)
+    }
+  }
+}
+
+fn binding_numbers(self: kinds_seen, names: list[bytes]) -> kinds_seen {
+  names.folded(self, |seen, name| seen.binding(name, false))
+}
+
+fn binding_fields(self: kinds_seen, binders: list[bytes], places: list[field_place@compiler/check/checked]) -> kinds_seen {
+  self.binding_params(binders, places.mapped(|p| p.stored.is_vector()))
+}
+
+fn spelled_fields(binders: list[bytes], places: list[field_place@compiler/check/checked]) -> list[bytes] {
+  match binders {
+    nil() => [],
+    cons(head, tail) => match places {
+      nil() => binders,
+      cons(place, later) => cons(head: spelled_by_kind(head, place.stored.is_vector()), tail: spelled_fields(tail, later))
+    }
+  }
+}
+
+fn kinds_apart(self, seen: kinds_seen) -> self derived {
+  let rebuilt = build like self from state = seen {
+    part(value: if type_holds[field.type, atom@compiler/ir/tree]() { field.value.kinds_apart(state) } else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn kinds_apart(self: atom@compiler/ir/tree, seen: kinds_seen) -> atom@compiler/ir/tree { self.renamed_atom(seen.spelled) }
+
+fn kinds_apart(self: ir_arm@compiler/ir/tree, seen: kinds_seen) -> ir_arm@compiler/ir/tree {
+  let bound = self.cases.folded(seen, |acc, c| acc.binding_fields(c.binders, c.places));
+  ir_arm@compiler/ir/tree(cases: self.cases.mapped(|c| c with { binders: spelled_fields(c.binders, c.places) }), body: self.body.kinds_apart(bound))
+}
+
+fn kinds_apart(self: term@compiler/ir/tree, seen: kinds_seen) -> term@compiler/ir/tree { self.steps.steps_apart(seen, [], self.result) }
+
+fn steps_apart(self: list[step@compiler/ir/tree], seen: kinds_seen, done: list[step@compiler/ir/tree], result: value@compiler/ir/tree) -> term@compiler/ir/tree {
+  match self {
+    nil() => term@compiler/ir/tree(steps: done.reversed(), result: result.kinds_apart(seen)),
+    cons(head, tail) => match head {
+      st_let(name, made, bound) => {
+        let value = bound.kinds_apart(seen);
+        let is_vector = value.value_returns_ymm@compiler/codegen/function/body/simd(seen.sigs, seen.vectors);
+        tail.steps_apart(seen.binding(name, is_vector),
+          cons(head: st_let@compiler/ir/tree(name: spelled_by_kind(name, is_vector), made: made, value: value), tail: done), result)
+      },
+      st_run(ran) => tail.steps_apart(seen, cons(head: st_run@compiler/ir/tree(value: ran.kinds_apart(seen)), tail: done), result),
+      st_fields(names, bound) => tail.steps_apart(seen.binding_numbers(names),
+        cons(head: st_fields@compiler/ir/tree(names: names, value: bound.kinds_apart(seen)), tail: done), result)
+    }
+  }
+}
+
+pub fn with_kinds_apart(self: ir_func@compiler/ir/tree, sigs: simd_sigs@compiler/codegen/function/state) -> ir_func@compiler/ir/tree {
+  if not self.touches_vectors(sigs) { self }
+  else {
+    let none = kinds_seen(spelled: empty_ordered_map@std/collections/ordered_map(), vectors: empty_ordered_map@std/collections/ordered_map(), sigs: sigs);
+    self with {
+      params: self.params.params_spelled(self.param_ymm),
+      body: self.body.kinds_apart(none.binding_params(self.params, self.param_ymm))
+    }
+  }
+}
+
+fn params_spelled(self: list[bytes], flags: list[bool]) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(head, tail) => match flags {
+      nil() => self,
+      cons(is_vector, later) => cons(head: spelled_by_kind(head, is_vector), tail: tail.params_spelled(later))
+    }
+  }
+}
