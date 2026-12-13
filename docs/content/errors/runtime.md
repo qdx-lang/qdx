@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`. `checked_add`, `checked_mul` and the others give `none()` instead.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead.
 
 ## the square root of a negative number
 

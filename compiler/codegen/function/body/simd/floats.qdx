@@ -21,39 +21,34 @@ fn constant_loaded(self: float_kind@compiler/source, dst: i64, bits: i64) -> cod
 pub fn emitted_float(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source,
   op: float_op@compiler/check/builtins, args: list[atom@compiler/ir/tree], dst: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match op {
-    fo_constant(kind, bits) => kind.constant_loaded(dst, bits),
+    fo_constant(kind, bits) => kind.constant_loaded(dst, kind.held_bits(bits)),
     fo_add(kind) => self.calculated(at, kind, scalar_adding@compiler/codegen/x86, args, dst),
     fo_sub(kind) => self.calculated(at, kind, scalar_subtracting@compiler/codegen/x86, args, dst),
     fo_mul(kind) => self.calculated(at, kind, scalar_multiplying@compiler/codegen/x86, args, dst),
     fo_div(kind) => self.calculated(at, kind, scalar_dividing@compiler/codegen/x86, args, dst),
     fo_neg(kind) => {
       let from = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
-      from.load.seq3(kind.constant_loaded(ymm_scratch@compiler/codegen/places, kind.format_of().sign_bit().exact_low_word()),
+      from.load.seq3(kind.constant_loaded(ymm_scratch@compiler/codegen/places, kind.held_format().sign_bit().exact_low_word()),
         vpxor@compiler/codegen/x86(dst, from.reg, ymm_scratch@compiler/codegen/places))
     },
     fo_compare(by, kind) => {
       let two = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));
       two.load.seq3(scalar_compared@compiler/codegen/x86(kind.is_wide(), two.r1, two.r2), flag_value@compiler/codegen/x86(by.flag_read()))
     },
-    fo_from_int(from, to) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(from.converted_to(to, dst)),
+    fo_from_int(from, to) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(to.made_from_whole(at, from, dst)),
     fo_to_int(from, to) => {
       let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_scratch@compiler/codegen/places);
       source.load.seq(from.whole_part_as(at, to, source.reg))
     },
-    fo_resized(from, to) => {
-      let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_scratch@compiler/codegen/places);
-      let too_large = at.stop_for("the float is too large for " ++ to.float_kind_name());
-      let resized = scalar_resized@compiler/codegen/x86[destination@compiler/codegen/destination](from.is_wide(), dst, source.reg);
-      source.load.seq(if from.is_wide() { resized.watched_for(too_large, too_large) } else { resized })
-    },
+    fo_resized(from, to) => self.resized(at, from, to, args.atom_at@compiler/codegen/function/operators(0), dst),
     fo_sqrt(kind) => {
       let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
       let negative = at.stop_for("the square root of a negative number");
-      source.load.seq(kind.square_root(dst, source.reg).watched_for(negative, negative))
+      source.load.seq3(kind.square_root(dst, source.reg).watched_for(negative, negative), kind.rounded_in_place(dst, kind.result_too_large(at)))
     },
     fo_abs(kind) => {
       let from = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), ymm_acc@compiler/codegen/places);
-      from.load.seq3(kind.constant_loaded(ymm_scratch@compiler/codegen/places, kind.format_of().sign_bit().exact_low_word() - 1),
+      from.load.seq3(kind.constant_loaded(ymm_scratch@compiler/codegen/places, kind.held_format().sign_bit().exact_low_word() - 1),
         vpand@compiler/codegen/x86(dst, from.reg, ymm_scratch@compiler/codegen/places))
     },
     fo_min(kind) => self.applied_to_two(kind, scalar_smaller@compiler/codegen/x86, args, dst),
@@ -70,10 +65,10 @@ pub fn emitted_float(self: ordered_map@std/collections/ordered_map[bytes, place@
       let source = self.ymm_src_reg@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0), acc);
       source.load.seq4(vpxor@compiler/codegen/x86(zero, zero, zero),
         scalar_applied@compiler/codegen/x86(scalar_adding@compiler/codegen/x86, kind.is_wide(), acc, source.reg, zero),
-        word_from_scalar@compiler/codegen/x86(kind.is_wide(), rax, acc))
+        kind.bits_into_rax(acc))
     },
     fo_from_bits(kind) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0))
-      .seq(scalar_from_word@compiler/codegen/x86(kind.is_wide(), dst, rax)),
+      .seq(kind.made_from_rax_bits(at, dst)),
     fo_unstopped(unstopped, kind) => self.unstopped_result(unstopped, kind, args, dst)
   }
 }
@@ -102,7 +97,7 @@ fn multiplied_and_added(self: ordered_map@std/collections/ordered_map[bytes, pla
   let left = args.atom_at@compiler/codegen/function/operators(0);
   let right = args.atom_at@compiler/codegen/function/operators(1);
   let added = args.atom_at@compiler/codegen/function/operators(2);
-  let too_large = at.stop_for("the result is too large for " ++ kind.float_kind_name());
+  let too_large = kind.result_too_large(at);
   if self.is_in_ymm0(left) or self.is_in_ymm0(right) {
     let by = self.ymm_src_reg@compiler/codegen/places(if self.is_in_ymm0(left) { right } else { left }, ymm_scratch@compiler/codegen/places);
     by.load.seq((match self.ymm_frame_disp(added) {
@@ -159,8 +154,13 @@ record unstopped_step {
 fn calculated(self: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], at: pos@compiler/source, kind: float_kind@compiler/source,
   opcode: bytes, args: list[atom@compiler/ir/tree], dst: i64) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let two = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));
-  two.load.seq(scalar_applied@compiler/codegen/x86(opcode, kind.is_wide(), dst, two.r1, two.r2)
-    .watched_for(at.stop_for("the result is too large for " ++ kind.float_kind_name()), at.stop_for("division by zero")))
+  let too_large = kind.result_too_large(at);
+  two.load.seq3(scalar_applied@compiler/codegen/x86(opcode, kind.is_wide(), dst, two.r1, two.r2)
+    .watched_for(too_large, at.stop_for("division by zero")), kind.rounded_in_place(dst, too_large))
+}
+
+fn result_too_large(self: float_kind@compiler/source, at: pos@compiler/source) -> destination@compiler/codegen/destination {
+  at.stop_for("the result is too large for " ++ self.float_kind_name())
 }
 
 fn flag_read(self: float_comparison@compiler/check/builtins) -> bytes {

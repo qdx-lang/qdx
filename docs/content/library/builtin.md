@@ -30,12 +30,12 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. | As `rotate_right`. |
 | `x.compare_with(y)` | `i64` | -1, 0 or 1 as `x` is less than, equal to or greater than `y`, both of one integer type, comparing an unsigned type by its unsigned value. The `order` of every integer type is written with it. | One comparison. |
 | `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the bytes `b` sort before, equal or after `other`, byte by byte and then by length. The `order` of `bytes` is written with it. | Grows with the common length. |
-| `x.float_sqrt()` | the type of `x` | The value nearest to the square root of `x`, an `f32` or `f64`. Stops if `x` is below zero. | One instruction. |
+| `x.float_sqrt()` | the type of `x` | The value nearest to the square root of the float `x`. Stops if `x` is below zero. | One instruction, and the rounding of an `f16` or `bf16`. |
 | `x.float_abs()` | the type of `x` | The float `x` without its sign. | One instruction and one load. |
 | `x.float_min(y)`, `x.float_max(y)` | the type of `x` | The smaller or the larger of two floats of one type. | One instruction. |
 | `x.float_floor()`, `x.float_ceil()`, `x.float_trunc()` | the type of `x` | The nearest whole number at or below the float `x`, at or above it, or toward zero, so `-2.5` gives `-3.0`, `-2.0` and `-2.0`. | One instruction. |
-| `x.float_mul_add(y, z)` | the type of `x` | `x * y + z` on three floats of one type, rounded once. Stops if the result is too large for the type. | One instruction. |
-| `x.float_to_bits()` | `u32` or `u64` | The bits of an `f32` or an `f64` as an integer of its size, in the format of IEEE 754. `0.0` and `-0.0` both give 0. | Three instructions. |
+| `x.float_mul_add(y, z)` | the type of `x` | `x * y + z` on three floats of one type, `f32` or `f64`, rounded once. Stops if the result is too large for the type. | One instruction. |
+| `x.float_to_bits()` | `u16`, `u32` or `u64` | The bits of the float `x` as an unsigned integer of its size. `0.0` and `-0.0` both give 0. | Three to five instructions. |
 | `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "/language/functions#constants" >}}). | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
