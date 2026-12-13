@@ -145,7 +145,7 @@ pub trait decoded {
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
 | `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
 
-A `decode_error` is `unexpected_end()` when the bytes run out, as they do for a list, `vec` or map whose length says it has more items than follow, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
+A `decode_error` is `unexpected_end()` when the bytes run out, as they do for a list, `vec` or map whose length says it has more items than follow, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, `invalid_float(bits: u64)` for the bits of an infinity or a NaN, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
 
 ```qdx
 union move { step(dx: i64, dy: i64), wait() }
