@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting an `f64` that is too large with `f32(x)` says `the float is too large for f32`. `checked_add`, `checked_mul` and the others give `missing()` instead.
 
 ## the square root of a negative number
 
@@ -45,7 +45,7 @@ fn main() -> i64 { if side(-4.0) > 0.0 { 0 } else { 1 } }
 1:34: error: the square root of a negative number
 ```
 
-Raised by `float_sqrt` on a float below zero, which has no square root. The square root of `-0.0` is zero. Compare the value with zero first.
+Raised by `float_sqrt` on a float below zero, which has no square root. `sqrt` in `core/float.qdx` is written on it, so there the position is in that file. The square root of `-0.0` is zero. Compare the value with zero first, or call `checked_sqrt`.
 
 ## the float does not fit in ...
 

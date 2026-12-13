@@ -58,7 +58,7 @@ In `core/integer.qdx`. `integer` is the [closed trait]({{< relref "/language/gen
 | `largest[T]()`, `smallest[T]()` | `T` | The largest and smallest value of the integer type `T`. | A few instructions. |
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `maybe[T]` | `found` with the result, or `missing()` where the operator would wrap. | One overflow check. |
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
-| `x.try_into()` | `maybe[U]` | `found` with `x` as the integer type `U` its result goes to, or `missing()` when the value does not fit `U`. | Two conversions and two comparisons. |
+| `x.try_into()` | `maybe[U]` | `found` with `x` as the integer type `U` its result goes to, or `missing()` when the value does not fit `U`. A float type always gives `found`, with the nearest value. | Two conversions and two comparisons. |
 | `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
@@ -91,4 +91,51 @@ try_into: missing()
 parse: 8080
 to_be_bytes: 01020304
 u32_be_at: 16909060
+```
+
+## Floats
+
+In `core/float.qdx`, for `f32` and `f64`. Every function gives the same bits on every machine. `sqrt` and `mul_add` round once, to the nearest value, and the others are exact.
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `x.sqrt()` | the type of `x` | The square root of `x`. Stops if `x` is below zero. | One instruction. |
+| `x.abs()` | the type of `x` | `x` without its sign. | One instruction and one load. |
+| `x.min(y)`, `x.max(y)` | the type of `x` | The smaller or the larger of two floats of one type. | One instruction. |
+| `x.floor()`, `x.ceil()`, `x.trunc()` | the type of `x` | The nearest whole number at or below `x`, at or above it, or toward zero. | One instruction. |
+| `x.round()` | the type of `x` | The nearest whole number, with a half going away from zero, so `2.5` gives `3.0` and `-2.5` gives `-3.0`. | A few instructions. |
+| `x.mul_add(y, z)` | the type of `x` | `x * y + z`, rounded once where the two operators round twice. Stops if the result is too large. | One instruction. |
+| `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`, `a.checked_div(b)`, `x.checked_sqrt()` | `maybe` of the type | `found` with the result, or `missing()` where the plain operation would stop. | The operation, and turning the processor's float exceptions off and on around it. |
+| `x.try_into()` | `maybe[U]` | `found` with `x` converted to the number type `U` its result goes to, or `missing()` where the conversion would stop. | A few instructions. |
+| `x.to_bits()` | `u32` or `u64` | The bits of `x` in the format of IEEE 754. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
+| `bits.from_bits()` | `maybe[f32]` or `maybe[f64]` | The float with the bits of a `u32` or a `u64`, or `missing()` for the bits of an infinity or a NaN, which files and other programs can hold. | One comparison. |
+
+`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
+
+```qdx
+fn shown_whole(self: maybe[f64]) -> bytes {
+  match self {
+    found(value) => i64(value).to_text(),
+    missing() => "missing()"
+  }
+}
+
+fn main() -> i64 {
+  let side = 6.25.sqrt();
+  let level: maybe[u8] = 300.5.try_into();
+  print("round: " ++ i64(side.round()).to_text() ++ "\n");
+  print("checked_div: " ++ side.checked_div(0.0).shown_whole() ++ "\n");
+  print("checked_mul: " ++ side.checked_mul(4.0).shown_whole() ++ "\n");
+  print("try_into: " ++ level.show() ++ "\n");
+  print("to_bits: " ++ side.to_bits().to_be_bytes().hex_of() ++ "\n");
+  0
+}
+```
+
+```output
+round: 3
+checked_div: missing()
+checked_mul: 10
+try_into: missing()
+to_bits: 4004000000000000
 ```

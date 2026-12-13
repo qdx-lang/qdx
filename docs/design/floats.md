@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 13 December 2026. `f32` and `f64` are built with their literals, operators, conversions, constants and stops, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The project manifest (`manifest.md`) waits for step 2, since its JSON library has to read and show numbers such as `1.5`.
+Status: 13 December 2026. `f32` and `f64` are built with their literals, operators, conversions, constants, stops and functions, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The project manifest (`manifest.md`) waits for step 1, since its JSON library has to read and show numbers such as `1.5`.
 
 ## Requirements
 
@@ -14,17 +14,11 @@ They hold for what is built and for what is left, in order of importance:
 
 Three rules follow for later work. No function comes from the system, so `sin`, `exp` and the rest are written in qdx. Each worker thread of `P11` sets MXCSR as the start routine does. `P14` can only vectorise a float loop whose lanes the source names, because changing the order of a sum changes its result.
 
-## Functions for `f32` and `f64`
-
-**One exact answer.** `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round` and `mul_add`, which multiplies and adds with one rounding. `sqrt` of a negative number stops the program. A remainder can be a library function later.
-
-**Without stopping.** `checked_add`, `checked_sub`, `checked_mul`, `checked_div` and `checked_sqrt` give a `maybe`, with `missing()` where the plain operation would stop. The first three have the names the integers use. Each turns the exceptions off for one instruction, turns them on again and tests the exponent of the result, which is all ones only for infinity and NaN. Measured on 13 December 2026 on a Core i7-14650HX, this added about 0.6 ns to an addition and nothing measurable to a division. Letting the exception happen and going on from the handler costs nothing when the operation succeeds, but about 0.9 µs each time it fails, against a few nanoseconds here, so it was not chosen.
-
-**Conversions.** `x.try_into()` gives `missing()` where the conversion would stop. `x.to_bits()` gives the bits as an unsigned integer. The way back, `from_bits`, gives a `maybe`, with `missing()` for the bits of a NaN or an infinity, since files and other programs can hold them.
-
-**Zero.** `0.0` and `-0.0` are one value, so `show`, `hash`, `encode` and `to_bits` all write `0.0`.
+A remainder can be a library function later.
 
 ## Text
+
+`0.0` and `-0.0` are one value, so `show`, `hash` and `encode` all write `0.0`, as `to_bits` does.
 
 - **Reading** gives the nearest value to the digits, for any number of digits.
 - **Showing** writes the shortest text that reads back as the same value of the same type, always with a dot or an exponent, so a float never looks like an integer. `f64(2.0)` shows as `2.0`.
@@ -63,8 +57,8 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 ## Tests
 
 - **`f16` and `bf16`:** every pair of values, against the exact result.
-- **`f32`:** every value, for functions of one argument.
-- **`f64` and `f128`:** the cases Berkeley TestFloat makes.
+- **`f32`:** every value, for functions of one argument. On 13 December 2026 square root, rounding, `abs`, the bits and the conversions to `f64`, `i64` and `i8` gave the results of a C program on all of them.
+- **`f64` and `f128`:** the cases Berkeley TestFloat makes. They have not been run yet. On 13 December 2026 the operations on `f64` gave the results of a C program on 40 million sets of three values, half of them zeros, limits and values beside powers of two.
 - **Text:** the collected hard cases for reading, and reading back what was shown.
 - **Determinism:** one program that calculates with every type and hashes its results, with the hash written in the test, run on Linux and on Windows.
 
@@ -76,12 +70,11 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **Functions for `f32` and `f64`,** then the compiler is reseeded.
-2. **Text and traits:** exact reading and showing, the traits above, `float` and `number`. The JSON library of `manifest.md` needs this much.
-3. **`f16` and `bf16`.**
-4. **`f128`,** with the upper half of a multiplication as a new operation.
-5. **`f32x8` and `f64x4`.**
-6. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **Text and traits:** exact reading and showing, the traits above, `float` and `number`. The JSON library of `manifest.md` needs this much.
+2. **`f16` and `bf16`.**
+3. **`f128`,** with the upper half of a multiplication as a new operation.
+4. **`f32x8` and `f64x4`.**
+5. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 

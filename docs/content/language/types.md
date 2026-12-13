@@ -43,7 +43,7 @@ fn main() -> i64 {
 0
 ```
 
-A number with no written type takes its type from how it is used across the function, so `let x = 5` followed by a use that needs a `u32` makes `x` a `u32`. If nothing constrains its type, a number defaults to `i64`. Before a dot, it takes the integer type that declares the called function, so `65.byte()` is a `u8`. Counts and positions, such as `len()`, `slice` and `arg_count()`, stay `i64`.
+A number with no written type takes its type from how it is used across the function, so `let x = 5` followed by a use that needs a `u32` makes `x` a `u32`. If nothing constrains its type, a number defaults to `i64`. Before a dot, it takes the integer type that declares the called function, so `65.byte()` is a `u8`, or `i64` when several do. Counts and positions, such as `len()`, `slice` and `arg_count()`, stay `i64`.
 
 ## Floating-point types
 
@@ -78,7 +78,9 @@ fn main() -> i64 {
 0
 ```
 
-`core` has no functions for floats yet, so a float cannot be shown, parsed, hashed or encoded, and a record or union holding one has no derived `==` or `<`. [Status]({{< relref "/project/status" >}}) lists what is missing.
+Code that must not stop uses `checked_add`, `checked_div`, `try_into` and the rest on [the library page]({{< relref "/library/bytes#floats" >}}), which give `missing()` instead, beside `sqrt`, `round` and the other functions on floats.
+
+A float cannot yet be shown, parsed, hashed or encoded, and a record or union holding one has no derived `==` or `<`. [Status]({{< relref "/project/status" >}}) lists what is missing.
 
 ## Literals
 
