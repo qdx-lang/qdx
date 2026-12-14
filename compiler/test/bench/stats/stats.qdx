@@ -1,0 +1,109 @@
+fn row_regressed(cur: bench_row@compiler/test/bench/types, base: bench_row@compiler/test/bench/types) -> bool {
+  cur.insns > base.insns or cur.heap > base.heap
+}
+
+pub fn any_regression(rows: list[bench_row@compiler/test/bench/types], baseline: map[string, bench_row@compiler/test/bench/types])
+  -> bool {
+  match rows {
+    nil() => false,
+    cons(head, tail) =>
+      match baseline.value_of(head.name) {
+        none() => any_regression(tail, baseline),
+        some(b) => row_regressed(head, b) or any_regression(tail, baseline)
+      }
+  }
+}
+test any_regression_detects_instruction_or_heap_growth {
+  let b = bench_row@compiler/test/bench/types(name: "a", unit: "", scale: 0, insns: 100, push_pop: 0, mem: 0,
+    branch: 0, call: 0, div: 0, rep: 0, heap: 64);
+  let ok_r = b with { insns: 95 };
+  let bad_r = b with { insns: 101 };
+  let m = empty_map[string, bench_row@compiler/test/bench/types]().with_entry("a", b);
+  not any_regression([ok_r], m) and any_regression([bad_r], m)
+}
+
+pub fn median_sorted(ordered: vec[i64]) -> i64 {
+  let n = ordered.len();
+  if n == 0 { 0 } else { (ordered.at((n - 1) / 2) + ordered.at(n / 2)) / 2 }
+}
+
+pub fn iqr_sorted(ordered: vec[i64]) -> i64 {
+  let n = ordered.len();
+  if n < 4 { 0 } else { ordered.at(n * 3 / 4) - ordered.at(n / 4) }
+}
+test median_and_iqr_sorted_compute_quartiles {
+  let v = [10, 20, 30, 40, 50, 60, 70, 80].to_vec();
+  median_sorted(v) == 45 and iqr_sorted(v) == 40
+    and median_sorted(empty_vec[i64]()) == 0
+    and iqr_sorted([1, 2].to_vec()) == 0
+}
+
+fn outer_rank_ci(n: i64, idx: i64, coeff: i64, below: i64, total: i64) -> i64 {
+  if (below + coeff) * bench_outside_share@compiler/test/bench/types > total { idx }
+  else { outer_rank_ci(n, idx + 1, coeff * (n - idx) / (idx + 1), below + coeff, total) }
+}
+
+pub fn compute_ratio_ci(ratios: list[i64]) -> option[bench_ci@compiler/test/bench/types] {
+  let ordered = ratios.to_vec().sorted();
+  let n = ordered.len();
+  if n < 6 { none() } else {
+    let rank = outer_rank_ci(n, 0, 1, 0, 1 << n);
+    if rank == 0 or rank - 1 >= n - rank { none() }
+    else {
+      some(value: bench_ci@compiler/test/bench/types(
+        median_ppm: median_sorted(ordered),
+        lo_ppm: ordered.at(rank - 1),
+        hi_ppm: ordered.at(n - rank)))
+    }
+  }
+}
+test compute_ratio_ci_returns_95_percent_interval {
+  let xs = [900000, 910000, 920000, 930000, 940000, 950000, 960000, 970000, 980000, 990000];
+  let res = compute_ratio_ci(xs);
+  let valid = match res {
+    some(ci) => ci.median_ppm == 945000 and ci.lo_ppm <= ci.median_ppm and ci.hi_ppm >= ci.median_ppm,
+    none() => false
+  };
+  valid == true
+}
+
+pub fn ci_verdict(ci: bench_ci@compiler/test/bench/types) -> string {
+  if ci.hi_ppm < bench_ratio_scale@compiler/test/bench/types { "faster" }
+  else if ci.lo_ppm > bench_ratio_scale@compiler/test/bench/types { "slower" }
+  else { "inconclusive" }
+}
+test ci_verdict_classifies_interval {
+  ci_verdict(bench_ci@compiler/test/bench/types(median_ppm: 900000, lo_ppm: 850000, hi_ppm: 950000)) == "faster"
+    and ci_verdict(bench_ci@compiler/test/bench/types(median_ppm: 1100000, lo_ppm: 1050000, hi_ppm: 1150000)) == "slower"
+    and ci_verdict(bench_ci@compiler/test/bench/types(median_ppm: 1000000, lo_ppm: 980000, hi_ppm: 1020000)) == "inconclusive"
+}
+
+pub fn first_timed_sample(rows: list[bench_timed_row@compiler/test/bench/types]) -> timed_sample@compiler/test/bench/types {
+  match rows {
+    nil() => timed_sample@compiler/test/bench/types(ns: 0, iters: 0),
+    cons(r, _) => match r.samples_ns {
+      nil() => timed_sample@compiler/test/bench/types(ns: 0, iters: 0),
+      cons(ns, _) => timed_sample@compiler/test/bench/types(ns: ns, iters: r.iters)
+    }
+  }
+}
+test first_timed_sample_reads_first_sample_and_iters {
+  let row = bench_timed_row@compiler/test/bench/types(name: "sha/64", unit: "bytes", scale: 64, iters: 128,
+    samples_ns: [18000, 18100]);
+  first_timed_sample([row]) == timed_sample@compiler/test/bench/types(ns: 18000, iters: 128)
+    and first_timed_sample([]) == timed_sample@compiler/test/bench/types(ns: 0, iters: 0)
+}
+
+pub fn timed_ratio_ppm(new_s: timed_sample@compiler/test/bench/types, old_s: timed_sample@compiler/test/bench/types) -> i64 {
+  if old_s.ns <= 0 or new_s.iters <= 0 or old_s.iters <= 0 { 0 }
+  else if new_s.iters == old_s.iters { new_s.ns * bench_ratio_scale@compiler/test/bench/types / old_s.ns }
+  else { (new_s.ns * bench_ratio_scale@compiler/test/bench/types / old_s.ns) * old_s.iters / new_s.iters }
+}
+test timed_ratio_ppm_normalizes_by_iters {
+  timed_ratio_ppm(timed_sample@compiler/test/bench/types(ns: 18000, iters: 128),
+    timed_sample@compiler/test/bench/types(ns: 10000, iters: 64)) == 900000
+    and timed_ratio_ppm(timed_sample@compiler/test/bench/types(ns: 12000, iters: 64),
+      timed_sample@compiler/test/bench/types(ns: 10000, iters: 64)) == 1200000
+    and timed_ratio_ppm(timed_sample@compiler/test/bench/types(ns: 10000, iters: 64),
+      timed_sample@compiler/test/bench/types(ns: 0, iters: 64)) == 0
+}

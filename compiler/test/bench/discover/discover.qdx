@@ -1,0 +1,102 @@
+pub fn file_stem(path: string) -> string {
+  let slash = path.after_last_slash@std/os(path.len());
+  let base = path.slice(slash, path.len());
+  if base.ends_with(".qdx") { base.slice(0, base.len() - 4) } else { base }
+}
+test file_stem_strips_dir_and_extension {
+  file_stem("benches/sha256.qdx") == "sha256"
+    and file_stem("foo.qdx") == "foo"
+    and file_stem("bar") == "bar"
+}
+
+fn matches_bench_filter(name: string, filter: option[string]) -> bool {
+  match filter {
+    none() => true,
+    some(f) => text_contains@compiler/test/bench/types(name, f, 0)
+  }
+}
+test matches_bench_filter_checks_optional_substring {
+  matches_bench_filter("sha/64", none())
+    and matches_bench_filter("sha/64", some(value: "sha"))
+    and not matches_bench_filter("sha/64", some(value: "vec"))
+}
+
+pub fn filter_counted_rows(rows: list[bench_row@compiler/test/bench/types], filter: option[string])
+  -> list[bench_row@compiler/test/bench/types] {
+  match rows {
+    nil() => [],
+    cons(head, tail) =>
+      if matches_bench_filter(head.name, filter) { cons(head: head, tail: filter_counted_rows(tail, filter)) }
+      else { filter_counted_rows(tail, filter) }
+  }
+}
+test filter_counted_rows_selects_matching_names {
+  let a = bench_row@compiler/test/bench/types(name: "sha/64", unit: "", scale: 0, insns: 1, push_pop: 0, mem: 0,
+    branch: 0, call: 0, div: 0, rep: 0, heap: 0);
+  let b = a with { name: "vec/64" };
+  filter_counted_rows([a, b], some(value: "sha")) == [a]
+    and filter_counted_rows([a, b], none()) == [a, b]
+}
+
+pub fn filter_timed_rows(rows: list[bench_timed_row@compiler/test/bench/types], filter: option[string])
+  -> list[bench_timed_row@compiler/test/bench/types] {
+  match rows {
+    nil() => [],
+    cons(head, tail) =>
+      if matches_bench_filter(head.name, filter) { cons(head: head, tail: filter_timed_rows(tail, filter)) }
+      else { filter_timed_rows(tail, filter) }
+  }
+}
+test filter_timed_rows_selects_matching_names {
+  let a = bench_timed_row@compiler/test/bench/types(name: "sha/64", unit: "", scale: 0, iters: 1, samples_ns: [10]);
+  let b = a with { name: "vec/64" };
+  filter_timed_rows([a, b], some(value: "vec")) == [b]
+    and filter_timed_rows([a, b], none()) == [a, b]
+}
+
+fn qdx_files_in(dir: string, names: list[string]) -> list[string] {
+  match names {
+    nil() => [],
+    cons(head, tail) =>
+      if head.ends_with(".qdx") { cons(head: dir ++ "/" ++ head, tail: qdx_files_in(dir, tail)) }
+      else { qdx_files_in(dir, tail) }
+  }
+}
+test qdx_files_in_keeps_only_qdx_sources {
+  qdx_files_in("benches", ["a.qdx", "README.md", "b.qdx"]) == ["benches/a.qdx", "benches/b.qdx"]
+}
+
+fn programs_from(self: string, own_sources: list[string], programs_below: list[string]) -> list[string] {
+  if own_sources != [] { [self] } else { programs_below }
+}
+test programs_from_takes_a_directory_with_sources_as_one_program {
+  "benches/vec".programs_from(["benches/vec/vec.qdx"], []) == ["benches/vec"]
+    and "benches".programs_from([], ["benches/blake3", "benches/vec"]) == ["benches/blake3", "benches/vec"]
+}
+
+fn sorted_names_in(directory: string) -> list[string] using (io) {
+  file_names@std/os(directory).unwrap().to_vec().sorted().to_list()
+}
+
+fn programs_below(directory: string, names: list[string]) -> list[string] using (io) {
+  match names {
+    nil() => [],
+    cons(head, tail) => {
+      let path = directory ++ "/" ++ head;
+      let rest = programs_below(directory, tail);
+      if is_directory@std/os(path) and qdx_files_in(path, sorted_names_in(path)) != [] { cons(head: path, tail: rest) }
+      else { rest }
+    }
+  }
+}
+
+pub fn discover_bench_files(target: string) -> list[string] using (io) {
+  let clean = target.trimmed_program@compiler/workspace();
+  if clean.ends_with(".qdx") { [clean] }
+  else if is_directory@std/os(clean) {
+    let names = sorted_names_in(clean);
+    clean.programs_from(qdx_files_in(clean, names), programs_below(clean, names))
+  } else {
+    fail_program@compiler/report("'" ++ clean ++ "' is neither a directory nor a .qdx file")
+  }
+}

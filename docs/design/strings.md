@@ -111,7 +111,7 @@ A match of one valid string inside another always starts and ends between charac
 | `template` parameters, `displayed`, `formatted` | Take and give `string`, so a template is checked as text. |
 | `type_name`, `case_name`, `field.name`, notes | Give `string`. |
 | `parse` | Reads a `string`. |
-| `std/cli`, `std/testing`, `std/bench` | Speak `string`. |
+| `std/cli`, `std/test` | Speak `string`. |
 | `read_file` | Still gives `bytes`. `read_text` beside it gives a `string`, or an `io_error` with the path and the wrong position. |
 | `write_file` | Still takes `bytes`. `write_text` beside it takes a `string`. |
 | `read_stdin_line` | Gives a `string`, or an error for invalid text. `read_stdin` still gives `bytes`. |

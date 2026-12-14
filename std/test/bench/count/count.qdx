@@ -1,0 +1,87 @@
+pub record bench_snap {
+  insns: i64,
+  push_pop: i64,
+  mem: i64,
+  branch: i64,
+  call: i64,
+  div: i64,
+  rep: i64,
+  heap: i64
+}
+
+fn counted_at(word_below_start: i64) -> i64 { raw_counted(word_below_start) }
+
+fn read_counted_snap() -> bench_snap {
+  bench_snap(
+    insns: counted_at(counted_instructions_word@std/sys/machine),
+    push_pop: counted_at(counted_push_pops_word@std/sys/machine),
+    mem: counted_at(counted_memory_word@std/sys/machine),
+    branch: counted_at(counted_branches_word@std/sys/machine),
+    call: counted_at(counted_calls_word@std/sys/machine),
+    div: counted_at(counted_divisions_word@std/sys/machine),
+    rep: counted_at(counted_repeats_word@std/sys/machine),
+    heap: heap_size())
+}
+
+fn non_negative(x: i64) -> i64 { if x < 0 { 0 } else { x } }
+test non_negative_clamps_below_zero {
+  non_negative(-5) == 0 and non_negative(0) == 0 and non_negative(7) == 7
+}
+
+fn snap_delta(before: bench_snap, after: bench_snap) -> bench_snap {
+  bench_snap(
+    insns: non_negative(after.insns - before.insns),
+    push_pop: non_negative(after.push_pop - before.push_pop),
+    mem: non_negative(after.mem - before.mem),
+    branch: non_negative(after.branch - before.branch),
+    call: non_negative(after.call - before.call),
+    div: non_negative(after.div - before.div),
+    rep: non_negative(after.rep - before.rep),
+    heap: non_negative(after.heap - before.heap))
+}
+test snap_delta_subtracts_each_counter {
+  let a = bench_snap(insns: 10, push_pop: 2, mem: 3, branch: 1, call: 1, div: 0, rep: 0, heap: 64);
+  let b = bench_snap(insns: 50, push_pop: 5, mem: 9, branch: 4, call: 2, div: 1, rep: 2, heap: 128);
+  snap_delta(a, b) == bench_snap(insns: 40, push_pop: 3, mem: 6, branch: 3, call: 1, div: 1, rep: 2, heap: 64)
+}
+
+record counted[T] { cost: bench_snap, result: T }
+
+fn counted_delta[T](f: fn() -> T) -> counted[T] {
+  let body = opaque(f);
+  let before = read_counted_snap();
+  let result = opaque(body());
+  let after = read_counted_snap();
+  counted(cost: snap_delta(before, after), result: result)
+}
+
+fn empty_call_cost() -> bench_snap {
+  let empty: fn() -> i64 = || 0;
+  let measured = counted_delta(empty);
+  if measured.result != 0 { panic("an empty closure returned a value it was not given") };
+  measured.cost
+}
+
+fn format_counted_line(label: string, unit: string, scale: i64, d: bench_snap) -> string {
+  "__QDX_BENCH__\t" ++ label ++ "\t" ++ unit ++ "\t" ++ scale.to_text()
+    ++ "\t" ++ d.insns.to_text()
+    ++ "\t" ++ d.push_pop.to_text()
+    ++ "\t" ++ d.mem.to_text()
+    ++ "\t" ++ d.branch.to_text()
+    ++ "\t" ++ d.call.to_text()
+    ++ "\t" ++ d.div.to_text()
+    ++ "\t" ++ d.rep.to_text()
+    ++ "\t" ++ d.heap.to_text() ++ "\n"
+}
+test format_counted_line_builds_tab_separated_record {
+  let d = bench_snap(insns: 100, push_pop: 4, mem: 8, branch: 2, call: 1, div: 0, rep: 0, heap: 32);
+  format_counted_line("hash", "bytes", 64, d)
+    == "__QDX_BENCH__\thash\tbytes\t64\t100\t4\t8\t2\t1\t0\t0\t32\n"
+}
+
+pub fn counted_run[T](label: string, unit: string, scale: i64, f: fn() -> T) -> T using (io) {
+  let measured = counted_delta(f);
+  let net = snap_delta(empty_call_cost(), measured.cost);
+  write_all_stdout@std/test/bench/args(format_counted_line(label, unit, scale, net));
+  measured.result
+}

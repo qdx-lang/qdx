@@ -95,7 +95,7 @@ A build without the flag holds no symbol table and writes no database, so the co
 
 ## Test executables
 
-`qdx test` compiles the program from the root `run_tests@std/testing` (no `main` is needed). `run_tests@std/testing` receives the tests declared in the program's own directory from `program_tests()`, leaving out tests in other directories the program uses.
+`qdx test` compiles the program from the root `run_tests@std/test` (no `main` is needed). `run_tests@std/test` receives the tests declared in the program's own directory from `program_tests()`, leaving out tests in other directories the program uses.
 
 Run with no argument, it lists its tests one per line in source order, giving each test's position, its function and its name, followed by `stops` and the message for a test that expects a stop.
 
@@ -172,7 +172,7 @@ With no program, it runs the tests of every directory in the workspace that decl
 bootstrap/qdx bench <program-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>] [--target <target>]
 ```
 
-Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/bench` for the size to run, does its work through `measure@std/bench`, and gives back `verified@std/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
+Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/test/bench` for the size to run, does its work through `measure@std/test/bench`, and gives back `verified@std/test/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
 
 ```qdx
 fn sum_to(n: i64, total: i64) -> i64 {
@@ -180,9 +180,9 @@ fn sum_to(n: i64, total: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  let n = chosen_size@std/bench([1_000, 10_000]);
-  let total = measure@std/bench("sum", "ops", n, || sum_to(n, 0));
-  verified@std/bench(total == n * (n + 1) / 2)
+  let n = chosen_size@std/test/bench([1_000, 10_000]);
+  let total = measure@std/test/bench("sum", "ops", n, || sum_to(n, 0));
+  verified@std/test/bench(total == n * (n + 1) / 2)
 }
 ```
 
@@ -240,7 +240,7 @@ When the first argument is not one of the commands above and does not start with
 
 ## Core and the standard libraries
 
-The compiler adds the modules the prelude always loads to every program, reading them from `std/` beside the directory that holds the compiler (for `bootstrap/qdx`, `std/` in the checkout). A `std/` directory in a program's own workspace is never read in its place. Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/os`, `std/syscall/linux`, `std/os/exec`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
+The compiler adds the modules the prelude always loads to every program, reading them from `std/` beside the directory that holds the compiler (for `bootstrap/qdx`, `std/` in the checkout). A `std/` directory in a program's own workspace is never read in its place. Its files are never named on the command line. Addressed roots such as `std/` (`std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/os`, `std/syscall/linux`, `std/os/exec`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/test`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
 
 ## What it writes
 

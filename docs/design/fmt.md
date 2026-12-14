@@ -6,7 +6,7 @@ Status: proposed 30 November 2026.
 
 qdx enforces one form for each construct (`docs/content/internals/reasons.md`), has no comments, and forbids trailing commas except in a one-element tuple such as `(i64,)`, where the comma is required. That makes canonical formatting unusually clean, since there is no comment-attachment trivia to preserve and no optional comma to decide on.
 
-At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself holds only a small, stable bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/testing`.
+At the same time, formatting rules, line-breaking heuristics and CLI options evolve much faster than the compiler's core stages. Keeping the compiler minimal means the compiler itself holds only a small, stable bridge, while all formatting rules live in `std/fmt`, just as `qdx test` delegates test execution and reporting to `std/test`.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
 
 ### 1. Compiler bridge (`compiler/fmt/`)
 
-`compiler/fmt/` is a thin command module (matching `compiler/test/` and `compiler/bench/`):
+`compiler/fmt/` is a thin command module (matching `compiler/test/` and `compiler/test/bench/`):
 
 1. **Discovery & validation:** Resolves the target `.qdx` files (or reads `--stdin`), lexes each file with `compiler/lex` and validates syntax with `compiler/parse`.
 2. **Cached `std/fmt` executable (`build/fmt/`):**

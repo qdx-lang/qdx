@@ -52,7 +52,7 @@ In order of importance:
   - `std/collections/` — concrete map/set/container implementations (`map`, `ordered_map`, future `set`, `deque`, `heap`)
   - `std/hash/` — fast deterministic non-cryptographic hashers (e.g. Wyhash / FxHash)
   - `std/crypto/` — cryptographic hashers (`blake3`, `sha256`, future keyed/DoS-resistant hashes if needed)
-  - `std/io/`, `std/process/`, `std/cli/`, `std/testing/`, `std/bench/`, `std/os/`, `std/sys/`
+  - `std/io/`, `std/process/`, `std/cli/`, `std/test/`, `std/os/`, `std/sys/`
 
 ### 2. Unified trigger-based curated prelude (`token / name -> module`)
 
@@ -77,7 +77,7 @@ panic                         -> core/stop
 print, print_error            -> std/io
 arguments                     -> std/sys/arguments
 map, empty_map                -> std/collections/map
-# Specialized modules (ordered_map@std/collections/ordered_map, put@std/io, @core/simd, @core/reflect, @std/testing) stay explicitly addressed, not bare.
+# Specialized modules (ordered_map@std/collections/ordered_map, put@std/io, @core/simd, @core/reflect, @std/test) stay explicitly addressed, not bare.
 ```
 
 How it works in the compiler:
@@ -179,7 +179,7 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
 
 | Item | Current location | Target location & visibility |
 | --- | --- | --- |
-| `reported`, `difference`, `outcome`, `report_file`, `claim_differs`, `claim_untrue`, `stop_missed` | `core/report.qdx` (bare) | Move out of `core/` into **`std/testing/`** (not bare; loaded only when compiling `test` blocks). |
+| `reported`, `difference`, `outcome`, `report_file`, `claim_differs`, `claim_untrue`, `stop_missed` | `core/report.qdx` (bare) | Move out of `core/` into **`std/test/`** (not bare; loaded only when compiling `test` blocks). |
 | `simd`, `u32x8_from`, `i32x8_from`, `u64x4_from`, `i64x4_from` | `core/simd.qdx` (bare) | Move to **`core/simd/`** (not bare; called as `@core/simd`, matching `core/machine`). |
 | `note`, `note_value`, `has_note`, `note_of`, ..., `case_named` | `core/note.qdx`, `core/cases.qdx` (bare) | Merge into **`core/reflect/`** (not bare; called as `@core/reflect`, matching `docs/design/reflection.md`). |
 | `print`, `print_error`, `put` | `std/output.qdx` (all bare) | Move into **`std/io/`** and delete flat `std/output.qdx`. Keep `print` and `print_error` bare in the prelude; `put` is explicit `put@std/io(...)`. |
