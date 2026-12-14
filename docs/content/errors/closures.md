@@ -59,7 +59,7 @@ fn main() -> i64 { 0 }
 note 'version' on main must be one to four dot-separated numbers, each at most 65535, as in 1.2.0
 ```
 
-The notes on `main` name the program in its executable, and the compiler reads them. Only `name` and `version` are allowed (`a note on main is 'name' or 'version'`), each at most once (`duplicate note 'name' on main`), both together (`main notes 'name' without 'version'. Give both`), and both must be `bytes` values (`note 'name' on main is bytes, as in #[name = "..."]`). The `name` value must be printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory can set them (`notes on main are read only in the program's own directory`).
+The notes on `main` name the program in its executable, and the compiler reads them. Only `name` and `version` are allowed (`a note on main is 'name' or 'version'`), each at most once (`duplicate note 'name' on main`), both together (`main notes 'name' without 'version'. Give both`), and both must be `string` values (`note 'name' on main is a string, as in #[name = "..."]`). The `name` value must be printable ASCII without `"` or `\` (`note 'name' on main is printable ASCII, without '"' or '\'`). Only the program's own directory can set them (`notes on main are read only in the program's own directory`).
 
 ## '?' requires this function to return a result or option
 

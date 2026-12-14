@@ -1,6 +1,6 @@
 # Strings and characters (`S5`)
 
-Status: approved, 14 December 2026, partly built. The types, their literals, functions and traits are built and documented in `docs/content/language/types.md` and `docs/content/library/text.md`. The move of the library and the compiler to them is left, and comes before `std/encoding/json` in `manifest.md`.
+Status: built, 14 December 2026, and documented in `docs/content/language/types.md`, `docs/content/library/text.md` and `docs/content/library/io.md`. The library, the compiler, `tasks` and the examples use the types. What is left of this document is what JSON gets from them, for `std/encoding/json` in `manifest.md`. The problem below describes qdx as it was before.
 
 `string` becomes the type of text everywhere: in literals, in the library, in the compiler and in every example. `bytes` becomes the type of raw data. `char` is one character.
 
@@ -70,7 +70,7 @@ Positions count bytes, as in Go and Rust, so `len` and `slice` need no walk thro
 
 ### Working with text
 
-`starts_at`, `ends_with`, `contains`, `lines`, `joined`, `quoted` and `parse` move to `string`. These are new:
+`starts_at`, `ends_with`, `contains`, `lines`, `quoted` and `parse` move to `string`, and `joined` serves a list of either type. These are new:
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -99,7 +99,9 @@ A match of one valid string inside another always starts and ends between charac
 
 ### What `bytes` keeps
 
-`len`, `byte_at`, `slice`, `++`, `index_of_byte`, `starts_at`, the readers such as `u32_be_at`, and `hex_of`, which gives a `string`. Functions that only make sense for text leave it.
+`len`, `byte_at`, `slice`, `++`, `index_of_byte`, `starts_at`, the readers such as `u32_le_at`, `hex_of`, which gives a `string`, and `joined`. Functions that only make sense for text leave it.
+
+`joined` stays because the writers of executables, the hash of a function, `encoded` and whatever reads a pipe all collect pieces of raw data, and joining them with `++` in a recursion takes time that grows with the square of the length. It is one function over the closed trait `string | bytes`, so the two types never mix in a list.
 
 ## The library
 
@@ -119,7 +121,7 @@ A match of one valid string inside another always starts and ends between charac
 
 **File names and arguments.** Linux allows any byte but two in a file name, and Windows allows half of a surrogate pair. Converting at every call would put the rare case in everyone's way, so the two layers that exist today divide the work:
 
-- `std/io`, `std/process` and `arg` speak `string`. A file name that is not text is an `io_error` holding its bytes, and is never skipped. An argument that is not text stops the program with a message.
+- `std/io`, `std/process` and `arg` speak `string`. A file name that is not text is an `io_error` holding its bytes, and is never skipped. An argument or a variable of the environment that is not text stops the program with a message.
 - `std/sys` speaks `bytes` and reaches everything. A backup tool uses it, and so does `remove_tree`, which has to delete a file whatever its name is.
 
 ## What JSON gets
@@ -130,9 +132,9 @@ A match of one valid string inside another always starts and ends between charac
 
 ## The compiler's own source
 
-Names, messages, paths and source text become `string`, and machine code and executables stay `bytes`. On 14 December 2026 the source named `bytes` 5,075 times, 785 of them in `compiler/codegen`. A source file that is not valid UTF-8 is refused with the position of the first wrong byte.
+Names, messages, paths and source text are `string`. Machine code, executables, hashes and the content of a literal, which can be either type, are `bytes`. A source file that is not valid UTF-8 is refused with the position of the first wrong byte.
 
-`show`, `to_text`, `joined` and `panic` are shared by `core`, `std` and the compiler, so all of it moves together. Having two versions of each for a while would mean changing every caller twice.
+`show`, `to_text`, `joined` and `panic` are shared by `core`, `std` and the compiler, so all of it moved together. Having two versions of each for a while would have meant changing every caller twice.
 
 ## Left out
 
@@ -161,12 +163,13 @@ Names, messages, paths and source text become `string`, and machine code and exe
 
 A literal whose place already decides its type needs no type variable, as with numbers. Measured on 14 December 2026 on the same source, with its 5,134 text literals, the compiler builds itself in about 1% more time than before the rule, and building `tasks` takes no measurably longer.
 
+## What the move cost
+
+Measured on 14 December 2026, `==`, `++` and `len` run the same number of instructions on both types. A `slice` of 16 bytes runs 130 on a `string` and 54 on `bytes`, because it tests that both ends are between characters. The compiler builds itself in about 3% more time than before the move, with 0.4% more memory.
+
 ## Order of work
 
-1. **The move.** An undecided literal is still `bytes` or `i64` until this step. The compiler reads characters in its own `compiler/source/utf8.qdx`, which goes once source text is a `string`. `core`, `std`, the compiler, `tasks`, the examples and the documentation change to `string`, an undecided literal becomes a `string` or a `char`, and the functions for text leave `bytes`. The compiler is reseeded.
-2. **`std/encoding/json`,** as step 1 of `manifest.md`.
-
-JSON starts only after the move is complete.
+1. **`std/encoding/json`,** as step 1 of `manifest.md`.
 
 ## Sources
 

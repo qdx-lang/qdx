@@ -134,7 +134,7 @@ expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after
 
 ```text
 std/stop.qdx
-  pub fn panic(message: bytes) -> never { raw_stop(message) }
+  pub fn panic(message: string) -> never { raw_stop(message) }
 ```
 
 ```text

@@ -8,7 +8,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `halt(status: i64)` | `never` | Ends the program with that exit status. | |
-| `raw_stop(message: bytes)` | `never` | Writes `message` to standard error and exits with status 1. | |
+| `raw_stop(message: string)` | `never` | Writes `message` to standard error and exits with status 1. | |
 | `expect(holds: bool)` | `i64` | Returns 0 if `holds` is true. Otherwise stops the program with `expect: the condition is false`. | |
 | `b.len()` | `i64` | The number of bytes in `b`. Given a `vec`, the number of its items. Given a list, the number of its items. | For a list, grows with its length. |
 | `empty_vec[T]()` | `vec[T]` | An empty dynamic array of `T`. | Allocates nothing. |
@@ -37,7 +37,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.float_floor()`, `x.float_ceil()`, `x.float_trunc()` | the type of `x` | The nearest whole number at or below the float `x`, at or above it, or toward zero, so `-2.5` gives `-3.0`, `-2.0` and `-2.0`. | One instruction. |
 | `x.float_mul_add(y, z)` | the type of `x` | `x * y + z` on three floats of one type, `f32` or `f64`, rounded once. Stops if the result is too large for the type. | One instruction. |
 | `x.float_to_bits()` | `u16`, `u32` or `u64` | The bits of the float `x` as an unsigned integer of its size. `0.0` and `-0.0` both give 0. | Three to five instructions. |
-| `embed(path: bytes)` | `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "/language/functions#constants" >}}). | |
+| `embed(path: string)` | `string` or `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "/language/functions#constants" >}}). | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
 | `v.to_bytes()` | `bytes` | A 32-byte `bytes` copy of `v` in little-endian lane order. | One 32-byte allocation. |
@@ -53,11 +53,13 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `a.permute_lo128(b)`, `a.permute_hi128(b)` | same vector | Combine the low (`0x20`) or high (`0x31`) 128-bit halves of `a` and `b`. | One `vperm2i128`. |
 
 ```qdx
-fn main() -> i64 { i64("abc".byte_at(3)) }
+fn last_byte(data: bytes) -> u8 { data.byte_at(data.len()) }
+
+fn main() -> i64 { i64(last_byte("abc")) }
 ```
 
 ```stops
-1:30: error: byte_at: index is outside the bytes
+1:40: error: byte_at: index is outside the bytes
 ```
 
 ## Dynamic arrays

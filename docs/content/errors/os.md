@@ -162,7 +162,7 @@ An `extern` block names a library as its file is named, extension included. The 
 
 ```qdx
 extern "ntdll.dll" {
-  fn NtClose(handle: bytes) -> u32 using (io)
+  fn NtClose(handle: string) -> u32 using (io)
 }
 
 fn main() -> i64 { 0 }

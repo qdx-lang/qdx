@@ -125,7 +125,7 @@ fn main() -> i64 {
 only records have fields, but this is i64
 ```
 
-A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of bytes, use `len`.
+A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of a string or of bytes, use `len`.
 
 ## 'with' updates a record, but this is ...
 

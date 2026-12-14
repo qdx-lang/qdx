@@ -5,7 +5,7 @@ weight: 9
 
 ## Type parameters
 
-A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[bytes, i64]` is a `pair` whose `A` is `bytes` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
+A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[string, i64]` is a `pair` whose `A` is `string` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
@@ -31,7 +31,7 @@ fn main() -> i64 {
 
 The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[i64]` from the 20, and the inner `done()` gets `i64` from the `more` around it. Where nothing settles them, as in `let nothing = done();`, write them in brackets after the name (`done[i64]()`) or annotate the `let` (`let nothing: seq[i64] = done();`).
 
-A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[bytes](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
+A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
 
 ```qdx
 union seq[T] { done(), more(head: T, tail: seq[T]) }
@@ -83,20 +83,20 @@ A trait names functions that a type can have. Inside a trait, `self` stands for 
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 record point { x: i64, y: i64 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 impl shown for point {
-  fn show(self: point) -> bytes { "(" ++ self.x.show() ++ ", " ++ self.y.show() ++ ")" }
+  fn show(self: point) -> string { "(" ++ self.x.show() ++ ", " ++ self.y.show() ++ ")" }
 }
 
-fn twice[T: shown](value: T) -> bytes { value.show() ++ " " ++ value.show() }
+fn twice[T: shown](value: T) -> string { value.show() ++ " " ++ value.show() }
 
 fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
 ```
@@ -150,7 +150,7 @@ A trait function can have a `derived` body, written once over a type's fields. E
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes derived {
+  fn show(self) -> string derived {
     let inside = self.fold_fields("", |text, field| {
       text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ field.value.show()
     });
@@ -159,7 +159,7 @@ trait shown {
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 record point { x: i64, y: i64 }
@@ -175,7 +175,7 @@ circle(centre: point(x: 1, y: 2), radius: 3)
 
 Inside a derived body (or in any function on a concrete record, union, tuple or function type), these five reflection methods walk and rebuild a value's fields:
 
-- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `list[note]`.
+- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as a `string`, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `list[note]`.
 - **`left.fold_fields_with(right, start, |state, field| body, || other)`** goes through two values side by side as `field.left` and `field.right`, and runs `other` when they hold different cases of a union.
 - **`value.map_fields(|field| body)`** makes a value of the same case as `value`, with `field.value` giving each old field and `body` giving each new field.
 - **`value.map_fields_with(start, |state, field| body)`** does the same while threading `state` through each field; `body` returns a `part(value: ..., state: ...)` and the call returns a `part[T, S]` with the rebuilt value and final state.
@@ -211,9 +211,9 @@ The shape functions inspect a type and work in any function, not only a derived 
 
 ### Notes and refusals
 
-A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `bytes`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `list[note]` (`core/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
+A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `list[note]` (`core/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
 
-The one exception is `main`, whose notes the compiler reads to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both bytes and given together.
+The one exception is `main`, whose notes the compiler reads to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both strings and given together.
 
 ```qdx
 #[name = "mosaic", version = "1.2.0"]
@@ -264,23 +264,23 @@ A pass over a tree usually handles a few cases and rebuilds the rest unchanged. 
 
 ```qdx
 trait renamed {
-  fn rename(self, suffix: bytes) -> self derived {
+  fn rename(self, suffix: string) -> self derived {
     self.map_fields(|field| field.value.rename(suffix))
   }
 }
 
 impl renamed for i64 {
-  fn rename(self: i64, suffix: bytes) -> i64 { self }
+  fn rename(self: i64, suffix: string) -> i64 { self }
 }
 
-impl renamed for bytes {
-  fn rename(self: bytes, suffix: bytes) -> bytes { self }
+impl renamed for string {
+  fn rename(self: string, suffix: string) -> string { self }
 }
 
-union term { name(text: bytes), number(value: i64), add(left: term, right: term) }
+union term { name(text: string), number(value: i64), add(left: term, right: term) }
 
 impl renamed for term {
-  fn rename(self: term, suffix: bytes) -> term {
+  fn rename(self: term, suffix: string) -> term {
     match self {
       name(text) => name(text: text ++ suffix),
       others => derived self.rename(suffix)

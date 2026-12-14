@@ -44,7 +44,7 @@ fn main() -> i64 {
 A record cannot be modified. Make a new record from the old one with `with` to change chosen fields while keeping the rest, or construct the record by name when every field changes.
 
 ```qdx
-record player { name: bytes, points: i64, rounds: i64 }
+record player { name: string, points: i64, rounds: i64 }
 
 fn after_round(self: player, scored: i64) -> player {
   self with { points: self.points + scored, rounds: self.rounds + 1 }
@@ -76,7 +76,7 @@ fn main() -> i64 { 6 * points_for_a_double }
 `==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
 ```qdx
-record player { name: bytes, points: i64 }
+record player { name: string, points: i64 }
 
 fn main() -> i64 {
   if player(name: "mira", points: 3) == player(name: "mi" ++ "ra", points: 3) { 1 } else { 0 }
@@ -89,7 +89,7 @@ fn main() -> i64 {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
+`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join strings with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
 
 ```qdx
 fn main() -> i64 {
@@ -236,7 +236,7 @@ There are no interfaces, abstract classes or virtual calls. A trait names functi
 
 ## Returning several values
 
-Return a [tuple]({{< relref "/language/types#tuples" >}}), as in `-> (i64, bytes)`, and take it apart with `let (count, rest) = ...;`. When the values need names to be understood, declare a record instead. See [more than one result]({{< relref "/guides/patterns#more-than-one-result" >}}).
+Return a [tuple]({{< relref "/language/types#tuples" >}}), as in `-> (i64, string)`, and take it apart with `let (count, rest) = ...;`. When the values need names to be understood, declare a record instead. See [more than one result]({{< relref "/guides/patterns#more-than-one-result" >}}).
 
 ## A constant or a global
 

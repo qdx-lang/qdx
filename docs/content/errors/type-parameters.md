@@ -140,10 +140,10 @@ A constraint names a trait, which is declared with `trait`, such as `equatable` 
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
-fn twice(value: shown) -> bytes { "" }
+fn twice(value: shown) -> string { "" }
 
 fn main() -> i64 { 0 }
 ```
@@ -158,11 +158,11 @@ A value always has one concrete type. Take any type that has the trait with a ty
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 fn main() -> i64 { true.show().len() }
@@ -178,10 +178,10 @@ A trait function, or a generic function with a constraint, is called with a type
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
-fn twice[T](value: T) -> bytes { value.show() ++ value.show() }
+fn twice[T](value: T) -> string { value.show() ++ value.show() }
 
 fn main() -> i64 { 0 }
 ```
@@ -196,12 +196,12 @@ A generic function uses a trait function on its type parameter, so the parameter
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
   fn width(self) -> i64
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 fn main() -> i64 { 0 }
@@ -217,11 +217,11 @@ An `impl` gives every function of its trait.
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
   fn width(self: i64) -> i64 { 1 }
 }
 
@@ -238,18 +238,18 @@ An `impl` holds only the trait's functions. Declare any other function outside i
 
 ```qdx
 trait shown {
-  fn show(self, width: i64) -> bytes
+  fn show(self, width: i64) -> string
 }
 
 impl shown for i64 {
-  fn show(self: i64, width: bool) -> bytes { self.to_text() }
+  fn show(self: i64, width: bool) -> string { self.to_text() }
 }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'show' in this impl must be written fn show(self: i64, width: i64) -> bytes
+'show' in this impl must be written fn show(self: i64, width: i64) -> string
 ```
 
 Each function of an `impl` has the trait's parameter types and result, with `self` replaced by the type. A trait function with type parameters of its own, such as `fn fed[M: mixer](self, state: M) -> M`, keeps them in the `impl` in the same order and with the same constraints, and the message shows them as the trait names them.
@@ -258,15 +258,15 @@ Each function of an `impl` has the trait's parameter types and result, with `sel
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { "int" }
+  fn show(self: i64) -> string { "int" }
 }
 
 fn main() -> i64 { 0 }
@@ -282,11 +282,11 @@ A type has at most one `impl` of each trait, so every call names one function.
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl shown for list[i64] {
-  fn show(self: list[i64]) -> bytes { "list" }
+  fn show(self: list[i64]) -> string { "list" }
 }
 
 fn main() -> i64 { 0 }
@@ -296,17 +296,17 @@ fn main() -> i64 { 0 }
 an impl for a generic type takes the type's parameters, as in impl[T] shown for list[T], but this one is for 'list[i64]'
 ```
 
-One `impl` serves every instance of a generic type, so `list[i64]` and `list[bytes]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
+One `impl` serves every instance of a generic type, so `list[i64]` and `list[string]` cannot have different ones. Write `impl[T: shown] shown for list[T]`, with whatever constraints the functions need.
 
 ## each type parameter of an impl appears once in its type
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl[T, U] shown for list[T] {
-  fn show(self: list[T]) -> bytes { "list" }
+  fn show(self: list[T]) -> string { "list" }
 }
 
 fn main() -> i64 { 0 }
@@ -320,11 +320,11 @@ each type parameter of an impl appears once in its type, as in impl[K, V] shown 
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 impl[T: shown] shown for list[T] {
-  fn show(self: list[T]) -> bytes { "list" }
+  fn show(self: list[T]) -> string { "list" }
 }
 
 fn main() -> i64 { [true].show().len() }
@@ -348,11 +348,11 @@ an impl of 'shown@texts' for 'point@shapes' belongs in the directory that declar
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 pub impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 fn main() -> i64 { 0 }
@@ -371,7 +371,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a function whose 'self' has no type is written once for every type that has no function of its own, so it needs a derived body, as in fn f(self) -> bytes derived { ... }
+a function whose 'self' has no type is written once for every type that has no function of its own, so it needs a derived body, as in fn f(self) -> string derived { ... }
 ```
 
 ## 'self' can only be the first parameter
@@ -392,13 +392,13 @@ fn main() -> i64 { 0 }
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes derived {
+  fn show(self) -> string derived {
     self.fold_fields("", |text, field| text ++ field.value.show())
   }
 }
 
 impl shown for i64 {
-  fn show(self: i64) -> bytes { self.to_text() }
+  fn show(self: i64) -> string { self.to_text() }
 }
 
 record tag { label: bool, size: i64 }
@@ -416,11 +416,11 @@ A derived function serves a record or union only when every field type has the t
 
 ```qdx
 trait shown {
-  fn show(self) -> bytes
+  fn show(self) -> string
 }
 
 trait listed {
-  fn listing(self) -> bytes derived {
+  fn listing(self) -> string derived {
     self.fold_fields("", |text, field| text ++ field.value.show())
   }
 }
@@ -470,7 +470,7 @@ fn main() -> i64 { 5.count() }
 'fold' and 'build' only work on records, unions and function values, not 'i64'
 ```
 
-An integer, `bool` or `bytes` has no fields to walk, so its `impl` reads the value itself.
+An integer, `bool`, `string` or `bytes` has no fields to walk, so its `impl` reads the value itself.
 
 ## ... looks at the cases of ..., which is opaque
 
@@ -527,7 +527,7 @@ fn main() -> i64 { 0 }
 
 ```qdx
 trait read {
-  fn read_from(input: bytes) -> part[self, bytes] derived {
+  fn read_from(input: string) -> part[self, string] derived {
     build_case[self](0, input, |rest, field| {
       let t = field.type;
       part(value: decode[i64](rest, 0).unwrap().value, state: rest)
@@ -578,7 +578,7 @@ fn main() -> i64 { 0 }
 ## an 'others' arm calls the derived version of its function
 
 ```qdx
-union term { name(text: bytes), number(value: i64) }
+union term { name(text: string), number(value: i64) }
 
 fn first(t: term) -> i64 {
   match t {

@@ -17,7 +17,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions and general reflection methods (`fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case`) over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
-- The types `bool`, `bytes`, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
+- The types `bool`, `bytes` for raw data, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - The types `string`, which is always valid UTF-8, and `char`, with literals typed by how they are used and checked when compiling, `\u{...}`, `++`, comparisons, and conversions to `bytes` and `u32`.
 - Floating-point types `f16`, `bf16`, `f32` and `f64`, with literals, `+`, `-`, `*`, `/`, negation, comparisons and conversions, the same bits on every machine, and no NaN or infinity, because a calculation that would give one stops the program.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
@@ -50,13 +50,13 @@ If something is not listed under "Works today", assume it does not exist, even i
 
 **The standard library**
 
-- Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer or float type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
-- Functions on `string` and `char`, for reading by position and by character, searching, splitting, trimming, replacing, the case of ASCII letters, and a checked conversion from bytes.
+- Raw `bytes`, with slicing, joining, comparing, finding a byte, readers for numbers, and hexadecimal text.
+- Functions on `string` and `char`, for reading by position and by character, searching, splitting, trimming, replacing, the case of ASCII letters, decimal parsing into any integer or float type (`parse` returning `result[T, parse_error]`), and a checked conversion from bytes. The whole library takes and gives `string` for text.
 - Functions for `f16`, `bf16`, `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
 - Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `displayed` and `formatted`.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/testing` runner.
-- Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining or splitting lists of bytes (`joined`, `lines`).
+- Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`joined`).
 - Optional values (`option[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), hash maps (`map[K, V]`) and balanced ordered maps (`ordered_map[K, V]` in `std/collections/ordered_map`).
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
 - Files, directories, standard input (`read_stdin`, `read_stdin_line`), command-line arguments, and running other programs, returning `io_error`.
@@ -89,7 +89,6 @@ These are intended, and nothing below works today.
 **The standard library**
 
 - Mathematical functions such as `sin`, `exp` and `log`.
-- A library that takes and gives `string` for text. Outside the functions on `string` and `char`, it works on `bytes`.
 
 **The engine**
 

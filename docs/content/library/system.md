@@ -64,7 +64,7 @@ fn one_byte(self: i64) -> bytes {
   out
 }
 
-fn main() -> i64 { print("{}", 65.one_byte()) }
+fn main() -> i64 { print("{}", 65.one_byte().to_string().unwrap()) }
 ```
 
 ```output
@@ -167,12 +167,12 @@ In `std/os/linux/`, a directory of its own, holding what only Linux has. A progr
 ```qdx
 target os {
   linux => {
-    fn written(message: bytes) -> i64 using (io) {
-      kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_number_of(raw_addr(message)), message.len())
+    fn written(message: string) -> i64 using (io) {
+      kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_number_of(raw_addr(message.to_bytes())), message.len())
     }
   },
   windows => {
-    fn written(message: bytes) -> i64 using (io) { print_part("{}", message) }
+    fn written(message: string) -> i64 using (io) { print_part("{}", message) }
   }
 }
 

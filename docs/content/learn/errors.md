@@ -10,7 +10,7 @@ qdx has no exceptions and no `null`. A function that can fail says so in its res
 A function that can fail returns `result[T, E]`, which is either `ok(value: ...)` with a `T` or `err(error: ...)` with an `E`.
 
 ```qdx
-fn half(n: i64) -> result[i64, bytes] {
+fn half(n: i64) -> result[i64, string] {
   if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
 }
 
@@ -28,11 +28,11 @@ ok(value: 5) err(error: "odd")
 Writing `?` after a call takes the value out of an `ok`. On an `err`, it returns that error from the function at once, so a chain of steps that can each fail reads as plain code.
 
 ```qdx
-fn half(n: i64) -> result[i64, bytes] {
+fn half(n: i64) -> result[i64, string] {
   if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
 }
 
-fn quarter(n: i64) -> result[i64, bytes] {
+fn quarter(n: i64) -> result[i64, string] {
   let h = half(n)?;
   half(h)
 }
@@ -71,11 +71,11 @@ some(value: 8) none() 0
 `main` can return `result[i64, E]`. An `ok` gives the exit status, and an `err` writes `error: ` and the shown error to standard error, then exits with status 1.
 
 ```qdx
-fn half(n: i64) -> result[i64, bytes] {
+fn half(n: i64) -> result[i64, string] {
   if n % 2 == 0 { ok(value: n / 2) } else { err(error: "odd") }
 }
 
-fn main() -> result[i64, bytes] {
+fn main() -> result[i64, string] {
   let n = half(7)?;
   ok(value: n)
 }

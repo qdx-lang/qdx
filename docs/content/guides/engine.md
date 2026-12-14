@@ -201,7 +201,7 @@ The constant `fixed_one` is the value 1, which is 65536.
 | `a.fixed_fraction()` | `i64` | What is left of `a` above its floor, from 0 to 65535. |
 | `a.fixed_mul(b: i64)` | `i64` | The product of `a` and `b`. |
 | `a.fixed_div(b: i64)` | `i64` | The quotient of `a` by `b`. Stops the program if `b` is zero. |
-| `a.fixed_to_text()` | `bytes` | The exact decimal value of `a`, always with a decimal point. |
+| `a.fixed_to_text()` | `string` | The exact decimal value of `a`, always with a decimal point. |
 
 Adding and subtracting use the ordinary `+` and `-`.
 

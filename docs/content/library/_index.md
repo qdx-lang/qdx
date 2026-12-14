@@ -11,4 +11,4 @@ These pages list the functions and types qdx comes with. Some are provided by th
 
 What a library's files declare without `pub` is private to its directory.
 
-A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: bytes, at: i64)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
+A function whose first parameter is the value it works on is called with a dot, and its row shows it that way: `text.starts_at(part: string, at: i64)` is called as `"qdx".starts_at("d", 1)`. Every other function is called with its arguments in brackets, as its row shows. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).

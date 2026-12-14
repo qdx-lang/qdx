@@ -37,7 +37,7 @@ fn main() -> i64 {
 ```
 
 - **Declaring.** Inside the body, `self` is a parameter like any other. Its type is written as any other is, including with type parameters, as in `fn count[T](self: list[T]) -> i64`.
-- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[bytes]()`.
+- **Calling.** The value before the dot is the first argument, so it is worked out before the arguments in brackets. An address and type arguments follow the name, as in `p.shown@texts()` and `items.count[string]()`.
 - **Finding the function.** A dot call looks first for a function declared for the type of the value before the dot in that type's directory, then in the file's own directory, then in `core`, then among the built-ins, and the first that declares the name for that type wins. A directory that declares the name only for other types is passed over, so a program's own `contains` for `point` leaves `text.contains("a")` to `core`. Trait functions belong to their traits rather than to a type's directory, so a program's own `trait shown` still wins over `core`'s `shown` on `bool` and `list`. The directory of the integer types, `bool` and `bytes` is `core`. For a type parameter it looks in the directory of each trait the parameter is constrained by. So once a program holds a world from `engine/physics`, `w.step()` needs no address, and a type's own function wins over one of the same name declared elsewhere. A function found this way takes no address, and the compiler refuses one. A function declared anywhere else is written with its address.
 - **A value typed by its use.** A bare case such as `box(width: 2, height: 3)` gets its type from where it is used, so before a dot it has no type to look in. The call is then found by name, in the file's own directory and then `core`, and that function's `self` gives the value its type. If the type's own directory also declares the name, the compiler refuses the call rather than pick one silently, and the value is written with its address, as `box@arena/shapes(width: 2, height: 3)`. If the directory found declares the name for more than one type, nothing gives the value a type, so it needs its address in the same way.
 - **Fields and calls.** `p.x` reads a field and `p.moved_right(1)` calls a function, so the brackets tell them apart. A `self` function cannot share its name with a field of its `self` type.
@@ -58,7 +58,7 @@ A function takes `self` when its first parameter is the value it works on, which
 A function's name written where a value goes gives the function as a value, whose type `fn(A, B) -> R` lists the parameter types and the result. A value of that type is called like a function, and the call is checked against its type.
 
 ```qdx
-record rule { name: bytes, apply: fn(i64) -> i64 }
+record rule { name: string, apply: fn(i64) -> i64 }
 
 fn double(n: i64) -> i64 { n * 2 }
 
@@ -138,10 +138,10 @@ Each value gets its own copy of the function, with everything that depends only 
 
 A function with a `const` parameter can be called but is not a [function value]({{< relref "/language/functions#function-values" >}}), and an `impl` writes `const` where its trait does.
 
-A `bytes` parameter written `template name: bytes`, with the rest of the arguments right after it, is a `const` parameter that can also name variables. In a literal given for it, `{name}` becomes `{}`, and the variable `name` at the call becomes the argument for it, in the order of the holes. `{name:options}` becomes `{:options}` in the same way, and `{{` is left alone. What the holes then mean is up to the function, as [`print`]({{< relref "/library/io#templates" >}}) shows. Only a function without `self` can have one.
+A `string` parameter written `template name: string`, with the rest of the arguments right after it, is a `const` parameter that can also name variables. In a literal given for it, `{name}` becomes `{}`, and the variable `name` at the call becomes the argument for it, in the order of the holes. `{name:options}` becomes `{:options}` in the same way, and `{{` is left alone. What the holes then mean is up to the function, as [`print`]({{< relref "/library/io#templates" >}}) shows. Only a function without `self` can have one.
 
 ```qdx
-fn filled[T: shown](template text: bytes, ..values: T) -> bytes { text ++ " " ++ values.show() }
+fn filled[T: shown](template text: string, ..values: T) -> string { text ++ " " ++ values.show() }
 
 fn main() -> i64 {
   let a = 1;
@@ -158,7 +158,7 @@ fn main() -> i64 {
 The last parameter can be written `..name: type`. It takes every argument from its place on, as one [tuple]({{< relref "/language/types#tuples" >}}), which is `()` when there are none. Its type is a type parameter, or a tuple type that fixes what the call gives.
 
 ```qdx
-fn listed[T: shown](label: bytes, ..values: T) -> bytes { label ++ values.show() }
+fn listed[T: shown](label: string, ..values: T) -> string { label ++ values.show() }
 
 fn main() -> i64 { print("{}{}", listed("a", 1, "x"), listed("b")) }
 ```
@@ -169,7 +169,7 @@ a(1, "x")b()
 
 ## Constants
 
-A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, while a number constant is untyped, and each use gives it a type just like a literal written there. A whole number is computed with exact precision and no wrapping, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. A float constant is computed in the type of each use, rounding after every step as the program itself would, so `const sum = 0.1 + 0.2` gives the same bits as that sum at run time. A comparison of floats in a constant is made as `f64`. A constant is used by its name, without parentheses.
+A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` constant has that type, while a constant of text or a number is untyped, and each use gives it a type just like a literal written there. A whole number is computed with exact precision and no wrapping, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. A float constant is computed in the type of each use, rounding after every step as the program itself would, so `const sum = 0.1 + 0.2` gives the same bits as that sum at run time. A comparison of floats in a constant is made as `f64`. A constant is used by its name, without parentheses.
 
 ```qdx
 const page = 4096
@@ -187,7 +187,7 @@ fn main() -> i64 { words_per_page - 500 }
 
 Constants can appear in any order. A constant defined in terms of itself, or one that divides by zero, is a compile error.
 
-`embed(path)` in a constant is the contents of a file, read when the program is compiled, as `bytes`. The path is made of literals and constants, and is relative to the directory of the source file that holds the constant. It may not start with `/` or contain `..`, so it stays inside that directory. A missing file is a compile error. `embed` cannot be used outside a constant.
+`embed(path)` in a constant is the contents of a file, read when the program is compiled, as a `string` or as `bytes` by how the constant is used. A file used as a `string` must be valid UTF-8. The path is made of literals and constants, and is relative to the directory of the source file that holds the constant. It may not start with `/` or contain `..`, so it stays inside that directory. A missing file is a compile error. `embed` cannot be used outside a constant.
 
 ```text
 const greeting = embed("data/greeting.txt")

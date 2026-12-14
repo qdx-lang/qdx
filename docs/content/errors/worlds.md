@@ -6,13 +6,13 @@ weight: 10
 ## field ... of component ... is .... A component holds integers, bool and entity
 
 ```qdx
-component tag { name: bytes }
+component tag { name: string }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-field 'name' of component 'tag' is bytes. A component holds integers, bool and entity
+field 'name' of component 'tag' is string. A component holds integers, bool and entity
 ```
 
 Keep text and other records outside the world, and store an integer (`u8` to `u64`, `i8` to `i64`), `bool` or `entity` that leads to them.

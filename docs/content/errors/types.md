@@ -195,16 +195,16 @@ fn main() -> i64 { 0 }
 
 When its type is neither a type parameter nor a tuple, the message says that instead. Fields and the functions of an `extern` block take none of `const`, `template` and `..`.
 
-## a 'template' parameter is bytes with the rest of the arguments right after it
+## a 'template' parameter is a string with the rest of the arguments right after it
 
 ```qdx
-fn said(template text: bytes) -> bytes { text }
+fn said(template text: string) -> string { text }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'template' parameter is bytes with the rest of the arguments right after it, as in 'template text: bytes, ..values: T'
+a 'template' parameter is a string with the rest of the arguments right after it, as in 'template text: string, ..values: T'
 ```
 
 A variable named in a hole becomes one of those arguments, so there has to be a place for it. A function with `self`, or in a trait, takes `const` instead.
@@ -360,14 +360,14 @@ When `?` passes on a different error type, the enclosing function's error union 
 ## '?' on 'option[...]' cannot be used in a function returning 'result[...]'
 
 ```qdx
-fn main() -> result[i64, bytes] {
+fn main() -> result[i64, string] {
   let m: option[i64] = none();
   ok(value: m?)
 }
 ```
 
 ```error
-'?' on 'option[i64]' cannot be used in a function returning 'result[i64, bytes]'. Turn it into a result with '.ok_or(...)' first
+'?' on 'option[i64]' cannot be used in a function returning 'result[i64, string]'. Turn it into a result with '.ok_or(...)' first
 ```
 
 Call `.ok_or(error)` to attach an error before applying `?`.

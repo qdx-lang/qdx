@@ -31,7 +31,7 @@ fn reversed_ints(self: list[i64], done: list[i64]) -> list[i64] {
   }
 }
 
-fn text_of(self: list[i64], done: bytes) -> bytes {
+fn text_of(self: list[i64], done: string) -> string {
   match self {
     nil() => done,
     cons(head, tail) => tail.text_of(done ++ " " ++ head.to_text())
@@ -62,9 +62,9 @@ The library's `reversed` flips any list in constant stack.
 A function that may have nothing to return says so in its type, with the library's `option[T]`: `none()`, or `some(value: ...)`. The caller cannot reach the value without a `match`, and the `match` cannot leave out the missing case.
 
 ```qdx
-record result { player: bytes, points: i64 }
+record result { player: string, points: i64 }
 
-fn points_of(self: bytes, all: list[result]) -> option[i64] {
+fn points_of(self: string, all: list[result]) -> option[i64] {
   match all {
     nil() => none(),
     cons(head, tail) =>
@@ -73,7 +73,7 @@ fn points_of(self: bytes, all: list[result]) -> option[i64] {
   }
 }
 
-fn standing(self: bytes, all: list[result]) -> bytes {
+fn standing(self: string, all: list[result]) -> string {
   match self.points_of(all) {
     none() => self ++ " has not played",
     some(points) => self ++ " has " ++ points.to_text()
@@ -97,19 +97,20 @@ To look values up by a key, keep them in a [map]({{< relref "/library/collection
 
 ## More than one result
 
-A function returns one value, which can be a [tuple]({{< relref "/language/types#tuples" >}}) when it has several results, as `(i64, bytes)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
+A function returns one value, which can be a [tuple]({{< relref "/language/types#tuples" >}}) when it has several results, as `(i64, string)` is. When a reader would have to guess which position means what, such as two pieces of text, declare a record that names them.
 
 ```qdx
-record halves { before: bytes, after: bytes }
+record halves { before: string, after: string }
 
-fn split_at_first(self: bytes, separator: u8) -> halves {
-  let at = self.index_of_byte(separator, 0);
-  if at == self.len() { halves(before: self, after: "") }
-  else { halves(before: self.slice(0, at), after: self.slice(at + 1, self.len())) }
+fn split_at_first(self: string, separator: string) -> halves {
+  match self.index_of(separator, 0) {
+    none() => halves(before: self, after: ""),
+    some(at) => halves(before: self.slice(0, at), after: self.slice(at + separator.len(), self.len()))
+  }
 }
 
 fn main() -> i64 {
-  let parts = "mira=17".split_at_first('=');
+  let parts = "mira=17".split_at_first("=");
   print("{} and {}", parts.before, parts.after)
 }
 ```
@@ -122,7 +123,7 @@ The same shape serves any function that uses up part of its input: return what i
 
 ## Building text
 
-Text is built with a [template]({{< relref "/library/io#templates" >}}), which `print` writes and `format` gives as bytes. `++` joins two pieces that are already text, and `joined` a list of pieces.
+Text is built with a [template]({{< relref "/library/io#templates" >}}), which `print` writes and `format` gives as a `string`. `++` joins two pieces that are already text, and `joined` a list of pieces.
 
 ```qdx
 fn main() -> i64 {
@@ -137,14 +138,14 @@ players: ines, mira, tomas
 rounds: 4, best: 24
 ```
 
-One template or chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes new bytes and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
+One template or chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes a new string and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
 
 ## Carrying state
 
 Because repetition is written as a function calling itself, a running value is passed as a parameter. One parameter walks the data, another carries the result so far, and one branch stops. When a value only needs to be updated across local branches, use `let mut`. When many calls in a row share changing state, use `ambient mut`.
 
 ```qdx
-fn highest(self: bytes, index: i64, best: u8) -> u8 {
+fn highest(self: string, index: i64, best: u8) -> u8 {
   if index == self.len() { best }
   else if self.byte_at(index) > best { self.highest(index + 1, self.byte_at(index)) }
   else { self.highest(index + 1, best) }
@@ -184,7 +185,7 @@ fn round_score(first_die: i64, second_die: i64) -> i64 {
   if first_die == second_die { sum * 2 } else { sum }
 }
 
-fn failure_of(rule: bytes, holds: bool) -> i64 {
+fn failure_of(rule: string, holds: bool) -> i64 {
   if holds { 0 } else {
     print("FAIL {}", rule);
     1

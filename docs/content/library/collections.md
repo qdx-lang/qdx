@@ -20,9 +20,9 @@ In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, a
 | `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
 | `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
 | `items.first_where(holds: fn(T) -> bool)` | `option[T]` | `some` with the first item for which `holds` is true, or `none()`. | Grows with the length. |
-| `items.joined(separator: bytes)` | `bytes` | The items of a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
+| `items.joined(separator)` | `string` or `bytes` | The items of a `list[string]` or a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows with the length. |
-| `text.lines()` | `list[bytes]` | The bytes `text` split at each line end. A line end at the very end adds no empty item. | |
+| `text.lines()` | `list[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
 fn main() -> i64 {
@@ -34,7 +34,7 @@ fn main() -> i64 {
   print("lines: {}", "one\ntwo\n".lines().joined(" | "))
 }
 
-fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
+fn bool_text(holds: bool) -> string { if holds { "true" } else { "false" } }
 ```
 
 ```output
@@ -82,18 +82,18 @@ union option[T] { none(), some(value: T) }
 In `core/reflect/`, written over the [shape functions]({{< relref "/language/generics#derived-functions" >}}) and [notes]({{< relref "/language/generics#notes-and-refusals" >}}).
 
 ```text
-pub union note_value { note_flag(), note_text(value: bytes), note_int(value: i64), note_bool(value: bool) }
-pub record note { name: bytes, value: note_value }
+pub union note_value { note_flag(), note_text(value: string), note_int(value: i64), note_bool(value: bool) }
+pub record note { name: string, value: note_value }
 ```
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `case_named[T](name: bytes)` | `option[i64]` | The number of the case of `T` called `name`, counted from 0, or `none()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
-| `notes.has_note(name: bytes)` | `bool` | Whether `notes` (`list[note]`) contains a note named `name`. | Grows with the length. |
-| `notes.note_of(name: bytes)` | `option[note_value]` | `some` with the first value for `name`, or `none()`. | Grows with the length. |
-| `notes.note_text_of(name: bytes)` | `option[bytes]` | `some` with the text value of the first `note_text` named `name`, or `none()`. | Grows with the length. |
-| `notes.note_int_of(name: bytes)` | `option[i64]` | `some` with the `i64` value of the first `note_int` named `name`, or `none()`. | Grows with the length. |
-| `notes.note_bool_of(name: bytes)` | `option[bool]` | `some` with the `bool` value of the first `note_bool` named `name`, or `none()`. | Grows with the length. |
+| `case_named[T](name: string)` | `option[i64]` | The number of the case of `T` called `name`, counted from 0, or `none()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
+| `notes.has_note(name: string)` | `bool` | Whether `notes` (`list[note]`) contains a note named `name`. | Grows with the length. |
+| `notes.note_of(name: string)` | `option[note_value]` | `some` with the first value for `name`, or `none()`. | Grows with the length. |
+| `notes.note_text_of(name: string)` | `option[string]` | `some` with the text value of the first `note_text` named `name`, or `none()`. | Grows with the length. |
+| `notes.note_int_of(name: string)` | `option[i64]` | `some` with the `i64` value of the first `note_int` named `name`, or `none()`. | Grows with the length. |
+| `notes.note_bool_of(name: string)` | `option[bool]` | `some` with the `bool` value of the first `note_bool` named `name`, or `none()`. | Grows with the length. |
 
 ## Maps
 
@@ -110,11 +110,11 @@ pub record map_entry[K, V] { key: K, value: V }
 
 ### Hash maps
 
-In `std/collections/map/map.qdx`. The key type has `equatable` and `hashed`, as integers, `bool`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
+In `std/collections/map/map.qdx`. The key type has `equatable` and `hashed`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[bytes, i64] = empty_map();`. | |
+| `empty_map()` | `map[K, V]` | A map with no entries. Its types come from where it stands, as in `let m: map[string, i64] = empty_map();`. | |
 | `m.len()` | `i64` | The number of entries. | Constant. |
 | `m.is_empty()` | `bool` | Whether `m` has no entries. | Constant. |
 | `m.entries()` | `list[map_entry[K, V]]` | Every entry, in the order its key was first added. | Grows with the entry count. |
@@ -129,7 +129,7 @@ The costs of `with_entry`, `with_first_entry` and `without` hold when nothing el
 Two maps with the same entries are equal and hash alike, whatever order the entries were added in. They can still show and encode differently, because both follow the order of `m.entries()`. The hash of a map adds up a 64-bit hash of each entry, made with `std/hash`, so a cryptographic digest taken of a map is only as strong as those 64 bits. Take it of `m.entries()` when the digest has to resist forgery.
 
 ```qdx
-fn shown(self: option[i64]) -> bytes {
+fn shown(self: option[i64]) -> string {
   match self {
     none() => "none",
     some(value) => value.to_text()
@@ -137,7 +137,7 @@ fn shown(self: option[i64]) -> bytes {
 }
 
 fn main() -> i64 {
-  let empty: map[bytes, i64] = empty_map();
+  let empty: map[string, i64] = empty_map();
   let scores = empty.with_entry("mira", 17).with_entry("ines", 9).with_entry("mira", 20);
   let first_kept = scores.with_first_entry("ines", 1).with_first_entry("tomas", 4);
   print("mira: {}", scores.value_of("mira").shown());

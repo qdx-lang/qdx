@@ -22,7 +22,7 @@ fn main() -> i64 { point(x: 3, y: 4).moved_right(10).x }
 To make a new record with chosen fields changed and the rest kept from an existing record, write `with` and the new fields in braces:
 
 ```qdx
-record player { name: bytes, x: i64, y: i64 }
+record player { name: string, x: i64, y: i64 }
 
 fn moved_by(self: player, dx: i64, dy: i64) -> player {
   self with { x: self.x + dx, y: self.y + dy }
@@ -107,12 +107,12 @@ When the error inside `?` differs from the enclosing function's error type `E`, 
 ```qdx
 union port_error { parse(error: parse_error), missing_port() }
 
-fn parse_positive(text: bytes) -> result[i64, port_error] {
+fn parse_positive(text: string) -> result[i64, port_error] {
   let n = text.parse()?;
   if n > 0 { ok(value: n) } else { err(error: missing_port()) }
 }
 
-fn check_port(text: bytes) -> result[(), port_error] {
+fn check_port(text: string) -> result[(), port_error] {
   parse_positive(text)?;
   ok(value: ())
 }

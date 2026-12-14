@@ -36,7 +36,7 @@ A function that can fail returns a `result`. Writing `?` after a call returns ea
 ```qdx
 union port_error { parse(error: parse_error), zero() }
 
-fn port(text: bytes) -> result[i64, port_error] {
+fn port(text: string) -> result[i64, port_error] {
   let n = text.parse()?;
   if n > 0 { ok(value: n) } else { err(error: zero()) }
 }
@@ -73,7 +73,7 @@ ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 A `pub fn` lists the capabilities its body uses, such as `io` for files and printing, so a caller can tell from the signature alone whether it touches the outside world. The compiler refuses one that leaves a capability out.
 
 ```qdx
-pub fn greet(name: bytes) -> i64 {
+pub fn greet(name: string) -> i64 {
   print("hello, {}", name)
 }
 
@@ -89,7 +89,7 @@ fn main() -> i64 { greet("qdx") }
 Tests get no `io` and no arguments, so whether one passes depends only on its code. That is what lets `qdx test` keep results under a hash of the code they ran.
 
 ```qdx
-fn greet(name: bytes) -> i64 {
+fn greet(name: string) -> i64 {
   print("hello, {}", name)
 }
 test greet_says_hello { greet("qdx") == 0 }

@@ -108,7 +108,7 @@ In `core/fmt/`. The trait `shown` writes any value the way it would be written i
 
 ```text
 pub trait shown {
-  fn show(self) -> bytes derived { ... }
+  fn show(self) -> string derived { ... }
 }
 ```
 
@@ -124,11 +124,11 @@ fn main() -> i64 {
 [some(value: point(x: 1, y: -2)), none()] "tab\t"
 ```
 
-The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes`, `string` and `char` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own.
+The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For a `string` and a `char` that is the text itself, and for every other type, `bytes` included, it is what `show` gives, unless the type has an `impl` of its own.
 
 ```text
 pub trait displayed {
-  fn display(self) -> bytes derived { ... }
+  fn display(self) -> string derived { ... }
 }
 ```
 
@@ -136,7 +136,7 @@ pub trait displayed {
 record version { major: i64, minor: i64 }
 
 impl displayed for version {
-  fn display(self: version) -> bytes { format("v{}.{}", self.major, self.minor) }
+  fn display(self: version) -> string { format("v{}.{}", self.major, self.minor) }
 }
 
 fn main() -> i64 { print("{} {:?}", version(major: 1, minor: 4), version(major: 1, minor: 4)) }

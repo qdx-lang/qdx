@@ -5,48 +5,36 @@ weight: 2
 
 ## Bytes
 
-In `core/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+`bytes` is raw data, and text is a [`string`]({{< relref "/library/text" >}}). In `core/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `text.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `text` at position `at`. | |
-| `text.ends_with(ending: bytes)` | `bool` | Whether `text` ends with `ending`. | |
-| `text.contains(part: bytes)` | `bool` | Whether `part` appears anywhere in `text`. | Up to length of `text` times length of `part`. |
-| `text.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `text` if there is none. | |
-| `text.with_byte_replaced(old: u8, new: u8)` | `bytes` | A copy with every byte `old` changed to `new`. | Copies `text`. |
-| `data.hex_of()` | `bytes` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
-| `text.quoted()` | `bytes` | `text` as a bytes literal: between double quotes, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. | |
+| `data.starts_at(part: bytes, at: i64)` | `bool` | Whether `part` appears in `data` at position `at`. | |
+| `data.index_of_byte(wanted: u8, from: i64)` | `i64` | The first position at or after `from` holding the byte `wanted`. The length of `data` if there is none. | |
+| `data.hex_of()` | `string` | Two lower-case hexadecimal digits for each byte, as published digests are written. | Twice the length of `data`. |
+
+`show` writes `data` as a literal, with `\n`, `\t`, `\\`, `\"`, and `\x` and two lower-case digits for any other byte outside printable ASCII. A hole `{}` writes it the same way, so `print_bytes` is what writes the data itself.
 
 ```qdx
-fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
-
 fn main() -> i64 {
-  print("hex_of: {}", "\x01\x02".hex_of());
-  print("quoted: {}", "a\tb\x01".quoted());
-  print("slice: {}", "hello".slice(1, 4));
-  print("byte_at: {}", i64("A".byte_at(0)));
-  print("byte: {}", 65.byte());
-  print("contains: {}", shown("hello".contains("ell")));
-  print("ends_with: {}", shown("game.qdx".ends_with(".qdx")));
-  print("index_of_byte: {}", "a=b".index_of_byte('=', 0));
-  print("to_text: {}", -45);
-  print("parse: {}", "120".parse().unwrap() + 3);
-  print("with_byte_replaced: {}", "a-b-c".with_byte_replaced('-', '+'))
+  let data: bytes = "a=b\xff";
+  print("hex_of: {}", data.hex_of());
+  print("slice: {}", data.slice(1, 4));
+  print("byte_at: {}", data.byte_at(0));
+  print("starts_at: {}", data.starts_at("=b", 1));
+  print("index_of_byte: {}", data.index_of_byte('=', 0));
+  print_bytes(65.byte() ++ "\n");
+  0
 }
 ```
 
 ```output
-hex_of: 0102
-quoted: "a\tb\x01"
-slice: ell
-byte_at: 65
-byte: A
-contains: true
-ends_with: true
+hex_of: 613d62ff
+slice: "=b\xff"
+byte_at: 97
+starts_at: true
 index_of_byte: 1
-to_text: -45
-parse: 123
-with_byte_replaced: a+b+c
+A
 ```
 
 ## Integers
@@ -59,7 +47,7 @@ In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/m
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)` | `option[T]` | `some` with the result, or `none()` where the operator would wrap. | One overflow check. |
 | `a.saturating_add(b)`, `a.saturating_sub(b)`, `a.saturating_mul(b)` | `T` | The result, or the largest or smallest value of `T` where the operator would wrap. | One overflow check. |
 | `x.try_into()` | `option[U]` | `some` with `x` as the integer type `U` its result goes to, or `none()` when the value does not fit `U`. `f32`, `f64` and `bf16` always give `some`, with the nearest value; `f16` gives `none()` when `x` is too large. | Two conversions and two comparisons. |
-| `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
+| `x.to_text()` | `string` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
 | `b.read_le[T](index: i64)`, `b.read_be[T](index: i64)` | `T` | The integer of type `T` in the bytes of `b` from `index`, lowest or highest byte first, for every integer type from `u8` to `i64`. `T` is an `explicit` type parameter and must be written at the call. | One load, one bounds check and, for big-endian multi-byte reads, one byte swap. |
@@ -108,7 +96,7 @@ The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every inte
 | `x.mul_add(y, z)` | the type of `x` | `x * y + z`, rounded once where the two operators round twice. Stops if the result is too large. | One instruction. |
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`, `a.checked_div(b)`, `x.checked_sqrt()` | `option` of the type | `some` with the result, or `none()` where the plain operation would stop. | The operation, and turning the processor's float exceptions off and on around it. |
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
-| `x.show()` | `bytes` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
+| `x.show()` | `string` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
 | `text.parse()` | `result[T, parse_error]` | The float nearest to the number in `text`, for any number of digits, with ties to the even one. The text is digits with an optional `-` in front, an optional dot with digits on both sides, and an optional exponent such as `e5`, `E+5` or `e-5`. The type is the float type the result goes to, so write it where nothing else says it. Gives `invalid_digit(at: i64)` with the position where a digit or the end was expected, and `too_large()` or `too_small()` past the largest value. A value too close to zero gives `0.0`. | As `show`, and grows with the digits. |
 | `b.read_float_le[T](index: i64)`, `b.read_float_be[T](index: i64)` | `option[T]` | The float of type `T` (`f16`, `bf16`, `f32` or `f64`) in the 2, 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. `T` is an `explicit` type parameter. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |

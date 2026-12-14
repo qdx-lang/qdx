@@ -109,7 +109,7 @@ embed path must stay inside the directory of its file, but is '../settings.txt'
 
 A path may not start with `/` or contain `..`. Move the file next to the source, or below it.
 
-## embed takes one bytes value
+## embed takes one string path
 
 ```qdx
 const page = embed(4096)
@@ -118,7 +118,7 @@ fn main() -> i64 { page.len() }
 ```
 
 ```error
-embed takes one constant bytes path made of literals and constants
+embed takes one constant string path made of literals and constants
 ```
 
 ## embed can only be used in a constant

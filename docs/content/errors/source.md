@@ -90,7 +90,7 @@ number 1e39 is too large for f32
 
 A float literal must be at most the largest value of its type, about 3.4e38 for `f32` and 1.8e308 for `f64`. One with more digits than its type holds is rounded, and one too close to zero becomes zero.
 
-## a bytes literal must end on the line it starts on
+## a string literal must end on the line it starts on
 
 ```qdx
 fn main() -> i64 { "abc
@@ -98,7 +98,7 @@ fn main() -> i64 { "abc
 ```
 
 ```error
-a bytes literal must end on the line it starts on
+a string literal must end on the line it starts on
 ```
 
 Close the quote on the same line. For a line end inside the text, write `\n`.
@@ -113,7 +113,7 @@ fn main() -> i64 { "a\qb".len() }
 unknown escape '\q'
 ```
 
-After a backslash only `n`, `t`, `\`, `x`, `u` and the literal's own quote are accepted: `"` in a bytes literal, `'` in a character literal. For a backslash itself, write `\\`.
+After a backslash only `n`, `t`, `\`, `x`, `u` and the literal's own quote are accepted: `"` in a string literal, `'` in a character literal. For a backslash itself, write `\\`.
 
 ## a character literal holds exactly one character
 

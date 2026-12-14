@@ -12,7 +12,7 @@ An `ambient` is declared at the top of a file with its type. `with` gives it a v
 ```qdx
 ambient indent: i64
 
-fn line(text: bytes) -> bytes { "        ".slice(0, indent) ++ text ++ "\n" }
+fn line(text: string) -> string { "        ".slice(0, indent) ++ text ++ "\n" }
 
 fn main() -> i64 {
   with indent = 2 {
@@ -64,7 +64,7 @@ fn main() -> i64 {
 A private function needs no list of what it uses, since the compiler works it out. A `pub fn` lists every ambient and capability it reaches after `using`, so its signature tells a caller whether it touches the machine.
 
 ```qdx
-pub fn greet(name: bytes) -> i64 using (io) {
+pub fn greet(name: string) -> i64 using (io) {
   print("hello, {}", name)
 }
 

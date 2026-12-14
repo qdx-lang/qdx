@@ -78,21 +78,27 @@ Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the
 ## outside the bytes, outside the arguments
 
 ```qdx
-fn main() -> i64 { i64("abc".byte_at(3)) }
+fn last_byte(data: bytes) -> u8 { data.byte_at(data.len()) }
+
+fn main() -> i64 { i64(last_byte("abc")) }
 ```
 
 ```stops
-1:30: error: byte_at: index is outside the bytes
+1:40: error: byte_at: index is outside the bytes
 ```
 
 Raised by the built-ins that take a position or a byte value. The position is the call in the source.
 
 | Message | From |
 | --- | --- |
-| `byte_at: index is outside the bytes` | `byte_at`, when the index is negative or not less than the length |
+| `byte_at: index is outside the bytes` | `byte_at` on `bytes`, when the index is negative or not less than the length |
 | `u16_le_at: index is outside the bytes`, and the same for `u32_le_at` and `u64_le_at` | the readers, when the index is negative or the bytes it reads run past the length |
 | `u8x32_le_at: offset is outside the bytes`, and the same for each vector type's reader | the vector readers, when the offset is negative or the 32 bytes they read run past the length |
-| `slice: range is outside the bytes` | `slice`, when `start` is negative, `start` is after `end`, or `end` is past the length |
+| `slice: range is outside the bytes` | `slice` on `bytes`, when `start` is negative, `start` is after `end`, or `end` is past the length |
+| `position ... is outside a string of ... bytes` | `byte_at`, `slice`, `char_at` and `char_end` on a `string`, with no position in the source |
+| `position ... is inside a character of the string` | `slice`, `char_at` and `char_end`, when a position is not between two characters |
+| `a slice of a string cannot start at position ... and end before it at position ...` | `slice` on a `string`, when `start` is after `end` |
+| `argument ... is not valid UTF-8, so it cannot be read as text` | `arg`, when the argument holds bytes that belong to no character |
 | `arg: index is outside the arguments` | `arg`, when the index is negative or not less than `arg_count()` |
 | `at: index is outside the vec`, `with_at: index is outside the vec` | `vec.at` and `vec.with_at`, when the index is negative or not less than the length |
 | `truncated: length is outside the vec` | `vec.truncated`, when the new length is negative or greater than the length |

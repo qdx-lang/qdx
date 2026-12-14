@@ -3,16 +3,18 @@ pub const mode_plain = 420
 pub const mode_executable = 493
 
 pub union io_error {
-  not_found(path: bytes),
-  permission_denied(path: bytes),
-  already_exists(path: bytes),
-  not_a_directory(path: bytes),
-  is_a_directory(path: bytes),
-  no_space(path: bytes),
-  other(path: bytes, code: i64)
+  not_found(path: string),
+  permission_denied(path: string),
+  already_exists(path: string),
+  not_a_directory(path: string),
+  is_a_directory(path: string),
+  no_space(path: string),
+  not_text(path: string, at: i64),
+  name_not_text(name: bytes),
+  other(path: string, code: i64)
 }
 
-pub fn io_error_from(path: bytes, failure: os_failure@std/sys/fs) -> io_error {
+pub fn io_error_from(path: string, failure: os_failure@std/sys/fs) -> io_error {
   match failure {
     no_entry() => not_found(path: path),
     denied() => permission_denied(path: path),
@@ -33,7 +35,7 @@ test io_error_from_names_the_path_with_each_failure {
     and io_error_from("c", other_failure@std/sys/fs(code: 99)) == other(path: "c", code: 99)
 }
 
-pub fn or_io_error[T](self: result[T, os_failure@std/sys/fs], path: bytes) -> result[T, io_error] {
+pub fn or_io_error[T](self: result[T, os_failure@std/sys/fs], path: string) -> result[T, io_error] {
   match self {
     ok(value) => ok(value: value),
     err(failure) => err(error: io_error_from(path, failure))
@@ -45,15 +47,49 @@ test or_io_error_keeps_a_value_and_names_the_path_of_a_failure {
   kept.or_io_error("a") == ok(value: 3) and failed.or_io_error("a") == err(error: permission_denied(path: "a"))
 }
 
+pub fn name_as_text(self: bytes) -> result[string, io_error] {
+  match self.to_string() {
+    ok(text) => ok(value: text),
+    err(_) => err(error: name_not_text(name: self))
+  }
+}
+test name_as_text_gives_the_text_or_an_error_with_the_bytes {
+  "Zo\xC3\xAB".name_as_text() == ok(value: "Zoë") and "a\xFF".name_as_text() == err(error: name_not_text(name: "a\xFF"))
+}
+
+fn names_as_text(self: list[bytes], done: list[string]) -> result[list[string], io_error] {
+  match self {
+    nil() => ok(value: done.reversed()),
+    cons(head, tail) => tail.names_as_text(cons(head: head.name_as_text()?, tail: done))
+  }
+}
+test names_as_text_skips_no_name {
+  ["a", "b"].names_as_text([]) == ok(value: ["a", "b"])
+    and ["a", "b\xFF", "c"].names_as_text([]) == err(error: name_not_text(name: "b\xFF"))
+}
+
+fn content_as_text(self: bytes, path: string) -> result[string, io_error] {
+  match self.to_string() {
+    ok(text) => ok(value: text),
+    err(wrong) => match wrong {
+      invalid_utf8(at) => err(error: not_text(path: path, at: at))
+    }
+  }
+}
+test content_as_text_names_the_path_and_the_wrong_position {
+  "Zo\xC3\xAB".content_as_text("a.txt") == ok(value: "Zoë")
+    and "ab\xFF".content_as_text("a.txt") == err(error: not_text(path: "a.txt", at: 2))
+}
+
 pub record file_stat { size: i64, mtime_sec: i64, mtime_nsec: i64 }
 
-pub fn stat_file(path: bytes) -> result[file_stat, io_error] using (io) {
-  let entry = entry_at@std/sys/fs(path).or_io_error(path)?;
+pub fn stat_file(path: string) -> result[file_stat, io_error] using (io) {
+  let entry = entry_at@std/sys/fs(path.to_bytes()).or_io_error(path)?;
   ok(value: file_stat(size: entry.size, mtime_sec: entry.mtime_sec, mtime_nsec: entry.mtime_nsec))
 }
 
-pub fn rename_file(from: bytes, to: bytes) -> result[(), io_error] using (io) {
-  renamed@std/sys/fs(from, to).or_io_error(from)
+pub fn rename_file(from: string, to: string) -> result[(), io_error] using (io) {
+  renamed@std/sys/fs(from.to_bytes(), to.to_bytes()).or_io_error(from)
 }
 
 fn opens(opened: result[file@std/sys/fs, os_failure@std/sys/fs]) -> bool using (io) {
@@ -66,15 +102,15 @@ fn opens(opened: result[file@std/sys/fs, os_failure@std/sys/fs]) -> bool using (
   }
 }
 
-pub fn is_directory(path: bytes) -> bool using (io) {
-  opens(open_directory@std/sys/fs(path))
-}
+fn opens_as_directory(path: bytes) -> bool using (io) { opens(open_directory@std/sys/fs(path)) }
 
-pub fn is_file(path: bytes) -> bool using (io) {
-  opens(open_reading@std/sys/fs(path)) and not is_directory(path)
-}
+fn opens_as_file(path: bytes) -> bool using (io) { opens(open_reading@std/sys/fs(path)) and not opens_as_directory(path) }
 
-pub fn after_last_slash(self: bytes, index: i64) -> i64 {
+pub fn is_directory(path: string) -> bool using (io) { opens_as_directory(path.to_bytes()) }
+
+pub fn is_file(path: string) -> bool using (io) { opens_as_file(path.to_bytes()) }
+
+pub fn after_last_slash(self: string, index: i64) -> i64 {
   if index == 0 { 0 }
   else if self.byte_at(index - 1) == '/' { index }
   else { self.after_last_slash(index - 1) }
@@ -83,13 +119,15 @@ test after_last_slash_finds_the_file_name_start {
   "a/b/c.qdx".after_last_slash("a/b/c.qdx".len()) == 4 and "plain.qdx".after_last_slash(9) == 0
 }
 
-pub fn directory_part(self: bytes) -> bytes { self.slice(0, self.after_last_slash(self.len())) }
+pub fn directory_part(self: string) -> string { self.slice(0, self.after_last_slash(self.len())) }
 test directory_part_keeps_the_trailing_slash {
   "a/b/c.qdx".directory_part() == "a/b/" and "plain.qdx".directory_part() == ""
 }
 
-pub fn read_file(path: bytes) -> result[bytes, io_error] using (io) {
-  let f = open_reading@std/sys/fs(path).or_io_error(path)?;
+pub fn read_text(path: string) -> result[string, io_error] using (io) { read_file(path)?.content_as_text(path) }
+
+pub fn read_file(path: string) -> result[bytes, io_error] using (io) {
+  let f = open_reading@std/sys/fs(path.to_bytes()).or_io_error(path)?;
   if is_directory(path) {
     f.close_file();
     err(error: is_a_directory(path: path))
@@ -110,50 +148,68 @@ pub fn read_file(path: bytes) -> result[bytes, io_error] using (io) {
   }
 }
 
-fn replaced_file(path: bytes, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
-  file_removed@std/sys/fs(path);
-  create_new@std/sys/fs(path, mode).or_io_error(path)
+fn replaced_file(path: string, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
+  file_removed@std/sys/fs(path.to_bytes());
+  create_new@std/sys/fs(path.to_bytes(), mode).or_io_error(path)
 }
 
-fn create_file(path: bytes, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
-  match entry_at@std/sys/fs(path) {
+fn create_file(path: string, mode: i64) -> result[file@std/sys/fs, io_error] using (io) {
+  match entry_at@std/sys/fs(path.to_bytes()) {
     err(_) => replaced_file(path, mode),
     ok(entry) => match entry.kind {
       directory_entry() => err(error: is_a_directory(path: path)),
-      special_entry() => open_rewriting@std/sys/fs(path).or_io_error(path),
+      special_entry() => open_rewriting@std/sys/fs(path.to_bytes()).or_io_error(path),
       regular_entry() => replaced_file(path, mode)
     }
   }
 }
 
-pub fn write_file(path: bytes, content: bytes, mode: i64) -> result[(), io_error] using (io) {
+pub fn write_text(path: string, content: string, mode: i64) -> result[(), io_error] using (io) {
+  write_file(path, content.to_bytes(), mode)
+}
+
+pub fn write_file(path: string, content: bytes, mode: i64) -> result[(), io_error] using (io) {
   let f = create_file(path, mode)?;
   let written = f.write_whole(raw_addr(content), content.len()).or_io_error(path);
   f.close_file();
   written
 }
 
-pub fn make_directory(path: bytes) -> result[(), io_error] using (io) {
-  directory_made@std/sys/fs(path).or_io_error(path)
+pub fn make_directory(path: string) -> result[(), io_error] using (io) {
+  directory_made@std/sys/fs(path.to_bytes()).or_io_error(path)
 }
 
-pub fn make_directories(path: bytes) -> result[(), io_error] using (io) {
+pub fn make_directories(path: string) -> result[(), io_error] using (io) {
   directories_made_from(path, 0)
 }
 
-fn directories_made_from(path: bytes, at: i64) -> result[(), io_error] using (io) {
-  let end = path.index_of_byte('/', at);
+fn directories_made_from(path: string, at: i64) -> result[(), io_error] using (io) {
+  let end = path.index_of("/", at).unwrap_or(path.len());
   let part = path.slice(0, end);
   if part.len() > 0 and not is_directory(part) { make_directory(part)? };
   if end >= path.len() { ok(value: ()) } else { directories_made_from(path, end + 1) }
 }
 
-pub fn remove_tree(path: bytes) -> result[(), io_error] using (io) {
-  if is_directory(path) {
-    entries_removed(path, file_names(path)?)?;
-    directory_removed@std/sys/fs(path).or_io_error(path)
-  } else if is_file(path) {
-    file_removed@std/sys/fs(path).or_io_error(path)
+pub fn remove_tree(path: string) -> result[(), io_error] using (io) { tree_removed(path.to_bytes()) }
+
+fn or_error_at[T](self: result[T, os_failure@std/sys/fs], path: bytes) -> result[T, io_error] {
+  match self {
+    ok(value) => ok(value: value),
+    err(failure) => err(error: io_error_from(path.name_as_text()?, failure))
+  }
+}
+test or_error_at_keeps_the_bytes_of_a_path_that_is_not_text {
+  let failed: result[i64, os_failure@std/sys/fs] = err(error: denied@std/sys/fs());
+  failed.or_error_at("a") == err(error: permission_denied(path: "a"))
+    and failed.or_error_at("a\xFF") == err(error: name_not_text(name: "a\xFF"))
+}
+
+fn tree_removed(path: bytes) -> result[(), io_error] using (io) {
+  if opens_as_directory(path) {
+    entries_removed(path, names_of_entries(path).or_error_at(path)?)?;
+    directory_removed@std/sys/fs(path).or_error_at(path)
+  } else if opens_as_file(path) {
+    file_removed@std/sys/fs(path).or_error_at(path)
   } else { ok(value: ()) }
 }
 
@@ -161,20 +217,24 @@ fn entries_removed(directory: bytes, names: list[bytes]) -> result[(), io_error]
   match names {
     nil() => ok(value: ()),
     cons(head, tail) => {
-      remove_tree(directory ++ "/" ++ head)?;
+      tree_removed(directory ++ "/" ++ head)?;
       entries_removed(directory, tail)
     }
   }
 }
 
-pub fn file_names(directory: bytes) -> result[list[bytes], io_error] using (io) {
-  let f = open_directory@std/sys/fs(directory).or_io_error(directory)?;
-  let names = f.names_in().or_io_error(directory);
+fn names_of_entries(directory: bytes) -> result[list[bytes], os_failure@std/sys/fs] using (io) {
+  let f = open_directory@std/sys/fs(directory)?;
+  let names = f.names_in();
   f.close_file();
   ok(value: names?.sorted())
 }
 
-fn read_all(path: bytes, f: file@std/sys/fs, to: pointer, remaining: i64) -> result[(), io_error] using (io) {
+pub fn file_names(directory: string) -> result[list[string], io_error] using (io) {
+  names_of_entries(directory.to_bytes()).or_io_error(directory)?.names_as_text([])
+}
+
+fn read_all(path: string, f: file@std/sys/fs, to: pointer, remaining: i64) -> result[(), io_error] using (io) {
   if remaining == 0 { ok(value: ()) } else {
     let got = f.read_into(to, remaining).or_io_error(path)?;
     if got == 0 { err(error: other(path: path, code: 0)) }
@@ -189,15 +249,17 @@ test join_chunks_reverses_and_joins {
   join_chunks([]) == "" and join_chunks(["c", "b", "a"]) == "abc"
 }
 
-fn read_chunks(path: bytes, f: file@std/sys/fs, buf: bytes, chunks: list[bytes]) -> result[bytes, io_error] using (io) {
+fn read_chunks(path: string, f: file@std/sys/fs, buf: bytes, chunks: list[bytes]) -> result[bytes, io_error] using (io) {
   let got = f.read_into(raw_addr(buf), buf.len()).or_io_error(path)?;
   if got == 0 { ok(value: join_chunks(chunks)) }
   else { read_chunks(path, f, buf, cons(head: buf.slice(0, got), tail: chunks)) }
 }
 
+const stdin_label = "<stdin>"
+
 pub fn read_stdin() -> result[bytes, io_error] using (io) {
   region {
-    read_chunks("<stdin>", standard_input@std/sys/fs(), raw_alloc(page_size@core/machine), [])
+    read_chunks(stdin_label, standard_input@std/sys/fs(), raw_alloc(page_size@core/machine), [])
   }
 }
 
@@ -219,7 +281,7 @@ test line_from_bytes_builds_bytes_from_vec {
   line_from_bytes(empty) == "" and line_from_bytes(v) == "hi"
 }
 
-fn read_line_bytes(path: bytes, f: file@std/sys/fs, buf: bytes, acc: vec[u8]) -> result[option[bytes], io_error]
+fn read_line_bytes(path: string, f: file@std/sys/fs, buf: bytes, acc: vec[u8]) -> result[option[bytes], io_error]
   using (io) {
   let got = f.read_into(raw_addr(buf), 1).or_io_error(path)?;
   if got == 0 {
@@ -231,8 +293,11 @@ fn read_line_bytes(path: bytes, f: file@std/sys/fs, buf: bytes, acc: vec[u8]) ->
   }
 }
 
-pub fn read_stdin_line() -> result[option[bytes], io_error] using (io) {
+pub fn read_stdin_line() -> result[option[string], io_error] using (io) {
   region {
-    read_line_bytes("<stdin>", standard_input@std/sys/fs(), raw_alloc(1), empty_vec())
+    match read_line_bytes(stdin_label, standard_input@std/sys/fs(), raw_alloc(1), empty_vec())? {
+      none() => ok(value: none()),
+      some(line) => ok(value: some(value: line.content_as_text(stdin_label)?))
+    }
   }
 }

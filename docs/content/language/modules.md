@@ -30,7 +30,7 @@ arena/                 a program
 ```
 
 - An address follows the name and comes before type arguments, as in `pair@shapes[i64, i64]` and `first@shapes(items, 0)`.
-- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of the integer types, `bool` and `bytes` for [dot calls]({{< relref "/language/functions#calls-with-self" >}}).
+- `core` is part of the language. It is kept beside the compiler and its names are always written bare, so `hasher@core` is refused. It is also the directory of the integer types, `bool`, `string`, `char` and `bytes` for [dot calls]({{< relref "/language/functions#calls-with-self" >}}).
 - The standard libraries under `std` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are ordinary modules kept beside `core`, loaded only when a program addresses them, as `read_file@std/io(path)`.
 - The cases in a `match` are found in the union being matched, so an arm never has an address.
 - A record or case being made is found in the type its position expects, so `box(width: 2, height: 3)` needs no address where a `shape@arena/shapes` is expected. That type comes before a case of the file's own directory, so a program with a case `none` of its own still writes `none()` where an `option` is expected. With no expected type, write `box@arena/shapes(width: 2, height: 3)`.

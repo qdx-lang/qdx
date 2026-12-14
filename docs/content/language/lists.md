@@ -34,9 +34,9 @@ fn main() -> i64 {
 42
 ```
 
-`xs.len()` is the number of items in a list, as it is the number of bytes in `bytes`.
+`xs.len()` is the number of items in a list, as it is the number of bytes in a `string` or in `bytes`.
 
-The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sorted` changes `sorted`.
+The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is a `string` or `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sorted` changes `sorted`.
 
 ## Vectors
 

@@ -21,7 +21,7 @@ fn main() -> i64 {
 42
 ```
 
-`print` writes a line to standard output, with each value in the place of a `{}`. Text is held in `bytes`, `++` joins two of them, and `format("{} of {}", 2, 5)` gives the text `print` would write.
+`print` writes a line to standard output, with each value in the place of a `{}`. Text is a `string`, `++` joins two of them, and `format("{} of {}", 2, 5)` gives the text `print` would write.
 
 When a name really has to change, as a counter does, `let mut` declares it and `=` gives it a new value. The change stays inside the function, since nothing outside it can see a `let mut`. A plain `let` refuses `=`, and the message says what to write instead. [`let mut`]({{< relref "/language/functions#let-mut" >}}) has the full rules.
 
@@ -39,7 +39,7 @@ fn main() -> i64 {
 
 ## Types
 
-Every value has a type, and nothing turns into another type by itself. The everyday types are `i64` for whole numbers, `bool` for `true` and `false`, and `bytes` for text. Smaller integers such as `u8` exist too, so the compiler refuses a `u8` where an `i64` is expected.
+Every value has a type, and nothing turns into another type by itself. The everyday types are `i64` for whole numbers, `bool` for `true` and `false`, and `string` for text. Smaller integers such as `u8` exist too, so the compiler refuses a `u8` where an `i64` is expected.
 
 ```qdx
 fn main() -> i64 {
@@ -93,7 +93,7 @@ fn main() -> i64 {
 A function whose first parameter is named `self` is called with a dot, on the value it works on. A chain of such calls reads in the order it runs.
 
 ```qdx
-fn shout(self: bytes) -> bytes { self ++ "!" }
+fn shout(self: string) -> string { self ++ "!" }
 
 fn main() -> i64 {
   print("{}", "hello".shout().shout())
@@ -111,7 +111,7 @@ Each function is called in one way only, decided by its declaration. Writing `sh
 `if` gives a value. It runs one of its blocks and produces that block's value, so every branch produces the same type.
 
 ```qdx
-fn sign(n: i64) -> bytes {
+fn sign(n: i64) -> string {
   if n < 0 { "negative" } else if n == 0 { "zero" } else { "positive" }
 }
 

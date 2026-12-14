@@ -10,7 +10,7 @@ Most data in a qdx program is a record, a union, or a list of them. A record hol
 A record type lists its fields with their types. A record is made by writing the type's name with every field named, and a field is read with a dot. A record never changes, so `with` makes a new one that copies the old record and changes the fields you name.
 
 ```qdx
-record player { name: bytes, x: i64, y: i64 }
+record player { name: string, x: i64, y: i64 }
 
 fn moved_by(self: player, dx: i64) -> player { self with { x: self.x + dx } }
 
