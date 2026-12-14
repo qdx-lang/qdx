@@ -1,0 +1,150 @@
+pub union stdio {
+  inherit(),
+  null(),
+  file(path: bytes),
+  piped()
+}
+
+pub union env_mode {
+  inherit_env(),
+  clear_env()
+}
+
+pub record env_var { name: bytes, value: bytes }
+
+pub union command_target {
+  program_target(path: bytes),
+  image_target(program: image)
+}
+
+pub record command {
+  target: command_target,
+  arguments: list[bytes],
+  directory: option[bytes],
+  stdin: stdio,
+  stdout: stdio,
+  stderr: stdio,
+  env_mode: env_mode,
+  env: list[env_var],
+  timeout_ms: option[i64]
+}
+
+pub fn command_of(path: bytes, arguments: list[bytes]) -> command {
+  command(target: program_target(path: path), arguments: arguments, directory: none(),
+    stdin: inherit(), stdout: inherit(), stderr: inherit(),
+    env_mode: inherit_env(), env: [], timeout_ms: none())
+}
+
+pub fn image_command(program: image, arguments: list[bytes]) -> command {
+  command(target: image_target(program: program), arguments: arguments, directory: none(),
+    stdin: inherit(), stdout: inherit(), stderr: inherit(),
+    env_mode: clear_env(), env: [], timeout_ms: none())
+}
+
+fn stdio_to_spec(s: stdio) -> stdio_spec@std/sys/process/types {
+  match s {
+    inherit() => stdio_inherit@std/sys/process/types(),
+    null() => stdio_null@std/sys/process/types(),
+    file(path) => stdio_file@std/sys/process/types(path: path),
+    piped() => stdio_piped@std/sys/process/types()
+  }
+}
+
+fn env_to_spec(m: env_mode) -> env_spec@std/sys/process/types {
+  match m {
+    inherit_env() => env_inherit@std/sys/process/types(),
+    clear_env() => env_clear@std/sys/process/types()
+  }
+}
+
+fn stdio_path(s: stdio) -> bytes {
+  match s {
+    file(path) => path,
+    inherit() | null() | piped() => ""
+  }
+}
+
+fn target_label(self: command) -> bytes {
+  match self.target {
+    program_target(path) => path,
+    image_target(_) => self.directory.unwrap_or(image_label)
+  }
+}
+
+fn step_path(step: child_step@std/sys/process/types, cmd: command) -> bytes {
+  match step {
+    input_step() => stdio_path(cmd.stdin),
+    output_step() => stdio_path(cmd.stdout),
+    error_step() => stdio_path(cmd.stderr),
+    directory_step() => cmd.directory.unwrap_or(""),
+    program_step() => cmd.target_label()
+  }
+}
+test step_path_names_the_path_of_the_failed_step {
+  let cmd = command_of("prog", []) with {
+    directory: some(value: "dir"),
+    stdin: file(path: "in"),
+    stdout: file(path: "out"),
+    stderr: file(path: "err")
+  };
+  step_path(input_step@std/sys/process/types(), cmd) == "in"
+    and step_path(output_step@std/sys/process/types(), cmd) == "out"
+    and step_path(error_step@std/sys/process/types(), cmd) == "err"
+    and step_path(directory_step@std/sys/process/types(), cmd) == "dir"
+    and step_path(program_step@std/sys/process/types(), cmd) == "prog"
+}
+
+fn or_spawn_error[T](self: result[T, spawn_failure@std/sys/process/types], cmd: command) -> result[T, io_error@std/io] {
+  match self {
+    ok(value) => ok(value: value),
+    err(failure) => err(error: io_error_from@std/io(step_path(failure.step, cmd), failure.failure))
+  }
+}
+test or_spawn_error_names_the_path_of_the_failed_step {
+  let cmd = command_of("prog", []) with { stdout: file(path: "out"), stderr: file(path: "err") };
+  let started: result[i64, spawn_failure@std/sys/process/types] = ok(value: 7);
+  let failed: result[i64, spawn_failure@std/sys/process/types] =
+    err(error: spawn_failure@std/sys/process/types(step: error_step@std/sys/process/types(), failure: no_space@std/sys/fs()));
+  started.or_spawn_error(cmd) == ok(value: 7)
+    and failed.or_spawn_error(cmd) == err(error: no_space@std/io(path: "err"))
+}
+
+pub fn spawn(self: command) -> result[child, io_error@std/io] using (io) {
+  let opts = spawn_options@std/sys/process/types(
+    directory: self.directory,
+    stdin: stdio_to_spec(self.stdin),
+    stdout: stdio_to_spec(self.stdout),
+    stderr: stdio_to_spec(self.stderr),
+    env_mode: env_to_spec(self.env_mode),
+    env: self.env.mapped(|e| env_entry@std/sys/process/types(name: e.name, value: e.value)));
+  let raw = match self.target {
+    program_target(path) => spawn_program@std/sys/process(path, self.arguments, opts),
+    image_target(img) => spawn_image@std/sys/process(img.held, self.arguments, opts)
+  }.or_spawn_error(self)?;
+  let label = self.target_label();
+  ok(value: child(
+    handle: process_handle(held: raw.child, label: label, timeout_ms: self.timeout_ms),
+    stdin: raw.stdin.mapped(|f| pipe_writer(file: f, label: label)),
+    stdout: raw.stdout.mapped(|f| pipe_reader(file: f, label: label)),
+    stderr: raw.stderr.mapped(|f| pipe_reader(file: f, label: label))))
+}
+
+pub fn run(self: command) -> result[wait_outcome, io_error@std/io] using (io) {
+  let ch = self.spawn()?;
+  ch.wait_watched()
+}
+
+pub fn output(self: command) -> result[command_output, io_error@std/io] using (io) {
+  let piped_cmd = self with { stdout: piped(), stderr: piped() };
+  let ch = piped_cmd.spawn()?;
+  match ch.stdin { some(w) => { w.close(); 0 }, none() => 0 };
+  let pair = read_both_pipes@std/sys/process(ch.stdout.unwrap().file, ch.stderr.unwrap().file)
+    .or_io_error@std/io(ch.handle.label)?;
+  let status = ch.wait()?;
+  ok(value: command_output(status: status, stdout: pair.0, stderr: pair.1))
+}
+
+pub fn measure(self: command) -> result[program_usage, io_error@std/io] using (io) {
+  let ch = self.spawn()?;
+  ch.wait_usage()
+}

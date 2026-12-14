@@ -663,29 +663,27 @@ test bench_sizes_to_run_respects_override_and_default {
     and bench_sizes_to_run([64, 1024], some(value: 256)) == [256]
 }
 
-fn outcome_status(o: run_outcome@std/process) -> i64 {
+fn outcome_status(o: wait_outcome@std/process) -> i64 {
   match o {
-    exited(status) => status,
-    interrupted() => 130
+    completed(st) => st.code(),
+    interrupted() | timed_out() => 130
   }
 }
 test outcome_status_extracts_exit_code {
-  outcome_status(exited@std/process(status: 0)) == 0
-    and outcome_status(exited@std/process(status: 2)) == 2
+  outcome_status(completed@std/process(status: exited@std/process(code: 0))) == 0
+    and outcome_status(completed@std/process(status: exited@std/process(code: 2))) == 2
     and outcome_status(interrupted@std/process()) == 130
 }
 
 fn ran_output(program: image@std/process, stem: bytes, args: list[bytes]) -> bytes using (io) {
-  let out_path = bench_dir ++ "/.run.out";
-  let err_path = bench_dir ++ "/.run.err";
-  let status = outcome_status(run_image@std/process(program, args, ".", out_path, err_path).unwrap());
-  if status != 0 {
-    let err_text = read_file@std/io(err_path).unwrap_or("");
+  let out = (image_command@std/process(program, args) with { directory: some(value: ".") }).output().unwrap();
+  if not out.status.is_success() {
+    let err_text = out.stderr;
     let message = if err_text.ends_with("\n") { err_text.slice(0, err_text.len() - 1) } else { err_text };
     let detail = if message.len() == 0 { "" } else { ": " ++ message };
-    panic("benchmark '{}' failed with exit status {}{}", stem, status, detail)
+    panic("benchmark '{}' failed with exit status {}{}", stem, out.status.code(), detail)
   };
-  read_file@std/io(out_path).unwrap_or("")
+  out.stdout
 }
 
 fn run_counted_sizes(program: image@std/process, stem: bytes, sizes: list[i64],
@@ -709,7 +707,7 @@ fn run_counted_files(files: list[bytes], size_flag: option[i64], target: target@
       let program = held_image(compile_bench_file(file, true, none(), target), target, stem);
       let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
       let rows = run_counted_sizes(program, stem, sizes, []);
-      close_image@std/process(program);
+      program.close();
       run_counted_files(tail, size_flag, target, acc ++ rows)
     }
   }
@@ -745,7 +743,7 @@ fn run_timed_files(files: list[bytes], size_flag: option[i64], pin_cpu: i64, tar
       let program = held_image(image, target, stem);
       let sizes = bench_sizes_to_run(program_sizes(program, stem), size_flag);
       let rows = run_timed_sizes(program, stem, sizes, pin_cpu, []);
-      close_image@std/process(program);
+      program.close();
       run_timed_files(tail, size_flag, pin_cpu, target, save_bins_dir, acc ++ rows)
     }
   }
@@ -780,15 +778,12 @@ test timed_ratio_ppm_normalizes_by_iters {
 }
 
 fn single_timed_sample(exe: bytes, held: option[image@std/process], args: list[bytes]) -> timed_sample using (io) {
-  let out_path = bench_dir ++ "/.cmp.out";
-  let err_path = bench_dir ++ "/.cmp.err";
-  let status = match held {
-    some(program) => outcome_status(run_image@std/process(program, args, ".", out_path, err_path).unwrap()),
-    none() => run_program@std/process(exe, args, out_path, err_path).unwrap()
+  let out = match held {
+    some(program) => (image_command@std/process(program, args) with { directory: some(value: ".") }).output().unwrap(),
+    none() => command_of@std/process(exe, args).output().unwrap()
   };
-  if status != 0 { panic("timed compare binary failed with status {}", status) };
-  let out = read_file@std/io(out_path).unwrap_or("");
-  first_timed_sample(parse_timed_lines(split_byte(out, '\n', 0, []), "cmp", 0, []))
+  if not out.status.is_success() { panic("timed compare binary failed with status {}", out.status.code()) };
+  first_timed_sample(parse_timed_lines(split_byte(out.stdout, '\n', 0, []), "cmp", 0, []))
 }
 
 fn compare_timed_rounds(remaining: i64, idx: i64, old_bin: bytes, new_program: image@std/process,
@@ -813,7 +808,7 @@ fn compare_timed_seeds(seed: i64, total_seeds: i64, file: bytes, old_bin: bytes,
     let per_seed = bench_compare_rounds / total_seeds;
     let rounds = if per_seed < 6 { 6 } else { per_seed };
     let ratios = compare_timed_rounds(rounds, 0, old_bin, program, args, acc);
-    close_image@std/process(program);
+    program.close();
     compare_timed_seeds(seed + 1, total_seeds, file, old_bin, target, args, ratios)
   }
 }
@@ -835,7 +830,7 @@ fn compare_timed_loop(files: list[bytes], bins_dir: bytes, size_flag: option[i64
       if is_file@std/io(old_bin) {
         let probe = held_image(compile_bench_file(file, false, none(), target), target, stem);
         let sizes = bench_sizes_to_run(program_sizes(probe, stem), size_flag);
-        close_image@std/process(probe);
+        probe.close();
         compare_timed_sizes(file, stem, old_bin, sizes, pin_cpu, seeds, target);
         0
       } else {

@@ -1,0 +1,409 @@
+fn usage_of_windows(status: i64, kernel_ticks: i64, user_ticks: i64, page_faults: i64, peak_bytes: i64) -> child_usage@std/sys/process/types {
+  let user_us = user_ticks / ticks_per_microsecond@std/os/windows;
+  let sys_us = kernel_ticks / ticks_per_microsecond@std/os/windows;
+  child_usage@std/sys/process/types(status: status, cpu_microseconds: (kernel_ticks + user_ticks) / ticks_per_microsecond@std/os/windows,
+    user_microseconds: user_us, system_microseconds: sys_us,
+    minor_faults: page_faults, major_faults: 0, peak_memory_bytes: peak_bytes,
+    swaps: 0, fs_inputs: 0, fs_outputs: 0, messages_sent: 0, messages_received: 0, signals: 0,
+    voluntary_switches: 0, involuntary_switches: 0)
+}
+test usage_of_windows_counts_both_times_in_microseconds {
+  usage_of_windows(3, 25, 15, 9, 4096)
+    == child_usage@std/sys/process/types(status: 3, cpu_microseconds: 4, user_microseconds: 1, system_microseconds: 2,
+      minor_faults: 9, major_faults: 0, peak_memory_bytes: 4096,
+      swaps: 0, fs_inputs: 0, fs_outputs: 0, messages_sent: 0, messages_received: 0, signals: 0,
+      voluntary_switches: 0, involuntary_switches: 0)
+}
+
+fn relative_timeout(milliseconds: i64) -> i64 { -(milliseconds * ticks_per_millisecond@std/os/windows) }
+test relative_timeout_counts_back_from_now_in_ticks {
+  relative_timeout(2) == -20000 and relative_timeout(0) == 0
+}
+
+target os {
+  linux => {
+    const signal_set_size = 8
+
+    const first_signal = 1
+
+    const poll_entry_size = 8
+
+    const poll_events_offset = 4
+
+    const poll_returned_offset = 6
+
+    const wait_forever = -1
+
+    const pipe_chunk_size = 16384
+
+    fn close_fd(fd: i64) -> i64 { kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0) }
+
+    fn signal_bit(self: i64) -> i64 { 1 << (self - first_signal) }
+    test signal_bit_shifts_one_based_signal_number {
+      1.signal_bit() == 1 and 2.signal_bit() == 2 and 15.signal_bit() == 16384
+    }
+
+    fn watched_signals() -> bytes {
+      (signal_interrupt@std/os/linux.signal_bit() | signal_terminate@std/os/linux.signal_bit()).to_le_bytes()
+    }
+    test watched_signals_encodes_interrupt_and_terminate_bits {
+      watched_signals().u64_le_at(0)
+        == u64(signal_interrupt@std/os/linux.signal_bit() | signal_terminate@std/os/linux.signal_bit())
+    }
+
+    fn signal_mask_changed(how: i64, mask: bytes) -> i64 {
+      raw_kernel_call@std/os/linux(sys_rt_sigprocmask@std/os/linux, how, raw_number_of(raw_addr(mask)), 0, signal_set_size, 0, 0)
+    }
+
+    fn poll_entries(first: i64, second: i64) -> bytes {
+      let entries = raw_alloc(2 * poll_entry_size);
+      watch_entry(raw_addr(entries), first);
+      watch_entry(raw_addr(entries).offset(poll_entry_size), second);
+      entries
+    }
+    test poll_entries_writes_both_fds_and_readable_events {
+      let entries = poll_entries(7, 11);
+      i64(entries.u32_le_at(0)) == 7 and i64(entries.u32_le_at(poll_entry_size)) == 11
+        and i64(entries.byte_at(poll_events_offset)) == poll_readable@std/os/linux
+        and i64(entries.byte_at(poll_entry_size + poll_events_offset)) == poll_readable@std/os/linux
+    }
+
+    fn watch_entry(at: pointer, fd: i64) -> i64 {
+      raw_store(at, fd);
+      raw_poke(at.offset(poll_events_offset), poll_readable@std/os/linux)
+    }
+
+    fn became_readable(self: bytes, index: i64) -> bool {
+      raw_peek(raw_addr(self).offset(index * poll_entry_size + poll_returned_offset)) != 0
+    }
+    test became_readable_checks_returned_events_slot {
+      let entries = poll_entries(3, 4);
+      raw_poke(raw_addr(entries).offset(poll_entry_size + poll_returned_offset), 1);
+      not entries.became_readable(0) and entries.became_readable(1)
+    }
+
+    pub fn reap_child(pid: i64) -> i64 using (io) {
+      region {
+        let status = raw_alloc(word_size@core/machine);
+        kernel_call@std/os/linux(sys_wait4@std/os/linux, pid, raw_number_of(raw_addr(status)), 0)
+      }
+    }
+
+    pub fn kill_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      let r = kernel_call@std/os/linux(sys_kill@std/os/linux, self.id, signal_kill@std/os/linux, 0);
+      if r < 0 { err(error: failure_of@std/sys/fs(r)) } else { ok(value: ()) }
+    }
+
+    fn kill_and_reap(pid: i64) -> i64 {
+      kernel_call@std/os/linux(sys_kill@std/os/linux, pid, signal_kill@std/os/linux, 0);
+      reap_child(pid)
+    }
+
+    fn status_word(self: i64, signal: i64) -> bytes {
+      let raw = raw_alloc(word_size@core/machine);
+      raw_poke(raw_addr(raw), signal);
+      raw_poke(raw_addr(raw).offset(1), self);
+      raw
+    }
+
+    fn exit_status_in(self: bytes) -> exit_status@std/sys/process/types {
+      let signal = raw_peek(raw_addr(self)) % status_of_signal_base@std/sys/process/types;
+      if signal == 0 { exited@std/sys/process/types(code: raw_peek(raw_addr(self).offset(1))) }
+      else { signaled@std/sys/process/types(signal: signal) }
+    }
+    test exit_status_in_decodes_exit_codes_and_signals {
+      42.status_word(0).exit_status_in() == exited@std/sys/process/types(code: 42)
+        and 0.status_word(15).exit_status_in() == signaled@std/sys/process/types(signal: 15)
+    }
+
+    fn exit_status_from(r: i64, status: bytes) -> result[exit_status@std/sys/process/types, os_failure@std/sys/fs] {
+      if r < 0 { err(error: failure_of@std/sys/fs(r)) }
+      else { ok(value: status.exit_status_in()) }
+    }
+    test exit_status_from_decodes_status_or_error {
+      exit_status_from(0, 5.status_word(0)) == ok(value: exited@std/sys/process/types(code: 5))
+        and exit_status_from(0, 0.status_word(15)) == ok(value: signaled@std/sys/process/types(signal: 15))
+        and exit_status_from(-error_no_entry@std/os/linux, 0.status_word(0)) == err(error: no_entry@std/sys/fs())
+    }
+
+    pub fn wait_exit(self: child@std/sys/process/types) -> result[exit_status@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      region {
+        let status = raw_alloc(word_size@core/machine);
+        exit_status_from(kernel_call@std/os/linux(sys_wait4@std/os/linux, self.id, raw_number_of(raw_addr(status)), 0), status)
+      }
+    }
+
+    pub fn try_wait_exit(self: child@std/sys/process/types) -> result[option[exit_status@std/sys/process/types], os_failure@std/sys/fs] using (io) {
+      region {
+        let status = raw_alloc(word_size@core/machine);
+        let r = raw_kernel_call@std/os/linux(sys_wait4@std/os/linux, self.id, raw_number_of(raw_addr(status)),
+          wait_no_hang@std/os/linux, 0, 0, 0);
+        if r < 0 { err(error: failure_of@std/sys/fs(r)) }
+        else if r == 0 { ok(value: none()) }
+        else { ok(value: some(value: status.exit_status_in())) }
+      }
+    }
+
+    pub fn wait_watched(self: child@std/sys/process/types, timeout_ms: option[i64])
+      -> result[watch_end@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let pid = self.id;
+      let process = kernel_call@std/os/linux(sys_pidfd_open@std/os/linux, pid, 0, 0);
+      if process < 0 {
+        if process == -error_no_such_call@std/os/linux {
+          kill_and_reap(pid);
+          panic("{}", older_machine@std/os/linux)
+        } else {
+          ok(value: watch_completed@std/sys/process/types(status: self.wait_exit()?))
+        }
+      } else {
+        let mask = watched_signals();
+        signal_mask_changed(signal_block@std/os/linux, mask);
+        let signals = raw_kernel_call@std/os/linux(sys_signalfd4@std/os/linux, -1, raw_number_of(raw_addr(mask)), signal_set_size, 0, 0, 0);
+        if signals < 0 {
+          close_fd(process);
+          signal_mask_changed(signal_unblock@std/os/linux, mask);
+          err(error: failure_of@std/sys/fs(signals))
+        } else {
+          let entries = poll_entries(process, signals);
+          let polled = raw_kernel_call@std/os/linux(sys_poll@std/os/linux, raw_number_of(raw_addr(entries)), 2,
+            timeout_ms.unwrap_or(wait_forever), 0, 0, 0);
+          if polled < 0 {
+            kill_and_reap(pid);
+            close_fd(process);
+            close_fd(signals);
+            signal_mask_changed(signal_unblock@std/os/linux, mask);
+            err(error: failure_of@std/sys/fs(polled))
+          } else if polled == 0 {
+            kill_and_reap(pid);
+            close_fd(process);
+            close_fd(signals);
+            signal_mask_changed(signal_unblock@std/os/linux, mask);
+            ok(value: watch_timed_out@std/sys/process/types())
+          } else {
+            let stopped_early = entries.became_readable(1);
+            if stopped_early { kernel_call@std/os/linux(sys_kill@std/os/linux, pid, signal_terminate@std/os/linux, 0); };
+            let status = self.wait_exit();
+            close_fd(process);
+            close_fd(signals);
+            signal_mask_changed(signal_unblock@std/os/linux, mask);
+            if stopped_early { ok(value: watch_interrupted@std/sys/process/types()) }
+            else { ok(value: watch_completed@std/sys/process/types(status: status?)) }
+          }
+        }
+      }
+    }
+
+    fn microseconds_at(self: bytes, offset: i64) -> i64 {
+      raw_word(raw_addr(self).offset(offset)) * microseconds_per_second@std/os/linux
+        + raw_word(raw_addr(self).offset(offset + time_value_microseconds_offset@std/os/linux))
+    }
+    test microseconds_at_combines_seconds_and_microseconds {
+      let buf = 0.to_le_bytes() ++ 2.to_le_bytes() ++ 350.to_le_bytes();
+      buf.microseconds_at(8) == 2000350
+    }
+
+    fn usage_from(r: i64, status: bytes, usage: bytes) -> result[child_usage@std/sys/process/types, os_failure@std/sys/fs] {
+      if r < 0 { err(error: failure_of@std/sys/fs(r)) } else {
+        let user_us = usage.microseconds_at(usage_user_time_offset@std/os/linux);
+        let sys_us = usage.microseconds_at(usage_system_time_offset@std/os/linux);
+        let base = raw_addr(usage);
+        ok(value: child_usage@std/sys/process/types(status: status.exit_status_in().exit_code(),
+          cpu_microseconds: user_us + sys_us,
+          user_microseconds: user_us,
+          system_microseconds: sys_us,
+          minor_faults: raw_word(base.offset(usage_minor_faults_offset@std/os/linux)),
+          major_faults: raw_word(base.offset(usage_major_faults_offset@std/os/linux)),
+          peak_memory_bytes: raw_word(base.offset(usage_max_rss_offset@std/os/linux))
+            * bytes_per_kibibyte@std/os/linux,
+          swaps: raw_word(base.offset(usage_swaps_offset@std/os/linux)),
+          fs_inputs: raw_word(base.offset(usage_inblock_offset@std/os/linux)),
+          fs_outputs: raw_word(base.offset(usage_oublock_offset@std/os/linux)),
+          messages_sent: raw_word(base.offset(usage_msgsnd_offset@std/os/linux)),
+          messages_received: raw_word(base.offset(usage_msgrcv_offset@std/os/linux)),
+          signals: raw_word(base.offset(usage_signals_offset@std/os/linux)),
+          voluntary_switches: raw_word(base.offset(usage_voluntary_switches_offset@std/os/linux)),
+          involuntary_switches: raw_word(base.offset(usage_involuntary_switches_offset@std/os/linux))))
+      }
+    }
+    test usage_from_decodes_cpu_time_and_faults {
+      let u = raw_alloc(usage_size@std/os/linux);
+      let at = raw_addr(u);
+      raw_store(at.offset(usage_user_time_offset@std/os/linux), 1);
+      raw_store(at.offset(usage_user_time_offset@std/os/linux + time_value_microseconds_offset@std/os/linux), 200);
+      raw_store(at.offset(usage_system_time_offset@std/os/linux), 2);
+      raw_store(at.offset(usage_system_time_offset@std/os/linux + time_value_microseconds_offset@std/os/linux), 300);
+      raw_store(at.offset(usage_max_rss_offset@std/os/linux), 16);
+      raw_store(at.offset(usage_minor_faults_offset@std/os/linux), 9);
+      raw_store(at.offset(usage_major_faults_offset@std/os/linux), 2);
+      raw_store(at.offset(usage_swaps_offset@std/os/linux), 1);
+      raw_store(at.offset(usage_inblock_offset@std/os/linux), 3);
+      raw_store(at.offset(usage_oublock_offset@std/os/linux), 4);
+      raw_store(at.offset(usage_msgsnd_offset@std/os/linux), 5);
+      raw_store(at.offset(usage_msgrcv_offset@std/os/linux), 6);
+      raw_store(at.offset(usage_signals_offset@std/os/linux), 7);
+      raw_store(at.offset(usage_voluntary_switches_offset@std/os/linux), 8);
+      raw_store(at.offset(usage_involuntary_switches_offset@std/os/linux), 10);
+      usage_from(0, 3.status_word(0), u)
+        == ok(value: child_usage@std/sys/process/types(status: 3, cpu_microseconds: 3000500, user_microseconds: 1000200,
+          system_microseconds: 2000300, minor_faults: 9, major_faults: 2, peak_memory_bytes: 16384,
+          swaps: 1, fs_inputs: 3, fs_outputs: 4, messages_sent: 5, messages_received: 6, signals: 7,
+          voluntary_switches: 8, involuntary_switches: 10))
+        and usage_from(-error_access@std/os/linux, 0.status_word(0), u) == err(error: denied@std/sys/fs())
+    }
+
+    pub fn wait_usage(self: child@std/sys/process/types) -> result[child_usage@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      region {
+        let status = raw_alloc(word_size@core/machine);
+        let usage = raw_alloc(usage_size@std/os/linux);
+        usage_from(raw_kernel_call@std/os/linux(sys_wait4@std/os/linux, self.id, raw_number_of(raw_addr(status)), 0,
+          raw_number_of(raw_addr(usage)), 0, 0), status, usage)
+      }
+    }
+
+    fn read_pipe_chunk(fd: i64) -> result[bytes, os_failure@std/sys/fs] using (io) {
+      let buf = raw_alloc(pipe_chunk_size);
+      let n = kernel_call@std/os/linux(sys_read@std/os/linux, fd, raw_number_of(raw_addr(buf)), pipe_chunk_size);
+      if n < 0 { err(error: failure_of@std/sys/fs(n)) }
+      else { ok(value: buf.slice(0, n)) }
+    }
+
+    fn drain_both_pipes(out_fd: i64, err_fd: i64, out_open: bool, err_open: bool, out_acc: list[bytes], err_acc: list[bytes])
+      -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      if not out_open and not err_open {
+        ok(value: (out_acc.reversed().joined(""), err_acc.reversed().joined("")))
+      } else {
+        let entries = poll_entries(if out_open { out_fd } else { -1 }, if err_open { err_fd } else { -1 });
+        let polled = raw_kernel_call@std/os/linux(sys_poll@std/os/linux, raw_number_of(raw_addr(entries)), 2, wait_forever, 0, 0, 0);
+        if polled < 0 { err(error: failure_of@std/sys/fs(polled)) } else {
+          let out_res = if out_open and entries.became_readable(0) {
+            let chunk = read_pipe_chunk(out_fd)?;
+            if chunk.len() == 0 { (false, out_acc) } else { (true, cons(head: chunk, tail: out_acc)) }
+          } else { (out_open, out_acc) };
+          let err_res = if err_open and entries.became_readable(1) {
+            let chunk = read_pipe_chunk(err_fd)?;
+            if chunk.len() == 0 { (false, err_acc) } else { (true, cons(head: chunk, tail: err_acc)) }
+          } else { (err_open, err_acc) };
+          drain_both_pipes(out_fd, err_fd, out_res.0, err_res.0, out_res.1, err_res.1)
+        }
+      }
+    }
+
+    pub fn read_both_pipes(out: file@std/sys/fs, err: file@std/sys/fs) -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      let res = drain_both_pipes(out.handle, err.handle, true, true, [], []);
+      out.close_file();
+      err.close_file();
+      res
+    }
+  },
+  windows => {
+    const killed_status = 137
+
+    fn closed(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/windows(handle)) } }
+
+    fn information_of(handle: i64, class: i64, size: i64) -> result[pointer, os_failure@std/sys/fs] using (io) {
+      let information = raw_addr(raw_alloc(size));
+      done_by_windows@std/sys/fs(NtQueryInformationProcess@std/os/windows(handle, u32(class), information, u32(size),
+        no_pointer()))?;
+      ok(value: information)
+    }
+
+    fn ended_within(self: child@std/sys/process/types, timeout: pointer) -> result[bool, os_failure@std/sys/fs] using (io) {
+      let status = NtWaitForSingleObject@std/os/windows(self.handle, u8(0), timeout);
+      if status == u32(status_timeout@std/os/windows) { ok(value: false) }
+      else {
+        done_by_windows@std/sys/fs(status)?;
+        ok(value: true)
+      }
+    }
+
+    fn status_once_ended(self: child@std/sys/process/types) -> result[i64, os_failure@std/sys/fs] using (io) {
+      self.ended_within(no_pointer())?;
+      let information = information_of(self.handle, process_basic_information@std/os/windows,
+        basic_information_size@std/os/windows)?;
+      ok(value: i64(u32(raw_word(information.offset(basic_exit_status_at@std/os/windows)))))
+    }
+
+    pub fn wait_exit(self: child@std/sys/process/types) -> result[exit_status@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let status = self.status_once_ended();
+      closed(self.handle);
+      match status {
+        ok(code) => ok(value: exited@std/sys/process/types(code: code)),
+        err(e) => err(error: e)
+      }
+    }
+
+    pub fn try_wait_exit(self: child@std/sys/process/types) -> result[option[exit_status@std/sys/process/types], os_failure@std/sys/fs] using (io) {
+      let zero_timeout = raw_addr(raw_alloc(word_size@core/machine));
+      raw_store(zero_timeout, 0);
+      if self.ended_within(zero_timeout)? {
+        ok(value: some(value: self.wait_exit()?))
+      } else { ok(value: none()) }
+    }
+
+    fn usage_once_ended(self: child@std/sys/process/types) -> result[child_usage@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let status = self.status_once_ended()?;
+      let times = information_of(self.handle, process_times@std/os/windows, times_size@std/os/windows)?;
+      let counters = information_of(self.handle, process_vm_counters@std/os/windows, vm_counters_size@std/os/windows)?;
+      ok(value: usage_of_windows(status, raw_word(times.offset(times_kernel_at@std/os/windows)),
+        raw_word(times.offset(times_user_at@std/os/windows)),
+        i64(u32(raw_word(counters.offset(vm_page_faults_at@std/os/windows)))),
+        raw_word(counters.offset(vm_peak_working_set_at@std/os/windows))))
+    }
+
+    pub fn wait_usage(self: child@std/sys/process/types) -> result[child_usage@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let usage = self.usage_once_ended();
+      closed(self.handle);
+      usage
+    }
+
+    pub fn kill_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      done_by_windows@std/sys/fs(NtTerminateProcess@std/os/windows(self.handle, u32(killed_status)))
+    }
+
+    fn kill_and_close(self: child@std/sys/process/types) -> i64 using (io) {
+      NtTerminateProcess@std/os/windows(self.handle, u32(killed_status));
+      NtWaitForSingleObject@std/os/windows(self.handle, u8(0), no_pointer());
+      closed(self.handle)
+    }
+
+    fn timeout_of(timeout_ms: option[i64]) -> pointer {
+      match timeout_ms {
+        none() => no_pointer(),
+        some(milliseconds) => {
+          let at = raw_addr(raw_alloc(word_size@core/machine));
+          raw_store(at, relative_timeout(milliseconds));
+          at
+        }
+      }
+    }
+
+    pub fn wait_watched(self: child@std/sys/process/types, timeout_ms: option[i64])
+      -> result[watch_end@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      match self.ended_within(timeout_of(timeout_ms)) {
+        err(e) => {
+          self.kill_and_close();
+          err(error: e)
+        },
+        ok(ended) => if ended { ok(value: watch_completed@std/sys/process/types(status: self.wait_exit()?)) } else {
+          self.kill_and_close();
+          ok(value: watch_timed_out@std/sys/process/types())
+        }
+      }
+    }
+
+    fn read_win_pipe(f: file@std/sys/fs, acc: list[bytes]) -> result[bytes, os_failure@std/sys/fs] using (io) {
+      let buf = raw_alloc(16384);
+      let n = f.read_into(raw_addr(buf), 16384)?;
+      if n == 0 { ok(value: acc.reversed().joined("")) }
+      else { read_win_pipe(f, cons(head: buf.slice(0, n), tail: acc)) }
+    }
+
+    pub fn read_both_pipes(out: file@std/sys/fs, err: file@std/sys/fs) -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      let a = read_win_pipe(out, []);
+      out.close_file();
+      let b = read_win_pipe(err, []);
+      err.close_file();
+      ok(value: (a?, b?))
+    }
+  }
+}

@@ -117,18 +117,26 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `spawn_program(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[child, spawn_failure]` | Starts a program with this one's environment. |
-| `spawn_image_watched(program: image, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes)` | `result[watched, spawn_failure]` | Starts the executable in `program` inside `directory` with no environment, reading its standard input from `input_path` unless that is empty, and watches for this program being interrupted while it runs. |
-| `c.wait_status()` | `result[i64, os_failure@std/sys/fs]` | Waits for a child and gives its status. |
+| `spawn_program(path: bytes, arguments: list[bytes], options: spawn_options)` | `result[spawned_child, spawn_failure]` | Starts a program with the given `spawn_options` (directory, `stdio_spec` streams, environment). |
+| `spawn_image(program: image, arguments: list[bytes], options: spawn_options)` | `result[spawned_child, spawn_failure]` | Starts an `image` with the given `spawn_options`. |
+| `c.wait_exit()` | `result[exit_status, os_failure@std/sys/fs]` | Waits for a child and gives `exited(code)` or `signaled(signal)`. |
+| `c.try_wait_exit()` | `result[option[exit_status], os_failure@std/sys/fs]` | Checks without blocking whether a child has exited. |
 | `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
-| `w.wait_watched(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a watched child, giving `watch_exited(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `c.wait_watched(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a child, giving `watch_completed(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `c.kill_child()` | `result[(), os_failure@std/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |
+| `read_both_pipes(out: file, err: file)` | `result[(bytes, bytes), os_failure@std/sys/fs]` | Drains both pipes concurrently (via `poll` on Linux) and closes them. |
 | `image_of(code: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
 | `image_at(path: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable at `path`. |
 | `own_image()` | `result[image, os_failure@std/sys/fs]` | An image of this program's own executable. |
 | `i.image_closed()` | `result[(), os_failure@std/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
+| `current_directory()` | `result[bytes, os_failure@std/sys/fs]` | This program's current working directory. |
+| `exit_now(code: i64)` | `never` | Exits this program immediately with `code`. |
 | `environment_variable(name: bytes)` | `option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
+| `environment_variables()` | `list[env_entry]` | Every environment variable in this program's environment. |
 | `exec_image(program: image, arguments: list[bytes])` | `os_failure@std/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
+| `available_cpus()` | `i64` | The number of CPU cores available to this process (`sched_getaffinity` on Linux, `GetSystemInfo` on Windows). |
 | `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
 `std/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
@@ -178,7 +186,7 @@ Each number is a [constant]({{< relref "/language/functions#constants" >}}) hold
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
 - **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
-- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_getdents64`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
+- **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `wait_no_hang`, `sys_getcwd`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_sched_getaffinity`, `sys_getdents64`, `sys_exit_group`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
 - **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
@@ -222,7 +230,7 @@ fn main() -> i64 { output_handle() }
 Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Windows uses on x86-64, and each status is written in hex as Microsoft writes it.
 
 - **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)`, `NtQueryPerformanceCounter(counter, frequency)`, `NtCreateFile`, `NtClose`, `NtQueryInformationFile`, `NtSetInformationFile`, `NtQueryFullAttributesFile`, `NtQueryDirectoryFile`, `RtlDosPathNameToNtPathName_U_WithStatus`, `RtlFreeUnicodeString`, `RtlUTF8ToUnicodeN`, `RtlUnicodeToUTF8N`, `RtlQueryEnvironmentVariable_U`, `RtlGetLastWin32Error`, `NtQueryInformationProcess`, `NtSetInformationProcess`, `NtTerminateProcess` and `NtDuplicateObject`, each with the parameters Microsoft documents. Each status is a `u32`.
-- **The function of `kernel32.dll`:** `CreateProcessW`, whose result is 0 when it fails, after which `RtlGetLastWin32Error` gives the reason as a Win32 error code.
+- **The functions of `kernel32.dll`:** `CreateProcessW` (whose result is 0 when it fails, after which `RtlGetLastWin32Error` gives the reason as a Win32 error code), `CreatePipe`, `SetHandleInformation`, `GetSystemInfo`, `GetCurrentDirectoryW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW` and `ExitProcess`.
 - **Statuses:** `status_success`, `status_timeout`, which `NtWaitForSingleObject` gives when the time runs out, `status_pending`, `status_end_of_file`, `status_pipe_broken`, `status_no_more_files`, `status_access_denied`, `status_object_name_not_found`, `status_object_name_collision`, `status_object_path_not_found`, `status_disk_full`, `status_file_is_a_directory`, `status_not_a_directory`.
 - **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them, `parameters_command_line_at`, the place of the command line, and `parameters_image_path_at`, the place of the path of this program's executable.
 - **Processes:** `current_process`, the handle that always means this program, `process_basic_information` with `basic_information_size`, `basic_exit_status_at` and `basic_process_id_at`, `process_vm_counters` with `vm_counters_size`, `vm_page_faults_at` and `vm_peak_working_set_at`, `process_times` with `times_size`, `times_kernel_at` and `times_user_at`, and `process_affinity_mask`, the information classes of `NtQueryInformationProcess` and `NtSetInformationProcess` and their layouts.

@@ -1,0 +1,99 @@
+fn image_name(id: i64, attempt: i64) -> bytes { "qdx-" ++ id.to_text() ++ "-" ++ attempt.to_text() ++ ".exe" }
+test image_name_tells_programs_and_attempts_apart {
+  image_name(40, 0) == "qdx-40-0.exe" and image_name(40, 1) != image_name(40, 0) and image_name(41, 0) != image_name(40, 0)
+}
+
+fn path_in(directory: bytes, name: bytes) -> bytes {
+  if directory.ends_with("\\") or directory.ends_with("/") { directory ++ name } else { directory ++ "\\" ++ name }
+}
+test path_in_adds_a_separator_only_when_missing {
+  path_in("C:\\temp", "a.exe") == "C:\\temp\\a.exe" and path_in("C:\\temp\\", "a.exe") == "C:\\temp\\a.exe"
+    and path_in("dir/", "a.exe") == "dir/a.exe"
+}
+
+target os {
+  linux => {
+    const own_executable = "/proc/self/exe"
+
+    const image_label = "image"
+
+    const memfd_close_on_exec = 1
+
+    pub fn image_of(code: bytes) -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let fd = kernel_call@std/os/linux(sys_memfd_create@std/os/linux, raw_number_of(raw_addr(image_label)), memfd_close_on_exec, 0);
+      if fd < 0 { err(error: failure_of@std/sys/fs(fd)) }
+      else {
+        let held = file@std/sys/fs(handle: fd);
+        held.write_whole(raw_addr(code), code.len())?;
+        ok(value: image@std/sys/process/types(file: held))
+      }
+    }
+
+    pub fn image_at(path: bytes) -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      ok(value: image@std/sys/process/types(file: open_reading@std/sys/fs(path)?))
+    }
+
+    pub fn own_image() -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      image_at(own_executable)
+    }
+
+    pub fn image_closed(self: image@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      self.file.close_file()
+    }
+  },
+  windows => {
+    const mode_ignored = 0
+
+    const temporary_directory = "TEMP"
+
+    const fallback_temporary_directory = "TMP"
+
+    pub fn image_at(path: bytes) -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      ok(value: image@std/sys/process/types(path: path, made: false))
+    }
+
+    pub fn own_image() -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      image_at(own_path@std/sys/process/system()?)
+    }
+
+    pub fn image_closed(self: image@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      if self.made { file_removed@std/sys/fs(self.path) } else { ok(value: ()) }
+    }
+
+    fn temp_directory() -> option[bytes] using (io) {
+      match environment_variable@std/os/windows(temporary_directory) {
+        some(dir) => some(value: dir),
+        none() => environment_variable@std/os/windows(fallback_temporary_directory)
+      }
+    }
+
+    pub fn image_of(code: bytes) -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      match temp_directory() {
+        none() => err(error: no_entry@std/sys/fs()),
+        some(directory) => image_written(directory, own_id@std/sys/process/system(), 0, code)
+      }
+    }
+
+    fn image_written(directory: bytes, id: i64, attempt: i64, code: bytes)
+      -> result[image@std/sys/process/types, os_failure@std/sys/fs] using (io) {
+      let path = path_in(directory, image_name(id, attempt));
+      match create_new@std/sys/fs(path, mode_ignored) {
+        err(e) => if e == exists@std/sys/fs() { image_written(directory, id, attempt + 1, code) } else { err(error: e) },
+        ok(written) => {
+          let whole = written.write_whole(raw_addr(code), code.len());
+          let shut = written.close_file();
+          match whole {
+            err(e) => {
+              file_removed@std/sys/fs(path);
+              err(error: e)
+            },
+            ok(_) => {
+              shut?;
+              ok(value: image@std/sys/process/types(path: path, made: true))
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -145,11 +145,55 @@ test doc_run_error_checks_output_status_and_stops {
     and doc_run_error(status_failure, "", "other\n", stop_b) == some(value: "status 1, printed: other\n")
 }
 
-fn doc_run_passes(label: bytes, program: bytes, expected_block: option[doc_block]) -> bool {
-  match expected_block {
-    none() => true,
-    some(expected) => {
-      let status = run_program@std/process(program, [], program ++ ".out", program ++ ".stderr").unwrap();
+record doc_job { program: bytes, source: bytes, label: bytes, written: doc_block, expected: option[doc_block] }
+
+record compiling_doc_job { job: doc_job, child: child@std/process }
+
+union doc_after_compile {
+  doc_done(passed: bool),
+  doc_running(label: bytes, program: bytes, expected: doc_block, child: child@std/process)
+}
+
+fn start_doc_compile(job: doc_job) -> compiling_doc_job {
+  write_file@std/io(job.source, job.written.body, mode_plain@std/io).unwrap();
+  let cmd = command_of@std/process(built_compiler, ["build", job.source, "-o", job.program]) with {
+    stderr: file@std/process(path: job.program ++ ".err")
+  };
+  compiling_doc_job(job: job, child: cmd.spawn().unwrap())
+}
+
+fn finish_doc_compile(cj: compiling_doc_job) -> doc_after_compile {
+  let status = cj.child.wait().unwrap().code();
+  let job = cj.job;
+  match job.expected {
+    some(expected) =>
+      if expected.kind == "error" {
+        if status == 0 {
+          doc_done(passed: report_failure(job.label, "compiled, but the page says the compiler rejects it"))
+        } else if not read_file@std/io(job.program ++ ".err").unwrap().has_every_line(expected.body.lines()) {
+          doc_done(passed: report_failure(job.label, "wrong message: " ++ read_file@std/io(job.program ++ ".err").unwrap()))
+        } else { doc_done(passed: true) }
+      } else if status != 0 {
+        doc_done(passed: report_failure(job.label, "did not compile: " ++ read_file@std/io(job.program ++ ".err").unwrap()))
+      } else {
+        let cmd = command_of@std/process(job.program, []) with {
+          stdout: file@std/process(path: job.program ++ ".out"),
+          stderr: file@std/process(path: job.program ++ ".stderr")
+        };
+        doc_running(label: job.label, program: job.program, expected: expected, child: cmd.spawn().unwrap())
+      },
+    none() =>
+      if status != 0 {
+        doc_done(passed: report_failure(job.label, "did not compile: " ++ read_file@std/io(job.program ++ ".err").unwrap()))
+      } else { doc_done(passed: true) }
+  }
+}
+
+fn finish_doc_run(step: doc_after_compile) -> bool {
+  match step {
+    doc_done(passed) => passed,
+    doc_running(label, program, expected, ch) => {
+      let status = ch.wait().unwrap().code();
       let output = read_file@std/io(program ++ ".out").unwrap();
       let errors = read_file@std/io(program ++ ".stderr").unwrap();
       report_outcome(label, doc_run_error(status, output, errors, expected))
@@ -157,33 +201,18 @@ fn doc_run_passes(label: bytes, program: bytes, expected_block: option[doc_block
   }
 }
 
-fn doc_program_passes(page: bytes, number: i64, written: doc_block,
-  expected_block: option[doc_block]) -> bool {
-  region {
-    let program = ("doc_" ++ page.program_stem() ++ "_" ++ number.to_text()).test_output();
-    let source = program ++ source_ending;
-    let label = page ++ " program " ++ number.to_text();
-    write_file@std/io(source, written.body, mode_plain@std/io).unwrap();
-    match expected_block {
-      some(expected) =>
-        if expected.kind == "error" {
-          if compile_test(source, program) == 0 {
-            report_failure(label, "compiled, but the page says the compiler rejects it")
-          }
-          else if not read_file@std/io(program ++ ".err").unwrap().has_every_line(expected.body.lines()) {
-            report_failure(label, "wrong message: " ++ read_file@std/io(program ++ ".err").unwrap())
-          }
-          else { true }
-        }
-        else if compile_test(source, program) != 0 {
-          report_failure(label, "did not compile: " ++ read_file@std/io(program ++ ".err").unwrap())
-        }
-        else { doc_run_passes(label, program, expected_block) },
-      none() =>
-        if compile_test(source, program) != 0 {
-          report_failure(label, "did not compile: " ++ read_file@std/io(program ++ ".err").unwrap())
-        }
-        else { true }
+fn run_doc_jobs_batched(jobs: list[doc_job], width: i64, t: tally) -> tally {
+  match jobs {
+    nil() => t,
+    cons(_, _) => {
+      let batch = jobs.take_n(width);
+      let rest = jobs.drop_n(width);
+      let next = region {
+        let compiling = batch.mapped(|j| start_doc_compile(j));
+        let running = compiling.mapped(|cj| finish_doc_compile(cj));
+        running.folded(t, |acc, step| acc.tallied(finish_doc_run(step)))
+      };
+      run_doc_jobs_batched(rest, width, next)
     }
   }
 }
@@ -211,9 +240,12 @@ test doc_programs_in_numbers_qdx_blocks_with_expectations {
         doc_program(number: 2, written: p2, expected: none())]
 }
 
-fn check_doc_blocks(self: bytes, blocks: list[doc_block], t: tally) -> tally {
-  blocks.doc_programs_in(1).folded(t, |acc, p|
-    acc.tallied(doc_program_passes(self, p.number, p.written, p.expected)))
+fn page_doc_jobs(page: bytes, blocks: list[doc_block]) -> list[doc_job] {
+  blocks.doc_programs_in(1).mapped(|p| {
+    let program = ("doc_" ++ page.program_stem() ++ "_" ++ p.number.to_text()).test_output();
+    doc_job(program: program, source: program ++ source_ending,
+      label: page ++ " program " ++ p.number.to_text(), written: p.written, expected: p.expected)
+  })
 }
 
 fn doc_page_names(self: list[bytes]) -> list[bytes] {
@@ -233,10 +265,14 @@ fn doc_pages_under(self: bytes, prefix: bytes) -> list[bytes] {
 }
 
 fn check_doc_pages(self: list[bytes], t: tally) -> tally {
-  self.doc_page_names().folded(t, |acc, head| {
-    let blocks = region { read_file@std/io(pages_directory ++ "/" ++ head).unwrap().lines().doc_blocks_in([]) };
-    head.check_doc_blocks(blocks, acc)
-  })
+  let jobs = region {
+    let empty: list[doc_job] = [];
+    self.doc_page_names().folded(empty, |acc, head| {
+      let blocks = read_file@std/io(pages_directory ++ "/" ++ head).unwrap().lines().doc_blocks_in([]);
+      acc ++ page_doc_jobs(head, blocks)
+    })
+  };
+  run_doc_jobs_batched(jobs, available_cpus@std/process(), t)
 }
 
 fn functions_missing_from(self: bytes, source: list[bytes], missing: list[bytes]) -> list[bytes] {

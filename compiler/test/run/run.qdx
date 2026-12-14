@@ -37,8 +37,8 @@ fn header_of(self: checked_test@compiler/check/checked) -> bytes {
 }
 
 fn how_it_stopped(self: i64, written: bytes) -> bytes {
-  if self >= status_of_signal_base@std/sys/process {
-    "ended by signal " ++ (self - status_of_signal_base@std/sys/process).to_text()
+  if self >= status_of_signal_base@std/sys/process/types {
+    "ended by signal " ++ (self - status_of_signal_base@std/sys/process/types).to_text()
   } else if written.len() == 0 { "exited with " ++ self.to_text() }
   else { "stopped: " ++ written.first_line_of() }
 }
@@ -92,12 +92,18 @@ fn test_ran_ok(image: image@std/process, base: bytes, t: checked_test@compiler/c
     let written_path = base ++ "/" ++ t.name ++ ".err";
     remove_tree@std/io(directory);
     make_directory@std/io(directory);
-    match run_image@std/process(image, [t.name], directory, printed_path, written_path).unwrap() {
-      interrupted() => {
+    let cmd = image_command@std/process(image, [t.name]) with {
+      directory: some(value: directory),
+      stdout: file@std/process(path: printed_path),
+      stderr: file@std/process(path: written_path)
+    };
+    match cmd.run().unwrap() {
+      interrupted() | timed_out() => {
         print("HANG {} {} {}", t.position, t.subject, t.name);
         halt(status_failure)
       },
-      exited(status) => {
+      completed(st) => {
+        let status = st.code();
         let written = read_file@std/io(written_path).unwrap();
         if t.passed_test(status, written) {
           remove_tree@std/io(directory);
@@ -255,7 +261,7 @@ fn tested_compiled(program: bytes, wanted: bytes, no_cache: bool, target: target
       make_directories@std/io(base);
       let tests_image = image_from(pruned, stage.hashes, target, base ++ held_tests_name);
       let ran = ran_tests(tests_image, base, part.missed, run_tally(passed: part.cached, failed: 0, passed_keys: []));
-      close_image@std/process(tests_image);
+      tests_image.close();
       ran
     }
   };
@@ -367,38 +373,71 @@ test directory_test_arguments_hand_each_directory_the_target_of_the_whole_run {
     and directory_test_arguments("std", true, "x86_64-linux") == ["test", "std", "--target", "x86_64-linux", "--no-cache"]
 }
 
-fn ran_directory(runner: image@std/process, directory: bytes, no_cache: bool, target: bytes, so_far: tally) -> tally {
-  region {
-    let base = test_output_root@compiler/test/cache ++ directory;
-    make_directories@std/io(base);
-    let printed_path = base ++ "/.directory.out";
-    let written_path = base ++ "/.directory.err";
-    let args = directory_test_arguments(directory, no_cache, target);
-    match run_image@std/process(runner, args, ".", printed_path, written_path).unwrap() {
-      interrupted() => {
-        print_part("{}", read_file@std/io(printed_path).unwrap());
-        halt(status_failure)
-      },
-      exited(_) => {
-        let printed = read_file@std/io(printed_path).unwrap();
-        let last = printed.counts_line_of();
-        if last.is_counts_line() {
-          print_part("{}", printed.without_counts_line());
-          last.counted(so_far)
-        } else {
-          print("FAIL {}\n  {}", directory, read_file@std/io(written_path).unwrap().first_line_of());
-          tally(passed: so_far.passed, failed: so_far.failed + 1)
-        }
-      }
+record running_directory {
+  directory: bytes,
+  printed_path: bytes,
+  written_path: bytes,
+  child: child@std/process
+}
+
+fn take_dirs(self: list[bytes], n: i64) -> list[bytes] {
+  if n <= 0 { [] } else {
+    match self {
+      nil() => [],
+      cons(head, tail) => cons(head: head, tail: tail.take_dirs(n - 1))
     }
   }
 }
 
-fn ran_directories(runner: image@std/process, directories: list[bytes], no_cache: bool, target: bytes, so_far: tally)
-  -> tally {
+fn drop_dirs(self: list[bytes], n: i64) -> list[bytes] {
+  if n <= 0 { self } else {
+    match self {
+      nil() => [],
+      cons(_, tail) => tail.drop_dirs(n - 1)
+    }
+  }
+}
+
+fn start_directory(runner: image@std/process, directory: bytes, no_cache: bool, target: bytes) -> running_directory {
+  let base = test_output_root@compiler/test/cache ++ directory;
+  make_directories@std/io(base);
+  let printed_path = base ++ "/.directory.out";
+  let written_path = base ++ "/.directory.err";
+  let args = directory_test_arguments(directory, no_cache, target);
+  let cmd = image_command@std/process(runner, args) with {
+    directory: some(value: "."),
+    stdout: file@std/process(path: printed_path),
+    stderr: file@std/process(path: written_path)
+  };
+  running_directory(directory: directory, printed_path: printed_path, written_path: written_path, child: cmd.spawn().unwrap())
+}
+
+fn finish_directory(rd: running_directory, so_far: tally) -> tally {
+  rd.child.wait().unwrap();
+  let printed = read_file@std/io(rd.printed_path).unwrap();
+  let last = printed.counts_line_of();
+  if last.is_counts_line() {
+    print_part("{}", printed.without_counts_line());
+    last.counted(so_far)
+  } else {
+    print("FAIL {}\n  {}", rd.directory, read_file@std/io(rd.written_path).unwrap().first_line_of());
+    tally(passed: so_far.passed, failed: so_far.failed + 1)
+  }
+}
+
+fn ran_directories_batched(runner: image@std/process, directories: list[bytes], no_cache: bool, target: bytes,
+  width: i64, so_far: tally) -> tally {
   match directories {
     nil() => so_far,
-    cons(head, tail) => ran_directories(runner, tail, no_cache, target, ran_directory(runner, head, no_cache, target, so_far))
+    cons(_, _) => {
+      let batch = directories.take_dirs(width);
+      let rest = directories.drop_dirs(width);
+      let next = region {
+        let started = batch.mapped(|dir| start_directory(runner, dir, no_cache, target));
+        started.folded(so_far, |acc, rd| finish_directory(rd, acc))
+      };
+      ran_directories_batched(runner, rest, no_cache, target, width, next)
+    }
   }
 }
 
@@ -410,8 +449,9 @@ pub fn tested_workspace(no_cache: bool, target: target@compiler/codegen/target) 
     nil() => start,
     cons(_, _) => {
       let runner = runner_image();
-      let r = ran_directories(runner, scanned.to_run, no_cache, target.name(), start);
-      close_image@std/process(runner);
+      let width = available_cpus@std/process();
+      let r = ran_directories_batched(runner, scanned.to_run, no_cache, target.name(), width, start);
+      runner.close();
       r
     }
   };

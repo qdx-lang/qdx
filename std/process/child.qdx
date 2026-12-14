@@ -1,0 +1,150 @@
+pub union exit_status {
+  exited(code: i64),
+  signaled(signal: i64)
+}
+
+pub fn code(self: exit_status) -> i64 {
+  match self {
+    exited(n) => n,
+    signaled(sig) => status_of_signal_base@std/sys/process/types + sig
+  }
+}
+test code_returns_exit_code_or_signal_offset {
+  exited(code: 0).code() == 0 and exited(code: 7).code() == 7 and signaled(signal: 15).code() == 143
+}
+
+pub fn is_success(self: exit_status) -> bool {
+  match self {
+    exited(n) => n == 0,
+    signaled(_) => false
+  }
+}
+test is_success_holds_only_for_zero_exit {
+  exited(code: 0).is_success() and not exited(code: 1).is_success() and not signaled(signal: 9).is_success()
+}
+
+pub union wait_outcome {
+  completed(status: exit_status),
+  timed_out(),
+  interrupted()
+}
+
+pub record command_output {
+  status: exit_status,
+  stdout: bytes,
+  stderr: bytes
+}
+
+pub record program_usage {
+  status: i64, cpu_microseconds: i64, user_microseconds: i64, system_microseconds: i64,
+  minor_faults: i64, major_faults: i64, peak_memory_bytes: i64,
+  swaps: i64, fs_inputs: i64, fs_outputs: i64,
+  messages_sent: i64, messages_received: i64, signals: i64,
+  voluntary_switches: i64, involuntary_switches: i64
+}
+
+pub opaque record process_handle {
+  held: child@std/sys/process/types,
+  label: bytes,
+  timeout_ms: option[i64]
+}
+
+pub opaque record pipe_reader {
+  file: file@std/sys/fs,
+  label: bytes
+}
+
+pub opaque record pipe_writer {
+  file: file@std/sys/fs,
+  label: bytes
+}
+
+pub record child {
+  handle: process_handle,
+  stdin: option[pipe_writer],
+  stdout: option[pipe_reader],
+  stderr: option[pipe_reader]
+}
+
+const pipe_read_chunk = 16384
+
+pub fn read(self: pipe_reader, max_bytes: i64) -> result[bytes, io_error@std/io] using (io) {
+  let buf = raw_alloc(max_bytes);
+  let n = self.file.read_into(raw_addr(buf), max_bytes).or_io_error@std/io(self.label)?;
+  ok(value: buf.slice(0, n))
+}
+
+fn read_pipe_chunks(reader: pipe_reader, acc: list[bytes]) -> result[bytes, io_error@std/io] using (io) {
+  let chunk = reader.read(pipe_read_chunk)?;
+  if chunk.len() == 0 { ok(value: acc.reversed().joined("")) }
+  else { read_pipe_chunks(reader, cons(head: chunk, tail: acc)) }
+}
+
+pub fn read_all(self: pipe_reader) -> result[bytes, io_error@std/io] using (io) {
+  let data = read_pipe_chunks(self, []);
+  self.close();
+  data
+}
+
+pub fn close(self: pipe_reader) -> result[(), io_error@std/io] using (io) {
+  self.file.close_file().or_io_error@std/io(self.label)
+}
+
+pub fn write(self: pipe_writer, data: bytes) -> result[(), io_error@std/io] using (io) {
+  self.file.write_whole(raw_addr(data), data.len()).or_io_error@std/io(self.label)
+}
+
+pub fn close(self: pipe_writer) -> result[(), io_error@std/io] using (io) {
+  self.file.close_file().or_io_error@std/io(self.label)
+}
+
+fn exit_status_of(s: exit_status@std/sys/process/types) -> exit_status {
+  match s {
+    exited(n) => exited(code: n),
+    signaled(sig) => signaled(signal: sig)
+  }
+}
+
+fn wait_outcome_of(end: watch_end@std/sys/process/types) -> wait_outcome {
+  match end {
+    watch_completed(s) => completed(status: exit_status_of(s)),
+    watch_timed_out() => timed_out(),
+    watch_interrupted() => interrupted()
+  }
+}
+test wait_outcome_of_maps_sys_watch_end {
+  wait_outcome_of(watch_completed@std/sys/process/types(status: exited@std/sys/process/types(code: 3)))
+    == completed(status: exited(code: 3))
+    and wait_outcome_of(watch_timed_out@std/sys/process/types()) == timed_out()
+    and wait_outcome_of(watch_interrupted@std/sys/process/types()) == interrupted()
+}
+
+pub fn id(self: child) -> i64 { self.handle.held.id }
+
+pub fn wait(self: child) -> result[exit_status, io_error@std/io] using (io) {
+  ok(value: exit_status_of(self.handle.held.wait_exit@std/sys/process().or_io_error@std/io(self.handle.label)?))
+}
+
+pub fn wait_watched(self: child) -> result[wait_outcome, io_error@std/io] using (io) {
+  let end = self.handle.held.wait_watched@std/sys/process(self.handle.timeout_ms).or_io_error@std/io(self.handle.label)?;
+  ok(value: wait_outcome_of(end))
+}
+
+pub fn try_wait(self: child) -> result[option[exit_status], io_error@std/io] using (io) {
+  let got = self.handle.held.try_wait_exit@std/sys/process().or_io_error@std/io(self.handle.label)?;
+  ok(value: got.mapped(|s| exit_status_of(s)))
+}
+
+pub fn kill(self: child) -> result[(), io_error@std/io] using (io) {
+  self.handle.held.kill_child@std/sys/process().or_io_error@std/io(self.handle.label)
+}
+
+pub fn wait_usage(self: child) -> result[program_usage, io_error@std/io] using (io) {
+  let u = self.handle.held.wait_usage@std/sys/process().or_io_error@std/io(self.handle.label)?;
+  ok(value: program_usage(status: u.status, cpu_microseconds: u.cpu_microseconds,
+    user_microseconds: u.user_microseconds, system_microseconds: u.system_microseconds,
+    minor_faults: u.minor_faults, major_faults: u.major_faults, peak_memory_bytes: u.peak_memory_bytes,
+    swaps: u.swaps, fs_inputs: u.fs_inputs, fs_outputs: u.fs_outputs,
+    messages_sent: u.messages_sent, messages_received: u.messages_received, signals: u.signals,
+    voluntary_switches: u.voluntary_switches, involuntary_switches: u.involuntary_switches))
+}

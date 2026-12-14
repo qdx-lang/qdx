@@ -1,0 +1,206 @@
+const cpus_per_mask_word = 64
+
+fn count_bits_u64(n: u64, acc: i64) -> i64 {
+  if n == u64(0) { acc }
+  else { count_bits_u64(n & (n - u64(1)), acc + 1) }
+}
+test count_bits_u64_counts_set_bits {
+  count_bits_u64(u64(0), 0) == 0
+    and count_bits_u64(u64(0xFF), 0) == 8
+    and count_bits_u64(u64(0x10101), 0) == 3
+}
+
+fn count_mask_bits(buf: bytes, at: i64, acc: i64) -> i64 {
+  if at + 8 > buf.len() { acc }
+  else { count_mask_bits(buf, at + 8, acc + count_bits_u64(buf.u64_le_at(at), 0)) }
+}
+test count_mask_bits_sums_across_words {
+  count_mask_bits(3.to_le_bytes() ++ 7.to_le_bytes(), 0, 0) == 5
+}
+
+target os {
+  linux => {
+    const affinity_mask_bytes = 128
+
+    const own_executable = "/proc/self/exe"
+
+    pub fn available_cpus() -> i64 using (io) {
+      region {
+        let mask = raw_alloc(affinity_mask_bytes);
+        let r = kernel_call@std/os/linux(sys_sched_getaffinity@std/os/linux, 0, affinity_mask_bytes, raw_number_of(raw_addr(mask)));
+        if r <= 0 { 1 } else {
+          let count = count_mask_bits(mask.slice(0, r), 0, 0);
+          if count < 1 { 1 } else { count }
+        }
+      }
+    }
+
+    const max_linux_cpus = 1024
+
+    const error_invalid_arg = 22
+
+    const error_name_too_long = 36
+
+    pub fn pinned_to_cpu(cpu: i64) -> result[(), os_failure@std/sys/fs] using (io) {
+      if cpu < 0 or cpu >= max_linux_cpus { err(error: other_failure@std/sys/fs(code: error_invalid_arg)) } else {
+        let mask = raw_alloc(affinity_mask_bytes);
+        let word_offset = (cpu / cpus_per_mask_word) * word_size@core/machine;
+        raw_store(raw_addr(mask).offset(word_offset), 1 << (cpu % cpus_per_mask_word));
+        let r = kernel_call@std/os/linux(sys_sched_setaffinity@std/os/linux, 0, affinity_mask_bytes, raw_number_of(raw_addr(mask)));
+        if r < 0 { err(error: failure_of@std/sys/fs(r)) } else { ok(value: ()) }
+      }
+    }
+
+    pub fn own_id() -> i64 using (io) { kernel_call@std/os/linux(sys_getpid@std/os/linux, 0, 0, 0) }
+
+    pub fn exit_now(code: i64) -> never using (io) {
+      kernel_call@std/os/linux(sys_exit_group@std/os/linux, code, 0, 0);
+      halt(code)
+    }
+
+    pub fn current_directory() -> result[bytes, os_failure@std/sys/fs] using (io) {
+      region {
+        let buffer = raw_alloc(longest_path@std/os/linux);
+        let length = kernel_call@std/os/linux(sys_getcwd@std/os/linux, raw_number_of(raw_addr(buffer)), longest_path@std/os/linux, 0);
+        if length < 0 { err(error: failure_of@std/sys/fs(length)) }
+        else { ok(value: buffer.slice(0, if length > 0 { length - 1 } else { 0 })) }
+      }
+    }
+
+    pub fn own_path() -> result[bytes, os_failure@std/sys/fs] using (io) {
+      region {
+        let buffer = raw_alloc(longest_path@std/os/linux);
+        let length = kernel_call@std/os/linux(sys_readlink@std/os/linux, raw_number_of(raw_addr(own_executable)),
+          raw_number_of(raw_addr(buffer)), longest_path@std/os/linux);
+        if length < 0 { err(error: failure_of@std/sys/fs(length)) }
+        else if length >= longest_path@std/os/linux { err(error: other_failure@std/sys/fs(code: error_name_too_long)) }
+        else { ok(value: buffer.slice(0, length)) }
+      }
+    }
+
+    fn env_start() -> pointer using (io) {
+      let count_word = 1;
+      let end_of_arguments_word = 1;
+      let start = raw_args@std/os/linux();
+      start.offset(word_size@core/machine * (count_word + raw_word(start) + end_of_arguments_word))
+    }
+
+    fn environment_value(entries: pointer, prefix: bytes) -> option[bytes] {
+      if raw_word(entries) == 0 { none() } else {
+        let entry = bytes_from_zero_terminated@std/sys/fs(raw_pointer_word(entries));
+        if entry.starts_at(prefix, 0) { some(value: entry.slice(prefix.len(), entry.len())) }
+        else { environment_value(entries.offset(word_size@core/machine), prefix) }
+      }
+    }
+
+    fn collect_environment(entries: pointer, acc: list[env_entry@std/sys/process/types]) -> list[env_entry@std/sys/process/types] {
+      if raw_word(entries) == 0 { acc.reversed() } else {
+        let entry = bytes_from_zero_terminated@std/sys/fs(raw_pointer_word(entries));
+        let eq = entry.index_of_byte('=', 0);
+        let next = if eq < entry.len() {
+          cons(head: env_entry@std/sys/process/types(name: entry.slice(0, eq), value: entry.slice(eq + 1, entry.len())), tail: acc)
+        } else { acc };
+        collect_environment(entries.offset(word_size@core/machine), next)
+      }
+    }
+
+    pub fn environment_variable(name: bytes) -> option[bytes] using (io) {
+      environment_value(env_start(), name ++ "=")
+    }
+
+    pub fn environment_variables() -> list[env_entry@std/sys/process/types] using (io) {
+      collect_environment(env_start(), [])
+    }
+  },
+  windows => {
+    const system_info_size = 48
+
+    const system_info_processors_at = 32
+
+    const max_cwd_units = 32768
+
+    const wide_unit_bytes = 2
+
+    fn information_of(handle: i64, class: i64, size: i64) -> result[pointer, os_failure@std/sys/fs] using (io) {
+      let information = raw_addr(raw_alloc(size));
+      done_by_windows@std/sys/fs(NtQueryInformationProcess@std/os/windows(handle, u32(class), information, u32(size),
+        no_pointer()))?;
+      ok(value: information)
+    }
+
+    pub fn available_cpus() -> i64 using (io) {
+      let info = raw_addr(raw_alloc(system_info_size));
+      GetSystemInfo@std/os/windows(info);
+      let n = i64(u32(raw_word(info.offset(system_info_processors_at))));
+      if n < 1 { 1 } else { n }
+    }
+
+    const error_invalid_parameter_win = 87
+
+    pub fn pinned_to_cpu(cpu: i64) -> result[(), os_failure@std/sys/fs] using (io) {
+      if cpu < 0 or cpu >= cpus_per_mask_word { err(error: other_failure@std/sys/fs(code: error_invalid_parameter_win)) } else {
+        let mask = raw_addr(raw_alloc(word_size@core/machine));
+        raw_store(mask, 1 << cpu);
+        done_by_windows@std/sys/fs(NtSetInformationProcess@std/os/windows(current_process@std/os/windows,
+          u32(process_affinity_mask@std/os/windows), mask, u32(word_size@core/machine)))
+      }
+    }
+
+    pub fn own_id() -> i64 using (io) {
+      match information_of(current_process@std/os/windows, process_basic_information@std/os/windows,
+        basic_information_size@std/os/windows) {
+        ok(information) => raw_word(information.offset(basic_process_id_at@std/os/windows)),
+        err(_) => panic("std/sys/process: Windows gave no id for this program")
+      }
+    }
+
+    pub fn exit_now(code: i64) -> never using (io) {
+      ExitProcess@std/os/windows(u32(code));
+      halt(code)
+    }
+
+    pub fn current_directory() -> result[bytes, os_failure@std/sys/fs] using (io) {
+      let buf = raw_alloc(max_cwd_units * wide_unit_bytes);
+      let units = i64(GetCurrentDirectoryW@std/os/windows(u32(max_cwd_units), raw_addr(buf)));
+      if units == 0 { err(error: failure_of_error@std/sys/process/types(RtlGetLastWin32Error@std/os/windows())) }
+      else { ok(value: narrow_text@std/os/windows(raw_addr(buf), units * wide_unit_bytes)) }
+    }
+
+    pub fn own_path() -> result[bytes, os_failure@std/sys/fs] using (io) {
+      let parameters = raw_pointer_word(RtlGetCurrentPeb@std/os/windows().offset(peb_process_parameters_at@std/os/windows));
+      let name = parameters.offset(parameters_image_path_at@std/os/windows);
+      ok(value: narrow_text@std/os/windows(raw_pointer_word(name.offset(unicode_string_buffer_at@std/os/windows)),
+        i64(u16(raw_word(name)))))
+    }
+
+    pub fn environment_variable(name: bytes) -> option[bytes] using (io) { environment_variable@std/os/windows(name) }
+
+    fn wide_unit_at(at: pointer) -> i64 { i64(u16(raw_word(at))) }
+
+    fn wide_length(at: pointer, count: i64) -> i64 {
+      if wide_unit_at(at.offset(count * wide_unit_bytes)) == 0 { count }
+      else { wide_length(at, count + 1) }
+    }
+
+    fn collect_win_env(at: pointer, acc: list[env_entry@std/sys/process/types]) -> list[env_entry@std/sys/process/types] using (io) {
+      let units = wide_length(at, 0);
+      if units == 0 { acc.reversed() } else {
+        let entry = narrow_text@std/os/windows(at, units * wide_unit_bytes);
+        let eq = entry.index_of_byte('=', 0);
+        let next = if eq > 0 and eq < entry.len() {
+          cons(head: env_entry@std/sys/process/types(name: entry.slice(0, eq), value: entry.slice(eq + 1, entry.len())), tail: acc)
+        } else { acc };
+        collect_win_env(at.offset((units + 1) * wide_unit_bytes), next)
+      }
+    }
+
+    pub fn environment_variables() -> list[env_entry@std/sys/process/types] using (io) {
+      let block = GetEnvironmentStringsW@std/os/windows();
+      if block == no_pointer() { [] } else {
+        let vars = collect_win_env(block, []);
+        FreeEnvironmentStringsW@std/os/windows(block);
+        vars
+      }
+    }
+  }
+}

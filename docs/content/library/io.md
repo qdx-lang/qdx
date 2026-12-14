@@ -167,43 +167,56 @@ The arguments a program was started with are in `std/arguments.qdx`, in the root
 | `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
 
-The rest is in `std/process/process.qdx`. Every name here takes the address `@std/process`. An `image` is an executable that a program can run, and its contents are private to `std/process`. On Linux it is an open file, held in memory for one made from bytes, and on Windows, which starts a program only from a path, it is a path.
+The rest is in `std/process/`. Every name here takes the address `@std/process`. A `command` describes a program or in-memory `image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`stdio`: `inherit()`, `null()`, `file(path)`, `piped()`), environment (`env_mode`: `inherit_env()` or `clear_env()`, plus `env: list[env_var]`) and optional `timeout_ms`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `run_program@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[i64, io_error@std/io]` | Runs another program and waits for it. Gives its exit status (or 128 plus the signal number if a signal ended it), or an `io_error` if starting fails, including in the child process after `fork`. |
-| `image_of@std/process(code: bytes)` | `result[image@std/process, io_error@std/io]` | An image of the executable in `code`, which `run_image` and `exec_image` take. On Linux it is held in memory, with no file written to disk. |
+| `command_of@std/process(path: bytes, arguments: list[bytes])` | `command@std/process` | A `command` targeting the executable at `path`, inheriting streams and environment. Update fields with `with { ... }`. |
+| `image_command@std/process(program: image@std/process, arguments: list[bytes])` | `command@std/process` | A `command` targeting the in-memory or loaded `image`, with an empty environment by default. |
+| `cmd.spawn()` | `result[child@std/process, io_error@std/io]` | Starts `cmd` without waiting and returns a `child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
+| `cmd.run()` | `result[wait_outcome@std/process, io_error@std/io]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`completed(status)`, `timed_out()` or `interrupted()`). |
+| `cmd.output()` | `result[command_output@std/process, io_error@std/io]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `command_output(status, stdout, stderr)`. |
+| `cmd.measure()` | `result[program_usage@std/process, io_error@std/io]` | Runs `cmd` and returns its exit status, CPU times, peak memory and fault counts. |
+| `child.id()` | `i64` | The child process id. |
+| `child.wait()` | `result[exit_status@std/process, io_error@std/io]` | Waits for `child` to finish and returns `exited(code)` or `signaled(signal)`. |
+| `child.wait_watched()` | `result[wait_outcome@std/process, io_error@std/io]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
+| `child.try_wait()` | `result[option[exit_status@std/process], io_error@std/io]` | Checks without blocking whether `child` has finished. |
+| `child.kill()` | `result[(), io_error@std/io]` | Terminates `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
+| `child.wait_usage()` | `result[program_usage@std/process, io_error@std/io]` | Waits for `child` and returns its resource usage. |
+| `status.code()` | `i64` | The exit code, or `128 + signal` when ended by a signal. |
+| `status.is_success()` | `bool` | `true` only when `status` is `exited(code: 0)`. |
+| `reader.read(max_bytes: i64)` | `result[bytes, io_error@std/io]` | Reads up to `max_bytes` from a `pipe_reader` (empty on EOF). |
+| `reader.read_all()` | `result[bytes, io_error@std/io]` | Reads until EOF and closes the `pipe_reader`. |
+| `reader.close()` / `writer.close()` | `result[(), io_error@std/io]` | Closes a `pipe_reader` or `pipe_writer`. |
+| `writer.write(data: bytes)` | `result[(), io_error@std/io]` | Writes all of `data` to a `pipe_writer`. |
+| `image_of@std/process(code: bytes)` | `result[image@std/process, io_error@std/io]` | An image of the executable in `code`. On Linux it is held in memory, with no file written to disk. |
 | `image_at@std/process(path: bytes)` | `result[image@std/process, io_error@std/io]` | An image of the executable at `path`. |
-| `own_image@std/process()` | `result[image@std/process, io_error@std/io]` | An image of this program's own executable, so it can run itself again. |
+| `own_image@std/process()` | `result[image@std/process, io_error@std/io]` | An image of this program's own executable. |
+| `img.close()` | `result[(), io_error@std/io]` | Releases an `image` once nothing will run it again. |
+| `img.exec(arguments: list[bytes])` | `io_error@std/io` | Replaces this program with `img`, returning only if that fails. |
 | `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
-| `own_id@std/process()` | `i64` | This program's process id, which no other running program shares. |
-| `environment_variable@std/process(name: bytes)` | `option[bytes]` | The value of the environment variable `name` this program was started with, or `none()` when it has none. |
-| `close_image@std/process(program: image@std/process)` | `result[(), io_error@std/io]` | Lets go of an image once nothing will run it again. |
-| `exec_image@std/process(program: image@std/process, arguments: list[bytes])` | `io_error@std/io` | Replaces this program with the executable in `program`, keeping the environment, so `arguments` start with the name the program sees as its own. It returns only when that fails, giving the reason. |
-| `run_image@std/process(program: image@std/process, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Runs the executable in `program`, inside `directory`, with an empty environment, and waits for it. Gives `exited(status)`, or `interrupted()` if this program received SIGINT or SIGTERM meanwhile. In that case the other program is sent SIGTERM and waited for, so one that handles it can report before it ends. |
-| `run_image_reading@std/process(program: image@std/process, arguments: list[bytes], directory: bytes, input_path: bytes, output_path: bytes, error_path: bytes)` | `result[run_outcome@std/process, io_error@std/io]` | Like `run_image`, and gives the other program the file `input_path` as its standard input. |
-| `run_image_timeout@std/process(program: image@std/process, arguments: list[bytes], directory: bytes, output_path: bytes, error_path: bytes, timeout_ms: i64)` | `result[timed_outcome@std/process, io_error@std/io]` | Like `run_image`, and kills the child process with `SIGKILL` after `timeout_ms` milliseconds, giving `timed_exited(status)`, `timed_out()` or `timed_interrupted()`. |
-| `run_program_measured@std/process(path: bytes, arguments: list[bytes], output_path: bytes, error_path: bytes)` | `result[program_usage@std/process, io_error@std/io]` | Runs another program as `run_program` does, and also gives the processor time it used, in its own code and in the kernel, in microseconds as the kernel counts them, and how many pages it touched for the first time. |
-
-`run_program`, `run_image` and `run_program_measured` send the other program's standard output to the file `output_path` and its standard error to `error_path`, both named from where this program runs, and `run_image_reading` reads its standard input from `input_path` in the same way. An empty path leaves that stream where it is.
+| `own_id@std/process()` | `i64` | This program's process id. |
+| `current_directory@std/process()` | `result[bytes, io_error@std/io]` | This program's current working directory. |
+| `exit@std/process(code: i64)` | `never` | Exits this program immediately with `code`. |
+| `environment_variable@std/process(name: bytes)` | `option[bytes]` | The value of the environment variable `name`, or `none()`. |
+| `environment_variables@std/process()` | `list[env_var@std/process]` | Every environment variable this program was started with. |
+| `available_cpus@std/process()` | `i64` | The number of CPU cores available to this process. |
+| `pin_to_cpu@std/process(core: i64)` | `result[(), io_error@std/io]` | Pins this process to `core`. |
 
 ```text
-union run_outcome { exited(status: i64), interrupted() }
-union timed_outcome { timed_exited(status: i64), timed_out(), timed_interrupted() }
-record program_usage {
-  status: i64, cpu_microseconds: i64, user_microseconds: i64, system_microseconds: i64,
-  minor_faults: i64, major_faults: i64, peak_memory_bytes: i64,
-  swaps: i64, fs_inputs: i64, fs_outputs: i64,
-  messages_sent: i64, messages_received: i64, signals: i64,
-  voluntary_switches: i64, involuntary_switches: i64
-}
+union stdio { inherit(), null(), file(path: bytes), piped() }
+union env_mode { inherit_env(), clear_env() }
+record env_var { name: bytes, value: bytes }
+union exit_status { exited(code: i64), signaled(signal: i64) }
+union wait_outcome { completed(status: exit_status), timed_out(), interrupted() }
+record command_output { status: exit_status, stdout: bytes, stderr: bytes }
 ```
 
 This program runs itself once more with an argument, and the second run stops with status 7.
 
 ```qdx
 fn main() -> i64 {
-  if arg_count() > 1 { halt(7) } else { run_program@std/process(arg(0), ["again"], "", "").unwrap() }
+  if arg_count() > 1 { halt(7) } else { command_of@std/process(arg(0), ["again"]).spawn().unwrap().wait().unwrap().code() }
 }
 ```
 

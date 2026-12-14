@@ -5,7 +5,28 @@ test test_output_prefixes_build_tests {
 }
 
 fn compile_test(source: bytes, program: bytes) -> i64 {
-  run_program@std/process(built_compiler, ["build", source, "-o", program], "", program ++ ".err").unwrap()
+  let cmd = command_of@std/process(built_compiler, ["build", source, "-o", program]) with {
+    stderr: file@std/process(path: program ++ ".err")
+  };
+  cmd.spawn().unwrap().wait().unwrap().code()
+}
+
+fn take_n[T](self: list[T], n: i64) -> list[T] {
+  if n <= 0 { [] } else {
+    match self {
+      nil() => [],
+      cons(head, tail) => cons(head: head, tail: tail.take_n(n - 1))
+    }
+  }
+}
+
+fn drop_n[T](self: list[T], n: i64) -> list[T] {
+  if n <= 0 { self } else {
+    match self {
+      nil() => [],
+      cons(_, tail) => tail.drop_n(n - 1)
+    }
+  }
 }
 
 const cases_directory = "tasks/cases"
@@ -198,29 +219,42 @@ test case_output_error_validates_exit_stdout_and_stderr {
     and case_output_error(0, 0, "ok\n", "no\n", files) == some(value: "wrote: no\n")
 }
 
-fn case_passes(compiler: image@std/process, name: bytes) -> bool {
-  region {
-    let parsed = read_file@std/io(cases_directory ++ "/" ++ name ++ case_ending).unwrap().lines().header_lines([]);
-    match parsed.header.header_of() {
-      header_bad(reason) => report_failure(name, reason),
-      header_ok(h) => {
-        let workspace = case_workspaces ++ name;
-        remove_tree@std/io(workspace);
-        make_directories@std/io(workspace);
-        written_files(workspace, h.uses.library_files());
-        written_files(workspace, parsed.files);
-        let input_path = workspace ++ ".stdin";
-        write_file@std/io(input_path, parsed.files.file_named("stdin"), mode_plain@std/io).unwrap();
-        match run_image_reading@std/process(compiler, h.command, workspace, input_path, workspace ++ ".stdout",
-          workspace ++ ".stderr").unwrap() {
-          interrupted() => halt(status_failure),
-          exited(status) => {
-            let printed = read_file@std/io(workspace ++ ".stdout").unwrap().with_final_line_end();
-            let written = read_file@std/io(workspace ++ ".stderr").unwrap().with_final_line_end();
-            report_outcome(name, case_output_error(status, h.exit, printed, written, parsed.files))
-          }
-        }
-      }
+union started_case {
+  case_bad(name: bytes, reason: bytes),
+  case_running(name: bytes, workspace: bytes, expected_exit: i64, files: list[case_file], child: child@std/process)
+}
+
+fn start_case(compiler: image@std/process, name: bytes) -> started_case {
+  let parsed = read_file@std/io(cases_directory ++ "/" ++ name ++ case_ending).unwrap().lines().header_lines([]);
+  match parsed.header.header_of() {
+    header_bad(reason) => case_bad(name: name, reason: reason),
+    header_ok(h) => {
+      let workspace = case_workspaces ++ name;
+      remove_tree@std/io(workspace);
+      make_directories@std/io(workspace);
+      written_files(workspace, h.uses.library_files());
+      written_files(workspace, parsed.files);
+      let input_path = workspace ++ ".stdin";
+      write_file@std/io(input_path, parsed.files.file_named("stdin"), mode_plain@std/io).unwrap();
+      let cmd = image_command@std/process(compiler, h.command) with {
+        directory: some(value: workspace),
+        stdin: file@std/process(path: input_path),
+        stdout: file@std/process(path: workspace ++ ".stdout"),
+        stderr: file@std/process(path: workspace ++ ".stderr")
+      };
+      case_running(name: name, workspace: workspace, expected_exit: h.exit, files: parsed.files, child: cmd.spawn().unwrap())
+    }
+  }
+}
+
+fn finish_case(sc: started_case) -> bool {
+  match sc {
+    case_bad(name, reason) => report_failure(name, reason),
+    case_running(name, workspace, expected_exit, files, ch) => {
+      let status = ch.wait().unwrap().code();
+      let printed = read_file@std/io(workspace ++ ".stdout").unwrap().with_final_line_end();
+      let written = read_file@std/io(workspace ++ ".stderr").unwrap().with_final_line_end();
+      report_outcome(name, case_output_error(status, expected_exit, printed, written, files))
     }
   }
 }
@@ -241,16 +275,28 @@ fn case_names(self: bytes, prefix: bytes, entries: list[bytes]) -> list[bytes] {
   }
 }
 
-fn checked_cases(compiler: image@std/process, names: list[bytes], t: tally) -> tally {
-  names.folded(t, |acc, name| acc.tallied(case_passes(compiler, name)))
+fn checked_cases_batched(compiler: image@std/process, names: list[bytes], width: i64, t: tally) -> tally {
+  match names {
+    nil() => t,
+    cons(_, _) => {
+      let batch = names.take_n(width);
+      let rest = names.drop_n(width);
+      let next = region {
+        let started = batch.mapped(|name| start_case(compiler, name));
+        started.folded(t, |acc, sc| acc.tallied(finish_case(sc)))
+      };
+      checked_cases_batched(compiler, rest, width, next)
+    }
+  }
 }
 
 fn check_case_group(self: tally) -> tally {
   if not is_directory@std/io(cases_directory) { self } else {
     let compiler = image_at@std/process(built_compiler).unwrap();
     let names = region { cases_directory.case_names("", file_names@std/io(cases_directory).unwrap()) };
-    let after = checked_cases(compiler, names, self);
-    close_image@std/process(compiler);
+    let width = available_cpus@std/process();
+    let after = checked_cases_batched(compiler, names, width, self);
+    compiler.close();
     after
   }
 }
@@ -266,7 +312,11 @@ test tests_of_code_error_reports_nonzero_status {
 fn check_tests_of_code(self: tally) -> tally {
   let ok = region {
     let report = "tests_of_code".test_output();
-    let status = run_program@std/process(built_compiler, ["test"], report, report ++ ".err").unwrap();
+    let cmd = command_of@std/process(built_compiler, ["test"]) with {
+      stdout: file@std/process(path: report),
+      stderr: file@std/process(path: report ++ ".err")
+    };
+    let status = cmd.spawn().unwrap().wait().unwrap().code();
     report_outcome("qdx test", tests_of_code_error(status, read_file@std/io(report).unwrap(),
       read_file@std/io(report ++ ".err").unwrap()))
   };
@@ -311,8 +361,10 @@ fn check_scores_example(self: tally) -> tally {
     if compile_test("examples/scores", program) != 0 {
       report_failure(name, "did not compile: " ++ read_file@std/io(program ++ ".err").unwrap())
     } else {
-      let status = run_program@std/process(program, ["examples/scores/scores.txt"],
-        program ++ ".out", "").unwrap();
+      let cmd = command_of@std/process(program, ["examples/scores/scores.txt"]) with {
+        stdout: file@std/process(path: program ++ ".out")
+      };
+      let status = cmd.spawn().unwrap().wait().unwrap().code();
       report_outcome(name, scores_output_error(status, read_file@std/io(program ++ ".out").unwrap()))
     }
   };
