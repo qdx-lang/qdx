@@ -48,6 +48,7 @@
         "library/_index"
         "library/builtin"
         "library/bytes"
+        "library/text"
         "library/traits"
         "library/collections"
         "library/io"
