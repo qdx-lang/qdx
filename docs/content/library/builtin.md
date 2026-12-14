@@ -92,7 +92,7 @@ In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) i
 
 ## SIMD vectors
 
-In `std/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
+In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

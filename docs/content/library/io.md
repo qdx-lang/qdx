@@ -5,7 +5,7 @@ weight: 5
 
 ## Input and output
 
-Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `std/sys/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
+Standard output is in `std/fmt/print.qdx`, and stopping a program in `std/runtime/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `std/os/sys/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -119,12 +119,12 @@ pub union io_error {
 | `make_directory@std/os(path: string)` | `result[(), io_error@std/os]` | Creates a directory, giving `already_exists` if it exists. |
 | `make_directories@std/os(path: string)` | `result[(), io_error@std/os]` | Creates a directory and every directory above it that is missing. Directories that already exist are left as they are, so making the same path twice succeeds. |
 | `remove_tree@std/os(path: string)` | `result[(), io_error@std/os]` | Removes a file, or a directory with everything inside it, whatever the names there are. A path that does not exist is already removed, so it succeeds. |
-| `file_names@std/os(directory: string)` | `result[list[string], io_error@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `name_not_text` with its bytes, so none is skipped. `names_in@std/sys/fs` reaches such names. |
+| `file_names@std/os(directory: string)` | `result[list[string], io_error@std/os]` | The names in a directory, sorted, without `.` and `..`. A name that is not valid UTF-8 gives `name_not_text` with its bytes, so none is skipped. `names_in@std/os/sys/fs` reaches such names. |
 | `name.name_as_text@std/os()` | `result[string, io_error@std/os]` | The `bytes` of a name the OS gave, as a `string`, or `name_not_text` with those bytes. |
 | `stat_file@std/os(path: string)` | `result[file_stat@std/os, io_error@std/os]` | The size and modification time (`size`, `mtime_sec`, `mtime_nsec`) of a file or directory. |
 | `rename_file@std/os(from: string, to: string)` | `result[(), io_error@std/os]` | Atomically renames `from` to `to`, replacing `to` if it exists. |
-| `io_error_from@std/os(path: string, failure: os_failure@std/sys/fs)` | `io_error@std/os` | Names `path` in the `io_error` case that matches an OS failure. |
-| `r.or_io_error@std/os(path: string)` | `result[T, io_error@std/os]` | Keeps the value of a `result[T, os_failure@std/sys/fs]`, or names `path` in the `io_error` for its failure. |
+| `io_error_from@std/os(path: string, failure: os_failure@std/os/sys/fs)` | `io_error@std/os` | Names `path` in the `io_error` case that matches an OS failure. |
+| `r.or_io_error@std/os(path: string)` | `result[T, io_error@std/os]` | Keeps the value of a `result[T, os_failure@std/os/sys/fs]`, or names `path` in the `io_error` for its failure. |
 | `is_file@std/os(path: string)` | `bool` | Whether `path` can be opened for reading and is not a directory. |
 | `is_directory@std/os(path: string)` | `bool` | Whether `path` can be opened as a directory. |
 | `path.directory_part@std/os()` | `string` | The part of `path` up to and including its last `/`. Empty if it has none. |
@@ -165,7 +165,7 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `std/os/arguments.qdx` and written bare. Both functions use the capability `arguments: ()` from `std/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
+The arguments a program was started with are in `std/os/arguments.qdx` and written bare. Both functions use the capability `arguments: ()` from `std/os/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

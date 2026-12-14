@@ -1,0 +1,644 @@
+const quote_mark = '"'
+
+const backslash = '\\'
+
+fn backslashes_before(text: bytes, at: i64) -> i64 {
+  if at > 0 and text.byte_at(at - 1) == backslash { 1 + backslashes_before(text, at - 1) } else { 0 }
+}
+
+fn quotes_escaped(text: bytes, start: i64, done: list[bytes]) -> list[bytes] {
+  let quote_at = text.index_of_byte(quote_mark, start);
+  if quote_at == text.len() { cons(head: text.slice(start, quote_at), tail: done) }
+  else {
+    let run = backslashes_before(text, quote_at);
+    quotes_escaped(text, quote_at + 1, cons(head: text.slice(start, quote_at) ++ text.slice(quote_at - run, quote_at) ++ "\\\"",
+      tail: done))
+  }
+}
+
+fn quoted_argument(self: bytes) -> bytes {
+  let escaped = quotes_escaped(self, 0, []).reversed().joined("");
+  let has_blank = self.index_of_byte(' ', 0) < self.len() or self.index_of_byte('\t', 0) < self.len();
+  if self.len() > 0 and not has_blank { escaped }
+  else { "\"" ++ escaped ++ self.slice(self.len() - backslashes_before(self, self.len()), self.len()) ++ "\"" }
+}
+test quoted_argument_leaves_a_plain_argument_alone {
+  "plain".quoted_argument() == "plain" and "a\\b".quoted_argument() == "a\\b"
+}
+test quoted_argument_quotes_blanks_and_empty_arguments {
+  "a b".quoted_argument() == "\"a b\"" and "".quoted_argument() == "\"\"" and "a\tb".quoted_argument() == "\"a\tb\""
+}
+test quoted_argument_doubles_backslashes_only_before_a_quote {
+  "q\"r".quoted_argument() == "q\\\"r" and "t\\\"u".quoted_argument() == "t\\\\\\\"u"
+    and "v w\\".quoted_argument() == "\"v w\\\\\""
+}
+
+fn command_line_of(program: bytes, arguments: list[bytes]) -> bytes {
+  program.quoted_argument() ++ arguments.mapped(|a| " " ++ a.quoted_argument()).joined("")
+}
+test command_line_of_splits_back_into_its_arguments {
+  let arguments = ["", "a b", "q\"r", "s\\", "t\\\"u", "v w\\", "x\\\\y", "\"\""];
+  arguments_in_command_line@std/os/sys/arguments(command_line_of("C:\\a b\\p.exe", arguments))
+    == cons(head: "C:\\a b\\p.exe", tail: arguments)
+}
+
+fn startup_information(input: i64, output: i64, error: i64) -> pointer {
+  let startup = raw_addr(raw_alloc(startup_information_size@std/os/syscall/windows));
+  raw_store(startup, startup_information_size@std/os/syscall/windows);
+  raw_store(startup.offset(startup_flags_at@std/os/syscall/windows), startup_uses_standard_handles@std/os/syscall/windows);
+  raw_store(startup.offset(startup_input_at@std/os/syscall/windows), input);
+  raw_store(startup.offset(startup_output_at@std/os/syscall/windows), output);
+  raw_store(startup.offset(startup_error_at@std/os/syscall/windows), error);
+  startup
+}
+test startup_information_hands_on_the_three_streams {
+  let startup = startup_information(4, 8, 12);
+  raw_word(startup) == startup_information_size@std/os/syscall/windows
+    and raw_word(startup.offset(startup_flags_at@std/os/syscall/windows)) == startup_uses_standard_handles@std/os/syscall/windows
+    and raw_word(startup.offset(startup_input_at@std/os/syscall/windows)) == 4
+    and raw_word(startup.offset(startup_output_at@std/os/syscall/windows)) == 8
+    and raw_word(startup.offset(startup_error_at@std/os/syscall/windows)) == 12
+}
+
+target os {
+  linux => {
+    const mode_output = 420
+
+    const child_target_program = 0
+
+    const child_target_stdout = 1
+
+    const child_target_stderr = 2
+
+    const child_target_directory = 3
+
+    const child_target_stdin = 4
+
+    const pipe_fd_pair_size = 8
+
+    const second_pipe_fd_offset = 4
+
+    const child_packet_size = 16
+
+    const child_exec_exit = 127
+
+    const null_device = "/dev/null"
+
+    const image_label = "image"
+
+    record pipe_fds { read_fd: i64, write_fd: i64 }
+
+    record child_failure { target: i64, code: i64 }
+
+    fn step_of(target: i64) -> child_step@std/os/sys/process/types {
+      if target == child_target_stdout { output_step@std/os/sys/process/types() }
+      else if target == child_target_stderr { error_step@std/os/sys/process/types() }
+      else if target == child_target_directory { directory_step@std/os/sys/process/types() }
+      else if target == child_target_stdin { input_step@std/os/sys/process/types() }
+      else { program_step@std/os/sys/process/types() }
+    }
+    test step_of_names_the_failed_child_step {
+      step_of(child_target_stdout) == output_step@std/os/sys/process/types()
+        and step_of(child_target_stderr) == error_step@std/os/sys/process/types()
+        and step_of(child_target_directory) == directory_step@std/os/sys/process/types()
+        and step_of(child_target_program) == program_step@std/os/sys/process/types()
+        and step_of(child_target_stdin) == input_step@std/os/sys/process/types()
+    }
+
+    fn program_failure(kernel_result: i64) -> spawn_failure@std/os/sys/process/types {
+      spawn_failure@std/os/sys/process/types(step: program_step@std/os/sys/process/types(), failure: failure_of@std/os/sys/fs(kernel_result))
+    }
+    test program_failure_blames_the_program_step {
+      program_failure(-error_access@std/os/syscall/linux)
+        == spawn_failure@std/os/sys/process/types(step: program_step@std/os/sys/process/types(), failure: denied@std/os/sys/fs())
+    }
+
+    fn pointer_array(self: list[bytes]) -> bytes {
+      let end_marker = 1;
+      let out = raw_alloc(word_size@std/arch * (self.len() + end_marker));
+      fill_pointers(raw_addr(out), self);
+      out
+    }
+    test pointer_array_writes_item_addresses_and_terminating_zero {
+      let first = "alpha";
+      let second = "beta";
+      let ptrs = [first, second].pointer_array();
+      ptrs.len() == 3 * word_size@std/arch
+        and raw_pointer_word(raw_addr(ptrs)) == raw_addr(first)
+        and raw_pointer_word(raw_addr(ptrs).offset(word_size@std/arch)) == raw_addr(second)
+        and raw_pointer_word(raw_addr(ptrs).offset(2 * word_size@std/arch)) == no_pointer()
+    }
+
+    fn fill_pointers(to: pointer, items: list[bytes]) -> i64 {
+      match items {
+        nil() => 0,
+        cons(head, tail) => {
+          raw_store_pointer(to, raw_addr(head));
+          fill_pointers(to.offset(word_size@std/arch), tail)
+        }
+      }
+    }
+
+    fn int32_at(self: bytes, offset: i64) -> i64 { i64(self.u32_le_at(offset)) }
+    test int32_at_reads_little_endian_word {
+      "\x01\x02\x00\x00\x05\x00\x00\x00".int32_at(0) == 513
+        and "\x01\x02\x00\x00\x05\x00\x00\x00".int32_at(4) == 5
+    }
+
+    fn close_fd(fd: i64) -> i64 { kernel_call@std/os/syscall/linux(sys_close@std/os/syscall/linux, fd, 0, 0) }
+
+    fn close_pipe(p: option[pipe_fds]) -> i64 {
+      match p {
+        none() => 0,
+        some(fds) => {
+          close_fd(fds.read_fd);
+          close_fd(fds.write_fd)
+        }
+      }
+    }
+
+    fn pipe_fds_from(r: i64, buf: bytes, step: child_step@std/os/sys/process/types) -> result[pipe_fds, spawn_failure@std/os/sys/process/types] {
+      if r < 0 { err(error: spawn_failure@std/os/sys/process/types(step: step, failure: failure_of@std/os/sys/fs(r))) }
+      else {
+        ok(value: pipe_fds(read_fd: buf.int32_at(0), write_fd: buf.int32_at(second_pipe_fd_offset)))
+      }
+    }
+    test pipe_fds_from_decodes_pair_or_error {
+      let buf = "\x03\x00\x00\x00\x04\x00\x00\x00";
+      pipe_fds_from(0, buf, program_step@std/os/sys/process/types()) == ok(value: pipe_fds(read_fd: 3, write_fd: 4))
+        and pipe_fds_from(-error_access@std/os/syscall/linux, buf, program_step@std/os/sys/process/types()) == err(error: program_failure(-error_access@std/os/syscall/linux))
+    }
+
+    fn open_pipe(step: child_step@std/os/sys/process/types) -> result[pipe_fds, spawn_failure@std/os/sys/process/types] {
+      let buf = raw_alloc(pipe_fd_pair_size);
+      pipe_fds_from(kernel_call@std/os/syscall/linux(sys_pipe2@std/os/syscall/linux, raw_number_of(raw_addr(buf)), open_close_on_exec@std/os/syscall/linux, 0), buf, step)
+    }
+
+    fn maybe_open_pipe(spec: stdio_spec@std/os/sys/process/types, step: child_step@std/os/sys/process/types)
+      -> result[option[pipe_fds], spawn_failure@std/os/sys/process/types] {
+      match spec {
+        stdio_piped() => ok(value: some(value: open_pipe(step)?)),
+        stdio_inherit() | stdio_null() | stdio_file(_) | stdio_merge_stdout() => ok(value: none())
+      }
+    }
+
+    fn report_child_error(write_fd: i64, target: i64, kernel_result: i64) -> never {
+      let packet = target.to_le_bytes() ++ kernel_result.to_le_bytes();
+      kernel_call@std/os/syscall/linux(sys_write@std/os/syscall/linux, write_fd, raw_number_of(raw_addr(packet)), packet.len());
+      close_fd(write_fd);
+      halt(child_exec_exit)
+    }
+
+    fn read_child_packet(read_fd: i64, at: pointer, offset: i64) -> i64 {
+      if offset == child_packet_size { offset } else {
+        let n = kernel_call@std/os/syscall/linux(sys_read@std/os/syscall/linux, read_fd, raw_number_of(at.offset(offset)), child_packet_size - offset);
+        if n <= 0 { offset } else { read_child_packet(read_fd, at, offset + n) }
+      }
+    }
+
+    fn child_failure_from(got: i64, buf: bytes) -> option[child_failure] {
+      if got == child_packet_size {
+        some(value: child_failure(target: raw_word(raw_addr(buf)), code: raw_word(raw_addr(buf).offset(word_size@std/arch))))
+      } else { none() }
+    }
+    test child_failure_from_decodes_full_packet_only {
+      let buf = child_target_stderr.to_le_bytes() ++ (-2).to_le_bytes();
+      child_failure_from(child_packet_size, buf) == some(value: child_failure(target: child_target_stderr, code: -2))
+        and child_failure_from(0, buf) == none()
+    }
+
+    fn read_child_error(read_fd: i64) -> option[child_failure] {
+      let buf = raw_alloc(child_packet_size);
+      let got = read_child_packet(read_fd, raw_addr(buf), 0);
+      close_fd(read_fd);
+      child_failure_from(got, buf)
+    }
+
+    fn spawn_failure_of(self: child_failure) -> spawn_failure@std/os/sys/process/types {
+      spawn_failure@std/os/sys/process/types(step: step_of(self.target), failure: failure_of@std/os/sys/fs(self.code))
+    }
+    test spawn_failure_of_names_the_step_and_its_failure {
+      child_failure(target: child_target_stdout, code: -error_no_space@std/os/syscall/linux).spawn_failure_of()
+        == spawn_failure@std/os/sys/process/types(step: output_step@std/os/sys/process/types(), failure: no_space@std/os/sys/fs())
+    }
+
+    fn dup_or_fail(write_fd: i64, from_fd: i64, to_fd: i64, target: i64) -> i64 {
+      let duped = kernel_call@std/os/syscall/linux(sys_dup2@std/os/syscall/linux, from_fd, to_fd, 0);
+      if duped < 0 { report_child_error(write_fd, target, duped) } else { 0 }
+    }
+
+    fn apply_stdin(write_fd: i64, spec: stdio_spec@std/os/sys/process/types, pipe: option[pipe_fds]) -> i64 {
+      match spec {
+        stdio_inherit() => 0,
+        stdio_null() => {
+          let file = kernel_call@std/os/syscall/linux(sys_open@std/os/syscall/linux, raw_number_of(raw_addr(null_device)), open_read_only@std/os/syscall/linux, 0);
+          if file < 0 { report_child_error(write_fd, child_target_stdin, file) } else {
+            dup_or_fail(write_fd, file, fd_stdin@std/os/syscall/linux, child_target_stdin);
+            close_fd(file)
+          }
+        },
+        stdio_file(path) => {
+          let file = kernel_call@std/os/syscall/linux(sys_open@std/os/syscall/linux, raw_number_of(raw_addr(path)), open_read_only@std/os/syscall/linux, 0);
+          if file < 0 { report_child_error(write_fd, child_target_stdin, file) } else {
+            dup_or_fail(write_fd, file, fd_stdin@std/os/syscall/linux, child_target_stdin);
+            close_fd(file)
+          }
+        },
+        stdio_piped() => match pipe {
+          some(fds) => {
+            close_fd(fds.write_fd);
+            dup_or_fail(write_fd, fds.read_fd, fd_stdin@std/os/syscall/linux, child_target_stdin);
+            close_fd(fds.read_fd)
+          },
+          none() => 0
+        },
+        stdio_merge_stdout() => 0
+      }
+    }
+
+    fn apply_output(write_fd: i64, fd: i64, spec: stdio_spec@std/os/sys/process/types, pipe: option[pipe_fds], target: i64) -> i64 {
+      match spec {
+        stdio_inherit() => 0,
+        stdio_null() => {
+          let file = kernel_call@std/os/syscall/linux(sys_open@std/os/syscall/linux, raw_number_of(raw_addr(null_device)), open_write_only@std/os/syscall/linux, 0);
+          if file < 0 { report_child_error(write_fd, target, file) } else {
+            dup_or_fail(write_fd, file, fd, target);
+            close_fd(file)
+          }
+        },
+        stdio_file(path) => {
+          let file = if path == null_device {
+            kernel_call@std/os/syscall/linux(sys_open@std/os/syscall/linux, raw_number_of(raw_addr(path)), open_write_only@std/os/syscall/linux, 0)
+          } else {
+            kernel_call@std/os/syscall/linux(sys_unlink@std/os/syscall/linux, raw_number_of(raw_addr(path)), 0, 0);
+            let flags = open_write_only@std/os/syscall/linux | open_create@std/os/syscall/linux | open_exclusive@std/os/syscall/linux;
+            kernel_call@std/os/syscall/linux(sys_open@std/os/syscall/linux, raw_number_of(raw_addr(path)), flags, mode_output)
+          };
+          if file < 0 { report_child_error(write_fd, target, file) } else {
+            dup_or_fail(write_fd, file, fd, target);
+            close_fd(file)
+          }
+        },
+        stdio_piped() => match pipe {
+          some(fds) => {
+            close_fd(fds.read_fd);
+            dup_or_fail(write_fd, fds.write_fd, fd, target);
+            close_fd(fds.write_fd)
+          },
+          none() => 0
+        },
+        stdio_merge_stdout() => dup_or_fail(write_fd, fd_stdout@std/os/syscall/linux, fd, target)
+      }
+    }
+
+    record prepared_env { entries: list[bytes], ptrs: bytes, raw_ptr: i64 }
+
+    fn prepare_env(mode: env_spec@std/os/sys/process/types, removed: list[bytes], overrides: list[env_entry@std/os/sys/process/types])
+      -> prepared_env using (io) {
+      match mode {
+        env_inherit() =>
+          if removed.len() == 0 and overrides.len() == 0 {
+            prepared_env(entries: [], ptrs: "", raw_ptr: environment_addr@std/os/syscall/linux())
+          } else {
+            let merged = merge_env_entries@std/os/sys/process/types(environment_variables@std/os/sys/process/system(), removed, overrides);
+            let strs = merged.mapped(|e| e.name ++ "=" ++ e.value);
+            let ptrs = strs.pointer_array();
+            prepared_env(entries: strs, ptrs: ptrs, raw_ptr: raw_number_of(raw_addr(ptrs)))
+          },
+        env_clear() => {
+          let strs = overrides.mapped(|e| e.name ++ "=" ++ e.value);
+          let ptrs = strs.pointer_array();
+          prepared_env(entries: strs, ptrs: ptrs, raw_ptr: raw_number_of(raw_addr(ptrs)))
+        }
+      }
+    }
+
+    union linux_target { lt_program(path: bytes), lt_image(fd: i64, argv0: bytes) }
+
+    fn return_err_pipe[T](e: spawn_failure@std/os/sys/process/types) -> result[T, spawn_failure@std/os/sys/process/types] { err(error: e) }
+
+    fn spawn_linux(target: linux_target, arguments: list[bytes], options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      let err_pipe = open_pipe(program_step@std/os/sys/process/types())?;
+      let in_pipe = match maybe_open_pipe(options.stdin, input_step@std/os/sys/process/types()) {
+        ok(p) => p,
+        err(e) => { close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd); return_err_pipe(e)? }
+      };
+      let out_pipe = match maybe_open_pipe(options.stdout, output_step@std/os/sys/process/types()) {
+        ok(p) => p,
+        err(e) => { close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd); close_pipe(in_pipe); return_err_pipe(e)? }
+      };
+      let err_out_pipe = match maybe_open_pipe(options.stderr, error_step@std/os/sys/process/types()) {
+        ok(p) => p,
+        err(e) => {
+          close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd);
+          close_pipe(in_pipe); close_pipe(out_pipe);
+          return_err_pipe(e)?
+        }
+      };
+      let argv0 = match target {
+        lt_program(path) => path,
+        lt_image(_, name) => name
+      };
+      let argv = cons(head: argv0, tail: arguments).pointer_array();
+      let env = prepare_env(options.env_mode, options.env_remove, options.env);
+      let pid = kernel_call@std/os/syscall/linux(sys_fork@std/os/syscall/linux, 0, 0, 0);
+      if pid < 0 {
+        close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd);
+        close_pipe(in_pipe); close_pipe(out_pipe); close_pipe(err_out_pipe);
+        err(error: program_failure(pid))
+      } else if pid == 0 {
+        close_fd(err_pipe.read_fd);
+        apply_stdin(err_pipe.write_fd, options.stdin, in_pipe);
+        apply_output(err_pipe.write_fd, fd_stdout@std/os/syscall/linux, options.stdout, out_pipe, child_target_stdout);
+        apply_output(err_pipe.write_fd, fd_stderr@std/os/syscall/linux, options.stderr, err_out_pipe, child_target_stderr);
+        match options.directory {
+          none() => 0,
+          some(dir) => {
+            let changed = kernel_call@std/os/syscall/linux(sys_chdir@std/os/syscall/linux, raw_number_of(raw_addr(dir)), 0, 0);
+            if changed < 0 { report_child_error(err_pipe.write_fd, child_target_directory, changed) } else { 0 }
+          }
+        };
+        let r = match target {
+          lt_program(path) =>
+            kernel_call@std/os/syscall/linux(sys_execve@std/os/syscall/linux, raw_number_of(raw_addr(path)),
+              raw_number_of(raw_addr(argv)), env.raw_ptr),
+          lt_image(fd, _) =>
+            raw_kernel_call@std/os/syscall/linux(sys_execveat@std/os/syscall/linux, fd, raw_number_of(raw_addr("")),
+              raw_number_of(raw_addr(argv)), env.raw_ptr, at_empty_path@std/os/syscall/linux, 0)
+        };
+        report_child_error(err_pipe.write_fd, child_target_program, r)
+      } else {
+        close_fd(err_pipe.write_fd);
+        match in_pipe { some(fds) => close_fd(fds.read_fd), none() => 0 };
+        match out_pipe { some(fds) => close_fd(fds.write_fd), none() => 0 };
+        match err_out_pipe { some(fds) => close_fd(fds.write_fd), none() => 0 };
+        match read_child_error(err_pipe.read_fd) {
+          some(failure) => {
+            reap_child@std/os/sys/process/wait(pid);
+            match in_pipe { some(fds) => close_fd(fds.write_fd), none() => 0 };
+            match out_pipe { some(fds) => close_fd(fds.read_fd), none() => 0 };
+            match err_out_pipe { some(fds) => close_fd(fds.read_fd), none() => 0 };
+            if failure.code == -error_no_such_call@std/os/syscall/linux { panic("{}", older_machine@std/os/syscall/linux) }
+            else { err(error: failure.spawn_failure_of()) }
+          },
+          none() => ok(value: spawned_child@std/os/sys/process/types(
+            child: child@std/os/sys/process/types(id: pid),
+            stdin: in_pipe.mapped(|fds| file@std/os/sys/fs(handle: fds.write_fd)),
+            stdout: out_pipe.mapped(|fds| file@std/os/sys/fs(handle: fds.read_fd)),
+            stderr: err_out_pipe.mapped(|fds| file@std/os/sys/fs(handle: fds.read_fd))))
+        }
+      }
+    }
+
+    pub fn spawn_program(path: bytes, arguments: list[bytes], options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      spawn_linux(lt_program(path: path), arguments, options)
+    }
+
+    pub fn spawn_image(program: image@std/os/sys/process/types, arguments: list[bytes], options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      let argv0 = options.directory.unwrap_or(image_label);
+      spawn_linux(lt_image(fd: program.file.handle, argv0: argv0), arguments, options)
+    }
+
+    pub fn exec_image(program: image@std/os/sys/process/types, arguments: list[bytes]) -> os_failure@std/os/sys/fs using (io) {
+      let effective = match arguments {
+        nil() => [image_label],
+        cons(_, _) => arguments
+      };
+      let argv = effective.pointer_array();
+      failure_of@std/os/sys/fs(raw_kernel_call@std/os/syscall/linux(sys_execveat@std/os/syscall/linux, program.file.handle, raw_number_of(raw_addr("")),
+        raw_number_of(raw_addr(argv)), environment_addr@std/os/syscall/linux(), at_empty_path@std/os/syscall/linux, 0))
+    }
+  },
+  windows => {
+    const handles_inherited = 1
+
+    const empty_environment = "\x00\x00\x00\x00"
+
+    const mode_ignored = 0
+
+    const access_of_the_source = 0
+
+    const handle_flag_inherit = 1
+
+    const null_device_win = "NUL"
+
+    const information_pid_at = 16
+
+    record win_pipe { read_handle: i64, write_handle: i64 }
+
+    record prepared_stream { child_handle: i64, parent_file: option[file@std/os/sys/fs] }
+
+    fn closed(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/syscall/windows(handle)) } }
+
+    fn inheritable(handle: i64) -> result[i64, os_failure@std/os/sys/fs] using (io) {
+      if handle == 0 { ok(value: 0) } else {
+        let copy_at = raw_addr(raw_alloc(word_size@std/arch));
+        done_by_windows@std/os/sys/fs(NtDuplicateObject@std/os/syscall/windows(current_process@std/os/syscall/windows, handle,
+          current_process@std/os/syscall/windows, copy_at, u32(access_of_the_source), u32(object_inherit@std/os/syscall/windows),
+          u32(duplicate_same_access@std/os/syscall/windows)))?;
+        ok(value: raw_word(copy_at))
+      }
+    }
+
+    fn open_win_pipe(step: child_step@std/os/sys/process/types) -> result[win_pipe, spawn_failure@std/os/sys/process/types] using (io) {
+      let r_at = raw_addr(raw_alloc(word_size@std/arch));
+      let w_at = raw_addr(raw_alloc(word_size@std/arch));
+      let ok_made = CreatePipe@std/os/syscall/windows(r_at, w_at, no_pointer(), u32(65536));
+      if ok_made == u32(0) {
+        err(error: spawn_failure@std/os/sys/process/types(step: step, failure: failure_of_error@std/os/sys/process/types(RtlGetLastWin32Error@std/os/syscall/windows())))
+      } else {
+        ok(value: win_pipe(read_handle: raw_word(r_at), write_handle: raw_word(w_at)))
+      }
+    }
+
+    fn file_for_child(opened: result[file@std/os/sys/fs, os_failure@std/os/sys/fs], step: child_step@std/os/sys/process/types)
+      -> result[i64, spawn_failure@std/os/sys/process/types] using (io) {
+      let original = opened.or_step@std/os/sys/process/types(step)?;
+      let copy = inheritable(original.handle);
+      closed(original.handle);
+      copy.or_step@std/os/sys/process/types(step)
+    }
+
+    fn prepare_stdin(spec: stdio_spec@std/os/sys/process/types) -> result[prepared_stream, spawn_failure@std/os/sys/process/types] using (io) {
+      let step = input_step@std/os/sys/process/types();
+      match spec {
+        stdio_inherit() =>
+          ok(value: prepared_stream(child_handle: inheritable(standard_input@std/os/sys/fs().handle).or_step@std/os/sys/process/types(step)?,
+            parent_file: none())),
+        stdio_null() =>
+          ok(value: prepared_stream(child_handle: file_for_child(open_reading@std/os/sys/fs(null_device_win), step)?,
+            parent_file: none())),
+        stdio_file(path) =>
+          ok(value: prepared_stream(child_handle: file_for_child(open_reading@std/os/sys/fs(path), step)?,
+            parent_file: none())),
+        stdio_piped() => {
+          let p = open_win_pipe(step)?;
+          SetHandleInformation@std/os/syscall/windows(p.read_handle, u32(handle_flag_inherit), u32(handle_flag_inherit));
+          SetHandleInformation@std/os/syscall/windows(p.write_handle, u32(handle_flag_inherit), u32(0));
+          ok(value: prepared_stream(child_handle: p.read_handle, parent_file: some(value: file@std/os/sys/fs(handle: p.write_handle))))
+        },
+        stdio_merge_stdout() =>
+          ok(value: prepared_stream(child_handle: inheritable(standard_input@std/os/sys/fs().handle).or_step@std/os/sys/process/types(step)?,
+            parent_file: none()))
+      }
+    }
+
+    fn prepare_output(spec: stdio_spec@std/os/sys/process/types, standard: file@std/os/sys/fs, merge_target: i64,
+      step: child_step@std/os/sys/process/types) -> result[prepared_stream, spawn_failure@std/os/sys/process/types] using (io) {
+      match spec {
+        stdio_inherit() =>
+          ok(value: prepared_stream(child_handle: inheritable(standard.handle).or_step@std/os/sys/process/types(step)?, parent_file: none())),
+        stdio_null() =>
+          ok(value: prepared_stream(child_handle: file_for_child(create_new@std/os/sys/fs(null_device_win, mode_ignored), step)?,
+            parent_file: none())),
+        stdio_file(path) => {
+          file_removed@std/os/sys/fs(path);
+          ok(value: prepared_stream(child_handle: file_for_child(create_new@std/os/sys/fs(path, mode_ignored), step)?,
+            parent_file: none()))
+        },
+        stdio_piped() => {
+          let p = open_win_pipe(step)?;
+          SetHandleInformation@std/os/syscall/windows(p.write_handle, u32(handle_flag_inherit), u32(handle_flag_inherit));
+          SetHandleInformation@std/os/syscall/windows(p.read_handle, u32(handle_flag_inherit), u32(0));
+          ok(value: prepared_stream(child_handle: p.write_handle, parent_file: some(value: file@std/os/sys/fs(handle: p.read_handle))))
+        },
+        stdio_merge_stdout() =>
+          ok(value: prepared_stream(child_handle: inheritable(merge_target).or_step@std/os/sys/process/types(step)?, parent_file: none()))
+      }
+    }
+
+    fn close_parent_file(f: option[file@std/os/sys/fs]) -> i64 using (io) {
+      match f { none() => 0, some(h) => closed(h.handle) }
+    }
+
+    fn directory_checked(directory: option[bytes]) -> result[(), spawn_failure@std/os/sys/process/types] using (io) {
+      match directory {
+        none() => ok(value: ()),
+        some(dir) => {
+          let step = directory_step@std/os/sys/process/types();
+          let entry = entry_at@std/os/sys/fs(dir).or_step@std/os/sys/process/types(step)?;
+          if entry.kind == directory_entry@std/os/sys/fs() { ok(value: ()) }
+          else { err(error: spawn_failure@std/os/sys/process/types(step: step, failure: not_directory@std/os/sys/fs())) }
+        }
+      }
+    }
+
+    fn env_block_bytes(entries: list[env_entry@std/os/sys/process/types]) -> bytes using (io) {
+      let body = entries.mapped(|e| wide_text@std/os/syscall/windows(e.name ++ "=" ++ e.value)).joined("");
+      body ++ "\x00\x00"
+    }
+
+    fn env_block_pointer(mode: env_spec@std/os/sys/process/types, removed: list[bytes], overrides: list[env_entry@std/os/sys/process/types])
+      -> (bytes, pointer) using (io) {
+      match mode {
+        env_inherit() =>
+          if removed.len() == 0 and overrides.len() == 0 { ("", no_pointer()) }
+          else {
+            let block = env_block_bytes(merge_env_entries@std/os/sys/process/types(environment_variables@std/os/sys/process/system(), removed, overrides));
+            (block, raw_addr(block))
+          },
+        env_clear() =>
+          if overrides.len() == 0 { (empty_environment, raw_addr(empty_environment)) }
+          else {
+            let block = env_block_bytes(overrides);
+            (block, raw_addr(block))
+          }
+      }
+    }
+
+    fn started(application: bytes, command_line: bytes, environment: pointer, directory: option[bytes], input: i64, output: i64,
+      error: i64) -> result[child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      let information = raw_addr(raw_alloc(process_information_size@std/os/syscall/windows));
+      let directory_at = match directory {
+        none() => no_pointer(),
+        some(dir) => raw_addr(wide_text@std/os/syscall/windows(dir))
+      };
+      let created = CreateProcessW@std/os/syscall/windows(raw_addr(wide_text@std/os/syscall/windows(application)),
+        raw_addr(wide_text@std/os/syscall/windows(command_line)), no_pointer(), no_pointer(), u32(handles_inherited),
+        u32(create_unicode_environment@std/os/syscall/windows), environment, directory_at, startup_information(input, output, error),
+        information);
+      if created == u32(0) {
+        err(error: spawn_failure@std/os/sys/process/types(step: program_step@std/os/sys/process/types(),
+          failure: failure_of_error@std/os/sys/process/types(RtlGetLastWin32Error@std/os/syscall/windows())))
+      } else {
+        closed(raw_word(information.offset(information_thread_at@std/os/syscall/windows)));
+        let pid = i64(u32(raw_word(information.offset(information_pid_at))));
+        ok(value: child@std/os/sys/process/types(handle: raw_word(information.offset(information_process_at@std/os/syscall/windows)), id: pid))
+      }
+    }
+
+    fn spawn_win(application: bytes, command_line: bytes, options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      let in_s = prepare_stdin(options.stdin)?;
+      match prepare_output(options.stdout, standard_output@std/os/sys/fs(), standard_output@std/os/sys/fs().handle, output_step@std/os/sys/process/types()) {
+        err(e) => {
+          closed(in_s.child_handle);
+          close_parent_file(in_s.parent_file);
+          err(error: e)
+        },
+        ok(out_s) => match prepare_output(options.stderr, standard_error@std/os/sys/fs(), out_s.child_handle, error_step@std/os/sys/process/types()) {
+          err(e) => {
+            closed(in_s.child_handle); close_parent_file(in_s.parent_file);
+            closed(out_s.child_handle); close_parent_file(out_s.parent_file);
+            err(error: e)
+          },
+          ok(err_s) => {
+            let env_pair = env_block_pointer(options.env_mode, options.env_remove, options.env);
+            let started_child = match directory_checked(options.directory) {
+              err(e) => err(error: e),
+              ok(_) => started(application, command_line, env_pair.1, options.directory,
+                in_s.child_handle, out_s.child_handle, err_s.child_handle)
+            };
+            closed(in_s.child_handle);
+            closed(out_s.child_handle);
+            closed(err_s.child_handle);
+            match started_child {
+              err(e) => {
+                close_parent_file(in_s.parent_file);
+                close_parent_file(out_s.parent_file);
+                close_parent_file(err_s.parent_file);
+                err(error: e)
+              },
+              ok(ch) => ok(value: spawned_child@std/os/sys/process/types(
+                child: ch,
+                stdin: in_s.parent_file,
+                stdout: out_s.parent_file,
+                stderr: err_s.parent_file))
+            }
+          }
+        }
+      }
+    }
+
+    pub fn spawn_program(path: bytes, arguments: list[bytes], options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      spawn_win(path, command_line_of(path, arguments), options)
+    }
+
+    pub fn spawn_image(program: image@std/os/sys/process/types, arguments: list[bytes], options: spawn_options@std/os/sys/process/types)
+      -> result[spawned_child@std/os/sys/process/types, spawn_failure@std/os/sys/process/types] using (io) {
+      let argv0 = options.directory.unwrap_or(program.path);
+      spawn_win(program.path, command_line_of(argv0, arguments), options)
+    }
+
+    pub fn exec_image(program: image@std/os/sys/process/types, arguments: list[bytes]) -> os_failure@std/os/sys/fs using (io) {
+      let command_line = match arguments {
+        nil() => command_line_of(program.path, []),
+        cons(name, rest) => command_line_of(name, rest)
+      };
+      let opts = spawn_options@std/os/sys/process/types(directory: none(), stdin: stdio_inherit@std/os/sys/process/types(),
+        stdout: stdio_inherit@std/os/sys/process/types(), stderr: stdio_inherit@std/os/sys/process/types(),
+        env_mode: env_inherit@std/os/sys/process/types(), env: [], env_remove: []);
+      match spawn_win(program.path, command_line, opts) {
+        err(e) => e.failure,
+        ok(started_child) => match started_child.child.wait_exit@std/os/sys/process/wait() {
+          ok(status) => halt(status.exit_code()),
+          err(e) => e
+        }
+      }
+    }
+  }
+}

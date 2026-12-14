@@ -52,7 +52,7 @@ In order of importance:
   - `std/collections/` — concrete map/set/container implementations (`map`, `ordered_map`, future `set`, `deque`, `heap`)
   - `std/hash/` — fast deterministic non-cryptographic hashers (e.g. Wyhash / FxHash)
   - `std/crypto/` — cryptographic hashers (`blake3`, `sha256`, future keyed/DoS-resistant hashes if needed)
-  - `std/io/`, `std/process/`, `std/cli/`, `std/test/`, `std/os/`, `std/sys/`
+  - `std/io/`, `std/process/`, `std/cli/`, `std/test/`, `std/os/`
 
 ### 2. Unified trigger-based curated prelude (`token / name -> module`)
 
@@ -75,7 +75,7 @@ result, ok, err               -> core/result
 vec, empty_vec                -> core/vec
 panic                         -> core/stop
 print, print_error            -> std/io
-arguments                     -> std/sys/arguments
+arguments                     -> std/os/sys/arguments
 map, empty_map                -> std/collections/map
 # Specialized modules (ordered_map@std/collections/ordered_map, put@std/io, @core/simd, @core/reflect, @std/test) stay explicitly addressed, not bare.
 ```
@@ -85,7 +85,7 @@ How it works in the compiler:
 - **Loading (`compiler/workspace`):** while scanning token streams for `@module/path` addresses, `loaded_program_at` also checks bare identifier tokens and syntax/operator triggers against the prelude table and queues only the referenced modules (and their transitive `@...` dependencies).
   - A minimal program like `fn main() -> i64 { 0 }` loads **zero** `core/` and **zero** `std/` files.
   - A program using `==` loads `core/compare` without loading `core/encoded`, `core/simd`, `std/io`, etc.
-  - A program using `map` loads `std/collections/map` (and transitively `std/hash/...`, `core/hashed`, `core/compare`, `core/vec`) without loading `std/sys/fs`.
+  - A program using `map` loads `std/collections/map` (and transitively `std/hash/...`, `core/hashed`, `core/compare`, `core/vec`) without loading `std/os/sys/fs`.
   - No `prelude_missed` ambient and no second parse/resolve pass in `compiler/check/check.qdx`.
 - **Primitive `impl` invariant:** primitive trait `impl`s (for integers, `bool`, `bytes`) live in the **trait's own module** (which QDX already does in `core/compare`, `core/hashed`, `core/shown`, `core/encoded`). That guarantees that whenever a module requires `hashed` or `equatable`, transitive loading automatically brings in all primitive `impl`s with no special-case "always load `core`" rule.
 - **Compiler-internal hooks (6 verified touchpoints):** the compiler only references 6 `core` names internally — `part` (`compiler/check/check.qdx`), `panic` & `appended` (`compiler/check/declare/entry.qdx`), `function` (`compiler/check/context/symbols.qdx`), `?` → `result`/`option` (`compiler/check/context/try.qdx`), operator/method lookup (`compiler/check/context/homes.qdx`, `compiler/check/func/infer/expressions.qdx`), and diagnostic name stripping (`compiler/source/names.qdx`). Each points to its specific `core/...` submodule rather than flat `"core"`.

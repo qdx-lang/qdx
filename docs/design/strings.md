@@ -122,7 +122,7 @@ A match of one valid string inside another always starts and ends between charac
 **File names and arguments.** Linux allows any byte but two in a file name, and Windows allows half of a surrogate pair. Converting at every call would put the rare case in everyone's way, so the two layers that exist today divide the work:
 
 - `std/os`, `std/os/exec` and `arg` speak `string`. A file name that is not text is an `io_error` holding its bytes, and is never skipped. An argument or a variable of the environment that is not text stops the program with a message.
-- `std/sys` speaks `bytes` and reaches everything. A backup tool uses it, and so does `remove_tree`, which has to delete a file whatever its name is.
+- `std/os/sys` speaks `bytes` and reaches everything. A backup tool uses it, and so does `remove_tree`, which has to delete a file whatever its name is.
 
 ## What JSON gets
 

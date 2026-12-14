@@ -240,7 +240,7 @@ When the first argument is not one of the commands above and does not start with
 
 ## Core and the standard libraries
 
-The compiler adds the modules the prelude always loads to every program, reading them from `std/` beside the directory that holds the compiler (for `bootstrap/qdx`, `std/` in the checkout). A `std/` directory in a program's own workspace is never read in its place. Its files are never named on the command line. Addressed roots such as `std/` (`std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/os`, `std/syscall/linux`, `std/os/exec`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/test`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
+The compiler adds the modules the prelude always loads to every program, reading them from `std/` beside the directory that holds the compiler (for `bootstrap/qdx`, `std/` in the checkout). A `std/` directory in a program's own workspace is never read in its place. Its files are never named on the command line. Addressed roots such as `std/` (`std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/os`, `std/os/syscall/linux`, `std/os/exec`, `std/os/sys/clock`, `std/os/sys/fs`, `std/os/sys/process`, `std/test`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
 
 ## What it writes
 
