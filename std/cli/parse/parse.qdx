@@ -3,48 +3,86 @@ pub union parse_outcome {
   parse_error(text: bytes)
 }
 
-fn min3(a: i64, b: i64, c: i64) -> i64 {
-  let ab = if a < b { a } else { b };
-  if ab < c { ab } else { c }
+pub record matched_command {
+  index: i64,
+  items: list[item_spec@std/cli/types],
+  tokens: parsed_tokens@std/cli/types
 }
 
-fn edit_row(a: bytes, b: bytes, i: i64, j: i64, prev: vec[i64], left: i64, acc: vec[i64]) -> vec[i64] {
-  if j > b.len() { acc }
+fn jaro_find_match(b: bytes, ch: u8, j: i64, hi: i64, used: vec[bool]) -> i64 {
+  if j > hi { -1 }
+  else if not used.at(j) and b.byte_at(j) == ch { j }
+  else { jaro_find_match(b, ch, j + 1, hi, used) }
+}
+
+fn jaro_mark_matches(a: bytes, b: bytes, i: i64, window: i64, used_b: vec[bool], a_matches: list[u8]) -> (vec[bool], list[u8]) {
+  if i >= a.len() { (used_b, a_matches.reversed()) }
   else {
-    let cost = if a.byte_at(i - 1) == b.byte_at(j - 1) { 0 } else { 1 };
-    let cur = min3(prev.at(j) + 1, left + 1, prev.at(j - 1) + cost);
-    edit_row(a, b, i, j + 1, prev, cur, acc.pushed(cur))
+    let lo = if i > window { i - window } else { 0 };
+    let hi = if i + window < b.len() - 1 { i + window } else { b.len() - 1 };
+    let found = jaro_find_match(b, a.byte_at(i), lo, hi, used_b);
+    if found >= 0 {
+      jaro_mark_matches(a, b, i + 1, window, used_b.with_at(found, true), cons(head: a.byte_at(i), tail: a_matches))
+    } else {
+      jaro_mark_matches(a, b, i + 1, window, used_b, a_matches)
+    }
   }
 }
 
-fn init_row(j: i64, n: i64, acc: vec[i64]) -> vec[i64] {
-  if j > n { acc } else { init_row(j + 1, n, acc.pushed(j)) }
+fn jaro_b_matches(b: bytes, j: i64, used_b: vec[bool], acc: list[u8]) -> list[u8] {
+  if j >= b.len() { acc.reversed() }
+  else if used_b.at(j) { jaro_b_matches(b, j + 1, used_b, cons(head: b.byte_at(j), tail: acc)) }
+  else { jaro_b_matches(b, j + 1, used_b, acc) }
 }
 
-fn edit_rows(a: bytes, b: bytes, i: i64, prev: vec[i64]) -> i64 {
-  if i > a.len() { prev.at(b.len()) }
-  else {
-    let row = edit_row(a, b, i, 1, prev, i, vec_with_capacity(b.len() + 1).pushed(i));
-    edit_rows(a, b, i + 1, row)
+fn count_mismatches(xs: list[u8], ys: list[u8], acc: i64) -> i64 {
+  match xs {
+    nil() => acc,
+    cons(xh, xt) => match ys {
+      nil() => acc,
+      cons(yh, yt) => count_mismatches(xt, yt, if xh != yh { acc + 1 } else { acc })
+    }
   }
 }
 
-pub fn edit_distance(a: bytes, b: bytes) -> i64 {
-  edit_rows(a, b, 1, init_row(0, b.len(), vec_with_capacity(b.len() + 1)))
-}
-test edit_distance_computes_levenshtein {
-  edit_distance("build", "build") == 0 and edit_distance("buld", "build") == 1
-    and edit_distance("a", "") == 1 and edit_distance("--count", "--count-instructions") == 13
+fn false_vec(n: i64, acc: vec[bool]) -> vec[bool] {
+  if n <= 0 { acc } else { false_vec(n - 1, acc.pushed(false)) }
 }
 
-pub fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], best_score: i64) -> option[bytes] {
+pub fn jaro_similarity(a: bytes, b: bytes) -> f64 {
+  if a.len() == 0 and b.len() == 0 { 1.0 }
+  else if a.len() == 0 or b.len() == 0 { 0.0 }
+  else {
+    let max_len = if a.len() > b.len() { a.len() } else { b.len() };
+    let raw_win = max_len / 2 - 1;
+    let window = if raw_win < 1 { 1 } else { raw_win };
+    let (used_b, a_m) = jaro_mark_matches(a, b, 0, window, false_vec(b.len(), vec_with_capacity(b.len())), []);
+    let m = a_m.len();
+    if m == 0 { 0.0 } else {
+      let b_m = jaro_b_matches(b, 0, used_b, []);
+      let t = f64(count_mismatches(a_m, b_m, 0)) / 2.0;
+      let mf = f64(m);
+      (mf / f64(a.len()) + mf / f64(b.len()) + (mf - t) / mf) / 3.0
+    }
+  }
+}
+test jaro_similarity_scores_typos_transpositions_and_unrelated_words {
+  jaro_similarity("build", "build") == 1.0
+    and jaro_similarity("xyz", "run") == 0.0
+    and jaro_similarity("rnu", "run") > 0.8
+    and jaro_similarity("buld", "build") > 0.9
+    and jaro_similarity("--nocache", "--no-cache") > 0.9
+}
+
+const jaro_threshold = 0.7
+
+pub fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], best_score: f64) -> option[bytes] {
   match candidates {
     nil() => best,
     cons(head, tail) => {
       let is_prefix = head.len() > word.len() and head.starts_at(word, 0) and word.len() >= 3;
-      let score = if is_prefix { 1 } else { edit_distance(word, head) };
-      let limit = if is_prefix { 1 } else { 3 };
-      if score <= limit and score < best_score {
+      let score = if is_prefix { 0.95 } else { jaro_similarity(word, head) };
+      if score > jaro_threshold and score > best_score {
         best_match(word, tail, some(value: head), score)
       } else {
         best_match(word, tail, best, best_score)
@@ -52,10 +90,12 @@ pub fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], bes
     }
   }
 }
-test best_match_prefers_prefix_or_closest_typo {
-  best_match("buld", ["run", "build", "test"], none(), 100) == some(value: "build")
-    and best_match("--count", ["--count-instructions", "--symbols"], none(), 100) == some(value: "--count-instructions")
-    and best_match("zzzzzzzz", ["run", "build"], none(), 100) == none()
+test best_match_prefers_prefix_or_closest_jaro_and_rejects_unrelated {
+  best_match("buld", ["run", "build", "test"], none(), 0.0) == some(value: "build")
+    and best_match("rnu", ["run", "build", "test"], none(), 0.0) == some(value: "run")
+    and best_match("--count", ["--count-instructions", "--symbols"], none(), 0.0) == some(value: "--count-instructions")
+    and best_match("xyz", ["run", "build", "test"], none(), 0.0) == none()
+    and best_match("zzzzzzzz", ["run", "build"], none(), 0.0) == none()
 }
 
 fn all_option_spellings(items: list[item_spec@std/cli/types]) -> list[bytes] {
@@ -163,7 +203,7 @@ fn check_positionals(title: bytes, usage: bytes, items: list[item_spec@std/cli/t
 
 fn unknown_option_err(title: bytes, usage: bytes, items: list[item_spec@std/cli/types], word: bytes)
   -> result[parsed_tokens@std/cli/types, parse_outcome] {
-  let suggestion = match best_match(word, all_option_spellings(items), none(), 100) {
+  let suggestion = match best_match(word, all_option_spellings(items), none(), 0.0) {
     some(s) => "did you mean '" ++ s ++ "'?",
     none() => "run '" ++ title ++ " --help' to see the options"
   };
@@ -244,7 +284,7 @@ pub fn parse_args_loop(title: bytes, help: bytes, usage: bytes, items: list[item
 }
 
 pub fn unknown_subcommand_err(program_name: bytes, sub: bytes, sub_names: list[bytes], top_usage: bytes) -> parse_outcome {
-  let suggestion = match best_match(sub, sub_names, none(), 100) {
+  let suggestion = match best_match(sub, sub_names, none(), 0.0) {
     some(s) => "did you mean '" ++ s ++ "'?",
     none() => "run '" ++ program_name ++ " --help' to see all subcommands"
   };
@@ -281,4 +321,41 @@ test command_at_returns_indexed_command {
   let b = command_spec@std/cli/types(name: "build", about: "B.", items: []);
   let r = command_spec@std/cli/types(name: "run", about: "R.", items: []);
   command_at([b, r], 0) == b and command_at([b, r], 1) == r
+}
+
+pub fn parse_single(program_name: bytes, cmd: command_spec@std/cli/types, arguments: list[bytes])
+  -> result[matched_command, parse_outcome] {
+  let usage = command_usage_line@std/cli/help(program_name, cmd);
+  let help = format_command_help@std/cli/help(program_name, cmd, true);
+  let tokens = parse_args_loop(program_name, help, usage, cmd.items, arguments, [], empty_map(), empty_map())?;
+  ok(value: matched_command(index: 0, items: cmd.items, tokens: tokens))
+}
+
+pub fn parse_multi(program_name: bytes, about: bytes, cmds: list[command_spec@std/cli/types], arguments: list[bytes])
+  -> result[matched_command, parse_outcome] {
+  let top_help = format_top_help@std/cli/help(program_name, about, cmds);
+  let full_help = format_full_help@std/cli/help(program_name, about, cmds);
+  let sub_names = cmds.mapped(|c| c.name);
+  let top_usage = top_usage_line@std/cli/help(program_name, sub_names);
+  match arguments {
+    nil() => err(error: parse_help(text: top_help)),
+    cons(sub, rest) =>
+      if sub == "--help" or sub == "-h" {
+        err(error: parse_help(text: top_help))
+      } else if sub == "--help-all" {
+        err(error: parse_help(text: full_help))
+      } else {
+        let idx = find_command_index(cmds, sub, 0);
+        if idx < 0 {
+          err(error: unknown_subcommand_err(program_name, sub, sub_names, top_usage))
+        } else {
+          let cmd = command_at(cmds, idx);
+          let title = program_name ++ " " ++ cmd.name;
+          let usage = command_usage_line@std/cli/help(program_name, cmd);
+          let help = format_command_help@std/cli/help(program_name, cmd, true);
+          let tokens = parse_args_loop(title, help, usage, cmd.items, rest, [], empty_map(), empty_map())?;
+          ok(value: matched_command(index: idx, items: cmd.items, tokens: tokens))
+        }
+      }
+  }
 }
