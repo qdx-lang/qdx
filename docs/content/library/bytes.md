@@ -62,8 +62,7 @@ In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/m
 | `x.to_text()` | `bytes` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
-| `b.u16_be_at(index: i64)`, `b.u32_be_at(index: i64)`, `b.u64_be_at(index: i64)` | `u16`, `u32`, `u64` | The number in the bytes of `b` from `index`, highest byte first, as network formats and SHA-256 write numbers. | One load, one bounds check and one byte swap. |
-| `b.i16_le_at(index: i64)`, `b.i32_le_at(index: i64)`, `b.i64_le_at(index: i64)`, `b.i16_be_at(index: i64)`, `b.i32_be_at(index: i64)`, `b.i64_be_at(index: i64)` | `i16`, `i32`, `i64` | The signed number in the bytes of `b` from `index`, lowest or highest byte first. | As the unsigned readers. |
+| `b.read_le[T](index: i64)`, `b.read_be[T](index: i64)` | `T` | The integer of type `T` in the bytes of `b` from `index`, lowest or highest byte first, for every integer type from `u8` to `i64`. `T` is an `explicit` type parameter and must be written at the call. | One load, one bounds check and, for big-endian multi-byte reads, one byte swap. |
 
 ```qdx
 fn main() -> i64 {
@@ -78,7 +77,7 @@ fn main() -> i64 {
   print("try_into: {}", fitted.show());
   print("parse: {}", port);
   print("to_be_bytes: {}", word.to_be_bytes().hex_of());
-  print("u32_be_at: {}", "\x01\x02\x03\x04".u32_be_at(0));
+  print("read_be[u32]: {}", "\x01\x02\x03\x04".read_be[u32](0));
   0
 }
 ```
@@ -90,7 +89,7 @@ saturating_add: 255
 try_into: none()
 parse: 8080
 to_be_bytes: 01020304
-u32_be_at: 16909060
+read_be[u32]: 16909060
 ```
 
 ## Floats
@@ -111,7 +110,7 @@ The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every inte
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
 | `x.show()` | `bytes` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
 | `text.parse()` | `result[T, parse_error]` | The float nearest to the number in `text`, for any number of digits, with ties to the even one. The text is digits with an optional `-` in front, an optional dot with digits on both sides, and an optional exponent such as `e5`, `E+5` or `e-5`. The type is the float type the result goes to, so write it where nothing else says it. Gives `invalid_digit(at: i64)` with the position where a digit or the end was expected, and `too_large()` or `too_small()` past the largest value. A value too close to zero gives `0.0`. | As `show`, and grows with the digits. |
-| `b.f16_le_at(index: i64)`, `b.f16_be_at(index: i64)`, `b.bf16_le_at(index: i64)`, `b.bf16_be_at(index: i64)`, `b.f32_le_at(index: i64)`, `b.f64_le_at(index: i64)`, `b.f32_be_at(index: i64)`, `b.f64_be_at(index: i64)` | `option` of the type | The float in the 2, 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
+| `b.read_float_le[T](index: i64)`, `b.read_float_be[T](index: i64)` | `option[T]` | The float of type `T` (`f16`, `bf16`, `f32` or `f64`) in the 2, 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. `T` is an `explicit` type parameter. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
 
