@@ -12,6 +12,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The language**
 
 - Functions, `let`, `let mut` (local SSA-lowered mutable bindings), blocks, `if` (with optional `else` defaulting to `()`), and calls in last position, to the function itself or any other, that run in constant stack.
+- Parameters whose argument is known when compiling (`const name: T`), with a copy of the function for each value, and a last parameter that takes the rest of the arguments as a tuple (`..name: T`).
 - Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS primitives under capabilities, `extern "<library>"` blocks through which a Windows program calls a system library such as `ntdll.dll`, and the `io` and `arguments` capabilities of `core`, implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.

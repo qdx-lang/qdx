@@ -30,7 +30,7 @@ notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] ;
 trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
 trait-function = "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ "derived" [ "needs" reference { "+" reference } ] block ] ;
-trait-params   = ( "self" | name ":" type ) { "," name ":" type } ;
+trait-params   = ( "self" | param ) { "," param } ;
 impl        = "impl" [ fn-type-params ] reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
@@ -38,8 +38,8 @@ reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
 ambient     = "ambient" [ "mut" ] name ":" type ;
 using       = "using" "(" reference { "," reference } ")" ;
-function    = "fn" name [ fn-type-params ] "(" [ typed-names ] ")" "->" type [ using ] block { test }
-            | "fn" name "(" "self" { "," name ":" type } ")" "->" type [ using ] "derived" [ "needs" reference { "+" reference } ] block ;
+function    = "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
+            | "fn" name "(" "self" { "," param } ")" "->" type [ using ] "derived" [ "needs" reference { "+" reference } ] block ;
 test        = "test" name [ "stops" bytes ] block ;
 record      = "record" name [ type-params ] [ view ] "{" [ noted-fields ] "}" ;
 union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
@@ -52,6 +52,8 @@ case        = notes name "(" [ noted-fields ] ")" ;
 component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
+params      = param { "," param } ;
+param       = [ "const" | ".." ] name ":" type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"

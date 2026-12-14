@@ -1,0 +1,205 @@
+record const_copy { label: bytes, target: bytes, name: bytes, values: list[rval], place: pos@compiler/source }
+
+record copying {
+  funcs: map[bytes, func@compiler/check/checked], passing: map[bytes, list[passing@compiler/source]],
+  place: option[pos@compiler/source]
+}
+
+ambient mut copy_labels: map[bytes, bytes]
+
+ambient mut copies_wanted: list[const_copy]
+
+pub fn passing_table(self: program@compiler/source) -> map[bytes, list[passing@compiler/source]] {
+  let of_funcs = self.funcs.folded(empty_map(), |table, f| table.with_passing_of(f.name, f.params));
+  self.traits.folded(of_funcs, |table, t| t.funcs.folded(table, |more, f| more.with_passing_of(f.name, f.params)))
+}
+
+fn with_passing_of(self: map[bytes, list[passing@compiler/source]], name: bytes, params: list[param@compiler/source])
+  -> map[bytes, list[passing@compiler/source]] {
+  if params.any(|p| p.passing == by_const@compiler/source()) { self.with_entry(name, params.special_passing@compiler/source()) }
+  else { self }
+}
+
+fn const_passing(self: copying, name: bytes) -> list[passing@compiler/source] {
+  match self.passing.value_of(name) {
+    some(found) => found,
+    none() => self.passing.value_of(name.unlabelled@compiler/source()).unwrap_or([])
+  }
+}
+
+fn calls_a_const_func(self, w: copying) -> bool derived {
+  fold field in self from seen = false {
+    if seen { seen } else if type_holds[field.type, expr@compiler/check/checked]() { field.value.calls_a_const_func(w) } else { seen }
+  }
+}
+
+fn calls_a_const_func(self: expr@compiler/check/checked, w: copying) -> bool {
+  match self.kind {
+    k_call(name, _, args) => w.const_passing(name) != [] or args.calls_a_const_func(w),
+    others => derived self.calls_a_const_func(w)
+  }
+}
+
+fn value_key(self: rval) -> bytes {
+  match self {
+    rv_int(value) => "i" ++ value.to_text(),
+    rv_bool(value) => if value { "t" } else { "f" },
+    rv_bytes(text) => "b" ++ text.len().to_text() ++ ":" ++ text,
+    rv_unknown() | rv_block(_, _, _) => panic("a const argument has no value to name its copy by")
+  }
+}
+
+fn written_value(self: expr@compiler/check/checked) -> rval {
+  match self.kind {
+    k_int(value) => rv_int(value: value),
+    k_bool(value) => rv_bool(value: value),
+    k_bytes(text) => rv_bytes(text: text),
+    k_neg(kind, operand) => match operand.written_value() {
+      rv_int(value) => rv_int(value: pe_int_mask(kind, 0 - value)),
+      rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
+    },
+    k_binary(op, kind, shift_signed, left, right) =>
+      pe_eval_binary(op, kind, shift_signed, left.written_value(), right.written_value()),
+    k_var(_) | k_fn(_, _, _, _) | k_not(_) | k_cast(_, _, _) | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _)
+      | k_call_indirect(_, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _)
+      | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_)
+      | k_with(_, _) | k_set(_, _, _) => rv_unknown()
+  }
+}
+
+record split_args { values: list[rval], kept: list[expr@compiler/check/checked] }
+
+fn split_by_passing(self: list[expr@compiler/check/checked], passing: list[passing@compiler/source], name: bytes) -> split_args {
+  match self {
+    nil() => split_args(values: [], kept: []),
+    cons(head, tail) => match passing {
+      nil() => panic("a call has more arguments than its function has parameters"),
+      cons(how, later) => {
+        let rest = tail.split_by_passing(later, name);
+        if how != by_const@compiler/source() { rest with { kept: cons(head: head, tail: rest.kept) } }
+        else {
+          let value = head.written_value();
+          if value.literal_of(head.at) == none() {
+            fail@compiler/report(head.at, "'" ++ name.bare_name@compiler/source()
+              ++ "' needs this argument when the program is compiled, so write it out or use a constant")
+          } else { rest with { values: cons(head: value, tail: rest.values) } }
+        }
+      }
+    }
+  }
+}
+
+fn copy_label(self: copying, at: pos@compiler/source, target: bytes, name: bytes, values: list[rval]) -> bytes {
+  let key = values.folded(target, |text, v| text ++ "," ++ v.value_key());
+  match copy_labels.value_of(key) {
+    some(label) => label,
+    none() => {
+      let label = target ++ "[const " ++ (copy_labels.len() + 1).to_text() ++ "]";
+      copy_labels = copy_labels.with_entry(key, label);
+      copies_wanted = cons(head: const_copy(label: label, target: target, name: name, values: values, place: self.place.unwrap_or(at)),
+        tail: copies_wanted);
+      label
+    }
+  }
+}
+
+fn with_copies_called(self, w: copying) -> self using (copy_labels, copies_wanted) derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/check/checked]() { field.value.with_copies_called(w) } else { field.value },
+      state: state)
+  };
+  rebuilt.value
+}
+
+fn with_copies_called(self: expr@compiler/check/checked, w: copying) -> expr@compiler/check/checked {
+  match self.kind {
+    k_call(name, type_args, args) => {
+      let passing = w.const_passing(name);
+      if passing == [] { self with { kind: k_call(name: name, type_args: type_args, args: args.with_copies_called(w)) } }
+      else {
+        let split = args.split_by_passing(passing, name);
+        let label = w.copy_label(self.at, name.instance_label@compiler/source(type_args), name, split.values);
+        self with { kind: k_call(name: label, type_args: [], args: split.kept.with_copies_called(w)) }
+      }
+    },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => self,
+    others => derived self.with_copies_called(w)
+  }
+}
+
+record copy_params { names: list[bytes], types: list[ty@compiler/source], values: list[rval], known: ordered_map@std/collections/ordered_map[bytes, rval] }
+
+fn split_params(passing: list[passing@compiler/source], names: list[bytes], types: list[ty@compiler/source], values: list[rval])
+  -> copy_params {
+  match names {
+    nil() => copy_params(names: [], types: [], values: [], known: empty_ordered_map@std/collections/ordered_map()),
+    cons(name, later_names) => match types {
+      nil() => panic("a parameter lost its type"),
+      cons(type, later_types) => match passing {
+        nil() => panic("a parameter lost the way it is passed"),
+        cons(how, later) =>
+          if how != by_const@compiler/source() {
+            let rest = split_params(later, later_names, later_types, values);
+            rest with { names: cons(head: name, tail: rest.names), types: cons(head: type, tail: rest.types) }
+          } else {
+            match values {
+              nil() => panic("a const parameter lost its value"),
+              cons(value, more) => {
+                let rest = split_params(later, later_names, later_types, more);
+                rest with { known: rest.known.with_entry(name, value) }
+              }
+            }
+          }
+      }
+    }
+  }
+}
+
+fn copy_made(self: copying, wanted: const_copy) -> func@compiler/check/checked {
+  match self.funcs.value_of(wanted.target) {
+    none() => panic("a const copy names no function: " ++ wanted.target),
+    some(written) => {
+      let params = split_params(self.const_passing(wanted.name), written.params, written.param_types, wanted.values);
+      let inside = evaluating(self.funcs) with { assigned: written.body.assigned_names([]), place: some(value: wanted.place) };
+      let body = inside.pe_eval_block(params.known, written.body).body;
+      written with {
+        name: wanted.label, params: params.names, param_types: params.types,
+        body: body.with_copies_called(self with { place: some(value: wanted.place) })
+      }
+    }
+  }
+}
+
+fn all_copies_made(self: copying, done: list[func@compiler/check/checked]) -> list[func@compiler/check/checked] {
+  match copies_wanted {
+    nil() => done.reversed(),
+    cons(head, tail) => {
+      copies_wanted = tail;
+      let made = region { self.copy_made(head) };
+      self.all_copies_made(cons(head: made, tail: done))
+    }
+  }
+}
+
+pub fn with_const_copies(self: list[func@compiler/check/checked], passing: map[bytes, list[passing@compiler/source]])
+  -> list[func@compiler/check/checked] {
+  if passing.len() == 0 { self.check_refusals() }
+  else {
+    let w = copying(funcs: self.pe_func_table(empty_map()), passing: passing, place: none());
+    let plain = self.filtered(|f| w.const_passing(f.name) == []).check_refusals();
+    with mut copy_labels = empty_map(), mut copies_wanted = [], mut gave_up = false, mut calls_left = most_calls_followed {
+      let calling = plain.with_calls_to_copies(w);
+      calling ++ w.all_copies_made([])
+    }
+  }
+}
+
+fn with_calls_to_copies(self: list[func@compiler/check/checked], w: copying) -> list[func@compiler/check/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let now = if head.body.calls_a_const_func(w) { head with { body: head.body.with_copies_called(w) } } else { head };
+      cons(head: now, tail: tail.with_calls_to_copies(w))
+    }
+  }
+}

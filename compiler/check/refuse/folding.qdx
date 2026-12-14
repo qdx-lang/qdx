@@ -1,0 +1,108 @@
+fn is_literal(self: expr@compiler/check/checked) -> bool {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) => true,
+    k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _)
+      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _)
+      | k_make(_, _, _) | k_block(_) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _)
+      | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_) | k_with(_, _) | k_set(_, _, _) => false
+  }
+}
+
+fn can_be_dropped(self: expr@compiler/check/checked) -> bool {
+  match self.kind {
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_ambient(_) => true,
+    k_get(target, _, _) => target.can_be_dropped(),
+    k_make(_, _, fields) => fields.all(|f| f.value.can_be_dropped()),
+    k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _)
+      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _)
+      | k_block(_) | k_region(_, _) | k_switch(_, _, _) | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _)
+      | k_with(_, _) | k_set(_, _, _) => false
+  }
+}
+
+fn literal_of(self: rval, at: pos@compiler/source) -> option[expr@compiler/check/checked] {
+  match self {
+    rv_int(value) => some(value: expr(at: at, kind: k_int(value: value))),
+    rv_bool(value) => some(value: expr(at: at, kind: k_bool(value: value))),
+    rv_bytes(text) => some(value: expr(at: at, kind: k_bytes(text: text))),
+    rv_unknown() | rv_block(_, _, _) => none()
+  }
+}
+
+fn folded_when(self: pe_res, nothing_runs: bool) -> pe_res {
+  if not nothing_runs { self } else { self with { expr: self.val.literal_of(self.expr.at).unwrap_or(self.expr) } }
+}
+
+fn can_be_dropped(self: stmt@compiler/check/checked) -> bool {
+  match self {
+    s_bind(_, value) | s_run(value) => value.can_be_dropped()
+  }
+}
+
+fn block_expr(at: pos@compiler/source, body: block@compiler/check/checked) -> expr@compiler/check/checked {
+  if body.stmts == [] or (body.result.is_literal() and body.stmts.all(|s| s.can_be_dropped())) { body.result }
+  else { expr(at: at, kind: k_block(body: body)) }
+}
+
+fn run_first(self: expr@compiler/check/checked, body: block@compiler/check/checked) -> block@compiler/check/checked {
+  if self.can_be_dropped() { body }
+  else { body with { stmts: cons(head: s_run@compiler/check/checked(value: self), tail: body.stmts) } }
+}
+
+fn bytes_written(self: expr@compiler/check/checked) -> option[bytes] {
+  match self.kind {
+    k_bytes(text) => some(value: text),
+    k_int(_) | k_bool(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _)
+      | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_builtin(_, _)
+      | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _)
+      | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_) | k_with(_, _) | k_set(_, _, _) => none()
+  }
+}
+
+fn last_joined(self: expr@compiler/check/checked) -> option[(expr@compiler/check/checked, bytes)] {
+  match self.kind {
+    k_binary(op, _, _, left, right) =>
+      if op == arith_append@compiler/check/checked() { right.bytes_written().mapped(|text| (left, text)) } else { none() },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(_, _, _, _) | k_neg(_, _) | k_not(_) | k_cast(_, _, _)
+      | k_compare(_, _, _, _) | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_builtin(_, _)
+      | k_world(_, _, _, _, _) | k_make(_, _, _) | k_block(_) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _)
+      | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_) | k_with(_, _) | k_set(_, _, _) => none()
+  }
+}
+
+fn joined_at(at: pos@compiler/source, left: expr@compiler/check/checked, right: expr@compiler/check/checked)
+  -> expr@compiler/check/checked {
+  let plain = expr@compiler/check/checked(at: at, kind: k_binary(op: arith_append@compiler/check/checked(),
+    kind: ik_i64@compiler/source(), shift_signed: false, left: left, right: right));
+  match right.bytes_written() {
+    none() => if left.bytes_written() == some(value: "") { right } else { plain },
+    some(text) =>
+      if text == "" { left }
+      else {
+        match left.last_joined() {
+          none() => plain,
+          some(split) => joined_at(at, split.0, expr(at: right.at, kind: k_bytes(text: split.1 ++ text)))
+        }
+      }
+  }
+}
+test joined_at_makes_one_literal_of_neighbours_and_drops_empty_ones {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let name = expr@compiler/check/checked(at: at, kind: k_var(name: "name"));
+  let text: fn(bytes) -> expr@compiler/check/checked = |written| expr@compiler/check/checked(at: at, kind: k_bytes(text: written));
+  joined_at(at, joined_at(at, name, text(" is")), text(" here")) == joined_at(at, name, text(" is here"))
+    and joined_at(at, text(""), name) == name and joined_at(at, name, text("")) == name
+}
+
+fn assigned_names(self, names: list[bytes]) -> list[bytes] derived {
+  fold field in self from found = names {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.assigned_names(found) } else { found }
+  }
+}
+
+fn assigned_names(self: expr@compiler/check/checked, names: list[bytes]) -> list[bytes] {
+  match self.kind {
+    k_set(name, is_ambient, value) => value.assigned_names(if is_ambient { names } else { cons(head: name, tail: names) }),
+    others => derived self.assigned_names(names)
+  }
+}

@@ -134,6 +134,70 @@ fn main() -> i64 { add(1) }
 'add' takes 2 argument(s) but was given 1
 ```
 
+When the function takes [the rest of the arguments]({{< relref "/language/functions#the-rest-of-the-arguments" >}}), the message says `at least`.
+
+## ... needs this argument when the program is compiled
+
+```qdx
+fn scaled(const by: i64, n: i64) -> i64 { n * by }
+
+fn main() -> i64 {
+  let by = 3;
+  scaled(by, 2)
+}
+```
+
+```error
+'scaled' needs this argument when the program is compiled, so write it out or use a constant
+```
+
+A [`const` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}) takes a literal, a constant, or a `const` parameter of the calling function. A name bound with `let` is not one, even when its value is written out.
+
+## a 'const' parameter is a number, a bool or bytes
+
+```qdx
+record point { x: i64 }
+
+fn moved(const by: point) -> i64 { by.x }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+a 'const' parameter is a number, a bool or bytes, but 'by' is 'point'
+```
+
+## '..' takes the rest of the arguments, so it must be the last parameter
+
+```qdx
+fn first[T](..values: T, n: i64) -> i64 { n }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'..values' takes the rest of the arguments, so it must be the last parameter
+```
+
+When its type is neither a type parameter nor a tuple, the message says that instead. Fields and the functions of an `extern` block take neither `const` nor `..`.
+
+## ... has a 'const' or '..' parameter, so it can be called but not used as a function value
+
+```qdx
+fn scaled(const by: i64) -> i64 { by }
+
+fn main() -> i64 {
+  let f: fn(i64) -> i64 = scaled;
+  f(1)
+}
+```
+
+```error
+'scaled' has a 'const' or '..' parameter, so it can be called but not used as a function value
+```
+
+A closure that calls it can be used instead, as in `|n| scaled(3)`.
+
 ## argument of ... must be ...
 
 ```qdx

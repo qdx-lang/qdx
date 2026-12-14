@@ -21,6 +21,7 @@ Most numbers in the source are facts: instruction encodings, system call numbers
 | Scale of a ratio | `bench_ratio_scale` in `compiler/bench` | 1,000,000 | No reason recorded. | A ratio needs more digits than it shows. |
 | Rounds of colour refinement | `wl_max_rounds` in `compiler/check/hash/scc.qdx` | 64 | No reason recorded. | A group of functions that call each other needs more rounds to split. |
 | Search for a canonical order | `canonical_budget_limit` in `compiler/check/hash/scc.qdx` | 4096 | No reason recorded. | Two equal groups of functions hash differently. |
+| Calls followed when compiling | `most_calls_followed` in `compiler/check/refuse` | 100,000 | No reason recorded. | Working out a `const` argument stops too early, or a build waits on one. |
 | Largest constant shift | `max_const_shift` in `compiler/check/declare/consts/consts.qdx` | 4096 | No reason recorded. | A constant needs a larger shift. |
 | Bits in a limb of an exact integer | `limb_bits` in `compiler/source/exact.qdx` | 30 | Derived: a product of two limbs takes 60 bits, so it fits in an `i64` with room for a carry. | Never, while limbs are multiplied in `i64`. |
 | Largest exponent read from a float literal | `largest_written_exponent` in `compiler/lex` | 2^40 | Any exponent this large makes a number too large for every type, or zero, unless it has as many digits, which no source file does. Smaller than an `i64` so that adding the count of digits cannot wrap around. | Never. |

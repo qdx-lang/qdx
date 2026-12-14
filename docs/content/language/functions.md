@@ -120,6 +120,38 @@ A closure's contents are its code and its captured values, so two closures made 
 
 A trait is the form for behaviour that belongs to a type, so `items.sorted()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
 
+## Parameters known when compiling
+
+A parameter written `const name: type` takes its argument when the program is compiled. The argument is a literal, a constant, or a `const` parameter of the calling function, and literals can be joined with `++`. The type is a number, `bool` or `bytes`.
+
+```qdx
+fn scaled(const by: i64, n: i64) -> i64 { if by == 1 { n } else { n * by } }
+
+fn main() -> i64 { scaled(6, 7) }
+```
+
+```status
+42
+```
+
+Each value gets its own copy of the function, with everything that depends only on it worked out, so the copy for 1 above has no test and no multiplication. A [refusal]({{< relref "/language/generics#notes-and-refusals" >}}) in a derived body can depend on a `const` parameter too, and is reported at the call that gave the value. A call whose arguments are all known is worked out when compiling unless it reads or changes something outside itself, and is left for run time when it takes too long.
+
+A function with a `const` parameter can be called but is not a [function value]({{< relref "/language/functions#function-values" >}}), and an `impl` writes `const` where its trait does.
+
+## The rest of the arguments
+
+The last parameter can be written `..name: type`. It takes every argument from its place on, as one [tuple]({{< relref "/language/types#tuples" >}}), which is `()` when there are none. Its type is a type parameter, or a tuple type that fixes what the call gives.
+
+```qdx
+fn listed[T: shown](label: bytes, ..values: T) -> bytes { label ++ values.show() }
+
+fn main() -> i64 { print(listed("a", 1, "x") ++ listed("b") ++ "\n") }
+```
+
+```output
+a(1, "x")b()
+```
+
 ## Constants
 
 A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` or `bytes` constant has that type, while a number constant is untyped, and each use gives it a type just like a literal written there. A whole number is computed with exact precision and no wrapping, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. A float constant is computed in the type of each use, rounding after every step as the program itself would, so `const sum = 0.1 + 0.2` gives the same bits as that sum at run time. A comparison of floats in a constant is made as `f64`. A constant is used by its name, without parentheses.

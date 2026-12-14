@@ -12,9 +12,21 @@ pub record pe_block_res { body: block@compiler/check/checked, val: rval }
 
 pub record pe_exprs_res { exprs: list[expr@compiler/check/checked], vals: list[rval] }
 
-pub record pe_placed_res { fields: list[placed@compiler/check/checked], vals: list[rval], all_known: bool }
+pub record pe_placed_res { fields: list[placed@compiler/check/checked], vals: list[rval] }
 
-pub record pe_ctx { funcs: map[bytes, func@compiler/check/checked] }
+pub record pe_ctx {
+  funcs: map[bytes, func@compiler/check/checked], assigned: list[bytes], place: option[pos@compiler/source], in_call: bool
+}
+
+const most_calls_followed = 100000
+
+ambient mut gave_up: bool
+
+ambient mut calls_left: i64
+
+fn evaluating(funcs: map[bytes, func@compiler/check/checked]) -> pe_ctx {
+  pe_ctx(funcs: funcs, assigned: [], place: none(), in_call: false)
+}
 
 fn has_refuse(self) -> bool derived {
   fold field in self from seen = false {
@@ -47,7 +59,8 @@ fn pe_func_table(self: list[func@compiler/check/checked], acc: map[bytes, func@c
 fn rval_is_known(self: rval) -> bool {
   match self {
     rv_unknown() => false,
-    rv_int(_) | rv_bool(_) | rv_bytes(_) | rv_block(_, _, _) => true
+    rv_int(_) | rv_bool(_) | rv_bytes(_) => true,
+    rv_block(_, _, fields) => fields.all_rvals_known()
   }
 }
 
@@ -124,8 +137,12 @@ fn pe_eval_binary(op: arith_op@compiler/check/checked, kind: int_kind@compiler/s
           arith_add() => rv_int(value: pe_int_mask(kind, a + b)),
           arith_sub() => rv_int(value: pe_int_mask(kind, a - b)),
           arith_mul() => rv_int(value: pe_int_mask(kind, a * b)),
-          arith_div() => if b == 0 { rv_unknown() } else { rv_int(value: pe_int_mask(kind, a / b)) },
-          arith_mod() => if b == 0 { rv_unknown() } else { rv_int(value: pe_int_mask(kind, a % b)) },
+          arith_div() => if b == 0 { rv_unknown() }
+            else if kind == ik_u64@compiler/source() { rv_int(value: i64(u64(a) / u64(b))) }
+            else { rv_int(value: pe_int_mask(kind, a / b)) },
+          arith_mod() => if b == 0 { rv_unknown() }
+            else if kind == ik_u64@compiler/source() { rv_int(value: i64(u64(a) % u64(b))) }
+            else { rv_int(value: pe_int_mask(kind, a % b)) },
           arith_bit_and() => rv_int(value: pe_int_mask(kind, a & b)),
           arith_bit_or() => rv_int(value: pe_int_mask(kind, a | b)),
           arith_bit_xor() => rv_int(value: pe_int_mask(kind, a ^ b)),
@@ -144,7 +161,7 @@ fn pe_eval_binary(op: arith_op@compiler/check/checked, kind: int_kind@compiler/s
   }
 }
 
-fn pe_compare_ints(op: compare_op@compiler/check/checked, a: i64, b: i64) -> bool {
+fn pe_compared[T: ordered](op: compare_op@compiler/check/checked, a: T, b: T) -> bool {
   match op {
     cmp_eq() => a == b,
     cmp_ne() => a != b,
@@ -155,21 +172,11 @@ fn pe_compare_ints(op: compare_op@compiler/check/checked, a: i64, b: i64) -> boo
   }
 }
 
-fn pe_compare_bytes(op: compare_op@compiler/check/checked, a: bytes, b: bytes) -> bool {
-  match op {
-    cmp_eq() => a == b,
-    cmp_ne() => a != b,
-    cmp_lt() => a < b,
-    cmp_le() => a <= b,
-    cmp_gt() => a > b,
-    cmp_ge() => a >= b
-  }
-}
-
-fn pe_eval_compare(op: compare_op@compiler/check/checked, left: rval, right: rval) -> rval {
+fn pe_eval_compare(op: compare_op@compiler/check/checked, compared: ty@compiler/source, left: rval, right: rval) -> rval {
   match left {
     rv_int(a) => match right {
-      rv_int(b) => rv_bool(value: pe_compare_ints(op, a, b)),
+      rv_int(b) => rv_bool(value: if compared == t_int@compiler/source(kind: ik_u64()) { pe_compared(op, u64(a), u64(b)) }
+        else { pe_compared(op, a, b) }),
       rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
     },
     rv_bool(a) => match right {
@@ -181,7 +188,7 @@ fn pe_eval_compare(op: compare_op@compiler/check/checked, left: rval, right: rva
       rv_unknown() | rv_int(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
     },
     rv_bytes(a) => match right {
-      rv_bytes(b) => rv_bool(value: pe_compare_bytes(op, a, b)),
+      rv_bytes(b) => rv_bool(value: pe_compared(op, a, b)),
       rv_unknown() | rv_int(_) | rv_bool(_) | rv_block(_, _, _) => rv_unknown()
     },
     rv_unknown() | rv_block(_, _, _) => rv_unknown()
@@ -270,14 +277,50 @@ fn pe_find_case(cases: list[case_match@compiler/check/checked], tag: i64) -> opt
   }
 }
 
-fn pe_eval_switch_known(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rval], arms: list[arm@compiler/check/checked], tag: i64,
-  fields: list[rval]) -> option[pe_res] {
-  match arms {
+record known_arm { index: i64, binders: list[bytes], body: expr@compiler/check/checked }
+
+fn arm_for_case(self: list[arm@compiler/check/checked], tag: i64, index: i64) -> option[known_arm] {
+  match self {
     nil() => none(),
     cons(head, tail) => match pe_find_case(head.cases, tag) {
-      some(binders) => some(value: self.pe_eval(pe_bind_params(binders, fields, env), head.body)),
-      none() => self.pe_eval_switch_known(env, tail, tag, fields)
+      some(binders) => some(value: known_arm(index: index, binders: binders, body: head.body)),
+      none() => tail.arm_for_case(tag, index + 1)
     }
+  }
+}
+
+fn all_put_in(self: list[bytes], fields: list[rval], at: pos@compiler/source) -> bool {
+  match self {
+    nil() => true,
+    cons(head, tail) => match fields {
+      nil() => false,
+      cons(first, later) =>
+        (head == ignored_field@compiler/source or first.literal_of(at) != none()) and tail.all_put_in(later, at)
+    }
+  }
+}
+
+const never_taken_message = "a match took an arm that was ruled out when the program was compiled"
+
+fn with_only_arm(self: list[arm@compiler/check/checked], index: i64, body: expr@compiler/check/checked) -> list[arm@compiler/check/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let never = expr@compiler/check/checked(at: body.at, kind: k_builtin(which: m_stop@compiler/check/builtins(),
+        args: [expr(at: body.at, kind: k_bytes(text: never_taken_message))]));
+      cons(head: head with { body: if index == 0 { body } else { never } }, tail: tail.with_only_arm(index - 1, body))
+    }
+  }
+}
+
+fn pe_switch_on_known(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rval], at: pos@compiler/source,
+  scrutinee: expr@compiler/check/checked, arms: list[arm@compiler/check/checked], of: ty@compiler/source, chosen: known_arm,
+  fields: list[rval]) -> pe_res {
+  let body = self.pe_eval(pe_bind_params(chosen.binders, fields, env), chosen.body);
+  if scrutinee.can_be_dropped() and chosen.binders.all_put_in(fields, at) { body }
+  else {
+    body with { expr: expr(at: at, kind: k_switch(scrutinee: scrutinee,
+      arms: arms.with_only_arm(chosen.index, body.expr), of: of)) }
   }
 }
 
@@ -312,14 +355,13 @@ fn pe_eval_exprs(self: pe_ctx, env: ordered_map@std/collections/ordered_map[byte
 
 fn pe_eval_placed(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rval], fields: list[placed@compiler/check/checked]) -> pe_placed_res {
   match fields {
-    nil() => pe_placed_res(fields: [], vals: [], all_known: true),
+    nil() => pe_placed_res(fields: [], vals: []),
     cons(head, tail) => {
       let one = self.pe_eval(env, head.value);
       let rest = self.pe_eval_placed(env, tail);
       pe_placed_res(
         fields: cons(head: placed@compiler/check/checked(slot: head.slot, value: one.expr), tail: rest.fields),
-        vals: cons(head: one.val, tail: rest.vals),
-        all_known: one.val.rval_is_known() and rest.all_known)
+        vals: cons(head: one.val, tail: rest.vals))
     }
   }
 }
@@ -344,8 +386,10 @@ fn pe_eval_stmts(self: pe_ctx, env: ordered_map@std/collections/ordered_map[byte
     cons(head, tail) => match head {
       s_bind(name, value) => {
         let v = self.pe_eval(env, value);
-        self.pe_eval_stmts(env.with_entry(name, v.val), tail,
-          cons(head: s_bind@compiler/check/checked(name: name, value: v.expr), tail: done), result)
+        let changes = self.assigned.contains(name);
+        self.pe_eval_stmts(env.with_entry(name, if changes { rv_unknown() } else { v.val }), tail,
+          if v.expr.is_literal() and not changes { done }
+          else { cons(head: s_bind@compiler/check/checked(name: name, value: v.expr), tail: done) }, result)
       },
       s_run(value) => {
         let v = self.pe_eval(env, value);
@@ -360,7 +404,31 @@ fn pe_eval_block(self: pe_ctx, env: ordered_map@std/collections/ordered_map[byte
   self.pe_eval_stmts(env, b.stmts, [], b.result)
 }
 
+fn called_value(self: pe_ctx, callee: func@compiler/check/checked, vals: list[rval]) -> rval {
+  let inside = self with { assigned: [], in_call: true };
+  let env = pe_bind_params(callee.params, vals, empty_ordered_map@std/collections/ordered_map());
+  if self.in_call {
+    calls_left = calls_left - 1;
+    if calls_left < 0 { gave_up = true; rv_unknown() } else { inside.pe_eval_block(env, callee.body).val }
+  } else {
+    with mut gave_up = false, mut calls_left = most_calls_followed {
+      let found = region { inside.pe_eval_block(env, callee.body).val };
+      if gave_up { rv_unknown() } else { found }
+    }
+  }
+}
+
 fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rval], e: expr@compiler/check/checked) -> pe_res {
+  if not self.in_call { self.pe_eval_now(env, e) }
+  else if gave_up { pe_res(expr: e, val: rv_unknown()) }
+  else {
+    let found = self.pe_eval_now(env, e);
+    if found.val == rv_unknown() { gave_up = true; };
+    found
+  }
+}
+
+fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rval], e: expr@compiler/check/checked) -> pe_res {
   match e.kind {
     k_int(value) => pe_res(expr: e, val: rv_int(value: value)),
     k_bool(value) => pe_res(expr: e, val: rv_bool(value: value)),
@@ -368,14 +436,14 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
     k_var(name) => pe_res(expr: e, val: match env.value_of(name) {
       some(v) => v,
       none() => rv_unknown()
-    }),
+    }).folded_when(true),
     k_neg(kind, operand) => {
       let o = self.pe_eval(env, operand);
       let v = match o.val {
         rv_int(n) => rv_int(value: pe_int_mask(kind, 0 - n)),
         rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_neg(kind: kind, operand: o.expr)), val: v)
+      pe_res(expr: expr(at: e.at, kind: k_neg(kind: kind, operand: o.expr)), val: v).folded_when(o.expr.is_literal())
     },
     k_not(operand) => {
       let o = self.pe_eval(env, operand);
@@ -383,7 +451,7 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
         rv_bool(b) => rv_bool(value: not b),
         rv_unknown() | rv_int(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_not(operand: o.expr)), val: v)
+      pe_res(expr: expr(at: e.at, kind: k_not(operand: o.expr)), val: v).folded_when(o.expr.is_literal())
     },
     k_cast(from, to, operand) => {
       let o = self.pe_eval(env, operand);
@@ -391,7 +459,7 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
         rv_int(n) => rv_int(value: pe_int_mask(to, n)),
         rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(_, _, _) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)), val: v)
+      pe_res(expr: expr(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)), val: v).folded_when(o.expr.is_literal())
     },
     k_binary(op, kind, shift_signed, left, right) => {
       let l = self.pe_eval(env, left);
@@ -407,33 +475,34 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
           | arith_and() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
           | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => false
       };
-      if short_false { pe_res(expr: expr(at: e.at, kind: k_bool(value: false)), val: rv_bool(value: false)) }
-      else if short_true { pe_res(expr: expr(at: e.at, kind: k_bool(value: true)), val: rv_bool(value: true)) }
+      if short_false or short_true {
+        let decided = expr@compiler/check/checked(at: e.at, kind: k_bool(value: short_true));
+        pe_res(expr: block_expr(e.at, l.expr.run_first(block@compiler/check/checked(stmts: [], result: decided))),
+          val: rv_bool(value: short_true))
+      }
       else {
         let r = self.pe_eval(env, right);
-        pe_res(expr: expr(at: e.at, kind: k_binary(op: op, kind: kind, shift_signed: shift_signed,
-          left: l.expr, right: r.expr)),
-          val: pe_eval_binary(op, kind, shift_signed, l.val, r.val))
+        let joined = if op == arith_append@compiler/check/checked() { joined_at(e.at, l.expr, r.expr) }
+          else { expr(at: e.at, kind: k_binary(op: op, kind: kind, shift_signed: shift_signed, left: l.expr, right: r.expr)) };
+        pe_res(expr: joined, val: pe_eval_binary(op, kind, shift_signed, l.val, r.val))
+          .folded_when(l.expr.is_literal() and r.expr.is_literal())
       }
     },
     k_compare(op, compared, left, right) => {
       let l = self.pe_eval(env, left);
       let r = self.pe_eval(env, right);
       pe_res(expr: expr(at: e.at, kind: k_compare(op: op, compared: compared, left: l.expr, right: r.expr)),
-        val: if compared.is_float_type() { rv_unknown() } else { pe_eval_compare(op, l.val, r.val) })
+        val: if compared.is_float_type() { rv_unknown() } else { pe_eval_compare(op, compared, l.val, r.val) })
+        .folded_when(l.expr.is_literal() and r.expr.is_literal())
     },
     k_if(cond, then_block, else_block) => {
       let c = self.pe_eval(env, cond);
       match c.val {
-        rv_bool(b) =>
-          if b {
-            let t = self.pe_eval_block(env, then_block);
-            pe_res(expr: expr(at: e.at, kind: k_block(body: t.body)), val: t.val)
-          } else {
-            let f = self.pe_eval_block(env, else_block);
-            pe_res(expr: expr(at: e.at, kind: k_block(body: f.body)), val: f.val)
-          },
-        rv_unknown() | rv_int(_) | rv_bytes(_) | rv_block(_, _, _) => {
+        rv_bool(b) => {
+          let taken = self.pe_eval_block(env, if b { then_block } else { else_block });
+          pe_res(expr: block_expr(e.at, c.expr.run_first(taken.body)), val: taken.val)
+        },
+        rv_unknown() | rv_int(_) | rv_bytes(_) | rv_block(_, _, _) => if self.in_call { pe_res(expr: e, val: rv_unknown()) } else {
           let t = self.pe_eval_block(env, then_block);
           let f = self.pe_eval_block(env, else_block);
           pe_res(expr: expr(at: e.at, kind: k_if(cond: c.expr, then_block: t.body, else_block: f.body)),
@@ -443,22 +512,27 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
     },
     k_switch(scrutinee, arms, of) => {
       let s = self.pe_eval(env, scrutinee);
-      let known_arm = match s.val {
-        rv_block(tagged, tag, fields) =>
-          if tagged { self.pe_eval_switch_known(env, arms, tag, fields) } else { none() },
+      let held = match s.val {
+        rv_block(tagged, _, fields) => if tagged { fields } else { [] },
+        rv_unknown() | rv_int(_) | rv_bool(_) | rv_bytes(_) => []
+      };
+      let chosen = match s.val {
+        rv_block(tagged, tag, _) => if tagged { arms.arm_for_case(tag, 0) } else { none() },
         rv_unknown() | rv_int(_) | rv_bool(_) | rv_bytes(_) => none()
       };
-      match known_arm {
-        some(res) => res,
-        none() => pe_res(expr: expr(at: e.at, kind: k_switch(scrutinee: s.expr, arms: self.pe_eval_arms(env, arms), of: of)),
-          val: rv_unknown())
+      match chosen {
+        some(arm) => self.pe_switch_on_known(env, e.at, s.expr, arms, of, arm, held),
+        none() =>
+          if self.in_call { pe_res(expr: e, val: rv_unknown()) }
+          else {
+            pe_res(expr: expr(at: e.at, kind: k_switch(scrutinee: s.expr, arms: self.pe_eval_arms(env, arms), of: of)),
+              val: rv_unknown())
+          }
       }
     },
     k_make(of, case_index, fields) => {
       let f = self.pe_eval_placed(env, fields);
-      let v = if f.all_known {
-        rv_block(tagged: of.is_union_type(), tag: case_index, fields: pe_ordered_vals(f.fields, f.vals, 0, f.fields.len()))
-      } else { rv_unknown() };
+      let v = rv_block(tagged: of.is_union_type(), tag: case_index, fields: pe_ordered_vals(f.fields, f.vals, 0, f.fields.len()));
       pe_res(expr: expr(at: e.at, kind: k_make(of: of, case_index: case_index, fields: f.fields)), val: v)
     },
     k_get(target, index, of) => {
@@ -467,15 +541,16 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
         rv_block(_, _, fields) => fields.rval_at(index),
         rv_unknown() | rv_int(_) | rv_bool(_) | rv_bytes(_) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_get(target: t.expr, index: index, of: of)), val: v)
+      pe_res(expr: expr(at: e.at, kind: k_get(target: t.expr, index: index, of: of)), val: v).folded_when(t.expr.can_be_dropped())
     },
     k_block(body) => {
       let b = self.pe_eval_block(env, body);
-      pe_res(expr: expr(at: e.at, kind: k_block(body: b.body)), val: b.val)
+      pe_res(expr: block_expr(e.at, b.body), val: b.val)
     },
     k_region(body, kept) => {
       let b = self.pe_eval_block(env, body);
-      pe_res(expr: expr(at: e.at, kind: k_region(body: b.body, kept: kept)), val: b.val)
+      pe_res(expr: if b.body.stmts == [] and b.body.result.is_literal() { b.body.result }
+        else { expr(at: e.at, kind: k_region(body: b.body, kept: kept)) }, val: b.val)
     },
     k_ambient(_) => pe_res(expr: e, val: rv_unknown()),
     k_with(bindings, body) => {
@@ -491,23 +566,24 @@ fn pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[bytes, rva
       let a = self.pe_eval_exprs(env, args);
       pe_res(expr: expr(at: e.at, kind: k_builtin(which: which, args: a.exprs)),
         val: if a.vals.all_rvals_known() { pe_eval_builtin(which, a.vals) } else { rv_unknown() })
+        .folded_when(a.exprs.all(|arg| arg.can_be_dropped()))
     },
     k_call(name, type_args, args) => {
       let a = self.pe_eval_exprs(env, args);
-      let called_val = if a.vals.all_rvals_known() {
-        let target = if type_args.len() == 0 { name } else { name.instance_label@compiler/source(type_args) };
-        match self.funcs.value_of(target) {
-          some(callee) => self.pe_eval_block(pe_bind_params(callee.params, a.vals, empty_ordered_map@std/collections/ordered_map()), callee.body).val,
+      let called_val = if self.in_call or a.vals.all_rvals_known() {
+        match self.funcs.value_of(name.instance_label@compiler/source(type_args)) {
+          some(callee) => self.called_value(callee, a.vals),
           none() => rv_unknown()
         }
       } else { rv_unknown() };
       pe_res(expr: expr(at: e.at, kind: k_call(name: name, type_args: type_args, args: a.exprs)), val: called_val)
+        .folded_when(a.exprs.all(|arg| arg.can_be_dropped()))
     },
     k_shape(name, types, args) =>
       if name == refuse_shape@compiler/check/builtins {
         let a = self.pe_eval_exprs(env, args);
         match a.vals.rval_at(0) {
-          rv_bytes(msg) => fail@compiler/report(e.at, msg),
+          rv_bytes(msg) => fail@compiler/report(self.place.unwrap_or(e.at), msg),
           rv_unknown() | rv_int(_) | rv_bool(_) | rv_block(_, _, _) =>
             fail@compiler/report(e.at, "the message of 'refuse' must be known at compile time")
         }
@@ -555,7 +631,8 @@ fn pe_funcs_checked(self: pe_ctx, funcs: list[func@compiler/check/checked]) -> l
     nil() => [],
     cons(head, tail) => {
       let checked = if head.body.has_refuse() {
-        head with { body: self.pe_eval_block(empty_ordered_map@std/collections/ordered_map(), head.body).body }
+        let inside = self with { assigned: head.body.assigned_names([]) };
+        head with { body: inside.pe_eval_block(empty_ordered_map@std/collections/ordered_map(), head.body).body }
       } else { head };
       cons(head: checked, tail: self.pe_funcs_checked(tail))
     }
@@ -565,7 +642,7 @@ fn pe_funcs_checked(self: pe_ctx, funcs: list[func@compiler/check/checked]) -> l
 pub fn check_refusals(self: list[func@compiler/check/checked]) -> list[func@compiler/check/checked] {
   if not self.any_func_has_refuse() { self }
   else {
-    let ctx = pe_ctx(funcs: self.pe_func_table(empty_map()));
-    ctx.pe_funcs_checked(self)
+    let ctx = evaluating(self.pe_func_table(empty_map()));
+    with mut gave_up = false, mut calls_left = most_calls_followed { ctx.pe_funcs_checked(self) }
   }
 }
