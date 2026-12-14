@@ -254,7 +254,7 @@ fn main() -> i64 { dice_sides * 2 }
 
 ## Characters, and indexing text
 
-A character literal such as `'a'` is a number literal with the value of its byte, so it takes its type from where it is used, as any number does. There is no `char` type, no `text[i]`, and no `.length`. Use `byte_at`, which gives a `u8`, and `len`.
+A character literal such as `'a'` takes its type from where it is used, as a number does, so it is a `char` or the number of an ASCII character. There is no `text[i]` and no `.length`. Use `byte_at`, which gives a `u8`, and `len`.
 
 ```qdx
 fn main() -> i64 { i64("abc".byte_at(1) - 'a') + "abc".len() }

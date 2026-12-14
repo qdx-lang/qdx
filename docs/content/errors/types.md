@@ -13,7 +13,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes`, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be bytes or a type with 'appended', but is ...`.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'appended', but is ...`. A `string` where `bytes` is needed ends the message with the conversion to write, `.to_bytes()`.
 
 ## operand of 'not' or '-' must be ...
 
@@ -69,7 +69,7 @@ fn main() -> i64 {
 values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
 ```
 
-`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity`, SIMD vectors and worlds have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool`, `entity`, SIMD vectors and worlds have no order. To sort by some fields only, compare those fields.
 
 ## condition of 'if' must be bool
 
@@ -153,7 +153,7 @@ fn main() -> i64 {
 
 A [`const` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}) takes a literal, a constant, or a `const` parameter of the calling function. A name bound with `let` is not one, even when its value is written out.
 
-## a 'const' parameter is a number, a bool or bytes
+## a 'const' parameter is a number, a bool, a char, a string or bytes
 
 ```qdx
 record point { x: i64 }
@@ -164,8 +164,22 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-a 'const' parameter is a number, a bool or bytes, but 'by' is 'point'
+a 'const' parameter is a number, a bool, a char, a string or bytes, but 'by' is 'point'
 ```
+
+## a char converts only to u32
+
+```qdx
+fn code(c: char) -> u8 { u8(c) }
+
+fn main() -> i64 { i64(code('a')) }
+```
+
+```error
+a char converts only to u32, which holds every character, so write u8(u32(...))
+```
+
+The second conversion then shows where a number beyond the smaller type is cut off.
 
 ## '..' takes the rest of the arguments, so it must be the last parameter
 

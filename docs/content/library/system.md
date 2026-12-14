@@ -44,6 +44,13 @@ Two kinds of raw functions work on floats rather than memory. They let a program
 
 An infinity or a NaN breaks every rule of floats, so test the bits before anything else reads the value. `x.float_to_bits()` gives them, and the exponent in them is all ones for these values only.
 
+Two more make text without checking it, for code that has already shown it to be valid. Anything else breaks the rule that a `string` is valid UTF-8 and a `char` is a character, on which every later use relies.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `raw_string(b: bytes)` | `string` | `b` as a `string`. Copies nothing. |
+| `raw_char(number: u32)` | `char` | The character with that number. |
+
 A `pointer` is an address whose number pure code cannot read, since the OS places memory somewhere new on every run. Two pointers compare with `==` and `!=`, and nothing orders, adds or hashes one, so a result that depends on where memory lies can only come through `raw_number_of`, which needs a capability. A pointer shows, and a test reports it, by where it lies in a way that is the same on every run, as `heap+416` for a place in the heap, `page+16` for any other place by its position within its page, or `no_pointer()`. Two pointers into different pages at the same position show the same, so a failing test can print the same text for both sides. In machine code a pointer is one word.
 
 Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.

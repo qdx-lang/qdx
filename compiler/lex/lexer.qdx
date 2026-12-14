@@ -2,6 +2,7 @@ pub union token_kind {
   tk_int(text: bytes, value: exact_int@compiler/source, hex: bool),
   tk_float(text: bytes, value: exact_decimal@compiler/source),
   tk_bytes(text: bytes),
+  tk_char(text: bytes, value: i64),
   tk_ident(name: bytes),
   tk_keyword(word: bytes),
   tk_symbol(text: bytes),
@@ -16,7 +17,7 @@ record lexed { kind: token_kind, next: i64 }
 pub fn address_path_of(self: token) -> bytes {
   match self.kind {
     tk_address(path) => path,
-    tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
+    tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_char(_, _) | tk_ident(_) | tk_keyword(_) | tk_symbol(_) | tk_end() => ""
   }
 }
 
@@ -197,12 +198,38 @@ fn escaped(self: u8) -> i64 {
   else { -1 }
 }
 
+const number_escape_opening = "\\u{"
+
+const most_number_escape_digits = 6
+
+fn plain_hex_end(self: bytes, i: i64) -> i64 {
+  if i < self.len() and self.byte_at(i).hex_value() >= 0 { self.plain_hex_end(i + 1) } else { i }
+}
+
+fn number_escape_length(at: pos@compiler/source, src: bytes, j: i64) -> i64 {
+  let start = j + number_escape_opening.len();
+  let end = if src.starts_at(number_escape_opening, j) { src.plain_hex_end(start) } else { start };
+  if end == start or end - start > most_number_escape_digits or end >= src.len() or src.byte_at(end) != '}' {
+    fail@compiler/report(at, "\\u must be followed by 1 to " ++ most_number_escape_digits.to_text()
+      ++ " hexadecimal digits in braces, as in \\u{e9}")
+  }
+  else if not src.hex_between(start, end, 0).is_character_number@compiler/source() {
+    fail@compiler/report(at, src.slice(j, end + 1) ++ " is not a character, because the numbers from d800 to dfff and those above 10ffff stand for none")
+  }
+  else { end + 1 - j }
+}
+
+fn hex_between(self: bytes, i: i64, end: i64, done: i64) -> i64 {
+  if i == end { done } else { self.hex_between(i + 1, end, done * hex_base + self.byte_at(i).hex_value()) }
+}
+
 fn escape_length(at: pos@compiler/source, src: bytes, j: i64) -> i64 {
   if src.byte_at(j + 1) == 'x' {
     if j + 3 < src.len() and src.byte_at(j + 2).hex_value() >= 0
       and src.byte_at(j + 3).hex_value() >= 0 { 4 }
     else { fail@compiler/report(at, "\\x must be followed by two hexadecimal digits (0-9, a-f or A-F)") }
   }
+  else if src.byte_at(j + 1) == 'u' { number_escape_length(at, src, j) }
   else if src.byte_at(j + 1).escaped() >= 0 { 2 }
   else { fail@compiler/report(at, "unknown escape '\\" ++ src.slice(j + 1, j + 2) ++ "'") }
 }
@@ -218,49 +245,66 @@ fn bytes_literal_end(at: pos@compiler/source, src: bytes, j: i64) -> i64 {
   else { bytes_literal_end(at, src, j + 1) }
 }
 
-const one_byte_message = "a character literal holds exactly one byte, as in 'a' or '\\n'"
+const one_character_message = "a character literal holds exactly one character, as in 'a' or '\\n'"
 
 fn character_escaped(self: u8) -> i64 {
   if self == '\'' { '\'' } else if self == '"' { -1 } else { self.escaped() }
 }
 
 fn character_escape_length(at: pos@compiler/source, src: bytes, j: i64) -> i64 {
-  if j + 1 >= src.len() { fail@compiler/report(at, one_byte_message) }
-  else if src.byte_at(j + 1) == 'x' { escape_length(at, src, j) }
+  if j + 1 >= src.len() { fail@compiler/report(at, one_character_message) }
+  else if src.byte_at(j + 1) == 'u' { escape_length(at, src, j) }
+  else if src.byte_at(j + 1) == 'x' {
+    let length = escape_length(at, src, j);
+    if src.escape_value(j) < first_beyond_ascii@compiler/source { length }
+    else {
+      fail@compiler/report(at, src.slice(j, j + length) ++ " is a byte and not a character, so write \\u{"
+        ++ src.slice(j + 2, j + length) ++ "} for the character with that number")
+    }
+  }
   else if src.byte_at(j + 1).character_escaped() >= 0 { 2 }
   else { fail@compiler/report(at, "unknown escape '\\" ++ src.slice(j + 1, j + 2) ++ "'") }
 }
 
-fn character_value(self: bytes, i: i64) -> i64 {
-  if self.byte_at(i) != '\\' { i64(self.byte_at(i)) }
-  else if self.byte_at(i + 1) == 'x' { self.escape_value(i) }
-  else { self.byte_at(i + 1).character_escaped() }
+fn written_character(at: pos@compiler/source, src: bytes, i: i64) -> utf8_character@compiler/source {
+  if src.byte_at(i) != '\\' {
+    match src.utf8_character_at@compiler/source(i) {
+      some(c) => c,
+      none() => fail@compiler/report(at, "this character literal is not valid UTF-8")
+    }
+  } else {
+    let length = character_escape_length(at, src, i);
+    let number = if src.byte_at(i + 1) == '\'' { '\'' } else { src.escape_value(i) };
+    utf8_character@compiler/source(number: number, length: length)
+  }
 }
 
 fn lex_character(at: pos@compiler/source, src: bytes, i: i64) -> lexed {
   let start = i + 1;
   if start >= src.len() or src.byte_at(start) == '\'' or src.byte_at(start) == '\n' {
-    fail@compiler/report(at, one_byte_message)
+    fail@compiler/report(at, one_character_message)
   } else {
-    let width = if src.byte_at(start) == '\\' { character_escape_length(at, src, start) }
-      else { 1 };
-    let close = start + width;
-    if close >= src.len() or src.byte_at(close) != '\'' { fail@compiler/report(at, one_byte_message) }
-    else {
-      lexed(kind: tk_int(text: src.slice(i, close + 1), value: src.character_value(start).exact_from_int@compiler/source(), hex: false),
-        next: close + 1)
-    }
+    let written = written_character(at, src, start);
+    let close = start + written.length;
+    if close >= src.len() or src.byte_at(close) != '\'' { fail@compiler/report(at, one_character_message) }
+    else { lexed(kind: tk_char(text: src.slice(i, close + 1), value: written.number), next: close + 1) }
   }
 }
 
-fn escape_width(self: bytes, i: i64) -> i64 { if self.byte_at(i + 1) == 'x' { 4 } else { 2 } }
+fn escape_width(self: bytes, i: i64) -> i64 {
+  if self.byte_at(i + 1) == 'x' { 4 }
+  else if self.byte_at(i + 1) == 'u' { self.index_of_byte('}', i) + 1 - i }
+  else { 2 }
+}
 
 fn escape_value(self: bytes, i: i64) -> i64 {
-  if self.byte_at(i + 1) == 'x' {
-    self.byte_at(i + 2).hex_value() * hex_base + self.byte_at(i + 3).hex_value()
-  } else {
-    self.byte_at(i + 1).escaped()
-  }
+  if self.byte_at(i + 1) == 'x' { self.hex_between(i + 2, i + 4, 0) }
+  else if self.byte_at(i + 1) == 'u' { self.hex_between(i + number_escape_opening.len(), i + self.escape_width(i) - 1, 0) }
+  else { self.byte_at(i + 1).escaped() }
+}
+
+fn escape_bytes(self: bytes, i: i64) -> bytes {
+  if self.byte_at(i + 1) == 'u' { self.escape_value(i).utf8_bytes@compiler/source() } else { u8(self.escape_value(i)).byte() }
 }
 
 fn unescaped_pieces(self: bytes, run_start: i64, end: i64, done: list[bytes]) -> list[bytes] {
@@ -268,7 +312,7 @@ fn unescaped_pieces(self: bytes, run_start: i64, end: i64, done: list[bytes]) ->
   if slash >= end { cons(head: self.slice(run_start, end), tail: done) }
   else if slash + 1 < end {
     let next = slash + self.escape_width(slash);
-    self.unescaped_pieces(next, end, cons(head: u8(self.escape_value(slash)).byte(),
+    self.unescaped_pieces(next, end, cons(head: self.escape_bytes(slash),
       tail: cons(head: self.slice(run_start, slash), tail: done)))
   }
   else { cons(head: self.slice(run_start, end), tail: done) }
@@ -397,6 +441,18 @@ test tokenize_reads_floats_with_a_fraction_or_an_exponent {
     tk_int(text: "7", value: 7.exact_from_int@compiler/source(), hex: false),
     tk_end()
   ]
+}
+test tokenize_reads_characters_by_their_number {
+  tokenize("a.qdx", "'a' '\xC3\xA9' '\\u{1f600}' '\\''").mapped(|t| t.kind) == [
+    tk_char(text: "'a'", value: 0x61),
+    tk_char(text: "'\xC3\xA9'", value: 0xE9),
+    tk_char(text: "'\\u{1f600}'", value: 0x1F600),
+    tk_char(text: "'\\''", value: 0x27),
+    tk_end()
+  ]
+}
+test tokenize_writes_a_numbered_character_in_text_as_utf8 {
+  tokenize("a.qdx", "\"Zo\\u{eb}!\"").mapped(|t| t.kind) == [tk_bytes(text: "Zo\xC3\xAB!"), tk_end()]
 }
 test tokenize_reads_numbers_after_a_dot_as_positions {
   tokenize("a.qdx", "t.0.1").mapped(|t| t.written) == ["t", ".", "0", ".", "1", ""]

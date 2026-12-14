@@ -10,7 +10,9 @@ weight: 2
 | `f16` `bf16` `f32` `f64` | [Floating-point numbers]({{< relref "/language/types#floating-point-types" >}}) of 16, 16, 32 and 64 bits. |
 | `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 32, 16, 8 or 4 integer lanes. |
 | `bool` | `true` and `false`. |
-| `bytes` | A fixed run of bytes, usually text. |
+| `bytes` | A fixed run of bytes, of any kind. |
+| `string` | [Text]({{< relref "/language/types#text" >}}), always as valid UTF-8. |
+| `char` | One character, which is any Unicode code point but a surrogate. |
 | `never` | No values. The type of an expression that does not finish. |
 | `entity` | A handle to one entity of a world. It can be compared with `==` and `!=`, and has no arithmetic. |
 | a record | One value for each declared field. |
@@ -88,7 +90,7 @@ Floats are compared, ordered, hashed, shown and encoded like other values, so th
 
 A float literal has digits on both sides of a dot, an exponent after `e`, or both, as in `1.5`, `2e10`, `1.5e-3` and `1_000.25`. It takes its type from how it is used, and is an `f64` when nothing decides it. Its digits are rounded once, to that type, and a literal too large for the type is refused. `1` is always a whole number, so a float is written `1.0`. After a dot, digits are a position in a tuple, so `t.0.1` reads an element of an element.
 
-An integer literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A `bytes` literal sits between double quotes on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, and `\x41` the byte with that hexadecimal value, written with two hexadecimal digits.
+An integer literal is decimal digits, or `0x` and 1 to 16 hexadecimal digits from `0`-`9`, `a`-`f` and `A`-`F`, with `_` allowed between digits (as in `1_000_000` or `0xff_00`), and its type comes from how it is used, as [integer types]({{< relref "/language/types#integer-types" >}}) describes. A decimal literal must fit its type as it is written, and a `-` written right before it counts, so `-128` fits an `i8`. A hexadecimal literal gives the bits of its type and must fit its width, so `0xFF` is 255 as a `u8` and -1 as an `i8`, and `0xFFFFFFFFFFFFFFFF` is -1 as an `i64`. A literal between double quotes sits on one line. Inside it, `\n` is a line end, `\t` a tab, `\\` a backslash, `\"` a double quote, `\x41` the byte with that hexadecimal value, written with two hexadecimal digits, and `\u{e9}` the character with that hexadecimal number, written with one to six. It is `bytes` or a `string` by how it is used, and `bytes` when nothing decides it.
 
 ```qdx
 fn main() -> i64 { "a\tb\n\\\"\x41".len() }
@@ -98,7 +100,7 @@ fn main() -> i64 { "a\tb\n\\\"\x41".len() }
 7
 ```
 
-A character literal is one byte between single quotes, and it is a number literal with the value of that byte: `'a'` is 97, so `b.byte_at(i) == 'a'` compares two `u8`s. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`.
+A literal between single quotes is one character. Where a `char` is needed it is that `char`, and anywhere else it is the character's number, so `b.byte_at(i) == 'a'` compares two `u8`s. Only an ASCII character can be a number, because the number of any other is not a byte of it. It takes the same escapes, except that it writes its own quote as `\'` and a double quote as plain `"`, and that `\x` goes up to `\x7f`.
 
 ```qdx
 fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 } else { 0 } }
@@ -107,6 +109,29 @@ fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 ```status
 1
 ```
+
+## Text
+
+A `string` holds text as UTF-8 and a `char` holds one character. A literal used as a `string` is checked when the program is compiled, and a [constant]({{< relref "/language/functions#constants" >}}) serves both types, as a number constant serves every width it fits.
+
+`++`, `==` and `<` work on two `string`s, and `==` and `<` on two `char`s, in the order of the characters' numbers. A `string` and `bytes` never mix. `s.to_bytes()` gives the bytes of `s` without copying, and `u32(c)` the number of `c`.
+
+```qdx
+const greeting = "Zoë"
+
+fn main() -> i64 {
+  let text: string = greeting;
+  let data: bytes = greeting;
+  let last: char = 'ë';
+  if text.to_bytes() == data and u32(last) == 235 { data.len() } else { 0 }
+}
+```
+
+```status
+4
+```
+
+A `string` takes the memory its `bytes` would, and a `char` one word, or 4 bytes as a field or an item. The library still speaks `bytes`, and functions on `string` and `char` do not exist yet.
 
 ## Tuples
 

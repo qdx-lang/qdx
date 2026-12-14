@@ -113,19 +113,70 @@ fn main() -> i64 { "a\qb".len() }
 unknown escape '\q'
 ```
 
-After a backslash only `n`, `t`, `\`, `x` and the literal's own quote are accepted: `"` in a bytes literal, `'` in a character literal. For a backslash itself, write `\\`.
+After a backslash only `n`, `t`, `\`, `x`, `u` and the literal's own quote are accepted: `"` in a bytes literal, `'` in a character literal. For a backslash itself, write `\\`.
 
-## a character literal holds exactly one byte
+## a character literal holds exactly one character
 
 ```qdx
 fn main() -> i64 { 'ab' }
 ```
 
 ```error
-a character literal holds exactly one byte, as in 'a' or '\n'
+a character literal holds exactly one character, as in 'a' or '\n'
 ```
 
-A character literal is one byte or one escape. For text, use double quotes: `"ab"`. A letter outside ASCII, such as `é`, takes more than one byte, so it has no character literal. Write its bytes with `\x` instead.
+A character literal is one character or one escape. For text, use double quotes: `"ab"`.
+
+## \x... is a byte and not a character
+
+```qdx
+fn main() -> i64 { '\xe9' }
+```
+
+```error
+\xe9 is a byte and not a character, so write \u{e9} for the character with that number
+```
+
+In a character literal `\x` goes up to `\x7f`, because a larger byte is only part of a character.
+
+## \u must be followed by 1 to 6 hexadecimal digits in braces
+
+```qdx
+fn main() -> i64 { "\u{}".len() }
+```
+
+```error
+\u must be followed by 1 to 6 hexadecimal digits in braces, as in \u{e9}
+```
+
+The digits are the number Unicode gives the character. A number that names none, such as `\u{d800}`, is refused too.
+
+## ... is not an ASCII character
+
+```qdx
+fn main() -> i64 { let n: u8 = 'é'; i64(n) }
+```
+
+```error
+'é' is not an ASCII character, so it is a char and cannot be used as a number
+```
+
+A character literal can be a number only up to 127, where its number is also its one byte. The number of any character `c` is `u32(c)`.
+
+## a string holds valid UTF-8
+
+```qdx
+fn main() -> i64 {
+  let name: string = "ab\xff";
+  name.to_bytes().len()
+}
+```
+
+```error
+a string holds valid UTF-8, but the byte at position 2 of this text belongs to no character, so it can only be bytes
+```
+
+Write a character beyond ASCII as itself or with `\u{...}`, and give data the type `bytes`.
 
 ## \x must be followed by two hexadecimal digits
 
@@ -271,7 +322,7 @@ fn main() -> decimal { 1 }
 ```
 
 ```error
-unknown type 'decimal'. Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
+unknown type 'decimal'. Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
 ```
 
 Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.

@@ -23,6 +23,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.byte_at(index: i64)` | `u8` | The byte of `b` at `index`. Stops the program if `index` is outside `b`. | |
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
+| `s.to_bytes()` | `bytes` | The bytes of the `string` `s`. | None. |
 | `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "/guides/engine#worlds" >}}). | |
 | `x.rotate_right(count: i64)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
@@ -61,7 +62,7 @@ fn main() -> i64 { i64("abc".byte_at(3)) }
 
 ## Dynamic arrays
 
-In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value or `bytes` takes eight for its address.
+In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

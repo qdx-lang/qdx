@@ -1,6 +1,6 @@
 # Strings and characters (`S5`)
 
-Status: draft, 14 December 2026. Nothing is built. It comes before `std/encoding/json` in `manifest.md`.
+Status: approved, 14 December 2026, partly built. The types are in the compiler, with their literals, operators, errors, `s.to_bytes()`, `u32(c)`, `raw_string` and `raw_char`, and are documented under Text in `docs/content/language/types.md`. The rest comes before `std/encoding/json` in `manifest.md`.
 
 `string` becomes the type of text everywhere: in literals, in the library, in the compiler and in every example. `bytes` becomes the type of raw data. `char` is one character.
 
@@ -93,6 +93,7 @@ A match of one valid string inside another always starts and ends between charac
 | `c.to_string()` | `string` | The text of one character. |
 | `u32(c)` | `u32` | The code point of `c`. |
 | `code.to_char()` | `option[char]` | The character with the code point `code`, or `none()`. |
+| `raw_char(code)` | `char` | The same with no check, on which `to_char` is built. |
 
 `to_string` follows Unicode's definition, so a longer form than needed, a surrogate and a number above `0x10FFFF` are all refused. It tests 32 bytes at a time with `u8x32` while they are ASCII, and walks one character at a time elsewhere.
 
@@ -104,7 +105,8 @@ A match of one valid string inside another always starts and ends between charac
 
 | Today | Becomes |
 | --- | --- |
-| `show`, `to_text`, `print`, `print_error`, `panic` | Speak `string`. `print_bytes` writes raw data. |
+| `show`, `to_text`, `print`, `print_error`, `panic`, `format` | Speak `string`. `print_bytes` writes raw data. |
+| `template` parameters, `displayed`, `formatted` | Take and give `string`, so a template is checked as text. |
 | `type_name`, `case_name`, `field.name`, notes | Give `string`. |
 | `parse` | Reads a `string`. |
 | `std/cli`, `std/testing`, `std/bench` | Speak `string`. |
@@ -136,7 +138,7 @@ Names, messages, paths and source text become `string`, and machine code and exe
 
 - **Upper and lower case beyond ASCII, normal forms, and what a reader sees as one character.** These need Unicode tables, and belong in a `std/unicode` when a program needs them. Two strings that look alike can therefore be unequal, as in Rust and Go.
 - **A function called `char_count` or `reversed`.** Both have several meanings for text. `s.chars().len()` says which one it counts.
-- **Values inside literals,** as in `"{name} is {age}"`. It is a change to the syntax and stands on its own, but it is easier after this, because every `show` then gives a `string`.
+- **Values inside literals outside a template.** `print("{name} is {age}")` reads its variables already, because a `template` parameter takes its literal apart when compiling. An ordinary literal stays plain text, and `format` gives the same result as a value.
 - **Adding to a string in place.** Growing text with `++` in a recursion still takes time that grows with the square of its length. Fixing it needs spare room behind the text, which depends on the allocator of `ownership.md`. `joined` stays the answer until then.
 
 ## Other designs
@@ -155,16 +157,15 @@ Names, messages, paths and source text become `string`, and machine code and exe
 - **OS data:** a file name and an argument that are not UTF-8, through both layers.
 - **Cost:** `qdx bench` shows the same instructions for `==`, `++` and `len` on both types, and the compiler's own build is compared before and after the move.
 
-## Open question
+## What literals cost the checker
 
-How much the new rule for literals slows the checker. A literal whose place already decides its type needs no type variable, as with numbers. The compiler's source has 5,134 text literals, so its own build is the measurement.
+A literal whose place already decides its type needs no type variable, as with numbers. Measured on 14 December 2026 on the same source, with its 5,134 text literals, the compiler builds itself in about 1% more time than before the rule, and building `tasks` takes no measurably longer.
 
 ## Order of work
 
-1. **The types in the compiler.** `string`, `char`, literals typed by use, `\u{...}` and the conversions, with their errors and cases. An undecided literal is still `bytes` or `i64` in this step only, so the present seed and library keep building. The compiler is reseeded.
-2. **`core/string` and `core/char`.** Validation, the functions and the traits.
-3. **The move.** `core`, `std`, the compiler, `tasks`, the examples and the documentation change to `string`, an undecided literal becomes a `string` or a `char`, and the functions for text leave `bytes`. The compiler is reseeded.
-4. **`std/encoding/json`,** as step 1 of `manifest.md`.
+1. **`core/string` and `core/char`.** Validation, the functions, the traits, and the three conversions that need them, which are `b.to_string()`, `c.to_string()` and `code.to_char()`. The compiler checks its literals with `compiler/source/utf8.qdx`, which goes once `core` can do it.
+2. **The move.** An undecided literal is still `bytes` or `i64` until this step. `core`, `std`, the compiler, `tasks`, the examples and the documentation change to `string`, an undecided literal becomes a `string` or a `char`, and the functions for text leave `bytes`. The compiler is reseeded.
+3. **`std/encoding/json`,** as step 1 of `manifest.md`.
 
 JSON starts only after the move is complete.
 

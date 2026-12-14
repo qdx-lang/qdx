@@ -14,9 +14,10 @@ digits  = digit { digit | "_" } ;
 float   = digits ( "." digits [ exponent ] | exponent ) ;
 exponent = "e" [ "+" | "-" ] digits ;
 bytes   = '"' { any byte except '"', "\" and line end | escape } '"' ;
-escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex ;
-character = "'" ( any byte except "'", "\" and line end | character-escape ) "'" ;
-character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex ;
+escape  = "\n" | "\t" | "\\" | '\"' | "\x" hex hex | number-escape ;
+number-escape = "\u{" hex [ hex ] [ hex ] [ hex ] [ hex ] [ hex ] "}" ;
+character = "'" ( any character except "'", "\" and line end | character-escape ) "'" ;
+character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex | number-escape ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
 program     = { declaration | target-os | extern } ;
@@ -57,7 +58,7 @@ param       = [ "const" | "template" | ".." ] name ":" type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"
-            | "bool" | "bytes" | "never" | "entity" | "pointer" | "vec" "[" type "]" | tuple-type | fn-type | name "." "type" | reference [ type-args ] ;
+            | "bool" | "bytes" | "string" | "char" | "never" | "entity" | "pointer" | "vec" "[" type "]" | tuple-type | fn-type | name "." "type" | reference [ type-args ] ;
 tuple-type  = "(" [ type "," [ type { "," type } ] ] ")" ;
 fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 

@@ -56,6 +56,61 @@ fn typed_float_literal(at: pos@compiler/source, value: written_float@compiler/so
   }
 }
 
+record literal_typed { type: itype@compiler/check/context, state: solver@compiler/check/context }
+
+fn literal_type(self: solver@compiler/check/context, at: pos@compiler/source, kind: var_kind@compiler/check/context,
+  expected: option[itype@compiler/check/context]) -> literal_typed {
+  match expected {
+    some(raw) => if self.takes_literal(raw, kind) { literal_typed(type: self.resolve(raw), state: self) } else { self.undecided_literal(at, kind) },
+    none() => self.undecided_literal(at, kind)
+  }
+}
+
+fn takes_literal(self: solver@compiler/check/context, raw: itype@compiler/check/context, kind: var_kind@compiler/check/context) -> bool {
+  if kind == vk_text@compiler/check/context() { self.is_text_itype@compiler/check/func/unify(raw) }
+  else {
+    let t = self.resolve(raw);
+    t.is_fixed_int@compiler/check/func/unify() or t == iv_fixed(t: t_char())
+  }
+}
+
+fn undecided_literal(self: solver@compiler/check/context, at: pos@compiler/source, kind: var_kind@compiler/check/context) -> literal_typed {
+  let fv = self.fresh_var@compiler/check/func/unify(kind, o_text(at: at));
+  literal_typed(type: iv_var(id: fv.id), state: fv.state)
+}
+
+pub fn literal_receiver(self: context@compiler/check/context, kind: option[var_kind@compiler/check/context], name: bytes) -> option[ty@compiler/source] {
+  match kind {
+    none() => none(),
+    some(k) => match k {
+      vk_text() => some(value: [undecided_text@compiler/source(), t_string(), t_bytes()].first_with(self, name).unwrap_or(undecided_text@compiler/source())),
+      vk_char() => [undecided_char@compiler/source(), t_char()].first_with(self, name),
+      vk_general() | vk_number() | vk_int() | vk_float() => none()
+    }
+  }
+}
+
+fn first_with(self: list[ty@compiler/source], ctx: context@compiler/check/context, name: bytes) -> option[ty@compiler/source] {
+  self.first_where(|t| ctx.first_visible(ctx.dot_candidates(t, name)) != none())
+}
+
+fn literal_kind(self: expr@compiler/source) -> option[var_kind@compiler/check/context] {
+  match self.kind {
+    e_bytes(_) => some(value: vk_text()),
+    e_char(_, _) => some(value: vk_char()),
+    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
+      | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
+      | e_try(_, _) | e_with(_, _) | e_assign(_, _) => none()
+  }
+}
+
+fn typed_receiver(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], head: expr@compiler/source,
+  name: bytes, st: solver@compiler/check/context) -> typed@compiler/check/context {
+  self.typed_expr(env, head, self.literal_receiver(head.literal_kind(), name).mapped(|t| t.to_itype()), st)
+}
+
 fn trait_method_candidates(self: context@compiler/check/context, candidates: list[bytes], t: ty@compiler/source) -> list[bytes] {
   match candidates {
     nil() => [],
@@ -66,7 +121,7 @@ fn trait_method_candidates(self: context@compiler/check/context, candidates: lis
 fn operator_candidates(self: context@compiler/check/context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
   let constrained = match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => []
   };
   constrained
@@ -78,7 +133,7 @@ fn operator_candidates(self: context@compiler/check/context, t: ty@compiler/sour
 fn operator_homes(self: context@compiler/check/context, t: ty@compiler/source, op_name: bytes) -> list[bytes] {
   match t {
     t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => self.home_candidates(t, op_name)
   }
 }
@@ -126,7 +181,14 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
     e_int(value, hex, text) => self.typed_literal(e.at, value, hex, text, expected, st),
     e_float(value, shown) => typed_float_literal(e.at, value, shown, expected, st),
     e_bool(value) => typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_bool(value: value)), state: st),
-    e_bytes(text) => typed@compiler/check/context(type: iv_fixed(t: t_bytes()), value: e.p_rebuilt(pe_bytes(text: text)), state: st),
+    e_bytes(text) => {
+      let got = st.literal_type(e.at, vk_text(), expected);
+      typed@compiler/check/context(type: got.type, value: e.p_rebuilt(pe_bytes(text: text, of: got.type)), state: got.state)
+    },
+    e_char(value, written) => {
+      let got = st.literal_type(e.at, vk_char(), expected);
+      typed@compiler/check/context(type: got.type, value: e.p_rebuilt(pe_char(value: value, written: written, of: got.type)), state: got.state)
+    },
     e_var(name) => match env.value_of(name) {
       some(value) => typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: name)), state: st),
       none() => match self.ambient_named(name) {
@@ -149,7 +211,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
           self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
         },
       e_float(value, shown) => typed_float_literal(e.at, wf_negated@compiler/source(of: value), shown, expected, st),
-      e_bool(_) | e_bytes(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
         | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
@@ -431,7 +493,7 @@ fn named_in_type(self: context@compiler/check/context, name: bytes, expected: op
           if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
         t_union(union_name, _) =>
           self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
-        t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_)
+        t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_)
           | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => name
       },
       iv_var(_) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => name
@@ -468,7 +530,7 @@ fn list_of(self: list_names, item: itype@compiler/check/context) -> itype@compil
 fn head_param_name(self: list_names) -> bytes {
   match self.head {
     t_param(name) => name,
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_record(_, _)
       | t_union(_, _) | t_world(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => ""
   }
 }
@@ -797,8 +859,8 @@ fn typed_compare(self: context@compiler/check/context, env: ordered_map@std/coll
 pub fn is_int_var(st: solver@compiler/check/context, t: itype@compiler/check/context) -> bool {
   match t {
     iv_var(id) => match st.var_of(id).kind {
-      vk_int() | vk_number() => true,
-      vk_float() | vk_general() => false
+      vk_int() | vk_number() | vk_char() => true,
+      vk_float() | vk_general() | vk_text() => false
     },
     iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
   }
@@ -807,16 +869,12 @@ pub fn is_int_var(st: solver@compiler/check/context, t: itype@compiler/check/con
 fn finish_append(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, appended: bytes,
   left_ast: expr@compiler/source, l: typed@compiler/check/context, right_ast: expr@compiler/source, r: typed@compiler/check/context, st: solver@compiler/check/context) -> typed@compiler/check/context {
   let lt = st.resolve(l.type);
-  let bytes_t = iv_fixed@compiler/check/context(t: t_bytes());
-  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
-  if lt == bytes_t or lt.is_never_itype@compiler/check/func/unify() {
-    let next = st.unify_assign@compiler/check/func/unify(right_ast.at, "right operand", bytes_t, r.type);
-    typed@compiler/check/context(type: bytes_t, value: e.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
-      of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: next)
-  } else if is_int_var(st, lt) {
-    fail@compiler/report(left_ast.at, "left operand of '++' must be bytes or a type with '"
-      ++ appended.bare_name@compiler/source() ++ "', but is i64")
-  } else {
+  if st.is_text_itype@compiler/check/func/unify(lt) or lt.is_never_itype@compiler/check/func/unify() {
+    let text_t = lt.joined_text_type();
+    let next = st.unify_assign@compiler/check/func/unify(right_ast.at, "right operand", text_t, r.type);
+    e.typed_join(text_t, l, r, next)
+  } else if is_int_var(st, lt) { cannot_append(left_ast.at, appended, lt, st) }
+  else {
     match lt.head_ast_ty() {
       none() => {
         let hole_got = st.reserve_hole();
@@ -831,36 +889,46 @@ fn finish_append(self: context@compiler/check/context, env: ordered_map@std/coll
           self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
           self.typed_binary_method_call(e, chosen, [left_ast, right_ast], l, r, st)
         },
-        none() => fail@compiler/report(left_ast.at, "left operand of '++' must be bytes or a type with '"
-          ++ appended.bare_name@compiler/source() ++ "', but is " ++ st.itype_name@compiler/check/func/unify(lt))
+        none() => cannot_append(left_ast.at, appended, lt, st)
       }
     }
   }
+}
+
+fn joined_text_type(self: itype@compiler/check/context) -> itype@compiler/check/context {
+  if self.is_never_itype@compiler/check/func/unify() { iv_fixed(t: undecided_text@compiler/source()) } else { self }
+}
+
+fn typed_join(self: expr@compiler/source, text_t: itype@compiler/check/context, l: typed@compiler/check/context, r: typed@compiler/check/context,
+  st: solver@compiler/check/context) -> typed@compiler/check/context {
+  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
+  typed@compiler/check/context(type: st.resolve(text_t), value: self.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
+    of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: st)
+}
+
+fn cannot_append(at: pos@compiler/source, appended: bytes, left: itype@compiler/check/context, st: solver@compiler/check/context) -> never {
+  fail@compiler/report(at, "left operand of '++' must be a string, bytes or a type with '"
+    ++ appended.bare_name@compiler/source() ++ "', but is " ++ st.itype_name@compiler/check/func/unify(left))
 }
 
 fn typed_append(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, appended: bytes,
   left: expr@compiler/source, right: expr@compiler/source, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let l = self.typed_expr(env, left, expected, st);
   let lt = l.state.resolve(l.type);
-  let bytes_t = iv_fixed@compiler/check/context(t: t_bytes());
-  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
-  if lt == bytes_t or lt.is_never_itype@compiler/check/func/unify() {
-    let r = self.typed_expr(env, right, bytes_t.i_expecting(), l.state);
-    let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", bytes_t, r.type);
-    typed@compiler/check/context(type: bytes_t, value: e.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
-      of: i64_t, right_of: i64_t, left: l.value, right: r.value)), state: next)
-  } else if is_int_var(l.state, lt) {
-    fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
-      ++ appended.bare_name@compiler/source() ++ "', but is i64")
-  } else {
+  if l.state.is_text_itype@compiler/check/func/unify(lt) or lt.is_never_itype@compiler/check/func/unify() {
+    let text_t = lt.joined_text_type();
+    let r = self.typed_expr(env, right, text_t.i_expecting(), l.state);
+    let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", text_t, r.type);
+    e.typed_join(text_t, l, r, next)
+  } else if is_int_var(l.state, lt) { cannot_append(left.at, appended, lt, l.state) }
+  else {
     match lt.head_ast_ty() {
       some(head_ty) => match self.first_visible(self.dot_candidates(head_ty, appended)) {
         some(chosen) => {
           self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
           self.typed_call(env, e, chosen, [], [left, right], true, expected, some(value: l), l.state)
         },
-        none() => fail@compiler/report(left.at, "left operand of '++' must be bytes or a type with '"
-          ++ appended.bare_name@compiler/source() ++ "', but is " ++ l.state.itype_name@compiler/check/func/unify(lt))
+        none() => cannot_append(left.at, appended, lt, l.state)
       },
       none() => {
         let r = self.typed_expr(env, right, expected, l.state);
@@ -932,7 +1000,7 @@ fn binds_name(self: let_pattern@compiler/source, target: bytes) -> bool {
 fn plain_var_name(self: p_expr_kind@compiler/check/context) -> option[bytes] {
   match self {
     pe_var(name) => some(value: name),
-    pe_int(_, _, _, _) | pe_float(_, _, _) | pe_bool(_) | pe_bytes(_) | pe_fn(_, _, _, _, _, _)
+    pe_int(_, _, _, _) | pe_float(_, _, _) | pe_bool(_) | pe_bytes(_, _) | pe_char(_, _, _) | pe_fn(_, _, _, _, _, _)
       | pe_closure(_, _, _, _) | pe_neg(_, _) | pe_complement(_, _) | pe_not(_) | pe_binary(_, _, _, _, _)
       | pe_cast(_, _, _) | pe_compare(_, _, _, _, _, _, _, _) | pe_if(_, _, _) | pe_call(_, _, _, _, _, _)
       | pe_call_indirect(_, _, _) | pe_make(_, _, _) | pe_block(_) | pe_get(_, _, _) | pe_region(_, _)

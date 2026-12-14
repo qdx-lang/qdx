@@ -122,7 +122,7 @@ A trait is the form for behaviour that belongs to a type, so `items.sorted()` so
 
 ## Parameters known when compiling
 
-A parameter written `const name: type` takes its argument when the program is compiled. The argument is a literal, a constant, or a `const` parameter of the calling function, and literals can be joined with `++`. The type is a number, `bool` or `bytes`.
+A parameter written `const name: type` takes its argument when the program is compiled. The argument is a literal, a constant, or a `const` parameter of the calling function, and literals can be joined with `++`. The type is a number, `bool`, `char`, `string` or `bytes`.
 
 ```qdx
 fn scaled(const by: i64, n: i64) -> i64 { if by == 1 { n } else { n * by } }

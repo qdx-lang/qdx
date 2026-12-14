@@ -31,6 +31,24 @@ pub fn is_fixed_float(self: itype@compiler/check/context) -> bool {
   }
 }
 
+fn is_fixed_text(self: itype@compiler/check/context) -> bool {
+  match self {
+    iv_fixed(t) => t.is_held_as_bytes(),
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => false
+  }
+}
+
+pub fn kind_of(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> option[var_kind@compiler/check/context] {
+  match self.resolve(raw) {
+    iv_var(id) => some(value: self.var_of(id).kind),
+    iv_fixed(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => none()
+  }
+}
+
+pub fn is_text_itype(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> bool {
+  self.resolve(raw).is_fixed_text() or self.kind_of(raw) == some(value: vk_text@compiler/check/context())
+}
+
 pub fn is_float_itype(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> bool {
   let t = self.resolve(raw);
   match t {
@@ -59,6 +77,8 @@ pub fn itype_name(self: solver@compiler/check/context, raw: itype@compiler/check
     iv_var(id) => match self.var_of(id).kind {
       vk_int() | vk_number() => "i64",
       vk_float() => "f64",
+      vk_text() => undecided_text@compiler/source().type_name(),
+      vk_char() => undecided_char@compiler/source().type_name(),
       vk_general() => "_"
     },
     iv_record(name, args) | iv_union(name, args) => match args {
@@ -99,15 +119,23 @@ fn origin_priority(self: var_origin@compiler/check/context) -> i64 {
   match self {
     o_empty_list(_) => 4,
     o_type_param(_, _, _) => 3,
-    o_int(_) | o_float(_) => 2,
+    o_int(_) | o_float(_) | o_text(_) => 2,
     o_result(_) => 1
   }
 }
 
 fn merge_kind(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> var_kind@compiler/check/context {
   match a {
-    vk_int() | vk_float() => a,
-    vk_number() => if b == vk_general@compiler/check/context() { a } else { b },
+    vk_int() | vk_float() | vk_text() => a,
+    vk_number() => match b {
+      vk_general() => a,
+      vk_char() => vk_int(),
+      vk_number() | vk_int() | vk_float() | vk_text() => b
+    },
+    vk_char() => match b {
+      vk_int() | vk_number() => vk_int(),
+      vk_general() | vk_char() | vk_float() | vk_text() => a
+    },
     vk_general() => b
   }
 }
@@ -115,10 +143,25 @@ test merge_kind_keeps_what_decides_more {
   merge_kind(vk_number(), vk_float()) == vk_float() and merge_kind(vk_int(), vk_number()) == vk_int()
     and merge_kind(vk_number(), vk_general()) == vk_number() and merge_kind(vk_general(), vk_number()) == vk_number()
 }
+test merge_kind_makes_a_character_used_as_a_number_an_integer {
+  merge_kind(vk_char(), vk_int()) == vk_int() and merge_kind(vk_int(), vk_char()) == vk_int()
+    and merge_kind(vk_char(), vk_number()) == vk_int() and merge_kind(vk_number(), vk_char()) == vk_int()
+    and merge_kind(vk_char(), vk_general()) == vk_char() and merge_kind(vk_general(), vk_char()) == vk_char()
+}
 
-fn are_unlike_numbers(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> bool {
-  (a == vk_int@compiler/check/context() and b == vk_float@compiler/check/context())
-    or (a == vk_float@compiler/check/context() and b == vk_int@compiler/check/context())
+fn can_be_one_type(a: var_kind@compiler/check/context, b: var_kind@compiler/check/context) -> bool {
+  match a {
+    vk_general() => true,
+    vk_text() => b == vk_text@compiler/check/context() or b == vk_general@compiler/check/context(),
+    vk_int() | vk_char() => b != vk_text@compiler/check/context() and b != vk_float@compiler/check/context(),
+    vk_float() => b == vk_float@compiler/check/context() or b == vk_number@compiler/check/context() or b == vk_general@compiler/check/context(),
+    vk_number() => b != vk_text@compiler/check/context()
+  }
+}
+test can_be_one_type_keeps_text_characters_and_floats_apart {
+  can_be_one_type(vk_char(), vk_int()) and can_be_one_type(vk_number(), vk_char()) and can_be_one_type(vk_text(), vk_general())
+    and not can_be_one_type(vk_text(), vk_char()) and not can_be_one_type(vk_char(), vk_text()) and not can_be_one_type(vk_char(), vk_float())
+    and not can_be_one_type(vk_float(), vk_int()) and not can_be_one_type(vk_number(), vk_text())
 }
 
 fn merged_bound_at(target: var_info@compiler/check/context, other: var_info@compiler/check/context, at: pos@compiler/source) -> option[pos@compiler/source] {
@@ -128,10 +171,10 @@ fn merged_bound_at(target: var_info@compiler/check/context, other: var_info@comp
       some(_) => other.bound_at,
       none() => match target.kind {
         vk_general() => match other.kind {
-          vk_int() | vk_float() | vk_number() => some(value: at),
+          vk_int() | vk_float() | vk_number() | vk_text() | vk_char() => some(value: at),
           vk_general() => none()
         },
-        vk_int() | vk_float() | vk_number() => none()
+        vk_int() | vk_float() | vk_number() | vk_text() | vk_char() => none()
       }
     }
   }
@@ -148,13 +191,17 @@ fn bind_var_to_concrete(self: solver@compiler/check/context, id: i64, t: itype@c
     vk_int() => if t.is_fixed_int() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
     vk_float() => if t.is_fixed_float() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
     vk_number() => if t.is_fixed_int() or t.is_fixed_float() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
+    vk_text() => if t.is_fixed_text() { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
+    vk_char() => if t.is_fixed_int() or t == iv_fixed(t: t_char()) { self.bound_to(id, t, at) } else { u_mismatch(decided_at: info.bound_at) },
     vk_general() => if self.contains_var(id, t) { u_occurs() } else { self.bound_to(id, t, at) }
   }
 }
 
 fn bind_two_vars(self: solver@compiler/check/context, a: i64, b: i64, at: pos@compiler/source) -> unify_res@compiler/check/context {
   if a == b { u_ok(state: self) }
-  else if are_unlike_numbers(self.var_of(a).kind, self.var_of(b).kind) { u_mismatch(decided_at: none()) }
+  else if not can_be_one_type(self.var_of(a).kind, self.var_of(b).kind) {
+    u_mismatch(decided_at: first_decided(self.var_of(a).bound_at, self.var_of(b).bound_at))
+  }
   else {
     let ia = self.var_of(a);
     let ib = self.var_of(b);
@@ -324,9 +371,13 @@ pub fn unify_assign(self: solver@compiler/check/context, at: pos@compiler/source
       u_occurs() => self.with_error(at, what ++ " has an infinite type"),
       u_mismatch(decided) => self.with_error(at,
         what ++ " must be " ++ self.itype_name(want) ++ " but is " ++ self.itype_name(got)
-          ++ mismatch_suffix(at, decided))
+          ++ conversion_hint(self.resolve(want), self.resolve(got)) ++ mismatch_suffix(at, decided))
     }
   }
+}
+
+fn conversion_hint(want: itype@compiler/check/context, got: itype@compiler/check/context) -> bytes {
+  if want == iv_fixed(t: t_bytes()) and got == iv_fixed(t: t_string()) { ", so convert it with '.to_bytes()'" } else { "" }
 }
 
 fn is_occurs(self: unify_res@compiler/check/context) -> bool {

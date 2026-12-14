@@ -95,6 +95,7 @@ fn evaluated_note_kind(self: map[bytes, const_decl@compiler/source], n: note_dec
           some(num) => nk_int(value: num),
           none() => fail@compiler/report(n.at, "note '" ++ n.name ++ "' integer value does not fit in i64")
         },
+        cv_char(value, _) => nk_int(value: value),
         cv_float(_, _) => fail@compiler/report(n.at, "note '" ++ n.name ++ "' is a float, but a note holds bytes, an integer or a bool")
       }
     },
@@ -167,7 +168,7 @@ fn not_constant_part(self: const_decl@compiler/source, at: pos@compiler/source) 
 pub fn closed_const_expr(self: map[bytes, const_decl@compiler/source], c: const_decl@compiler/source, e: expr@compiler/source,
   visiting: list[bytes], load_embed: fn(pos@compiler/source, bytes) -> bytes) -> expr@compiler/source {
   match e.kind {
-    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) => e,
+    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) => e,
     e_var(name) => match self.value_of(name) {
       none() => e,
       some(found) => located@compiler/check/context(e.at, self.const_value_of(found, visiting, load_embed))
@@ -207,7 +208,7 @@ fn embedded(self: const_decl@compiler/source, e: expr@compiler/source, args: lis
   match args {
     nil() => fail@compiler/report(e.at, embed_path_error),
     cons(head, tail) =>
-      if tail.len() != 0 or no_context().check_expr(empty_map(), head) != t_bytes() {
+      if tail.len() != 0 or no_context().check_expr(empty_map(), head) != undecided_text@compiler/source() {
         fail@compiler/report(e.at, embed_path_error)
       } else {
         let path = self.evaluated(head).bytes_of();
@@ -237,6 +238,7 @@ pub fn const_value_of(self: map[bytes, const_decl@compiler/source], c: const_dec
 fn int_of(self: const_value@compiler/check/context) -> exact_int@compiler/source {
   match self {
     cv_int(value, _, _) => value,
+    cv_char(value, _) => value.exact_from_int@compiler/source(),
     cv_float(_, _) => panic("a checked constant used a float as an int"),
     cv_bool(_) => panic("a checked constant used a bool as an int"),
     cv_bytes(_) => panic("a checked constant used bytes as an int")
@@ -245,7 +247,7 @@ fn int_of(self: const_value@compiler/check/context) -> exact_int@compiler/source
 
 fn bool_of(self: const_value@compiler/check/context) -> bool {
   match self {
-    cv_int(_, _, _) | cv_float(_, _) => panic("a checked constant used a number as a bool"),
+    cv_int(_, _, _) | cv_float(_, _) | cv_char(_, _) => panic("a checked constant used a number as a bool"),
     cv_bool(value) => value,
     cv_bytes(_) => panic("a checked constant used bytes as a bool")
   }
@@ -253,7 +255,7 @@ fn bool_of(self: const_value@compiler/check/context) -> bool {
 
 fn bytes_of(self: const_value@compiler/check/context) -> bytes {
   match self {
-    cv_int(_, _, _) | cv_float(_, _) => panic("a checked constant used a number as bytes"),
+    cv_int(_, _, _) | cv_float(_, _) | cv_char(_, _) => panic("a checked constant used a number as bytes"),
     cv_bool(_) => panic("a checked constant used a bool as bytes"),
     cv_bytes(text) => text
   }
@@ -261,25 +263,16 @@ fn bytes_of(self: const_value@compiler/check/context) -> bytes {
 
 fn values_equal(a: const_value@compiler/check/context, b: const_value@compiler/check/context) -> bool {
   match a {
-    cv_int(va, _, _) => match b {
-      cv_int(vb, _, _) => va.exact_cmp(vb) == 0,
-      cv_float(_, _) | cv_bool(_) | cv_bytes(_) => false
-    },
+    cv_int(_, _, _) | cv_char(_, _) => a.int_of().exact_cmp(b.int_of()) == 0,
     cv_float(_, _) => panic("a checked constant compared floats"),
-    cv_bool(va) => match b {
-      cv_bool(vb) => va == vb,
-      cv_int(_, _, _) | cv_float(_, _) | cv_bytes(_) => false
-    },
-    cv_bytes(ta) => match b {
-      cv_bytes(tb) => ta == tb,
-      cv_int(_, _, _) | cv_float(_, _) | cv_bool(_) => false
-    }
+    cv_bool(va) => va == b.bool_of(),
+    cv_bytes(ta) => ta == b.bytes_of()
   }
 }
 
 fn values_order(self: const_value@compiler/check/context, b: const_value@compiler/check/context) -> i64 {
   match self {
-    cv_int(value, _, _) => value.exact_cmp(b.int_of()),
+    cv_int(_, _, _) | cv_char(_, _) => self.int_of().exact_cmp(b.int_of()),
     cv_float(_, _) => panic("a checked constant ordered a float"),
     cv_bool(_) => panic("a checked constant ordered a bool"),
     cv_bytes(text) =>
@@ -327,7 +320,7 @@ fn const_shr(a: exact_int@compiler/source, count: i64) -> const_value@compiler/c
 fn float_of(self: const_value@compiler/check/context) -> option[written_float@compiler/source] {
   match self {
     cv_float(value, _) => some(value: value),
-    cv_int(_, _, _) | cv_bool(_) | cv_bytes(_) => none()
+    cv_int(_, _, _) | cv_bool(_) | cv_bytes(_) | cv_char(_, _) => none()
   }
 }
 
@@ -372,14 +365,48 @@ fn float_binary_value(self: const_decl@compiler/source, at: pos@compiler/source,
 fn negated(self: const_value@compiler/check/context) -> const_value@compiler/check/context {
   match self {
     cv_float(value, shown) => cv_float(value: wf_negated@compiler/source(of: value), shown: shown),
-    cv_int(_, _, _) | cv_bool(_) | cv_bytes(_) => exact_int_val(self.int_of().exact_neg())
+    cv_int(_, _, _) | cv_bool(_) | cv_bytes(_) | cv_char(_, _) => exact_int_val(self.int_of().exact_neg())
   }
 }
 
-fn binary_value(self: const_decl@compiler/source, at: pos@compiler/source, op: binop@compiler/source, a: const_value@compiler/check/context, b: const_value@compiler/check/context) -> const_value@compiler/check/context {
+fn as_number(self: const_value@compiler/check/context, at: pos@compiler/source) -> const_value@compiler/check/context {
+  match self {
+    cv_char(value, written) => {
+      check_ascii@compiler/check/func/finalize(at, value, written);
+      exact_int_val(value.exact_from_int@compiler/source())
+    },
+    cv_int(_, _, _) | cv_float(_, _) | cv_bool(_) | cv_bytes(_) => self
+  }
+}
+test as_number_refuses_a_character_beyond_ascii
+  stops "'\xC3\xA9' is not an ASCII character, so it is a char and cannot be used as a number" {
+  cv_char@compiler/check/context(value: 0xE9, written: "'\xC3\xA9'").as_number(pos@compiler/source(file: "a.qdx", line: 1, col: 1))
+}
+
+fn is_char(self: const_value@compiler/check/context) -> bool {
+  match self {
+    cv_char(_, _) => true,
+    cv_int(_, _, _) | cv_float(_, _) | cv_bool(_) | cv_bytes(_) => false
+  }
+}
+
+fn compares(self: binop@compiler/source) -> bool {
+  match self {
+    op_compare(_, _) => true,
+    op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_append(_) | op_and() | op_or() | op_bit_and() | op_bit_or() | op_bit_xor()
+      | op_shift_left() | op_shift_right() | op_shift_right_zero() => false
+  }
+}
+
+fn binary_value(self: const_decl@compiler/source, op: binop@compiler/source, left: expr@compiler/source,
+  right: expr@compiler/source) -> const_value@compiler/check/context {
+  let a = self.evaluated(left);
+  let b = self.evaluated(right);
   match a.float_of() {
-    some(left) => self.float_binary_value(at, op, left, b.float_of().unwrap()),
-    none() => self.exact_binary_value(at, op, a, b)
+    some(value) => self.float_binary_value(right.at, op, value, b.float_of().unwrap()),
+    none() =>
+      if op.compares() and a.is_char() and b.is_char() { self.exact_binary_value(right.at, op, a, b) }
+      else { self.exact_binary_value(right.at, op, a.as_number(left.at), b.as_number(right.at)) }
   }
 }
 
@@ -422,12 +449,12 @@ pub fn evaluated(self: const_decl@compiler/source, e: expr@compiler/source) -> c
     e_float(value, shown) => cv_float(value: value, shown: shown),
     e_bool(value) => cv_bool(value: value),
     e_bytes(text) => cv_bytes(text: text),
+    e_char(value, written) => cv_char(value: value, written: written),
     e_var(name) => panic("a checked constant kept a name"),
-    e_neg(operand) => self.evaluated(operand).negated(),
-    e_complement(operand) => exact_int_val(self.evaluated(operand).int_of().exact_bit_not()),
+    e_neg(operand) => self.evaluated(operand).as_number(operand.at).negated(),
+    e_complement(operand) => exact_int_val(self.evaluated(operand).as_number(operand.at).int_of().exact_bit_not()),
     e_not(operand) => cv_bool(value: not self.evaluated(operand).bool_of()),
-    e_binary(op, left, right) =>
-      self.binary_value(right.at, op, self.evaluated(left), self.evaluated(right)),
+    e_binary(op, left, right) => self.binary_value(op, left, right),
     e_if(_, _, _) | e_call(_, _, _, _, _) | e_make(_, _, _) | e_update(_, _)
       | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _)
       | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _)
@@ -459,7 +486,7 @@ fn embed_paths_in_expr(self: map[bytes, const_decl@compiler/source], c: const_de
   e: expr@compiler/source, acc: list[bytes], load_embed: fn(pos@compiler/source, bytes) -> bytes,
   dir_of: fn(bytes) -> bytes) -> list[bytes] {
   match e.kind {
-    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_var(_) => acc,
+    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) => acc,
     e_neg(operand) | e_complement(operand) | e_not(operand) =>
       self.embed_paths_in_expr(c, operand, acc, load_embed, dir_of),
     e_binary(_, left, right) =>

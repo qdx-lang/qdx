@@ -105,6 +105,22 @@ fn int_receiver_defaulted(self: solver@compiler/check/context, items: list[defer
   }
 }
 
+fn text_receiver_settled(self: solver@compiler/check/context, items: list[deferred_item@compiler/check/context]) -> defaulted_got {
+  match items {
+    nil() => defaulted_got(changed: false, state: self),
+    cons(head, tail) => match head {
+      df_dot_call(at, ctx, _, _, _, head_typed, _, name, _, _, _, _) =>
+        match ctx.literal_receiver@compiler/check/func/infer(self.kind_of@compiler/check/func/unify(head_typed.type), name) {
+          some(t) => defaulted_got(changed: true, state: self.unify_assign@compiler/check/func/unify(at, "value before the dot", head_typed.type, iv_fixed(t: t))),
+          none() => self.text_receiver_settled(tail)
+        },
+      df_field(_, _, _, _, _, _, _) | df_update(_, _, _, _, _, _, _, _, _) | df_match(_, _, _, _, _, _, _, _, _)
+        | df_append(_, _, _, _, _, _, _, _, _, _, _) | df_try(_, _, _, _, _, _)
+        | df_call_indirect(_, _, _, _, _, _, _, _) | df_tuple_index(_, _, _, _, _, _) => self.text_receiver_settled(tail)
+    }
+  }
+}
+
 fn float_kind_with(self: context@compiler/check/context, name: bytes) -> float_kind@compiler/source {
   float_kinds@compiler/source().first_where(|kind| self.has_function_for(kind, name)).unwrap_or(fk_f64@compiler/source())
 }
@@ -115,21 +131,31 @@ fn has_function_for(self: context@compiler/check/context, kind: float_kind@compi
 
 pub fn solve_all(self: solver@compiler/check/context) -> solver@compiler/check/context {
   let after_pass = self.resolve_deferred_loop();
-  let floats = after_pass.float_receiver_settled(after_pass.deferred);
-  if floats.changed { floats.state.solve_all() }
+  match after_pass.deferred {
+    nil() => after_pass.solved_with_defaults(),
+    cons(_, _) => {
+      let settled = after_pass.one_receiver_settled();
+      if settled.changed { settled.state.solve_all() } else { after_pass.solved_with_defaults() }
+    }
+  }
+}
+
+fn one_receiver_settled(self: solver@compiler/check/context) -> defaulted_got {
+  let texts = self.text_receiver_settled(self.deferred);
+  if texts.changed { texts }
   else {
-    let settled = after_pass.int_receivers_settled(after_pass.deferred);
-    if settled.changed { settled.state.solve_all() }
+    let floats = self.float_receiver_settled(self.deferred);
+    if floats.changed { floats }
     else {
-      let defaulted = after_pass.int_receiver_defaulted(after_pass.deferred);
-      if defaulted.changed { defaulted.state.solve_all() } else { after_pass.solved_with_defaults() }
+      let ints = self.int_receivers_settled(self.deferred);
+      if ints.changed { ints } else { self.int_receiver_defaulted(self.deferred) }
     }
   }
 }
 
 fn solved_with_defaults(self: solver@compiler/check/context) -> solver@compiler/check/context {
   let after_pass = self;
-  let defaulted = after_pass.default_number_vars();
+  let defaulted = after_pass.default_literal_vars();
   let next_state = match defaulted.state.deferred {
     nil() => defaulted.state,
     cons(_, _) =>
@@ -144,28 +170,30 @@ fn defaulted_to(self: solver@compiler/check/context, id: i64, t: ty@compiler/sou
   self with { vars: self.vars.with_entry(id, self.var_of(id) with { bound: some(value: iv_fixed(t: t)) }) }
 }
 
-fn default_number_vars_from(self: solver@compiler/check/context, id: i64, changed: bool) -> defaulted_got {
+fn default_literal_vars_from(self: solver@compiler/check/context, id: i64, changed: bool) -> defaulted_got {
   if id == self.next { defaulted_got(changed: changed, state: self) }
   else {
     let info = self.var_of(id);
     match info.bound {
-      some(_) => self.default_number_vars_from(id + 1, changed),
+      some(_) => self.default_literal_vars_from(id + 1, changed),
       none() => match info.kind {
-        vk_general() => self.default_number_vars_from(id + 1, changed),
-        vk_int() | vk_number() => self.defaulted_to(id, t_i64@compiler/source()).default_number_vars_from(id + 1, true),
-        vk_float() => self.defaulted_to(id, t_float@compiler/source(kind: fk_f64@compiler/source())).default_number_vars_from(id + 1, true)
+        vk_general() => self.default_literal_vars_from(id + 1, changed),
+        vk_int() | vk_number() => self.defaulted_to(id, t_i64@compiler/source()).default_literal_vars_from(id + 1, true),
+        vk_float() => self.defaulted_to(id, t_float@compiler/source(kind: fk_f64@compiler/source())).default_literal_vars_from(id + 1, true),
+        vk_text() => self.defaulted_to(id, undecided_text@compiler/source()).default_literal_vars_from(id + 1, true),
+        vk_char() => self.defaulted_to(id, undecided_char@compiler/source()).default_literal_vars_from(id + 1, true)
       }
     }
   }
 }
 
-fn default_number_vars(self: solver@compiler/check/context) -> defaulted_got {
-  self.default_number_vars_from(0, false)
+fn default_literal_vars(self: solver@compiler/check/context) -> defaulted_got {
+  self.default_literal_vars_from(0, false)
 }
-test default_number_vars_makes_an_undecided_float_literal_an_f64 {
+test default_literal_vars_makes_an_undecided_float_literal_an_f64 {
   let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
   let literal = empty_solver@compiler/check/context().fresh_var@compiler/check/func/unify(vk_float(), o_float(at: at));
-  let solved = literal.state.default_number_vars();
+  let solved = literal.state.default_literal_vars();
   solved.changed == true and solved.state.concrete_ty(iv_var(id: literal.id)) == t_float@compiler/source(kind: fk_f64@compiler/source())
 }
 test unify_resolves_chained_vars_and_defaults_int {
@@ -173,8 +201,8 @@ test unify_resolves_chained_vars_and_defaults_int {
   let r1 = empty_solver@compiler/check/context().fresh_var@compiler/check/func/unify(vk_general(), o_empty_list(at: at));
   let r2 = r1.state.fresh_var@compiler/check/func/unify(vk_int(), o_int(at: at));
   let merged = r2.state.unify_assign@compiler/check/func/unify(at, "test", iv_var(id: r1.id), iv_var(id: r2.id));
-  let solved = merged.default_number_vars();
-  let unchanged = empty_solver@compiler/check/context().default_number_vars();
+  let solved = merged.default_literal_vars();
+  let unchanged = empty_solver@compiler/check/context().default_literal_vars();
   unchanged.changed == false
     and solved.changed == true and solved.state.concrete_ty(iv_var(id: r1.id)) == t_i64@compiler/source()
     and solved.state.concrete_ty(iv_var(id: r2.id)) == t_i64@compiler/source()
@@ -188,7 +216,7 @@ fn with_unresolved(self: solver@compiler/check/context, origin: var_origin@compi
       "type parameter '" ++ param ++ "' of '" ++ owner ++ "' is not known here. Write it in brackets after '"
         ++ owner ++ "'"),
     o_result(at) => self.with_error@compiler/check/func/unify(at, "the type of this expression is not known here"),
-    o_int(_) | o_float(_) => panic("a number literal variable was left unresolved")
+    o_int(_) | o_float(_) | o_text(_) => panic("a literal variable was left unresolved")
   }
 }
 
