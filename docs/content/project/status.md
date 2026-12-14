@@ -3,7 +3,7 @@ title: Status
 weight: 1
 ---
 
-What exists and what does not. These pages describe the `main` branch as of 13 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
+What exists and what does not. These pages describe the `main` branch as of 14 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
 If something is not listed under "Works today", assume it does not exist, even if another language has it.
 
@@ -43,6 +43,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - A profile of every region's memory use, with `--profile-regions`.
 - An exact count of the instructions a program runs, with `--count-instructions`.
 - Deterministic benchmarking (`qdx bench`) of ordinary programs through `measure@std/bench` and `chosen_size@std/bench`, exact instruction, instruction-class and heap baselines (`--save`, `--compare`, `--fail-on-regression`), and pinned wall-clock timing (`--time`, `--layout-seeds`, `--pin-cpu`).
+- Local libraries copied into `build/libs/` and pinned in `qdx.lock` (`qdx add`, `qdx update`, `qdx verify`), and external commands found on `PATH` as `qdx-<name>`.
 - A build program in qdx that rebuilds the compiler, checks it reproduces itself, and runs the tests and every example in these pages.
 
 **The standard library**
@@ -75,7 +76,7 @@ These are intended, and nothing below works today.
 
 **The toolchain**
 
-- Pinned libraries in `build/libs/` with `qdx.lock`.
+- Remote libraries fetched over the network with `qdx add`.
 - Commands that let the tool itself describe the language, such as its grammar, its built-ins, and why a given program was rejected.
 - A debugger.
 - Any target other than `x86_64-linux` and `x86_64-windows`. On `x86_64-linux`, qdx supports an x86-64-v3 processor with Linux 5.14 or later, and a program on an older machine stops with a message where it first falls short.
