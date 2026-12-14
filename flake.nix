@@ -52,6 +52,7 @@
         "library/traits"
         "library/collections"
         "library/io"
+        "library/json"
         "library/testing"
         "library/system"
         "errors/_index"

@@ -1,6 +1,6 @@
 # Strings and characters (`S5`)
 
-Status: built, 14 December 2026, and documented in `docs/content/language/types.md`, `docs/content/library/text.md` and `docs/content/library/io.md`. The library, the compiler, `tasks` and the examples use the types. What is left of this document is what JSON gets from them, for `std/encoding/json` in `manifest.md`. The problem below describes qdx as it was before.
+Status: built, 14 December 2026, and documented in `docs/content/language/types.md`, `docs/content/library/text.md` and `docs/content/library/io.md`. The library, the compiler, `tasks` and the examples use the types. `std/encoding/json` is built on them. The problem below describes qdx as it was before.
 
 `string` becomes the type of text everywhere: in literals, in the library, in the compiler and in every example. `bytes` becomes the type of raw data. `char` is one character.
 
@@ -166,10 +166,6 @@ A literal whose place already decides its type needs no type variable, as with n
 ## What the move cost
 
 Measured on 14 December 2026, `==`, `++` and `len` run the same number of instructions on both types. A `slice` of 16 bytes runs 130 on a `string` and 54 on `bytes`, because it tests that both ends are between characters. The compiler builds itself in about 3% more time than before the move, with 0.4% more memory.
-
-## Order of work
-
-1. **`std/encoding/json`,** as step 1 of `manifest.md`.
 
 ## Sources
 

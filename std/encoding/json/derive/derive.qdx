@@ -1,0 +1,224 @@
+pub record misfit { path: string, problem: mismatch@std/encoding/json/value }
+
+fn joined_path(first: string, rest: string) -> string {
+  if rest == "" or rest.starts_with("[") { first ++ rest } else { first ++ "." ++ rest }
+}
+test joined_path_puts_a_dot_only_before_a_key {
+  joined_path("home", "") == "home" and joined_path("home", "y") == "home.y" and joined_path("items", "[2].x") == "items[2].x"
+    and joined_path("[2]", "x") == "[2].x"
+}
+
+fn placed_here[T](found: result[T, mismatch@std/encoding/json/value]) -> result[T, misfit] {
+  found.mapped_err(|problem| misfit(path: "", problem: problem))
+}
+
+fn below[T](self: result[T, misfit], step: string) -> result[T, misfit] {
+  self.mapped_err(|inner| inner with { path: joined_path(step, inner.path) })
+}
+
+const key_note = "json"
+
+fn key_of(name: string, notes: list[note]) -> string { notes.note_text_of(key_note).unwrap_or(name) }
+
+fn note_problem(name: string, notes: list[note], taken: list[string]) -> string {
+  if notes.has_note(key_note) and notes.note_text_of(key_note) == none() {
+    "the note 'json' on '" ++ name ++ "' is the key it has in JSON, as in #[json = \"key\"]"
+  }
+  else if taken.contains(key_of(name, notes)) { "'" ++ key_of(name, notes) ++ "' is the key of two fields in JSON, so give one of them another with #[json = \"key\"]" }
+  else { "" }
+}
+test note_problem_refuses_a_key_that_is_not_text_or_is_taken {
+  note_problem("a", [], ["b"]) == "" and note_problem("a", [note(name: "json", value: note_int(value: 1))], []) != ""
+    and note_problem("a", [note(name: "json", value: note_text(value: "b"))], ["b"]) != ""
+}
+
+const fields_in_a_union = "a union whose cases have fields has no one form in JSON, so write an impl of 'json_readable' and 'json_writable' for it"
+
+const no_names_in_a_tuple = "a tuple has no names for its values in JSON, so declare a record for it"
+
+fn case_called[T](key: string, index: i64) -> option[i64] {
+  if index >= case_count[T]() { none() }
+  else if key_of(case_name_at[T](index), case_notes_at[T](index)) == key { some(value: index) }
+  else { case_called[T](key, index + 1) }
+}
+
+fn known_only(members: map[string, json@std/encoding/json/value], keys: list[string]) -> result[(), misfit] {
+  match members.entries().first_where(|member| not keys.contains(member.key)) {
+    none() => ok(value: ()),
+    some(member) => err(error: misfit(path: member.key, problem: unknown_key@std/encoding/json/value()))
+  }
+}
+
+fn read_member[explicit T: json_readable](members: map[string, json@std/encoding/json/value], key: string) -> result[T, misfit] {
+  match members.value_of(key) {
+    some(value) => read_value[T](value).below(key),
+    none() => when_missing[T]().ok_or(misfit(path: key, problem: missing_key@std/encoding/json/value()))
+  }
+}
+
+pub trait json_readable {
+  fn when_missing() -> option[self] derived { none() }
+
+  fn read_value(value: json@std/encoding/json/value) -> result[self, misfit] derived {
+    if case_name_at[self](0) == "" { refuse(no_names_in_a_tuple) };
+    let is_record = case_name_at[self](0) == type_name[self]();
+    let members = if is_record { placed_here(value.as_object())? } else { empty_map() };
+    let index = if is_record { 0 } else {
+      let key = placed_here(value.as_string())?;
+      case_called[self](key, 0).ok_or(misfit(path: "", problem: unknown_case@std/encoding/json/value(found: key)))?
+    };
+    let keys: list[string] = [];
+    let built = build_case[self](index, keys, |taken, field| {
+      if not is_record { refuse(fields_in_a_union) };
+      let problem = note_problem(field.name, field.notes, taken);
+      if problem != "" { refuse(problem) };
+      let key = key_of(field.name, field.notes);
+      part(value: read_member[field.type](members, key)?, state: cons(head: key, tail: taken))
+    }, || { panic("a case of a union was lost") });
+    known_only(members, built.state)?;
+    ok(value: built.value)
+  }
+}
+
+pub trait json_writable {
+  fn to_value(self) -> json@std/encoding/json/value derived {
+    if case_name_at[self](0) == "" { refuse(no_names_in_a_tuple) };
+    let is_record = case_name_at[self](0) == type_name[self]();
+    let nothing: map[string, json@std/encoding/json/value] = empty_map();
+    let keys: list[string] = [];
+    let written = self.fold_fields(part(value: nothing, state: keys), |done, field| {
+      if not is_record { refuse(fields_in_a_union) };
+      let problem = note_problem(field.name, field.notes, done.state);
+      if problem != "" { refuse(problem) };
+      let key = key_of(field.name, field.notes);
+      part(value: done.value.with_entry(key, field.value.to_value()), state: cons(head: key, tail: done.state))
+    });
+    if is_record { json_object(members: written.value) }
+    else { json_string(value: key_of(self.case_name(), self.case_notes())) }
+  }
+}
+
+impl json_readable for json@std/encoding/json/value {
+  fn when_missing() -> option[json@std/encoding/json/value] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[json@std/encoding/json/value, misfit] { ok(value: value) }
+}
+
+impl json_writable for json@std/encoding/json/value {
+  fn to_value(self: json@std/encoding/json/value) -> json@std/encoding/json/value { self }
+}
+
+impl[T: integer] json_readable for T {
+  fn when_missing() -> option[T] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[T, misfit] { placed_here(value.as_number[T]()) }
+}
+
+impl[T: integer] json_writable for T {
+  fn to_value(self: T) -> json@std/encoding/json/value { json_of_number@std/encoding/json/value(self) }
+}
+
+impl[T: float] json_readable for T {
+  fn when_missing() -> option[T] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[T, misfit] { placed_here(value.as_number[T]()) }
+}
+
+impl[T: float] json_writable for T {
+  fn to_value(self: T) -> json@std/encoding/json/value { json_of_number@std/encoding/json/value(self) }
+}
+
+impl json_readable for bool {
+  fn when_missing() -> option[bool] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[bool, misfit] { placed_here(value.as_bool()) }
+}
+
+impl json_writable for bool {
+  fn to_value(self: bool) -> json@std/encoding/json/value { json_bool(value: self) }
+}
+
+impl json_readable for string {
+  fn when_missing() -> option[string] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[string, misfit] { placed_here(value.as_string()) }
+}
+
+impl json_writable for string {
+  fn to_value(self: string) -> json@std/encoding/json/value { json_string(value: self) }
+}
+
+impl[T: json_readable] json_readable for option[T] {
+  fn when_missing() -> option[option[T]] { some(value: none()) }
+  fn read_value(value: json@std/encoding/json/value) -> result[option[T], misfit] {
+    if value == json_null() { ok(value: none()) } else { ok(value: some(value: read_value[T](value)?)) }
+  }
+}
+
+impl[T: json_writable] json_writable for option[T] {
+  fn to_value(self: option[T]) -> json@std/encoding/json/value {
+    match self {
+      none() => json_null(),
+      some(value) => value.to_value()
+    }
+  }
+}
+
+fn items_read[explicit T: json_readable](items: vec[json@std/encoding/json/value], at: i64, done: vec[T]) -> result[vec[T], misfit] {
+  if at == items.len() { ok(value: done) }
+  else {
+    let item = read_value[T](items.at(at)).below("[" ++ at.to_text() ++ "]")?;
+    items_read[T](items, at + 1, done.pushed(item))
+  }
+}
+
+impl[T: json_readable] json_readable for vec[T] {
+  fn when_missing() -> option[vec[T]] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[vec[T], misfit] {
+    items_read[T](placed_here(value.as_array())?, 0, empty_vec())
+  }
+}
+
+impl[T: json_writable] json_writable for vec[T] {
+  fn to_value(self: vec[T]) -> json@std/encoding/json/value { json_array(items: self.mapped(|item| item.to_value())) }
+}
+
+impl[T: json_readable] json_readable for list[T] {
+  fn when_missing() -> option[list[T]] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[list[T], misfit] {
+    items_read[T](placed_here(value.as_array())?, 0, empty_vec()).mapped(|items| items.to_list())
+  }
+}
+
+impl[T: json_writable] json_writable for list[T] {
+  fn to_value(self: list[T]) -> json@std/encoding/json/value { json_array(items: self.mapped(|item| item.to_value()).to_vec()) }
+}
+
+pub trait json_key {
+  fn from_key(key: string) -> self
+  fn to_key(self) -> string
+}
+
+impl json_key for string {
+  fn from_key(key: string) -> string { key }
+  fn to_key(self: string) -> string { self }
+}
+
+fn members_read[explicit K: json_key + equatable + hashed, explicit V: json_readable](
+  members: list[map_entry[string, json@std/encoding/json/value]], done: map[K, V]) -> result[map[K, V], misfit] {
+  match members {
+    nil() => ok(value: done),
+    cons(head, tail) => {
+      let value = read_value[V](head.value).below(head.key)?;
+      members_read[K, V](tail, done.with_entry(from_key[K](head.key), value))
+    }
+  }
+}
+
+impl[K: json_key + equatable + hashed, V: json_readable] json_readable for map[K, V] {
+  fn when_missing() -> option[map[K, V]] { none() }
+  fn read_value(value: json@std/encoding/json/value) -> result[map[K, V], misfit] {
+    members_read[K, V](placed_here(value.as_object())?.entries(), empty_map())
+  }
+}
+
+impl[K: json_key, V: json_writable] json_writable for map[K, V] {
+  fn to_value(self: map[K, V]) -> json@std/encoding/json/value {
+    json_object(members: self.entries().folded(empty_map(), |done, member| done.with_entry(member.key.to_key(), member.value.to_value())))
+  }
+}
