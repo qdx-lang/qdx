@@ -43,27 +43,47 @@ fn publish_compiler(binary: bytes) -> i64 using (io) {
   0
 }
 
-pub fn build_compiler() -> i64 using (io) {
+pub union bootstrap_plan {
+  bootstrap_done(),
+  bootstrap_needs_stage3(compiler_for_tests: bytes, stage3_cmd: command@std/process)
+}
+
+pub fn prepare_compiler() -> bootstrap_plan using (io) {
   region {
     make_directory@std/io("build");
     let seed = read_file@std/io(committed_compiler).unwrap();
     build_stage(committed_compiler, "build/qdx1");
     let stage1 = read_file@std/io("build/qdx1").unwrap();
     match stage_after(seed, stage1) {
-      stage_fixed() => publish_compiler(stage1),
+      stage_fixed() => { publish_compiler(stage1); bootstrap_done() },
       stage_continue() => {
         build_stage("build/qdx1", "build/qdx2");
         let stage2 = read_file@std/io("build/qdx2").unwrap();
         match stage_after(stage1, stage2) {
-          stage_fixed() => publish_compiler(stage2),
-          stage_continue() => {
-            build_stage("build/qdx2", built_compiler@tasks/report);
-            let stage3 = read_file@std/io(built_compiler@tasks/report).unwrap();
-            panic_if_error@tasks/report(reproduction_error(stage2, stage3))
-          }
+          stage_fixed() => { publish_compiler(stage2); bootstrap_done() },
+          stage_continue() =>
+            bootstrap_needs_stage3(
+              compiler_for_tests: "build/qdx2",
+              stage3_cmd: command_of@std/process("build/qdx2", ["build", "compiler", "-o", built_compiler@tasks/report]))
         }
       }
     }
+  }
+}
+
+pub fn finish_stage3(status_code: i64) -> i64 using (io) {
+  region {
+    panic_if_error@tasks/report(status_error(status_code, format("could not build {}", built_compiler@tasks/report)));
+    let stage2 = read_file@std/io("build/qdx2").unwrap();
+    let stage3 = read_file@std/io(built_compiler@tasks/report).unwrap();
+    panic_if_error@tasks/report(reproduction_error(stage2, stage3))
+  }
+}
+
+pub fn build_compiler() -> i64 using (io) {
+  match prepare_compiler() {
+    bootstrap_done() => 0,
+    bootstrap_needs_stage3(_, cmd) => finish_stage3(cmd.spawn().unwrap().wait().unwrap().code())
   }
 }
 

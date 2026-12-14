@@ -1,30 +1,38 @@
 union pooled_meta {
+  pooled_stage3(),
   pooled_case(item: running_case@tasks/suite),
   pooled_doc(item: doc_job@tasks/docs)
 }
 
-fn run_pooled_checks(self: tally@tasks/report) -> tally@tasks/report using (io) {
-  let compiler = image_at@std/process(built_compiler@tasks/report).unwrap();
+fn run_pooled_checks(self: tally@tasks/report, plan: bootstrap_plan@tasks/bootstrap) -> tally@tasks/report using (io) {
+  let (compiler_path, stage3_jobs) = match plan {
+    bootstrap_done() => (built_compiler@tasks/report, []),
+    bootstrap_needs_stage3(path, cmd) =>
+      (path, [command_job@tasks/report(meta: pooled_stage3(), cmd: cmd)])
+  };
+  let compiler = image_at@std/process(compiler_path).unwrap();
   let cases = collect_case_jobs@tasks/suite(compiler);
   let after_bad = cases.bad.folded(self, |acc, pair| acc.tallied(report_failure@tasks/report(pair.0, pair.1)));
   let case_jobs = cases.jobs.mapped(|j| command_job@tasks/report(meta: pooled_case(item: j.meta), cmd: j.cmd));
-  let doc_jobs = collect_doc_jobs@tasks/docs().mapped(|j| command_job@tasks/report(meta: pooled_doc(item: j.meta), cmd: j.cmd));
-  let results = run_commands@tasks/report(case_jobs ++ doc_jobs, available_cpus@std/process());
+  let doc_jobs = collect_doc_jobs@tasks/docs(compiler_path).mapped(|j| command_job@tasks/report(meta: pooled_doc(item: j.meta), cmd: j.cmd));
+  let results = run_commands@tasks/report(stage3_jobs ++ case_jobs ++ doc_jobs, available_cpus@std/process());
   compiler.close();
   results.folded(after_bad, |acc, res| {
-    let ok = match res.meta {
-      pooled_case(item) => report_case_result@tasks/suite(command_result@tasks/report(meta: item, status: res.status)),
-      pooled_doc(item) => evaluate_doc_result@tasks/docs(command_result@tasks/report(meta: item, status: res.status))
-    };
-    acc.tallied(ok)
+    match res.meta {
+      pooled_stage3() => { finish_stage3@tasks/bootstrap(res.status.code()); acc },
+      pooled_case(item) =>
+        acc.tallied(report_case_result@tasks/suite(command_result@tasks/report(meta: item, status: res.status))),
+      pooled_doc(item) =>
+        acc.tallied(evaluate_doc_result@tasks/docs(command_result@tasks/report(meta: item, status: res.status)))
+    }
   })
 }
 
-fn run_tests() -> tally@tasks/report using (io) {
+fn run_tests(plan: bootstrap_plan@tasks/bootstrap) -> tally@tasks/report using (io) {
   make_directory@std/io("build/tests");
   tally@tasks/report(passed: 0, failed: 0)
+    .run_pooled_checks(plan)
     .check_tests_of_code@tasks/suite()
-    .run_pooled_checks()
     .check_scores_example@tasks/suite()
     .check_programs_build@tasks/suite(["tasks"])
     .check_names_are_documented@tasks/docs()
@@ -33,8 +41,8 @@ fn run_tests() -> tally@tasks/report using (io) {
 }
 
 fn checked() -> i64 using (io) {
-  build_compiler@tasks/bootstrap();
-  let t = run_tests();
+  let plan = prepare_compiler@tasks/bootstrap();
+  let t = run_tests(plan);
   print_part("{}", t.summary_line());
   t.exit_status_of()
 }
