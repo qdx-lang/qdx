@@ -476,7 +476,7 @@ fn named_blocker(self: context@compiler/check/context, t: trait_decl@compiler/so
       unblocked),
     none() => {
       let key = t.name ++ " " ++ name;
-      if visiting.contains(name) or unblocked.value_of(key) != none() { self.args_blocker(t, args, visiting, unblocked) }
+      if visiting.contains(name) or unblocked.value_of(key) != none() { self.type_args_blocker(t, args, visiting, unblocked) }
       else if not t.is_derived_trait() { blocked_by(wanted.no_trait_text(t.name), unblocked) }
       else {
         match self.shape_decl_named(name) {
@@ -485,7 +485,7 @@ fn named_blocker(self: context@compiler/check/context, t: trait_decl@compiler/so
             let inside = self.decl_blocker(t, decl, cons(head: name, tail: visiting), unblocked);
             match inside.reason {
               some(_) => inside with { unblocked: unblocked },
-              none() => self.args_blocker(t, args, visiting, inside.unblocked.with_entry(key, true))
+              none() => self.type_args_blocker(t, args, visiting, inside.unblocked.with_entry(key, true))
             }
           }
         }
@@ -494,11 +494,32 @@ fn named_blocker(self: context@compiler/check/context, t: trait_decl@compiler/so
   }
 }
 
+fn type_args_blocker(self: context@compiler/check/context, t: trait_decl@compiler/source, args: list[ty@compiler/source], visiting: list[bytes],
+  unblocked: map[bytes, bool]) -> blocking {
+  t.traits_wanted_of_params().folded(not_blocked(unblocked), |found, name|
+    if found.reason != none() { found }
+    else {
+      match self.trait_decl_named(name) {
+        none() => found,
+        some(wanted) => self.args_blocker(wanted, args, visiting, found.unblocked)
+      }
+    })
+}
+
+fn traits_wanted_of_params(self: trait_decl@compiler/source) -> list[bytes] {
+  if self.funcs.bodies_look_inside() { [self.name] } else { self.funcs.trait_needs() }
+}
+
 fn decl_blocker(self: context@compiler/check/context, t: trait_decl@compiler/source, decl: shape_decl@compiler/check/context, visiting: list[bytes],
   unblocked: map[bytes, bool]) -> blocking {
   let own = decl.decl_type();
   let hidden = decl.decl_hidden();
-  if hidden.opaque {
+  if not t.funcs.bodies_look_inside() {
+    let bindings = [self_param@compiler/source].bindings_of@compiler/source([own]);
+    self.with_constraints(decl.decl_needs(t)).impl_constraints_blocker(t.funcs.trait_needs().constraints_on@compiler/source(self_param@compiler/source),
+      bindings, [], unblocked.with_entry(t.name ++ " " ++ own.base_name@compiler/check/context(), true))
+  }
+  else if hidden.opaque {
     match hidden.view {
       none() => blocked_by("'" ++ own.type_name() ++ "' is opaque and gives no 'compared as' or 'ordered as' view",
         unblocked),
@@ -526,8 +547,10 @@ fn decl_blocker(self: context@compiler/check/context, t: trait_decl@compiler/sou
 fn constraints_needed(self: list[bytes], t: trait_decl@compiler/source) -> list[type_constraint@compiler/source] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: t.name, tail: t.funcs.trait_needs()).constraints_on@compiler/source(head)
-      ++ tail.constraints_needed(t)
+    cons(head, tail) => {
+      let wanted = if t.funcs.bodies_look_inside() { cons(head: t.name, tail: t.funcs.trait_needs()) } else { t.funcs.trait_needs() };
+      wanted.constraints_on@compiler/source(head) ++ tail.constraints_needed(t)
+    }
   }
 }
 
@@ -566,23 +589,15 @@ fn field_types_blocker(self: context@compiler/check/context, t: trait_decl@compi
     nil() => not_blocked(unblocked),
     cons(head, tail) => {
       let own = self.derive_blocker(t, head.type, visiting, unblocked);
-      match own.reason {
-        some(_) => {
-          let known = match called {
-            some(names) => names,
-            none() => self.called_fields(t, decl)
-          };
-          if known.contains(head.probe_of()) {
-            blocked_by(head.field_text() ++ "which has no " ++ t.name.trait_text(), own.unblocked)
-          }
-          else { self.field_types_blocker(t, decl, tail, visiting, own.unblocked, some(value: known)) }
-        },
-        none() => {
-          let needed = self.needs_blocker(t.funcs.trait_needs(), head, visiting, own.unblocked);
-          match needed.reason {
-            some(_) => needed,
-            none() => self.field_types_blocker(t, decl, tail, visiting, needed.unblocked, called)
-          }
+      let known = if own.reason == none() or called != none() { called } else { some(value: self.called_fields(t, decl)) };
+      if own.reason != none() and known.unwrap_or([]).contains(head.probe_of()) {
+        blocked_by(head.field_text() ++ "which has no " ++ t.name.trait_text(), own.unblocked)
+      }
+      else {
+        let needed = self.needs_blocker(t.funcs.trait_needs(), head, visiting, own.unblocked);
+        match needed.reason {
+          some(_) => needed,
+          none() => self.field_types_blocker(t, decl, tail, visiting, needed.unblocked, known)
         }
       }
     }
@@ -1345,7 +1360,7 @@ pub fn derived_funcs(self: context@compiler/check/context, t: trait_decl@compile
         .bindings_of@compiler/source(cons(head: own, tail: fresh.as_params()));
       let sw = swap(ctx: self, decl: decl, types: b, fields: empty_map(), reflect: true, others: none(),
         part: head.derived_part(), refuse_at: at, probing: false, known: none(), known_field: none());
-      let body = if decl.decl_hidden().opaque { self.view_body(head, decl, at) }
+      let body = if decl.decl_hidden().opaque and t.funcs.bodies_look_inside() { self.view_body(head, decl, at) }
         else { sw.expanded_block(head.derived_block()) };
       let name = head.name.impl_label@compiler/source(decl.decl_label_type()) ++ suffix;
       let made: func@compiler/source = func(at: at, name: name, type_params: decl.decl_params() ++ fresh,
