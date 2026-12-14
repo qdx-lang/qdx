@@ -30,17 +30,8 @@ fn wrapped_type(self: try_shape@compiler/check/checked, inner: ty@compiler/sourc
   else { t_union@compiler/source(name: self.ret_union, args: [inner]) }
 }
 
-fn wrapping(self: try_shape@compiler/check/checked, shapes: shapes@compiler/check/checked) -> try_shape@compiler/check/checked {
-  let read = shapes.made_block_of(self.operand_type, self.ok_index).layout.fields.only_type();
-  let inner = if read.lives_in_ymm() { read } else { t_i64@compiler/source() };
+fn wrapping(self: try_shape@compiler/check/checked, inner: ty@compiler/source) -> try_shape@compiler/check/checked {
   self.unwrapped() with { made_type: self.wrapped_type(inner) }
-}
-
-fn only_type(self: list[field_layout@compiler/check/checked]) -> ty@compiler/source {
-  match self {
-    nil() => panic("'?' reads a case with no value"),
-    cons(only, _) => only.type
-  }
 }
 
 fn find_try(self: expr@compiler/check/checked) -> option[try_shape@compiler/check/checked] {
@@ -51,7 +42,7 @@ fn find_try(self: expr@compiler/check/checked) -> option[try_shape@compiler/chec
       some(sh) => some(value: sh),
       none() => right.find_try()
     },
-    k_if(cond, then_block, else_block) => match cond.find_try() {
+    k_if(cond, then_block, else_block, _) => match cond.find_try() {
       some(sh) => some(value: sh),
       none() => match then_block.find_try_block() {
         some(sh) => some(value: sh),
@@ -61,8 +52,8 @@ fn find_try(self: expr@compiler/check/checked) -> option[try_shape@compiler/chec
     k_call(_, _, args) | k_builtin(_, args) | k_world(_, _, _, _, args) => args.find_try_exprs(),
     k_call_indirect(callee, args, _) | k_call_poly(callee, _, _, args, _) => cons(head: callee, tail: args).find_try_exprs(),
     k_make(_, _, fields) => fields.find_try_placed(),
-    k_block(body) | k_region(body, _) => body.find_try_block(),
-    k_switch(scrutinee, arms, _) => match scrutinee.find_try() {
+    k_block(body, _) | k_region(body, _) => body.find_try_block(),
+    k_switch(scrutinee, arms, _, _) => match scrutinee.find_try() {
       some(sh) => some(value: sh),
       none() => arms.find_try_arms()
     },
@@ -162,8 +153,8 @@ fn plain_atom(self: expr@compiler/check/checked, hashes: function_hashes@compile
       cons(_, _) => none()
     },
     k_neg(_, _) | k_not(_) | k_binary(_, _, _, _, _) | k_cast(_, _, _) | k_compare(_, _, _, _)
-      | k_if(_, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_call_poly(_, _, _, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
-      | k_block(_) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _)
+      | k_if(_, _, _, _) | k_call(_, _, _) | k_call_indirect(_, _, _) | k_call_poly(_, _, _, _, _) | k_builtin(_, _) | k_world(_, _, _, _, _) | k_make(_, _, _)
+      | k_block(_, _) | k_get(_, _, _) | k_region(_, _) | k_switch(_, _, _, _)
       | k_shape(_, _, _) | k_by_type(_, _, _) | k_try(_, _) | k_ambient(_) | k_with(_, _) | k_set(_, _, _) => none()
   }
 }
@@ -316,7 +307,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
       if op == arith_and@compiler/check/checked() or op == arith_or@compiler/check/checked() {
         let target_sh: option[try_shape@compiler/check/checked] = match wrap_ok {
           some(sh) => some(value: sh),
-          none() => if in_tail { none() } else { right.find_try().mapped(|sh| sh.wrapping(env.shapes)) }
+          none() => if in_tail { none() } else { right.find_try().mapped(|sh| sh.wrapping(t_bool@compiler/source())) }
         };
         match target_sh {
           none() => self.valued(v_short@compiler/ir/tree(op: op, left: l, right: right.lower_expr_term(env, none()))),
@@ -344,11 +335,11 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
         none() => v_compare@compiler/ir/tree(op: op, compared: compared, left: l, right: r)
       })
     },
-    k_if(cond, then_block, else_block) => {
+    k_if(cond, then_block, else_block, made_by_all) => {
       let c = cond.lower_atom(env);
       let branch_sh: option[try_shape@compiler/check/checked] = match wrap_ok {
         some(sh) => some(value: sh),
-        none() => if in_tail { none() } else { compound_try_if(then_block, else_block).mapped(|sh| sh.wrapping(env.shapes)) }
+        none() => if in_tail { none() } else { compound_try_if(then_block, else_block).mapped(|sh| sh.wrapping(made_by_all)) }
       };
       let clean_sh: option[try_shape@compiler/check/checked] = match branch_sh {
         none() => none(),
@@ -427,10 +418,10 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
         let block = env.shapes.made_block_of(of, case_index);
         self.valued(v_make@compiler/ir/tree(form: block.form, case_index: case_index, fields: fields.lower_placed(env, block.layout.places())))
       },
-    k_block(body) => {
+    k_block(body, made_by_all) => {
       let body_sh: option[try_shape@compiler/check/checked] = match wrap_ok {
         some(sh) => some(value: sh.unwrapped()),
-        none() => if in_tail { none() } else { body.find_try_block().mapped(|sh| sh.wrapping(env.shapes)) }
+        none() => if in_tail { none() } else { body.find_try_block().mapped(|sh| sh.wrapping(made_by_all)) }
       };
       let made = value@compiler/ir/tree(at: self.at, kind: v_block@compiler/ir/tree(body: body.lower_block(env, body_sh)));
       if in_tail { made } else {
@@ -447,9 +438,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
     k_region(body, kept) => {
       let body_sh: option[try_shape@compiler/check/checked] = match wrap_ok {
         some(sh) => some(value: sh.unwrapped()),
-        none() => if in_tail { none() } else {
-          body.find_try_block().mapped(|sh| sh.unwrapped() with { made_type: sh.wrapped_type(kept) })
-        }
+        none() => if in_tail { none() } else { body.find_try_block().mapped(|sh| sh.wrapping(kept)) }
       };
       let final_kept = match body_sh {
         none() => kept,
@@ -464,11 +453,11 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
         }
       }
     },
-    k_switch(scrutinee, arms, of) => {
+    k_switch(scrutinee, arms, of, made_by_all) => {
       let s = scrutinee.lower_atom(env);
       let arm_sh: option[try_shape@compiler/check/checked] = match wrap_ok {
         some(sh) => some(value: sh.unwrapped()),
-        none() => if in_tail { none() } else { arms.find_try_arms().mapped(|sh| sh.wrapping(env.shapes)) }
+        none() => if in_tail { none() } else { arms.find_try_arms().mapped(|sh| sh.wrapping(made_by_all)) }
       };
       let made = value@compiler/ir/tree(at: self.at, kind: v_switch@compiler/ir/tree(scrutinee: s, arms: arms.lower_arms(env, env.shapes.declared_cases(of), arm_sh)));
       if in_tail { made } else {
