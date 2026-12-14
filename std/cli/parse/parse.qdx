@@ -67,11 +67,15 @@ pub fn jaro_similarity(a: bytes, b: bytes) -> f64 {
   }
 }
 test jaro_similarity_scores_typos_transpositions_and_unrelated_words {
-  jaro_similarity("build", "build") == 1.0
+  jaro_similarity("", "") == 1.0
+    and jaro_similarity("", "a") == 0.0
+    and jaro_similarity("a", "") == 0.0
+    and jaro_similarity("build", "build") == 1.0
     and jaro_similarity("xyz", "run") == 0.0
     and jaro_similarity("rnu", "run") > 0.8
     and jaro_similarity("buld", "build") > 0.9
     and jaro_similarity("--nocache", "--no-cache") > 0.9
+    and jaro_similarity("abcdefghij", "jxxxxxxxxa") == 0.0
 }
 
 fn strip_dashes(self: bytes) -> bytes {
@@ -106,7 +110,8 @@ pub fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], bes
 test best_match_prefers_prefix_or_closest_jaro_and_rejects_unrelated {
   best_match("buld", ["run", "build", "test"], none(), 0.0) == some(value: "build")
     and best_match("rnu", ["run", "build", "test"], none(), 0.0) == some(value: "run")
-    and best_match("--count", ["--count-instructions", "--symbols"], none(), 0.0) == some(value: "--count-instructions")
+    and best_match("--cou", ["--count-instructions", "--symbols"], none(), 0.0) == some(value: "--count-instructions")
+    and best_match("--co", ["--count-instructions", "--symbols"], none(), 0.0) == none()
     and best_match("--apple", ["--save", "--size", "--target"], none(), 0.0) == none()
     and best_match("water", ["build", "update", "clean"], none(), 0.0) == none()
     and best_match("xyz", ["run", "build", "test"], none(), 0.0) == none()
@@ -344,6 +349,46 @@ pub fn parse_single(program_name: bytes, cmd: command_spec@std/cli/types, argume
   let tokens = parse_args_loop(program_name, help, usage, cmd.items, arguments, [], empty_map(), empty_map())?;
   ok(value: matched_command(index: 0, items: cmd.items, tokens: tokens))
 }
+test parse_single_enforces_options_groups_dash_and_errors {
+  let items = [
+    item_spec@std/cli/types(field_name: "src", spelling: "<src>", help: "S.",
+      kind: ik_positional@std/cli/types(required: true, variadic: false, at_least_one: false, value_kind: "text")),
+    item_spec@std/cli/types(field_name: "seed", spelling: "--seed", help: "Seed.",
+      kind: ik_option@std/cli/types(short: "", default_text: none(), value_kind: "int", placeholder: "<int>")),
+    item_spec@std/cli/types(field_name: "mode", spelling: "", help: "", kind: ik_group@std/cli/types(flags: [
+      group_flag@std/cli/types(name: "fast", spelling: "--fast", help: "F."),
+      group_flag@std/cli/types(name: "slow", spelling: "--slow", help: "S.")
+    ])),
+    item_spec@std/cli/types(field_name: "rest", spelling: "<rest>...", help: "R.", kind: ik_after_dash@std/cli/types())
+  ];
+  let cmd = command_spec@std/cli/types(name: "", about: "Tool.", items: items);
+  let ok_run = parse_single("tool", cmd, ["app", "--seed", "7", "--fast", "--fast", "--", "-x"]);
+  let eq_err = parse_single("tool", cmd, ["app", "--seed=7"]);
+  let grp_err = parse_single("tool", cmd, ["app", "--fast", "--slow"]);
+  let int_err = parse_single("tool", cmd, ["app", "--seed", "abc"]);
+  let miss_val = parse_single("tool", cmd, ["app", "--seed"]);
+  let miss_pos = parse_single("tool", cmd, []);
+  let extra_pos = parse_single("tool", cmd, ["app", "extra"]);
+  let help_res = parse_single("tool", cmd, ["-h"]);
+  let help_ok = match help_res {
+    err(o) => match o { parse_help(t) => t.starts_at("tool <src>", 0), parse_error(_) => false },
+    ok(_) => false
+  };
+  let no_dash = command_spec@std/cli/types(name: "", about: "Tool.", items: []);
+  let dash_err = parse_single("tool", no_dash, ["--", "x"]);
+  ok_run == ok(value: matched_command(index: 0, items: items, tokens: parsed_tokens@std/cli/types(
+      positionals: ["app"], trailing: ["-x"],
+      flags: empty_map().with_entry("--fast", true),
+      options: empty_map().with_entry("--seed", "7"))))
+    and eq_err == err(error: parse_error(text: "error: 'tool' takes a space after '--seed'\nwrite '--seed 7'\nusage: tool <src> [--seed <int>] [--fast | --slow] [-- <rest>...]\n"))
+    and grp_err.is_err()
+    and int_err.is_err()
+    and miss_val.is_err()
+    and miss_pos.is_err()
+    and extra_pos.is_err()
+    and dash_err.is_err()
+    and help_ok == true
+}
 
 pub fn parse_multi(program_name: bytes, about: bytes, cmds: list[command_spec@std/cli/types], arguments: list[bytes])
   -> result[matched_command, parse_outcome] {
@@ -372,4 +417,20 @@ pub fn parse_multi(program_name: bytes, about: bytes, cmds: list[command_spec@st
         }
       }
   }
+}
+test parse_multi_routes_help_help_all_and_subcommands {
+  let cmds = [
+    command_spec@std/cli/types(name: "build", about: "Build.", items: []),
+    command_spec@std/cli/types(name: "clean", about: "Clean.", items: [])
+  ];
+  let top = format_top_help@std/cli/help("qdx", "Tools.", cmds);
+  let full = format_full_help@std/cli/help("qdx", "Tools.", cmds);
+  parse_multi("qdx", "Tools.", cmds, []) == err(error: parse_help(text: top))
+    and parse_multi("qdx", "Tools.", cmds, ["-h"]) == err(error: parse_help(text: top))
+    and parse_multi("qdx", "Tools.", cmds, ["--help"]) == err(error: parse_help(text: top))
+    and parse_multi("qdx", "Tools.", cmds, ["--help-all"]) == err(error: parse_help(text: full))
+    and parse_multi("qdx", "Tools.", cmds, ["clean"])
+      == ok(value: matched_command(index: 1, items: [], tokens: parsed_tokens@std/cli/types(
+        positionals: [], trailing: [], flags: empty_map(), options: empty_map())))
+    and parse_multi("qdx", "Tools.", cmds, ["buld"]).is_err()
 }

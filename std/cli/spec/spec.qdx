@@ -104,6 +104,18 @@ pub fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_
   }
 }
 
+test check_scalar_field_enforces_reserved_names_and_default_types {
+  let help = note(name: "help", value: note_text(value: "H."));
+  let text_def = note(name: "default", value: note_text(value: "out"));
+  let int_def = note(name: "default", value: note_int(value: 3));
+  check_scalar_field("help", [help, text_def], "text", false).error == some(value: "'--help' is reserved for help")
+    and check_scalar_field("help_all", [help, text_def], "text", false).error == some(value: "'--help-all' is reserved for help")
+    and check_scalar_field("n", [help, text_def], "int", true).error == some(value: "default for 'n' must be i64, not bytes")
+    and check_scalar_field("o", [help, int_def], "text", false).error == some(value: "default for 'o' must be bytes, not i64")
+    and check_scalar_field("o", [help], "text", false).error != none()
+    and check_scalar_field("o", [help, text_def], "text", false).error == none()
+}
+
 pub fn check_bool_field(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
   let help = notes.note_text_of("help").unwrap_or("");
   let short = short_of@std/cli/types(notes);
@@ -125,6 +137,13 @@ pub fn check_bool_field(name: bytes, notes: list[note]) -> field_spec_result@std
         }
     }
   }
+}
+
+test check_bool_field_rejects_reserved_and_positional_flags {
+  let help = note(name: "help", value: note_text(value: "H."));
+  check_bool_field("help", [help]).error == some(value: "'--help' is reserved for help")
+    and check_bool_field("v", [help, note(name: "positional", value: note_flag())]).error != none()
+    and check_bool_field("verbose", [help]).error == none()
 }
 
 pub fn check_option_field(name: bytes, notes: list[note], opt: choice_spec@std/cli/types) -> field_spec_result@std/cli/types {
@@ -177,6 +196,18 @@ pub fn check_option_field(name: bytes, notes: list[note], opt: choice_spec@std/c
   }
 }
 
+test check_option_field_enforces_optional_and_group_rules {
+  let help = note(name: "help", value: note_text(value: "H."));
+  let text_opt = choice_spec@std/cli/types(is_group: false, value_kind: "text", flags: [], error: none());
+  let grp_opt = choice_spec@std/cli/types(is_group: true, value_kind: "",
+    flags: [group_flag@std/cli/types(name: "fast", spelling: "--fast", help: "F.")], error: none());
+  check_option_field("x", [help, note(name: "default", value: note_text(value: "a"))], text_opt).error != none()
+    and check_option_field("help", [help], text_opt).error == some(value: "'--help' is reserved for help")
+    and check_option_field("m", [note(name: "short", value: note_text(value: "m"))], grp_opt).error != none()
+    and check_option_field("m", [], grp_opt).error == none()
+    and check_option_field("seed", [help], text_opt).error == none()
+}
+
 pub fn check_list_field(name: bytes, notes: list[note], vk: bytes) -> field_spec_result@std/cli/types {
   let help = notes.note_text_of("help").unwrap_or("");
   if help == "" {
@@ -200,6 +231,16 @@ pub fn check_list_field(name: bytes, notes: list[note], vk: bytes) -> field_spec
   } else {
     field_spec_result@std/cli/types(items: [], error: some(value: "list field '" ++ name ++ "' must have #[positional] or #[after_dash]"))
   }
+}
+
+test check_list_field_restricts_after_dash_to_bytes {
+  let help = note(name: "help", value: note_text(value: "H."));
+  let dash = note(name: "after_dash", value: note_flag());
+  let pos = note(name: "positional", value: note_flag());
+  check_list_field("args", [help, dash], "int").error == some(value: "#[after_dash] is only for list[bytes] fields")
+    and check_list_field("args", [help, dash], "text").error == none()
+    and check_list_field("nums", [help, pos], "int").error == none()
+    and check_list_field("nums", [help], "int").error != none()
 }
 
 pub record check_acc {
@@ -277,6 +318,24 @@ pub fn acc_with_items(acc: check_acc, items: list[item_spec@std/cli/types]) -> a
       }
     }
   }
+}
+test acc_with_items_enforces_ordering_uniqueness_and_dash_limits {
+  let req_pos = item_spec@std/cli/types(field_name: "a", spelling: "<a>", help: "A.",
+    kind: ik_positional@std/cli/types(required: true, variadic: false, at_least_one: false, value_kind: "text"));
+  let opt_pos = item_spec@std/cli/types(field_name: "b", spelling: "<b>", help: "B.",
+    kind: ik_positional@std/cli/types(required: false, variadic: false, at_least_one: false, value_kind: "text"));
+  let var_pos = item_spec@std/cli/types(field_name: "c", spelling: "<c>...", help: "C.",
+    kind: ik_positional@std/cli/types(required: false, variadic: true, at_least_one: false, value_kind: "text"));
+  let dash = item_spec@std/cli/types(field_name: "rest", spelling: "<rest>...", help: "R.", kind: ik_after_dash@std/cli/types());
+  let flag = item_spec@std/cli/types(field_name: "v", spelling: "--v", help: "V.", kind: ik_flag@std/cli/types());
+  let grp = item_spec@std/cli/types(field_name: "m", spelling: "", help: "",
+    kind: ik_group@std/cli/types(flags: [group_flag@std/cli/types(name: "v", spelling: "--v", help: "V.")]));
+  acc_with_items(empty_check_acc(), [opt_pos, req_pos]).error == some(value: "required positional 'a' cannot follow an optional positional")
+    and acc_with_items(empty_check_acc(), [var_pos, opt_pos]).error == some(value: "positional 'b' cannot follow a variadic positional")
+    and acc_with_items(empty_check_acc(), [dash, dash]).error == some(value: "a command can have at most one #[after_dash] field")
+    and acc_with_items(empty_check_acc(), [flag, flag]).error == some(value: "duplicate option spelling '--v'")
+    and acc_with_items(empty_check_acc(), [flag, grp]).error == some(value: "duplicate option spelling '--v'")
+    and acc_with_items(empty_check_acc(), [req_pos, opt_pos, var_pos, dash, flag]).error == none()
 }
 
 pub fn find_active_flag(flags: list[group_flag@std/cli/types], active: map[bytes, bool], index: i64) -> i64 {
