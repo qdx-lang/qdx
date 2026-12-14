@@ -21,17 +21,17 @@ In `core/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the o
 fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 
 fn main() -> i64 {
-  print("hex_of: " ++ "\x01\x02".hex_of() ++ "\n");
-  print("quoted: " ++ "a\tb\x01".quoted() ++ "\n");
-  print("slice: " ++ "hello".slice(1, 4) ++ "\n");
-  print("byte_at: " ++ i64("A".byte_at(0)).to_text() ++ "\n");
-  print("byte: " ++ 65.byte() ++ "\n");
-  print("contains: " ++ shown("hello".contains("ell")) ++ "\n");
-  print("ends_with: " ++ shown("game.qdx".ends_with(".qdx")) ++ "\n");
-  print("index_of_byte: " ++ "a=b".index_of_byte('=', 0).to_text() ++ "\n");
-  print("to_text: " ++ (-45).to_text() ++ "\n");
-  print("parse: " ++ ("120".parse().unwrap() + 3).to_text() ++ "\n");
-  print("with_byte_replaced: " ++ "a-b-c".with_byte_replaced('-', '+') ++ "\n")
+  print("hex_of: {}", "\x01\x02".hex_of());
+  print("quoted: {}", "a\tb\x01".quoted());
+  print("slice: {}", "hello".slice(1, 4));
+  print("byte_at: {}", i64("A".byte_at(0)));
+  print("byte: {}", 65.byte());
+  print("contains: {}", shown("hello".contains("ell")));
+  print("ends_with: {}", shown("game.qdx".ends_with(".qdx")));
+  print("index_of_byte: {}", "a=b".index_of_byte('=', 0));
+  print("to_text: {}", -45);
+  print("parse: {}", "120".parse().unwrap() + 3);
+  print("with_byte_replaced: {}", "a-b-c".with_byte_replaced('-', '+'))
 }
 ```
 
@@ -72,13 +72,13 @@ fn main() -> i64 {
   let fitted: option[u8] = wide.try_into();
   let port: u16 = "8080".parse().unwrap();
   let word: u32 = 0x01020304;
-  print("largest: " ++ largest[u16]().to_text() ++ "\n");
-  print("checked_add: " ++ small.checked_add(10).show() ++ "\n");
-  print("saturating_add: " ++ small.saturating_add(10).to_text() ++ "\n");
-  print("try_into: " ++ fitted.show() ++ "\n");
-  print("parse: " ++ port.to_text() ++ "\n");
-  print("to_be_bytes: " ++ word.to_be_bytes().hex_of() ++ "\n");
-  print("u32_be_at: " ++ "\x01\x02\x03\x04".u32_be_at(0).to_text() ++ "\n");
+  print("largest: {}", largest[u16]());
+  print("checked_add: {}", small.checked_add(10).show());
+  print("saturating_add: {}", small.saturating_add(10));
+  print("try_into: {}", fitted.show());
+  print("parse: {}", port);
+  print("to_be_bytes: {}", word.to_be_bytes().hex_of());
+  print("u32_be_at: {}", "\x01\x02\x03\x04".u32_be_at(0));
   0
 }
 ```
@@ -124,14 +124,14 @@ fn main() -> i64 {
   let side = 6.25.sqrt();
   let level: option[u8] = 300.5.try_into();
   let narrow: result[f32, parse_error] = "1e-1".parse();
-  print("round: " ++ side.round().show() ++ "\n");
-  print("half_of: " ++ side.half_of().show() ++ "\n");
-  print("checked_div: " ++ side.checked_div(0.0).show() ++ "\n");
-  print("checked_mul: " ++ side.checked_mul(4.0).show() ++ "\n");
-  print("try_into: " ++ level.show() ++ "\n");
-  print("parse: " ++ narrow.show() ++ "\n");
-  print("show: " ++ (0.1 + 0.2).show() ++ "\n");
-  print("to_bits: " ++ side.to_bits().to_be_bytes().hex_of() ++ "\n");
+  print("round: {}", side.round().show());
+  print("half_of: {}", side.half_of().show());
+  print("checked_div: {}", side.checked_div(0.0).show());
+  print("checked_mul: {}", side.checked_mul(4.0).show());
+  print("try_into: {}", level.show());
+  print("parse: {}", narrow.show());
+  print("show: {}", (0.1 + 0.2).show());
+  print("to_bits: {}", side.to_bits().to_be_bytes().hex_of());
   0
 }
 ```

@@ -13,7 +13,7 @@ Put this in `hello.qdx`.
 
 ```qdx
 fn main() -> i64 {
-  print("hello\n")
+  print("hello")
 }
 ```
 

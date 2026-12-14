@@ -40,9 +40,8 @@ fn text_of(self: list[i64], done: bytes) -> bytes {
 
 fn main() -> i64 {
   let rolls = [3, 5, 6];
-  print(rolls.sum(0).to_text() ++ " /" ++ rolls.doubled().text_of("") ++ " /"
-    ++ rolls.reversed_ints([]).text_of(""));
-  print("\n")
+  print_part("{} /{} /{}", rolls.sum(0), rolls.doubled().text_of(""), rolls.reversed_ints([]).text_of(""));
+  print("")
 }
 ```
 
@@ -83,7 +82,7 @@ fn standing(self: bytes, all: list[result]) -> bytes {
 
 fn main() -> i64 {
   let sheet = [result(player: "mira", points: 17)];
-  print("mira".standing(sheet) ++ "\n" ++ "ines".standing(sheet) ++ "\n")
+  print("{}\n{}", "mira".standing(sheet), "ines".standing(sheet))
 }
 ```
 
@@ -111,7 +110,7 @@ fn split_at_first(self: bytes, separator: u8) -> halves {
 
 fn main() -> i64 {
   let parts = "mira=17".split_at_first('=');
-  print(parts.before ++ " and " ++ parts.after ++ "\n")
+  print("{} and {}", parts.before, parts.after)
 }
 ```
 
@@ -123,13 +122,13 @@ The same shape serves any function that uses up part of its input: return what i
 
 ## Building text
 
-Text is built by joining pieces into new bytes, using `++` for pieces written in the code and `joined` for a list of pieces.
+Text is built with a [template]({{< relref "/library/io#templates" >}}), which `print` writes and `format` gives as bytes. `++` joins two pieces that are already text, and `joined` a list of pieces.
 
 ```qdx
 fn main() -> i64 {
   let names = ["mira", "tomas", "ines"];
-  print("players: " ++ names.sorted().joined(", ") ++ "\n");
-  print("rounds: " ++ 4.to_text() ++ ", best: " ++ 24.to_text() ++ "\n")
+  print("players: {}", names.sorted().joined(", "));
+  print("rounds: {}, best: {}", 4, 24)
 }
 ```
 
@@ -138,7 +137,7 @@ players: ines, mira, tomas
 rounds: 4, best: 24
 ```
 
-One chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes new bytes and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
+One template or chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes new bytes and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
 
 ## Carrying state
 
@@ -187,7 +186,7 @@ fn round_score(first_die: i64, second_die: i64) -> i64 {
 
 fn failure_of(rule: bytes, holds: bool) -> i64 {
   if holds { 0 } else {
-    print("FAIL " ++ rule ++ "\n");
+    print("FAIL {}", rule);
     1
   }
 }

@@ -17,7 +17,7 @@ fn moved_by(self: player, dx: i64) -> player { self with { x: self.x + dx } }
 fn main() -> i64 {
   let mira = player(name: "mira", x: 3, y: 4);
   let later = mira.moved_by(10);
-  print(mira.x.to_text() ++ " " ++ later.show() ++ "\n")
+  print("{} {}", mira.x, later.show())
 }
 ```
 
@@ -33,7 +33,7 @@ record point { x: i64, y: i64 }
 fn main() -> i64 {
   let a = point(x: 1, y: 2);
   let b = point(x: 1, y: 2);
-  print((a == b).show() ++ " " ++ (a == point(x: 2, y: 1)).show() ++ "\n")
+  print("{} {}", (a == b).show(), (a == point(x: 2, y: 1)).show())
 }
 ```
 
@@ -59,7 +59,7 @@ fn area(self: shape) -> i64 {
 
 fn main() -> i64 {
   let shapes = [circle(radius: 5), rectangle(width: 3, height: 4)];
-  print(shapes.mapped(|s| s.area().to_text()).joined(" ") ++ "\n")
+  print("{}", shapes.mapped(|s| s.area().to_text()).joined(" "))
 }
 ```
 

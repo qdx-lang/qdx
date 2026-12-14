@@ -18,7 +18,7 @@ fn main() -> i64 {
   let start = heap_size();
   let total = numbers(100000, []).folded(0, |sum, n| sum + n);
   let kept = heap_size() - start;
-  print(total.to_text() ++ " " ++ kept.to_text() ++ "\n")
+  print("{} {}", total, kept)
 }
 ```
 
@@ -39,7 +39,7 @@ fn main() -> i64 {
   let start = heap_size();
   let total = region { numbers(100000, []).folded(0, |sum, n| sum + n) };
   let kept = heap_size() - start;
-  print(total.to_text() ++ " " ++ kept.to_text() ++ "\n")
+  print("{} {}", total, kept)
 }
 ```
 

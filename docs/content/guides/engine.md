@@ -42,8 +42,7 @@ fn main() -> i64 {
   let first = arena_new().arena_step([mover(0, 3)]);
   let e = first.arena_spawned(0);
   let second = first.arena_step([first.moved(e)]);
-  print("tick " ++ second.arena_tick().to_text() ++ ", x "
-    ++ second.arena_get_position(e).x.to_text() ++ "\n")
+  print("tick {}, x {}", second.arena_tick(), second.arena_get_position(e).x)
 }
 ```
 
@@ -146,8 +145,7 @@ fn run(self: arena, remaining: i64) -> arena {
 fn main() -> i64 {
   let w = arena_new().run(60);
   let held = heap_size();
-  print("tick " ++ w.arena_tick().to_text() ++ ", entities " ++ w.arena_count().to_text()
-    ++ ", heap " ++ held.to_text() ++ " bytes\n")
+  print("tick {}, entities {}, heap {} bytes", w.arena_tick(), w.arena_count(), held)
 }
 ```
 
@@ -183,7 +181,7 @@ A fixed-point value is an ordinary `i64`, so 1.5 is stored as 98304. The compile
 fn main() -> i64 {
   let speed = fixed_from_ratio@engine(3, 2);
   let time = fixed_from_ratio@engine(5, 2);
-  print("distance " ++ speed.fixed_mul@engine(time).fixed_to_text@engine() ++ "\n")
+  print("distance {}", speed.fixed_mul@engine(time).fixed_to_text@engine())
 }
 ```
 

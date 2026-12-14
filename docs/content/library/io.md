@@ -9,10 +9,62 @@ Standard output is in `std/output.qdx`, in the root of `std`, and stopping a pro
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `print(b: bytes)` | `i64` | Writes `b` to standard output. Returns 0. Adds no line end. |
+| `print(const template: bytes, ..values)` | `i64` | Writes `template` with the values in its [holes]({{< relref "/library/io#templates" >}}), and a line end, to standard output. Returns 0. |
+| `print_part(const template: bytes, ..values)` | `i64` | As `print`, with no line end. |
+| `print_error(const template: bytes, ..values)` | `i64` | As `print`, to standard error. |
+| `print_error_part(const template: bytes, ..values)` | `i64` | As `print_error`, with no line end. |
+| `format(const template: bytes, ..values)` | `bytes` | The text `print_part` would write, as a value. In `core/fmt/`. |
 | `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
 | `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
-| `print_error(b: bytes)` | `i64` | Writes `b` to standard error. Returns 0. Adds no line end. |
+
+### Templates
+
+A template is text with a hole for each value. `{}` writes the value as a reader wants it, so text goes in as it is. `{:?}` writes it with `show`, as it would be written in source. `{{` and `}}` write a brace.
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 {
+  let name = "mira";
+  print("{} is {} years old", name, 31);
+  print("{:?} is at {}", name, point(x: 1, y: 2));
+  print("{{\"done\": {}}}", true);
+  print("bye")
+}
+```
+
+```output
+mira is 31 years old
+"mira" is at point(x: 1, y: 2)
+{"done": true}
+bye
+```
+
+The template is a [`const` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), so it is written out or a constant, and a value that is only known at run time goes in a hole, as in `print("{}", text)`. The number of holes is checked when the program is compiled, and nothing looks for holes when it runs. A template costs what joining its pieces with `++` would.
+
+```qdx
+fn main() -> i64 { print("{} and {}", 1) }
+```
+
+```error
+this template has 2 holes but the call gives 1 value
+```
+
+Every type with `shown` can fill a hole. A type chooses what `{}` writes with an `impl` of [`displayed`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template by using `values.fill(template, "")` on its last parameter, as `format` does:
+
+```qdx
+fn warn[T: formatted](const template: bytes, ..values: T) -> i64 using (io) {
+  print("warning: {}", values.fill(template, ""))
+}
+
+fn main() -> i64 { warn("{} of {} left", 3, 10) }
+```
+
+```output
+warning: 3 of 10 left
+```
+
+### Files
 
 Files, directories and paths are in `std/io/io.qdx` and take the address `@std/io`. For `mode`, use `mode_plain@std/io` for an ordinary file and `mode_executable@std/io` for a program. Functions that fail return a `result` with `io_error@std/io`:
 
@@ -49,13 +101,13 @@ fn shown(holds: bool) -> bytes { if holds { "true" } else { "false" } }
 fn main() -> i64 {
   let path = "build/tests/library_page_note.txt";
   write_file@std/io(path, "kept\n", mode_plain@std/io).unwrap();
-  print(read_file@std/io(path).unwrap());
+  print_part("{}", read_file@std/io(path).unwrap());
   put("!".byte_at(0));
-  print("\n");
-  print("is_file: " ++ shown(is_file@std/io(path)) ++ "\n");
-  print("is_directory: " ++ shown(is_directory@std/io(path.directory_part@std/io())) ++ "\n");
-  print("directory_part: " ++ path.directory_part@std/io() ++ "\n");
-  print("after_last_slash: " ++ path.slice(path.after_last_slash@std/io(path.len()), path.len()) ++ "\n")
+  print("");
+  print("is_file: {}", shown(is_file@std/io(path)));
+  print("is_directory: {}", shown(is_directory@std/io(path.directory_part@std/io())));
+  print("directory_part: {}", path.directory_part@std/io());
+  print("after_last_slash: {}", path.slice(path.after_last_slash@std/io(path.len()), path.len()))
 }
 ```
 

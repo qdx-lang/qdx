@@ -57,7 +57,7 @@ fn one_byte(self: i64) -> bytes {
   out
 }
 
-fn main() -> i64 { print(65.one_byte() ++ "\n") }
+fn main() -> i64 { print("{}", 65.one_byte()) }
 ```
 
 ```output
@@ -153,7 +153,7 @@ target os {
     }
   },
   windows => {
-    fn written(message: bytes) -> i64 using (io) { print(message) }
+    fn written(message: bytes) -> i64 using (io) { print_part("{}", message) }
   }
 }
 

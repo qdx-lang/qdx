@@ -15,7 +15,7 @@ fn half(n: i64) -> result[i64, bytes] {
 }
 
 fn main() -> i64 {
-  print(half(10).show() ++ " " ++ half(7).show() ++ "\n")
+  print("{} {}", half(10).show(), half(7).show())
 }
 ```
 
@@ -38,7 +38,7 @@ fn quarter(n: i64) -> result[i64, bytes] {
 }
 
 fn main() -> i64 {
-  print(quarter(12).show() ++ " " ++ quarter(6).show() ++ "\n")
+  print("{} {}", quarter(12).show(), quarter(6).show())
 }
 ```
 
@@ -56,7 +56,7 @@ When the error inside `?` has a different type from the function's own, and the 
 fn main() -> i64 {
   let big = [3, 8, 12].first_where(|n| n > 5);
   let none = [3, 4].first_where(|n| n > 5);
-  print(big.show() ++ " " ++ none.show() ++ " " ++ none.unwrap_or(0).to_text() ++ "\n")
+  print("{} {} {}", big.show(), none.show(), none.unwrap_or(0))
 }
 ```
 

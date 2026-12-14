@@ -16,9 +16,9 @@ fn line(text: bytes) -> bytes { "        ".slice(0, indent) ++ text ++ "\n" }
 
 fn main() -> i64 {
   with indent = 2 {
-    print(line("outer"));
-    with indent = 4 { print(line("inner")) };
-    print(line("outer again"))
+    print_part("{}", line("outer"));
+    with indent = 4 { print_part("{}", line("inner")) };
+    print_part("{}", line("outer again"))
   }
 }
 ```
@@ -48,7 +48,7 @@ fn main() -> i64 {
   with mut next_id = 100 {
     let a = fresh();
     let b = fresh();
-    print(a.to_text() ++ " " ++ b.to_text() ++ " " ++ next_id.to_text() ++ "\n")
+    print("{} {} {}", a, b, next_id)
   }
 }
 ```
@@ -65,7 +65,7 @@ A private function needs no list of what it uses, since the compiler works it ou
 
 ```qdx
 pub fn greet(name: bytes) -> i64 using (io) {
-  print("hello, " ++ name ++ "\n")
+  print("hello, {}", name)
 }
 
 fn main() -> i64 { greet("qdx") }

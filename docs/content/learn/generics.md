@@ -17,7 +17,7 @@ fn swapped[A, B](self: pair[A, B]) -> pair[B, A] {
 }
 
 fn main() -> i64 {
-  print(pair(first: 1, second: "one").swapped().show() ++ "\n")
+  print("{}", pair(first: 1, second: "one").swapped().show())
 }
 ```
 
@@ -33,7 +33,7 @@ A generic function knows nothing about its type parameter unless it asks. A cons
 fn larger[T: ordered](a: T, b: T) -> T { if a < b { b } else { a } }
 
 fn main() -> i64 {
-  print(larger(3, 9).to_text() ++ " " ++ larger("fig", "pear") ++ "\n")
+  print("{} {}", larger(3, 9), larger("fig", "pear"))
 }
 ```
 
@@ -65,7 +65,7 @@ impl measured for rectangle {
 fn twice_the_area[T: measured](shape: T) -> i64 { shape.area() * 2 }
 
 fn main() -> i64 {
-  print(twice_the_area(square(side: 3)).to_text() ++ " " ++ twice_the_area(rectangle(width: 2, height: 5)).to_text() ++ "\n")
+  print("{} {}", twice_the_area(square(side: 3)), twice_the_area(rectangle(width: 2, height: 5)))
 }
 ```
 

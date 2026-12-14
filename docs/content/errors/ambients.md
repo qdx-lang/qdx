@@ -20,7 +20,7 @@ Bind the ambient with `with depth = ... { ... }` (or `with mut` for an `ambient 
 ## uses the capability ..., which a test is not given
 
 ```qdx
-fn greet() -> i64 { print("hi\n") }
+fn greet() -> i64 { print("hi") }
 
 test greet_writes_nothing_back { greet() == 0 }
 
@@ -36,7 +36,7 @@ A test reaches the OS through its subject, here through `print`, which asks for 
 ## is a capability and cannot be bound with 'with'
 
 ```qdx
-fn shout() -> i64 { with io = () { print("granted\n") } }
+fn shout() -> i64 { with io = () { print("granted") } }
 
 fn main() -> i64 { shout() }
 ```

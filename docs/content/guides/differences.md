@@ -89,11 +89,11 @@ fn main() -> i64 {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Numbers never turn into text automatically, so convert them with `to_text`. There is no string formatting or interpolation.
+`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. There is no interpolation, as in `"{round}"`.
 
 ```qdx
 fn main() -> i64 {
-  print("round " ++ 3.to_text() ++ " is over\n")
+  print("round {} is over", 3)
 }
 ```
 
@@ -101,19 +101,22 @@ fn main() -> i64 {
 round 3 is over
 ```
 
-## Printing a number
+## Printing a value on its own
 
-`print` takes bytes.
+The first argument of `print` is a template that the compiler reads, so it is written out.
 
 ```qdx
-fn main() -> i64 { print(5) }
+fn main() -> i64 {
+  let total = 5;
+  print(total)
+}
 ```
 
 ```error
-argument of 'print' must be bytes but is i64
+'print' needs this argument when the program is compiled, so write it out or use a constant
 ```
 
-Write `print(5.to_text())`.
+Write `print("{}", total)`.
 
 ## An if without else
 
@@ -121,7 +124,7 @@ Every `if` produces a value. An `if` without `else` produces `()`, the empty tup
 
 ```qdx
 fn warned(self: i64) -> i64 {
-  if self < 0 { print("negative points\n"); }
+  if self < 0 { print("negative points"); }
   self
 }
 

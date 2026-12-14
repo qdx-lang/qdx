@@ -23,7 +23,7 @@ fn main() -> i64 {
   let before = heap_size();
   let small = region { upto(100000, ints_end()); upto(3, ints_end()) };
   let kept = heap_size() - before;
-  print(small.total(0).to_text() ++ " " ++ kept.to_text() ++ "\n")
+  print("{} {}", small.total(0), kept)
 }
 ```
 

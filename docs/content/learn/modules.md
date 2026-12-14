@@ -25,7 +25,7 @@ A name with an address is found in that directory and nowhere else. The standard
 
 ```qdx
 fn main() -> i64 {
-  print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
+  print("{}", "abc".sha256@std/crypto/sha256().hex_of())
 }
 ```
 

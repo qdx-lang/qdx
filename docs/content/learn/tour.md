@@ -21,7 +21,7 @@ test others_count_once { roll(a: 2, b: 5).score() == 7 }
 
 fn main() -> i64 {
   let r = roll(a: 3, b: 3);
-  print("scored " ++ r.score().to_text() ++ "\n")
+  print("scored {}", r.score())
 }
 ```
 
@@ -42,9 +42,9 @@ fn port(text: bytes) -> result[i64, port_error] {
 }
 
 fn main() -> i64 {
-  print(port("8080").show() ++ "\n");
-  print(port("0").show() ++ "\n");
-  print(port("80a").show() ++ "\n")
+  print("{}", port("8080").show());
+  print("{}", port("0").show());
+  print("{}", port("80a").show())
 }
 ```
 
@@ -60,7 +60,7 @@ There are no import statements. A name from another directory is written with th
 
 ```qdx
 fn main() -> i64 {
-  print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
+  print("{}", "abc".sha256@std/crypto/sha256().hex_of())
 }
 ```
 
@@ -74,7 +74,7 @@ A `pub fn` lists the capabilities its body uses, such as `io` for files and prin
 
 ```qdx
 pub fn greet(name: bytes) -> i64 {
-  print("hello, " ++ name ++ "\n")
+  print("hello, {}", name)
 }
 
 fn main() -> i64 { greet("qdx") }
@@ -90,7 +90,7 @@ Tests get no `io` and no arguments, so whether one passes depends only on its co
 
 ```qdx
 fn greet(name: bytes) -> i64 {
-  print("hello, " ++ name ++ "\n")
+  print("hello, {}", name)
 }
 test greet_says_hello { greet("qdx") == 0 }
 

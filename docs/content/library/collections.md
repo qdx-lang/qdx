@@ -27,11 +27,11 @@ In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, a
 ```qdx
 fn main() -> i64 {
   let fruit = ["pear", "apple", "fig"];
-  print("joined: " ++ fruit.joined(", ") ++ "\n");
-  print("sorted: " ++ fruit.sorted().joined(", ") ++ "\n");
-  print("reversed: " ++ fruit.reversed().joined(", ") ++ "\n");
-  print("contains: " ++ bool_text(fruit.contains("fig")) ++ "\n");
-  print("lines: " ++ "one\ntwo\n".lines().joined(" | ") ++ "\n")
+  print("joined: {}", fruit.joined(", "));
+  print("sorted: {}", fruit.sorted().joined(", "));
+  print("reversed: {}", fruit.reversed().joined(", "));
+  print("contains: {}", bool_text(fruit.contains("fig")));
+  print("lines: {}", "one\ntwo\n".lines().joined(" | "))
 }
 
 fn bool_text(holds: bool) -> bytes { if holds { "true" } else { "false" } }
@@ -140,13 +140,12 @@ fn main() -> i64 {
   let empty: map[bytes, i64] = empty_map();
   let scores = empty.with_entry("mira", 17).with_entry("ines", 9).with_entry("mira", 20);
   let first_kept = scores.with_first_entry("ines", 1).with_first_entry("tomas", 4);
-  print("mira: " ++ scores.value_of("mira").shown() ++ "\n");
-  print("tomas: " ++ scores.value_of("tomas").shown() ++ "\n");
-  print("ines, first kept: " ++ first_kept.value_of("ines").shown() ++ "\n");
-  print("tomas, first kept: " ++ first_kept.value_of("tomas").shown() ++ "\n");
-  print("empty: " ++ empty.value_of("mira").shown() ++ "\n");
-  print("same entries: " ++ (if first_kept == scores.with_entry("tomas", 4) { "yes" } else { "no" })
-    ++ "\n")
+  print("mira: {}", scores.value_of("mira").shown());
+  print("tomas: {}", scores.value_of("tomas").shown());
+  print("ines, first kept: {}", first_kept.value_of("ines").shown());
+  print("tomas, first kept: {}", first_kept.value_of("tomas").shown());
+  print("empty: {}", empty.value_of("mira").shown());
+  print("same entries: {}", if first_kept == scores.with_entry("tomas", 4) { "yes" } else { "no" })
 }
 ```
 

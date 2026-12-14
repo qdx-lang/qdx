@@ -116,7 +116,7 @@ fn main() -> i64 {
 ```qdx
 fn main() -> i64 {
   let x = 7;
-  print("x is " ++ x.to_text() ++ "\n")
+  print("x is {}", x)
 }
 ```
 

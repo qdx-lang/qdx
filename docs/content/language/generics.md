@@ -98,7 +98,7 @@ impl shown for point {
 
 fn twice[T: shown](value: T) -> bytes { value.show() ++ " " ++ value.show() }
 
-fn main() -> i64 { print(twice(point(x: 1, y: 2)) ++ "\n") }
+fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
 ```
 
 ```output
@@ -166,7 +166,7 @@ record point { x: i64, y: i64 }
 
 union shape { circle(centre: point, radius: i64), dot() }
 
-fn main() -> i64 { print(circle(centre: point(x: 1, y: 2), radius: 3).show() ++ "\n") }
+fn main() -> i64 { print("{}", circle(centre: point(x: 1, y: 2), radius: 3).show()) }
 ```
 
 ```output

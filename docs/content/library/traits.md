@@ -48,7 +48,7 @@ A digest is compared with a published one as hexadecimal text:
 
 ```qdx
 fn main() -> i64 {
-  print("abc".sha256@std/crypto/sha256().hex_of() ++ "\n")
+  print("{}", "abc".sha256@std/crypto/sha256().hex_of())
 }
 ```
 
@@ -84,7 +84,7 @@ In `std/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `hasher
 
 ```qdx
 fn main() -> i64 {
-  print("abc".blake3@std/crypto/blake3().hex_of() ++ "\n")
+  print("{}", "abc".blake3@std/crypto/blake3().hex_of())
 }
 ```
 
@@ -116,13 +116,37 @@ pub trait shown {
 record point { x: i64, y: i64 }
 
 fn main() -> i64 {
-  print([some(value: point(x: 1, y: -2)), none()].show() ++ " " ++ "tab\t".show() ++ "\n")
+  print("{} {}", [some(value: point(x: 1, y: -2)), none()].show(), "tab\t".show())
 }
 ```
 
 ```output
 [some(value: point(x: 1, y: -2)), none()] "tab\t"
 ```
+
+The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own. An opaque type that writes its own `show` and gives no view needs an `impl` of `displayed` too.
+
+```text
+pub trait displayed {
+  fn display(self) -> bytes derived { ... }
+}
+```
+
+```qdx
+record version { major: i64, minor: i64 }
+
+impl displayed for version {
+  fn display(self: version) -> bytes { format("v{}.{}", self.major, self.minor) }
+}
+
+fn main() -> i64 { print("{} {:?}", version(major: 1, minor: 4), version(major: 1, minor: 4)) }
+```
+
+```output
+v1.4 version(major: 1, minor: 4)
+```
+
+The trait `formatted` fills a template from the fields of a value, with `values.fill(template, ending)`. Every tuple whose items can fill a hole has it, which is how `print` takes any number of values.
 
 ## Encoding
 

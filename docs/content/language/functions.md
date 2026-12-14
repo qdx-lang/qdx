@@ -69,7 +69,7 @@ fn run(self: rule, value: i64) -> i64 { (self.apply)(value) }
 fn main() -> i64 {
   let first = rule(name: "a", apply: double);
   let second = rule(name: "a", apply: twice);
-  print(first.show() ++ " " ++ (first == second).show() ++ " " ++ first.run(21).to_text() ++ "\n")
+  print("{} {} {}", first.show(), (first == second).show(), first.run(21))
 }
 ```
 
@@ -93,7 +93,7 @@ fn add_one(n: i64) -> i64 { n + 1 }
 
 fn main() -> i64 {
   let inc: fn(i64) -> i64 = |x| x + 1;
-  print(twice(|s| s ++ "!", "hi") ++ " " ++ (inc == add_one).show() ++ "\n")
+  print("{} {}", twice(|s| s ++ "!", "hi"), (inc == add_one).show())
 }
 ```
 
@@ -108,7 +108,7 @@ fn adder(k: i64) -> fn(i64) -> i64 { |x| x + k }
 
 fn main() -> i64 {
   let five = adder(5);
-  print(five(10).to_text() ++ " " ++ (five == adder(5)).show() ++ " " ++ (five == adder(6)).show() ++ " " ++ five.show() ++ "\n")
+  print("{} {} {} {}", five(10), (five == adder(5)).show(), (five == adder(6)).show(), five.show())
 }
 ```
 
@@ -145,7 +145,7 @@ The last parameter can be written `..name: type`. It takes every argument from i
 ```qdx
 fn listed[T: shown](label: bytes, ..values: T) -> bytes { label ++ values.show() }
 
-fn main() -> i64 { print(listed("a", 1, "x") ++ listed("b") ++ "\n") }
+fn main() -> i64 { print("{}{}", listed("a", 1, "x"), listed("b")) }
 ```
 
 ```output
@@ -212,7 +212,7 @@ fn score(rolls: i64, doubled: bool) -> i64 {
 }
 
 fn main() -> i64 {
-  print(score(3, false).to_text() ++ " " ++ score(3, true).to_text() ++ "\n")
+  print("{} {}", score(3, false), score(3, true))
 }
 ```
 

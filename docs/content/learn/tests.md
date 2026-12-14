@@ -18,7 +18,7 @@ test above_the_range_gives_the_high_end { clamped(99, 0, 10) == 10 }
 test inside_the_range_is_unchanged { clamped(4, 0, 10) == 4 }
 
 fn main() -> i64 {
-  print(clamped(12, 0, 10).to_text() ++ "\n")
+  print("{}", clamped(12, 0, 10))
 }
 ```
 

@@ -13,7 +13,7 @@ A value never changes once it is made. `let` gives a value a name for the rest o
 fn main() -> i64 {
   let price = 40;
   let price = price + 2;
-  print(price.to_text() ++ "\n")
+  print("{}", price)
 }
 ```
 
@@ -21,7 +21,7 @@ fn main() -> i64 {
 42
 ```
 
-Text is held in `bytes`. `++` joins two of them, `to_text()` turns a number into its digits, and `print` writes the result to standard output.
+`print` writes a line to standard output, with each value in the place of a `{}`. Text is held in `bytes`, `++` joins two of them, and `format("{} of {}", 2, 5)` gives the text `print` would write.
 
 When a name really has to change, as a counter does, `let mut` declares it and `=` gives it a new value. The change stays inside the function, since nothing outside it can see a `let mut`. A plain `let` refuses `=`, and the message says what to write instead. [`let mut`]({{< relref "/language/functions#let-mut" >}}) has the full rules.
 
@@ -59,7 +59,7 @@ A conversion is a call with the name of the type it makes.
 fn main() -> i64 {
   let small: u8 = 200;
   let big: i64 = i64(small);
-  print((big + 100).to_text() ++ "\n")
+  print("{}", big + 100)
 }
 ```
 
@@ -82,7 +82,7 @@ fn sum_of_squares(a: i64, b: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  print(sum_of_squares(3, 4).to_text() ++ "\n")
+  print("{}", sum_of_squares(3, 4))
 }
 ```
 
@@ -96,7 +96,7 @@ A function whose first parameter is named `self` is called with a dot, on the va
 fn shout(self: bytes) -> bytes { self ++ "!" }
 
 fn main() -> i64 {
-  print("hello".shout().shout() ++ "\n")
+  print("{}", "hello".shout().shout())
 }
 ```
 
@@ -116,7 +116,7 @@ fn sign(n: i64) -> bytes {
 }
 
 fn main() -> i64 {
-  print(sign(-3) ++ " " ++ sign(0) ++ " " ++ sign(8) ++ "\n")
+  print("{} {} {}", sign(-3), sign(0), sign(8))
 }
 ```
 
@@ -136,7 +136,7 @@ fn sum_to(n: i64, total: i64) -> i64 {
 }
 
 fn main() -> i64 {
-  print(sum_to(100, 0).to_text() ++ "\n")
+  print("{}", sum_to(100, 0))
 }
 ```
 
