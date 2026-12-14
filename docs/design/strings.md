@@ -1,6 +1,6 @@
 # Strings and characters (`S5`)
 
-Status: approved, 14 December 2026, partly built. The types are in the compiler, with their literals, operators, errors, `s.to_bytes()`, `u32(c)`, `raw_string` and `raw_char`, and are documented under Text in `docs/content/language/types.md`. The rest comes before `std/encoding/json` in `manifest.md`.
+Status: approved, 14 December 2026, partly built. The types, their literals, functions and traits are built and documented in `docs/content/language/types.md` and `docs/content/library/text.md`. The move of the library and the compiler to them is left, and comes before `std/encoding/json` in `manifest.md`.
 
 `string` becomes the type of text everywhere: in literals, in the library, in the compiler and in every example. `bytes` becomes the type of raw data. `char` is one character.
 
@@ -163,9 +163,8 @@ A literal whose place already decides its type needs no type variable, as with n
 
 ## Order of work
 
-1. **`core/string` and `core/char`.** Validation, the functions, the traits, and the three conversions that need them, which are `b.to_string()`, `c.to_string()` and `code.to_char()`. The compiler checks its literals with `compiler/source/utf8.qdx`, which goes once `core` can do it.
-2. **The move.** An undecided literal is still `bytes` or `i64` until this step. `core`, `std`, the compiler, `tasks`, the examples and the documentation change to `string`, an undecided literal becomes a `string` or a `char`, and the functions for text leave `bytes`. The compiler is reseeded.
-3. **`std/encoding/json`,** as step 1 of `manifest.md`.
+1. **The move.** An undecided literal is still `bytes` or `i64` until this step. The compiler reads characters in its own `compiler/source/utf8.qdx`, which goes once source text is a `string`. `core`, `std`, the compiler, `tasks`, the examples and the documentation change to `string`, an undecided literal becomes a `string` or a `char`, and the functions for text leave `bytes`. The compiler is reseeded.
+2. **`std/encoding/json`,** as step 1 of `manifest.md`.
 
 JSON starts only after the move is complete.
 

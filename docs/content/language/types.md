@@ -131,7 +131,7 @@ fn main() -> i64 {
 4
 ```
 
-A `string` takes the memory its `bytes` would, and a `char` one word, or 4 bytes as a field or an item. The library still speaks `bytes`, and functions on `string` and `char` do not exist yet.
+A `string` takes the memory its `bytes` would, and a `char` one word, or 4 bytes as a field or an item. Their functions are on [the text page]({{< relref "/library/text" >}}). The rest of the library still takes and gives `bytes`.
 
 ## Tuples
 

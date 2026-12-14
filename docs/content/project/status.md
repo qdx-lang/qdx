@@ -51,6 +51,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 **The standard library**
 
 - Bytes, with slicing, joining, comparing and searching, decimal parsing into any integer or float type (`parse` returning `result[T, parse_error]`), hexadecimal text, and bytes literals.
+- Functions on `string` and `char`, for reading by position and by character, searching, splitting, trimming, replacing, the case of ASCII letters, and a checked conversion from bytes.
 - Functions for `f16`, `bf16`, `f32` and `f64`, which are showing as the shortest text that reads back, square root, rounding, `mul_add`, `min`, `max` and `abs`, their bits as integers, and operations and conversions that give `none()` where the plain ones stop.
 - Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `displayed` and `formatted`.
 - SHA-256 and BLAKE3.
@@ -88,7 +89,7 @@ These are intended, and nothing below works today.
 **The standard library**
 
 - Mathematical functions such as `sin`, `exp` and `log`.
-- Functions on `string` and `char`. The library works on `bytes`.
+- A library that takes and gives `string` for text. Outside the functions on `string` and `char`, it works on `bytes`.
 
 **The engine**
 

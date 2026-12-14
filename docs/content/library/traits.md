@@ -5,7 +5,7 @@ weight: 3
 
 ## Comparison
 
-In `core/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes` and `entity` have `impl`s built on the machine comparisons.
+In `core/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes`, `string`, `char` and `entity` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -32,7 +32,7 @@ pub trait hashed {
 }
 ```
 
-Every integer and float type, `bool` and `bytes` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+Every integer and float type, `bool`, `bytes`, `string` and `char` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 
@@ -104,7 +104,7 @@ In `std/hash/hash.qdx`, `fast_hasher@std/hash` provides a fast, deterministic 64
 
 ## Showing
 
-In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `some(value: [1, 2])`. Every integer and float type, `bool` and `bytes` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
+In `core/fmt/`. The trait `shown` writes any value the way it would be written in source, as `some(value: [1, 2])`. Every integer and float type, `bool`, `bytes`, `string` and `char` have it, a list shows as `[...]`, and a record or union derives it from its fields. A map shows as its entries.
 
 ```text
 pub trait shown {
@@ -124,7 +124,7 @@ fn main() -> i64 {
 [some(value: point(x: 1, y: -2)), none()] "tab\t"
 ```
 
-The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own.
+The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes`, `string` and `char` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own.
 
 ```text
 pub trait displayed {
@@ -150,7 +150,7 @@ The trait `formatted` fills a template from the fields of a value, with `values.
 
 ## Encoding
 
-In `core/encoded/`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer and float type writes as many bytes as it is wide, lowest first, with `-0.0` written as `0.0`, a `bool` is one byte, and `bytes` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
+In `core/encoded/`. The traits `encoded` and `decoded` turn a value into bytes and back. Every integer and float type writes as many bytes as it is wide, lowest first, with `-0.0` written as `0.0`, a `bool` is one byte, a `char` is its number as a `u32`, and `bytes`, a `string` and a list give their length first. A record or union derives both from its case index and fields, and a map is written as its entries, so the bytes are the same on every machine and in every build. Two equal hash maps whose entries were added in a different order give different bytes.
 
 ```text
 pub trait encoded {
@@ -169,7 +169,7 @@ pub trait decoded {
 | `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
 | `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
 
-A `decode_error` is `unexpected_end()` when the bytes run out, as they do for a list, `vec` or map whose length says it has more items than follow, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, `invalid_float(bits: u64)` for the bits of an infinity or a NaN, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
+A `decode_error` is `unexpected_end()` when the bytes run out, as they do for a list, `vec` or map whose length says it has more items than follow, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, `invalid_float(bits: u64)` for the bits of an infinity or a NaN, `invalid_text(at: i64)` for the position in the input where a `string` stops being valid UTF-8 or a `char` has the number of no character, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
 
 ```qdx
 union move { step(dx: i64, dy: i64), wait() }

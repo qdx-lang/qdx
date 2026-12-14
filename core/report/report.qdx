@@ -86,10 +86,10 @@ fn report_line_count(self: bytes, before: i64, from: i64, count: i64) -> i64 {
   if next >= before { count } else { self.report_line_count(before, next + 1, count + 1) }
 }
 
-fn report_line_at(self: bytes, at: i64) -> bytes {
+fn report_line_at(self: bytes, at: i64, as_literal: fn(bytes) -> bytes) -> bytes {
   let start = self.report_line_start(if at > self.len() { self.len() } else { at });
   let end = self.index_of_byte('\n', start);
-  self.slice(start, if end < self.len() { end + 1 } else { end }).quoted()
+  as_literal(self.slice(start, if end < self.len() { end + 1 } else { end }))
 }
 
 fn first_diff_at(self: bytes, right: bytes, at: i64) -> i64 {
@@ -100,14 +100,14 @@ fn first_diff_at(self: bytes, right: bytes, at: i64) -> i64 {
   } else { at }
 }
 
-fn text_difference(self: bytes, right: bytes, path: bytes, at: i64) -> difference {
-  let diff_at = self.first_diff_at(right, at);
+fn lines_difference(self: bytes, right: bytes, path: bytes, as_literal: fn(bytes) -> bytes) -> difference {
+  let diff_at = self.first_diff_at(right, 0);
   if diff_at == self.len() and diff_at == right.len() { same() }
   else {
     let line = if self.is_one_line() and right.is_one_line() { "" }
       else { "line " ++ self.report_line_count(diff_at, 0, 1).to_text() };
     differs(path: if path.len() == 0 or line.len() == 0 { path ++ line } else { path ++ " " ++ line },
-      left: self.report_line_at(diff_at), right: right.report_line_at(diff_at))
+      left: self.report_line_at(diff_at, as_literal), right: right.report_line_at(diff_at, as_literal))
   }
 }
 
@@ -118,7 +118,29 @@ impl reported for bytes {
   fn shallow(self: bytes) -> bytes { self.outline() }
   fn report_text(self: bytes) -> bytes { self }
   fn first_difference(self: bytes, other: bytes, path: bytes) -> difference {
-    self.text_difference(other, path, 0)
+    self.lines_difference(other, path, quoted)
+  }
+}
+
+impl reported for string {
+  fn is_simple(self: string) -> bool { self.to_bytes().is_one_line() }
+  fn is_flat(self: string) -> bool { self.to_bytes().is_one_line() }
+  fn outline(self: string) -> bytes { if self.to_bytes().is_one_line() { self.show() } else { "\"...\"" } }
+  fn shallow(self: string) -> bytes { self.outline() }
+  fn report_text(self: string) -> bytes { self.to_bytes() }
+  fn first_difference(self: string, other: string, path: bytes) -> difference {
+    self.to_bytes().lines_difference(other.to_bytes(), path, |line| raw_string(line).show())
+  }
+}
+
+impl reported for char {
+  fn is_simple(self: char) -> bool { true }
+  fn is_flat(self: char) -> bool { true }
+  fn outline(self: char) -> bytes { self.show() }
+  fn shallow(self: char) -> bytes { self.show() }
+  fn report_text(self: char) -> bytes { self.show() ++ "\n" }
+  fn first_difference(self: char, other: char, path: bytes) -> difference {
+    if self == other { same() } else { differs(path: path, left: self.show(), right: other.show()) }
   }
 }
 
@@ -181,6 +203,16 @@ test claim_differs_shows_flat_values_in_full {
   claim_differs("", 3, 4) == failed(lines: "  left: 3\n  right: 4\n", files: [])
     and claim_differs("a == b", "x", "y")
       == failed(lines: "  part: a == b\n  left: \"x\"\n  right: \"y\"\n", files: [])
+}
+test claim_differs_shows_strings_and_characters_readable {
+  let name: string = "Zoë";
+  let page: string = "a\né\n";
+  let letter: char = 'é';
+  claim_differs("", (1, name, letter), (1, "Zoe", letter))
+      == failed(lines: "  left: (1, \"Zoë\", 'é')\n  right: (1, \"Zoe\", 'é')\n", files: [])
+    and claim_differs("", letter, 'e') == failed(lines: "  left: 'é'\n  right: 'e'\n", files: [])
+    and claim_differs("", page, "a\ne\n") == failed(lines: "  differs at line 2: left \"é\\n\", right \"e\\n\"\n",
+      files: [report_file(name: "left.txt", text: "a\né\n"), report_file(name: "right.txt", text: "a\ne\n")])
 }
 test claim_differs_finds_first_difference_in_lists_and_lines {
   claim_differs("", [1, 3], [1, 3, 3]) == failed(
