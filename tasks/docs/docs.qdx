@@ -175,51 +175,91 @@ test doc_runs_directly_matches_runnable_expectations {
     and not doc_runs_directly("fn main() -> i64 { 0 }", none())
 }
 
+fn doc_command(compiler_path: bytes, job: doc_job) -> command@std/process {
+  if doc_runs_directly(job.written.body, job.expected) {
+    command_of@std/process(compiler_path, ["run", job.source]) with {
+      stdout: file@std/process(path: job.program ++ ".out"),
+      stderr: file@std/process(path: job.program ++ ".stderr")
+    }
+  } else {
+    command_of@std/process(compiler_path, ["build", job.source, "-o", job.program]) with {
+      stderr: file@std/process(path: job.program ++ ".stderr")
+    }
+  }
+}
+test doc_command_selects_run_or_build_with_redirections {
+  let code = doc_block(kind: "qdx", body: "fn main() -> i64 { 0 }\n");
+  let run_job = doc_job(program: "build/tests/d1", source: "build/tests/d1.qdx", label: "d1",
+    written: code, expected: some(value: doc_block(kind: "output", body: "hi\n")));
+  let build_job = doc_job(program: "build/tests/d2", source: "build/tests/d2.qdx", label: "d2",
+    written: code, expected: some(value: doc_block(kind: "error", body: "bad\n")));
+  let run_cmd = doc_command("build/qdx3", run_job);
+  let build_cmd = doc_command("build/qdx3", build_job);
+  run_cmd.arguments == ["run", "build/tests/d1.qdx"]
+    and run_cmd.stdout == file@std/process(path: "build/tests/d1.out")
+    and run_cmd.stderr == file@std/process(path: "build/tests/d1.stderr")
+    and build_cmd.arguments == ["build", "build/tests/d2.qdx", "-o", "build/tests/d2"]
+    and build_cmd.stdout == inherit@std/process()
+    and build_cmd.stderr == file@std/process(path: "build/tests/d2.stderr")
+}
+
 fn prepare_doc_jobs(compiler_path: bytes, jobs: list[doc_job], acc: list[command_job@tasks/report[doc_job]])
   -> list[command_job@tasks/report[doc_job]] using (io) {
   match jobs {
     nil() => acc.reversed(),
     cons(job, tail) => {
       write_file@std/io(job.source, job.written.body, mode_plain@std/io).unwrap();
-      let cmd = if doc_runs_directly(job.written.body, job.expected) {
-        command_of@std/process(compiler_path, ["run", job.source]) with {
-          stdout: file@std/process(path: job.program ++ ".out"),
-          stderr: file@std/process(path: job.program ++ ".stderr")
-        }
-      } else {
-        command_of@std/process(compiler_path, ["build", job.source, "-o", job.program]) with {
-          stderr: file@std/process(path: job.program ++ ".stderr")
-        }
-      };
-      prepare_doc_jobs(compiler_path, tail, cons(head: command_job@tasks/report(meta: job, cmd: cmd), tail: acc))
+      prepare_doc_jobs(compiler_path, tail,
+        cons(head: command_job@tasks/report(meta: job, cmd: doc_command(compiler_path, job)), tail: acc))
     }
   }
+}
+
+fn doc_compile_error(status: i64, errors: bytes, expected: option[doc_block]) -> option[bytes] {
+  match expected {
+    some(exp) =>
+      if exp.kind == "error" {
+        if status == 0 { some(value: "compiled, but the page says the compiler rejects it") }
+        else if not errors.has_every_line(exp.body.lines()) { some(value: format("wrong message: {errors}")) }
+        else { none() }
+      } else if status != 0 { some(value: format("did not compile: {errors}")) }
+      else { none() },
+    none() =>
+      if status != 0 { some(value: format("did not compile: {errors}")) }
+      else { none() }
+  }
+}
+test doc_compile_error_checks_expected_errors_and_compile_status {
+  let err_b = some(value: doc_block(kind: "error", body: "bad\n"));
+  let st_b = some(value: doc_block(kind: "status", body: "7\n"));
+  doc_compile_error(0, "", err_b) == some(value: "compiled, but the page says the compiler rejects it")
+    and doc_compile_error(1, "other\n", err_b) == some(value: "wrong message: other\n")
+    and doc_compile_error(1, "bad\n", err_b) == none()
+    and doc_compile_error(1, "boom\n", st_b) == some(value: "did not compile: boom\n")
+    and doc_compile_error(0, "", st_b) == none()
+    and doc_compile_error(1, "boom\n", none()) == some(value: "did not compile: boom\n")
+    and doc_compile_error(0, "", none()) == none()
 }
 
 pub fn evaluate_doc_result(res: command_result@tasks/report[doc_job]) -> bool using (io) {
   let job = res.meta;
   let status = res.status.code();
   let errors = read_file@std/io(job.program ++ ".stderr").unwrap();
-  match job.expected {
-    some(expected) =>
-      if expected.kind == "error" {
-        if status == 0 {
-          report_failure@tasks/report(job.label, "compiled, but the page says the compiler rejects it")
-        } else if not errors.has_every_line(expected.body.lines()) {
-          report_failure@tasks/report(job.label, format("wrong message: {errors}"))
-        } else { true }
-      } else if doc_runs_directly(job.written.body, job.expected) {
-        let output = read_file@std/io(job.program ++ ".out").unwrap();
-        report_outcome@tasks/report(job.label, doc_run_error(status, output, errors, expected))
-      } else if status != 0 {
-        report_failure@tasks/report(job.label, format("did not compile: {errors}"))
-      } else {
-        let out = command_of@std/process(job.program, []).output().unwrap();
-        report_outcome@tasks/report(job.label, doc_run_error(out.status.code(), out.stdout, out.stderr, expected))
-      },
-    none() =>
-      if status != 0 { report_failure@tasks/report(job.label, format("did not compile: {errors}")) }
-      else { true }
+  if doc_runs_directly(job.written.body, job.expected) {
+    let output = read_file@std/io(job.program ++ ".out").unwrap();
+    report_outcome@tasks/report(job.label, doc_run_error(status, output, errors, job.expected.unwrap()))
+  } else {
+    match doc_compile_error(status, errors, job.expected) {
+      some(reason) => report_failure@tasks/report(job.label, reason),
+      none() => match job.expected {
+        some(expected) =>
+          if expected.kind == "error" { true } else {
+            let out = command_of@std/process(job.program, []).output().unwrap();
+            report_outcome@tasks/report(job.label, doc_run_error(out.status.code(), out.stdout, out.stderr, expected))
+          },
+        none() => true
+      }
+    }
   }
 }
 
