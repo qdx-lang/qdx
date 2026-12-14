@@ -151,9 +151,9 @@ A trait function can have a `derived` body, written once over a type's fields. E
 ```qdx
 trait shown {
   fn show(self) -> bytes derived {
-    let inside = fold field in self from text = "" {
+    let inside = self.fold_fields("", |text, field| {
       text ++ (if field.index == 0 { "" } else { ", " }) ++ field.name ++ ": " ++ field.value.show()
-    };
+    });
     self.case_name() ++ "(" ++ inside ++ ")"
   }
 }
@@ -173,17 +173,17 @@ fn main() -> i64 { print("{}", circle(centre: point(x: 1, y: 2), radius: 3).show
 circle(centre: point(x: 1, y: 2), radius: 3)
 ```
 
-Inside a derived body, `self` is a value of some record or union whose shape is not known, and these forms work on it.
+Inside a derived body (or in any function on a concrete record, union, tuple or function type), these five reflection methods walk and rebuild a value's fields:
 
-- **`fold field in value from state = start { body }`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `list[note]`.
-- **`fold field in left, right from state = start { body } else { other }`** goes through two values side by side as `field.left` and `field.right`, and gives `other` when they hold different cases of a union.
-- **`build self from state = start { body }`** makes a record. The body runs once per field and gives a `part(value: ..., state: ...)`, whose value becomes that field and whose state goes on to the next field. The result is a `part[self, S]` with the new record and the last state.
-- **`build self case index from state = start { body } else { other }`** makes the case at `index`, and gives `other` when there is no such case.
-- **`build like value from state = start { body }`** makes a value of the same case as `value`, with `field.value` giving each old field.
+- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as bytes, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `list[note]`.
+- **`left.fold_fields_with(right, start, |state, field| body, || other)`** goes through two values side by side as `field.left` and `field.right`, and runs `other` when they hold different cases of a union.
+- **`value.map_fields(|field| body)`** makes a value of the same case as `value`, with `field.value` giving each old field and `body` giving each new field.
+- **`value.map_fields_with(start, |state, field| body)`** does the same while threading `state` through each field; `body` returns a `part(value: ..., state: ...)` and the call returns a `part[T, S]` with the rebuilt value and final state.
+- **`build_case[T](index, start, |state, field| body, || other)`** makes the case of `T` at `index` (or a record at index 0), with `body` returning `part(value: ..., state: ...)`, and runs `other` when there is no such case.
 
-In a `build` or a `fold`, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input, at)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
+In any of these closures, `field.type` is the type of the field, written where a type goes, as in `decode[field.type](input, at)`. An `if` whose condition is known once the body is unrolled for a type, such as `if type_holds[field.type, leaf]() { ... } else { ... }`, keeps only the branch it takes for each field, so the other branch is not checked for that field. `part[V, S]` is a record of `core`, found by name from the file the body is written in, as the brackets of a list are.
 
-The same forms work in an `impl`'s functions, where `self` has the `impl`'s type, so a trait without a derived body can still walk a type's fields once. The forms are unrolled for that type before the body is checked, so each field has its own type there, and the body may use anything that type has.
+The same methods work in an `impl`'s functions and in ordinary functions on any concrete record, union or tuple, where they are unrolled for that type before the body is checked, so each field has its own type and the body may use anything that type has.
 
 ```qdx
 trait summed {
@@ -197,7 +197,7 @@ impl summed for i64 {
 record point { x: i64, y: i64, z: i64 }
 
 impl summed for point {
-  fn total(self: point) -> i64 { fold field in self from sum = 0 { sum + field.value.total() } }
+  fn total(self: point) -> i64 { self.fold_fields(0, |sum, field| sum + field.value.total()) }
 }
 
 fn main() -> i64 { point(x: 1, y: 2, z: 3).total() }
@@ -233,11 +233,11 @@ record settings {
 
 trait documented {
   fn check_docs(self) -> bool derived {
-    fold field in self from ok = true {
+    self.fold_fields(true, |ok, field| {
       if not field.notes.has_note("help") {
         refuse("field '" ++ field.name ++ "' needs a 'help' note")
       } else { ok }
-    }
+    })
   }
 }
 
@@ -256,17 +256,16 @@ fn main() -> i64 {
 The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
 
 - **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the needs and have the trait wherever the body, unrolled for the type, calls a trait function on the field. A field the body only passes along, or leaves out with a branch that is known once the body is unrolled, needs nothing. Otherwise a use of the trait for it is refused with the field that lacks it.
-- **Bodies that look at no field.** A derived body without `fold`, `build` or a shape function needs only what it names in `needs`, so it works for every record and union that has those traits, an opaque type included, and runs on the value itself.
+- **Bodies that look at no field.** A derived body without `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` or a shape function needs only what it names in `needs`, so it works for every record and union that has those traits, an opaque type included, and runs on the value itself.
 - **Opaque types.** Their fields are never taken apart. A derived function runs on the value the type's `compared as` or `ordered as` function gives, so an `ordered_map` is shown as its entries. An opaque type without a view needs an `impl` beside it.
-- **Cost.** Each `fold` and `build` becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
+- **Cost.** Each reflection walk becomes plain code for each type, one step per field, so it costs what a hand-written `impl` would.
 
 A pass over a tree usually handles a few cases and rebuilds the rest unchanged. Inside an `impl`, a `match` can end with an `others` arm that gives every case not written out to the derived version of the same function, which applies the function to each field and rebuilds the case. Calls on the fields still reach the `impl`, so the cases written out are used all the way down.
 
 ```qdx
 trait renamed {
   fn rename(self, suffix: bytes) -> self derived {
-    let rebuilt = build like self from state = suffix { part(value: field.value.rename(state), state: state) };
-    rebuilt.value
+    self.map_fields(|field| field.value.rename(suffix))
   }
 }
 
@@ -311,7 +310,7 @@ record leaf { n: i64 }
 union tree { node(left: tree, right: tree), tip(value: leaf, weight: i64) }
 
 fn leaves(self, sum: i64) -> i64 derived {
-  fold field in self from s = sum { if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s } }
+  self.fold_fields(sum, |s, field| if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s })
 }
 
 fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }
@@ -338,7 +337,7 @@ union form { tip(value: leaf), fork(left: node, right: node), hidden(inner: node
 record node { line: i64, form: form }
 
 fn leaves(self, sum: i64) -> i64 derived {
-  fold field in self from s = sum { if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s } }
+  self.fold_fields(sum, |s, field| if type_holds[field.type, leaf]() { field.value.leaves(s) } else { s })
 }
 
 fn leaves(self: leaf, sum: i64) -> i64 { sum + self.n }

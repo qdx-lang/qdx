@@ -83,35 +83,35 @@ fn typed_fold(self: context@compiler/check/context, env: ordered_map@std/collect
     blocks: other_res.blocks ++ [checked.value], exprs: each.exprs, value: first.value)), state: next3)
 }
 
-fn typed_build(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, form: build_form@compiler/source,
-  state: bytes, start: expr@compiler/source, body: block@compiler/source, other: option[block@compiler/source],
+union walk_build_form { wb_case(index: expr@compiler/source), wb_like(value: expr@compiler/source) }
+
+fn typed_build(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, form: walk_build_form,
+  field: bytes, state: bytes, start: expr@compiler/source, body: block@compiler/source, other: option[block@compiler/source],
   st: solver@compiler/check/context) -> typed@compiler/check/context {
   let scope = self.derived_at(e.at, "build");
   let form_checked = match form {
-    b_case(index) => {
+    wb_case(index) => {
       let int_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
       let idx = self.typed_expr(env, index, some(value: int_t), st);
-      let next = idx.state.require_int(index.at, "the case of 'build'", idx.type);
+      let next = idx.state.require_int(index.at, "the case of 'build_case'", idx.type);
       self_checked(exprs: [idx.value], state: next)
     },
-    b_like(value) => {
-      let checked = self.check_self_value(env, value, "build like", st);
+    wb_like(value) => {
+      let checked = self.check_self_value(env, value, "map_fields_with", st);
       self_checked(exprs: [checked.value], state: checked.state)
-    },
-    b_record() => self_checked(exprs: [], state: st)
+    }
   };
   let mark = match form {
-    b_record() | b_case(_) => made_mark,
-    b_like(_) => single_mark
+    wb_case(_) => made_mark,
+    wb_like(_) => single_mark
   };
   let first = self.typed_expr(env, start, none(), form_checked.state);
   let result = self_type@compiler/check/context().to_itype().part_of_itype(scope, first.type);
   let has_other = match form {
-    b_case(_) => true,
-    b_record() | b_like(_) => false
+    wb_case(_) => true,
+    wb_like(_) => false
   };
   let other_res = self.typed_other(env, e.at, other, has_other, result, "build", first.state);
-  let field = build_field@compiler/source;
   let want = field.field_type_of().to_itype().part_of_itype(scope, first.type);
   let inner = env.with_entry(state, first.type).with_entry(field, iv_fixed(t: t_param(name: field ++ mark)));
   let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body,
@@ -119,6 +119,19 @@ fn typed_build(self: context@compiler/check/context, env: ordered_map@std/collec
   let next2 = checked.state.unify_assign@compiler/check/func/unify(body.result.at, "the body of 'build'", want, checked.type);
   typed@compiler/check/context(type: next2.resolve(result), value: e.p_rebuilt(pe_keep(
     blocks: other_res.blocks ++ [checked.value], exprs: form_checked.exprs, value: first.value)), state: next2)
+}
+
+fn typed_map_fields(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source,
+  target: expr@compiler/source, field: bytes, body: block@compiler/source, st: solver@compiler/check/context) -> typed@compiler/check/context {
+  let scope = self.derived_at(e.at, "map_fields");
+  let checked_val = self.check_self_value(env, target, "map_fields", st);
+  let want = field.field_type_of().to_itype();
+  let inner = env.with_entry(field, iv_fixed(t: t_param(name: field ++ single_mark)));
+  let checked = self.with_field_constraints(field, scope).typed_block_of(inner, body,
+    some(value: want), checked_val.state);
+  let next = checked.state.unify_assign@compiler/check/func/unify(body.result.at, "the body of 'map_fields'", want, checked.type);
+  typed@compiler/check/context(type: self_type@compiler/check/context().to_itype(), value: e.p_rebuilt(pe_keep(
+    blocks: [checked.value], exprs: [checked_val.value], value: checked_val.value)), state: next)
 }
 
 fn note_list_type(self: context@compiler/check/context, at: pos@compiler/source) -> ty@compiler/source {
@@ -172,8 +185,8 @@ fn field_marker(self: ordered_map@std/collections/ordered_map[bytes, itype@compi
     e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
       | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
       | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
-      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
-      | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) => none()
+      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+      | e_try(_, _) | e_with(_, _) | e_assign(_, _) => none()
   }
 }
 
@@ -181,6 +194,7 @@ const unwritable_mark = '#'
 
 fn is_shape_function(self: bytes) -> bool {
   self.is_closure_shape() or shape_function_names@compiler/check/builtins().contains(self)
+    or walk_function_names@compiler/check/builtins().contains(self)
 }
 
 fn is_closure_shape(self: bytes) -> bool { self.len() > 0 and self.byte_at(0) == unwritable_mark }
@@ -192,8 +206,8 @@ fn written_text(self: list[expr@compiler/source]) -> bytes {
       e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
-        | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
-        | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) => panic("a closure's shape lost its label")
+        | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+        | e_try(_, _) | e_with(_, _) | e_assign(_, _) => panic("a closure's shape lost its label")
     },
     nil() => panic("a closure's shape lost its label")
   }
@@ -233,8 +247,8 @@ fn typed_closure_shape(self: context@compiler/check/context, env: ordered_map@st
       e_float(_, _) | e_bytes(_) | e_char(_, _) | e_bool(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _)
         | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
-        | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _) | e_fold(_, _, _, _, _, _)
-        | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) => panic("a closure's capture lost its place")
+        | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+        | e_try(_, _) | e_with(_, _) | e_assign(_, _) => panic("a closure's capture lost its place")
     };
     let all_captures: list[ty@compiler/source] = match type_args { nil() => [], cons(_, all) => all };
     typed@compiler/check/context(type: type_args.first_type@compiler/check/context().to_itype(),
@@ -294,15 +308,270 @@ fn check_shape_form(at: pos@compiler/source, name: bytes, dotted: bool, wants_do
   } else { 0 }
 }
 
-fn typed_shape_with_first(self: context@compiler/check/context, e: expr@compiler/source, name: bytes,
-  type_args: list[ty@compiler/source], args: list[expr@compiler/source], first: typed@compiler/check/context, st: solver@compiler/check/context) -> typed@compiler/check/context {
-  check_shape_form(e.at, name, true, name.is_dotted_shape(), type_args, false, args,
-    if name.is_dotted_shape() { 1 } else if name.takes_index() { 1 } else { 0 });
-  let ret = if name == case_index_shape@compiler/check/builtins { t_i64@compiler/source() }
-    else if name == case_notes_shape@compiler/check/builtins { self.note_list_type(e.at) }
-    else { t_bytes() };
-  typed@compiler/check/context(type: ret.to_itype(),
-    value: e.p_rebuilt(pe_shape(name: name, types: [first.type, ret.to_itype()], args: [first.value])), state: st)
+fn as_walk_block(self: expr@compiler/source) -> block@compiler/source {
+  match self.kind {
+    e_block(b) => b,
+    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+      | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+      | e_call_expr(_, _) | e_closure(_, _, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _)
+      | e_match(_, _) | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+      | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+      block@compiler/source(stmts: [], result: self)
+  }
+}
+
+fn part_identity_here(self: context@compiler/check/context, at: pos@compiler/source) -> bytes {
+  let caller_module = at.file.module_of@compiler/source();
+  let here = part_name@compiler/source ++ address_mark@compiler/source ++ caller_module;
+  if self.symbols.contains(here) { here }
+  else if self.symbols.contains(part_name@compiler/source) { part_name@compiler/source }
+  else { self.language_identity(part_name@compiler/source) }
+}
+
+fn typed_walk_in_derived(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context],
+  e: expr@compiler/source, name: bytes, args: list[expr@compiler/source], dotted: bool, st: solver@compiler/check/context) -> typed@compiler/check/context {
+  if dotted and name == fold_fields_shape@compiler/check/builtins {
+    match args {
+      cons(val, r1) => match r1 {
+        cons(start, r2) => match r2 {
+          cons(step_expr, r3) => match r3 {
+            nil() => match step_expr.kind {
+              e_closure(params, body, _) => match params {
+                cons(state_name, p1) => match p1 {
+                  cons(field_name, p2) => match p2 {
+                    nil() => self.typed_fold(env, e, field_name, [val], state_name, start, body.as_walk_block(), none(), st),
+                    cons(_, _) => fail@compiler/report(e.at, "'fold_fields' step closure takes (state, field)")
+                  },
+                  nil() => fail@compiler/report(e.at, "'fold_fields' step closure takes (state, field)")
+                },
+                nil() => fail@compiler/report(e.at, "'fold_fields' step closure takes (state, field)")
+              },
+              e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+                | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+                | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+                | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+                | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+                fail@compiler/report(step_expr.at, "'fold_fields' expects a closure |state, field| ...")
+            },
+            cons(_, _) => fail@compiler/report(e.at, "'fold_fields' is written value.fold_fields(start, |state, field| ...)")
+          },
+          nil() => fail@compiler/report(e.at, "'fold_fields' is written value.fold_fields(start, |state, field| ...)")
+        },
+        nil() => fail@compiler/report(e.at, "'fold_fields' is written value.fold_fields(start, |state, field| ...)")
+      },
+      nil() => fail@compiler/report(e.at, "'fold_fields' is written value.fold_fields(start, |state, field| ...)")
+    }
+  } else if dotted and name == fold_fields_with_shape@compiler/check/builtins {
+    match args {
+      cons(left, r1) => match r1 {
+        cons(right, r2) => match r2 {
+          cons(start, r3) => match r3 {
+            cons(step_expr, r4) => match r4 {
+              cons(fb_expr, r5) => match r5 {
+                nil() => match step_expr.kind {
+                  e_closure(params, body, _) => match fb_expr.kind {
+                    e_closure(fb_params, fb_body, _) =>
+                      if fb_params != [] { fail@compiler/report(fb_expr.at, "'fold_fields_with' fallback takes no parameters, as in || ...") }
+                      else {
+                        match params {
+                          cons(state_name, p1) => match p1 {
+                            cons(field_name, p2) => match p2 {
+                              nil() => self.typed_fold(env, e, field_name, [left, right], state_name, start,
+                                body.as_walk_block(), some(value: fb_body.as_walk_block()), st),
+                              cons(_, _) => fail@compiler/report(e.at, "'fold_fields_with' step closure takes (state, field)")
+                            },
+                            nil() => fail@compiler/report(e.at, "'fold_fields_with' step closure takes (state, field)")
+                          },
+                          nil() => fail@compiler/report(e.at, "'fold_fields_with' step closure takes (state, field)")
+                        }
+                      },
+                    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+                      | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+                      | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+                      | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+                      | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+                      fail@compiler/report(fb_expr.at, "'fold_fields_with' expects a fallback closure || ...")
+                  },
+                  e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+                    | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+                    | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+                    | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+                    | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+                    fail@compiler/report(step_expr.at, "'fold_fields_with' expects a closure |state, field| ...")
+                },
+                cons(_, _) => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+              },
+              nil() => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+            },
+            nil() => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+          },
+          nil() => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+        },
+        nil() => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+      },
+      nil() => fail@compiler/report(e.at, "'fold_fields_with' is written left.fold_fields_with(right, start, |state, field| ..., || fallback)")
+    }
+  } else if dotted and name == map_fields_shape@compiler/check/builtins {
+    match args {
+      cons(val, r1) => match r1 {
+        cons(step_expr, r2) => match r2 {
+          nil() => match step_expr.kind {
+            e_closure(params, body, _) => match params {
+              cons(field_name, p1) => match p1 {
+                nil() => self.typed_map_fields(env, e, val, field_name, body.as_walk_block(), st),
+                cons(_, _) => fail@compiler/report(e.at, "'map_fields' closure takes one parameter |field| ...")
+              },
+              nil() => fail@compiler/report(e.at, "'map_fields' closure takes one parameter |field| ...")
+            },
+            e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+              | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+              | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+              | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+              | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+              fail@compiler/report(step_expr.at, "'map_fields' expects a closure |field| ...")
+          },
+          cons(_, _) => fail@compiler/report(e.at, "'map_fields' is written value.map_fields(|field| ...)")
+        },
+        nil() => fail@compiler/report(e.at, "'map_fields' is written value.map_fields(|field| ...)")
+      },
+      nil() => fail@compiler/report(e.at, "'map_fields' is written value.map_fields(|field| ...)")
+    }
+  } else if dotted and name == map_fields_with_shape@compiler/check/builtins {
+    match args {
+      cons(val, r1) => match r1 {
+        cons(start, r2) => match r2 {
+          cons(step_expr, r3) => match r3 {
+            nil() => match step_expr.kind {
+              e_closure(params, body, _) => match params {
+                cons(state_name, p1) => match p1 {
+                  cons(field_name, p2) => match p2 {
+                    nil() => self.typed_build(env, e, wb_like(value: val), field_name, state_name, start, body.as_walk_block(), none(), st),
+                    cons(_, _) => fail@compiler/report(e.at, "'map_fields_with' step closure takes (state, field)")
+                  },
+                  nil() => fail@compiler/report(e.at, "'map_fields_with' step closure takes (state, field)")
+                },
+                nil() => fail@compiler/report(e.at, "'map_fields_with' step closure takes (state, field)")
+              },
+              e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+                | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+                | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+                | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+                | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+                fail@compiler/report(step_expr.at, "'map_fields_with' expects a closure |state, field| ...")
+            },
+            cons(_, _) => fail@compiler/report(e.at, "'map_fields_with' is written value.map_fields_with(start, |state, field| ...)")
+          },
+          nil() => fail@compiler/report(e.at, "'map_fields_with' is written value.map_fields_with(start, |state, field| ...)")
+        },
+        nil() => fail@compiler/report(e.at, "'map_fields_with' is written value.map_fields_with(start, |state, field| ...)")
+      },
+      nil() => fail@compiler/report(e.at, "'map_fields_with' is written value.map_fields_with(start, |state, field| ...)")
+    }
+  } else if not dotted and name == build_case_shape@compiler/check/builtins {
+    match args {
+      cons(idx, r1) => match r1 {
+        cons(start, r2) => match r2 {
+          cons(step_expr, r3) => match step_expr.kind {
+            e_closure(params, body, _) => match params {
+              cons(state_name, p1) => match p1 {
+                cons(field_name, p2) => match p2 {
+                  nil() => match r3 {
+                    cons(fb_expr, r4) => match r4 {
+                      nil() => match fb_expr.kind {
+                        e_closure(fb_params, fb_body, _) =>
+                          if fb_params != [] { fail@compiler/report(fb_expr.at, "'build_case' fallback takes no parameters, as in || ...") }
+                          else { self.typed_build(env, e, wb_case(index: idx), field_name, state_name, start, body.as_walk_block(), some(value: fb_body.as_walk_block()), st) },
+                        e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+                          | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+                          | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+                          | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+                          | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+                          fail@compiler/report(fb_expr.at, "'build_case' expects a fallback closure || ...")
+                      },
+                      cons(_, _) => fail@compiler/report(e.at, "'build_case' takes (index, start, |state, field| ..., || fallback)")
+                    },
+                    nil() => fail@compiler/report(e.at, "'build_case' needs a fallback closure || ... for an unknown case index")
+                  },
+                  cons(_, _) => fail@compiler/report(e.at, "'build_case' step closure takes (state, field)")
+                },
+                nil() => fail@compiler/report(e.at, "'build_case' step closure takes (state, field)")
+              },
+              nil() => fail@compiler/report(e.at, "'build_case' step closure takes (state, field)")
+            },
+            e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_bytes(_) | e_char(_, _) | e_var(_) | e_fn_ref(_, _)
+              | e_neg(_) | e_complement(_) | e_not(_) | e_binary(_, _, _) | e_if(_, _, _) | e_call(_, _, _, _, _)
+              | e_call_expr(_, _) | e_make(_, _, _) | e_update(_, _) | e_field(_, _) | e_match(_, _) | e_block(_)
+              | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+              | e_try(_, _) | e_with(_, _) | e_assign(_, _) =>
+              fail@compiler/report(step_expr.at, "'build_case' expects a closure |state, field| ...")
+          },
+          nil() => fail@compiler/report(e.at, "'build_case' takes (index, start, |state, field| ..., || fallback)")
+        },
+        nil() => fail@compiler/report(e.at, "'build_case' takes (index, start, |state, field| ..., || fallback)")
+      },
+      nil() => fail@compiler/report(e.at, "'build_case' takes (index, start, |state, field| ..., || fallback)")
+    }
+  } else {
+    fail@compiler/report(e.at, "'" ++ name ++ "' was called with the wrong form")
+  }
+}
+
+fn default_walk_literals(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> solver@compiler/check/context {
+  match self.resolve(raw) {
+    iv_var(id) => {
+      let info = self.var_of(id);
+      match info.kind {
+        vk_general() => self,
+        vk_int() | vk_number() => self with { vars: self.vars.with_entry(id, info with { bound: some(value: iv_fixed(t: t_i64@compiler/source())) }) },
+        vk_float() => self with { vars: self.vars.with_entry(id, info with { bound: some(value: iv_fixed(t: t_float@compiler/source(kind: fk_f64@compiler/source()))) }) },
+        vk_text() => self with { vars: self.vars.with_entry(id, info with { bound: some(value: iv_fixed(t: undecided_text@compiler/source())) }) },
+        vk_char() => self with { vars: self.vars.with_entry(id, info with { bound: some(value: iv_fixed(t: undecided_char@compiler/source())) }) }
+      }
+    },
+    iv_record(_, args) | iv_union(_, args) | iv_tuple(args) => self.default_walk_literals_list(args),
+    iv_fn(params, ret) | iv_poly_fn(_, _, params, ret) => self.default_walk_literals_list(params).default_walk_literals(ret),
+    iv_vec(elem) => self.default_walk_literals(elem),
+    iv_fixed(_) => self
+  }
+}
+
+fn default_walk_literals_list(self: solver@compiler/check/context, items: list[itype@compiler/check/context]) -> solver@compiler/check/context {
+  match items {
+    nil() => self,
+    cons(head, tail) => self.default_walk_literals(head).default_walk_literals_list(tail)
+  }
+}
+
+fn typed_walk_concrete(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context],
+  e: expr@compiler/source, target_ty: ty@compiler/source, name: bytes, type_args: list[ty@compiler/source],
+  args: list[expr@compiler/source], dotted: bool, st: solver@compiler/check/context) -> typed@compiler/check/context {
+  let part_id = self.part_identity_here(e.at);
+  match self.expand_walk_call@compiler/check/derive(e.at, target_ty, name, type_args, args, dotted, part_id) {
+    some(unfolded) => self.typed_expr(env, unfolded, none(), st),
+    none() => fail@compiler/report(e.at, "'" ++ name ++ "' needs a record, union or tuple type, not '" ++ target_ty.type_name() ++ "'")
+  }
+}
+
+fn typed_shape_with_first(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context],
+  e: expr@compiler/source, name: bytes, type_args: list[ty@compiler/source], args: list[expr@compiler/source],
+  first: typed@compiler/check/context, st: solver@compiler/check/context) -> typed@compiler/check/context {
+  if walk_function_names@compiler/check/builtins().contains(name) {
+    match self.derived {
+      some(_) => self.typed_walk_in_derived(env, e, name, args, true, st),
+      none() => {
+        let st2 = st.default_walk_literals(first.type);
+        self.typed_walk_concrete(env, e, st2.concrete_ty(first.type), name, type_args, args, true, st2)
+      }
+    }
+  } else {
+    check_shape_form(e.at, name, true, name.is_dotted_shape(), type_args, false, args,
+      if name.is_dotted_shape() { 1 } else if name.takes_index() { 1 } else { 0 });
+    let ret = if name == case_index_shape@compiler/check/builtins { t_i64@compiler/source() }
+      else if name == case_notes_shape@compiler/check/builtins { self.note_list_type(e.at) }
+      else { t_bytes() };
+    typed@compiler/check/context(type: ret.to_itype(),
+      value: e.p_rebuilt(pe_shape(name: name, types: [first.type, ret.to_itype()], args: [first.value])), state: st)
+  }
 }
 
 fn typed_refuse(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, type_args: list[ty@compiler/source],
@@ -351,7 +620,31 @@ fn typed_program_tests(self: context@compiler/check/context, e: expr@compiler/so
 
 fn typed_shape_call(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], e: expr@compiler/source, name: bytes,
   type_args: list[ty@compiler/source], args: list[expr@compiler/source], dotted: bool, st: solver@compiler/check/context) -> typed@compiler/check/context {
-  if name == program_tests_shape@compiler/check/builtins { self.typed_program_tests(e, type_args, args, dotted, st) }
+  if walk_function_names@compiler/check/builtins().contains(name) {
+    match self.derived {
+      some(_) => self.typed_walk_in_derived(env, e, name, args, dotted, st),
+      none() =>
+        if not dotted and name == build_case_shape@compiler/check/builtins {
+          match type_args {
+            cons(target_ty, rest) => match rest {
+              nil() => self.typed_walk_concrete(env, e, target_ty, name, type_args, args, false, st),
+              cons(_, _) => fail@compiler/report(e.at, "'build_case' takes one type argument, as in build_case[T](...)")
+            },
+            nil() => fail@compiler/report(e.at, "'build_case' needs a type argument, as in build_case[T](...)")
+          }
+        } else {
+          match args {
+            cons(head, _) => {
+              let recv = self.typed_expr(env, head, none(), st);
+              let st2 = recv.state.default_walk_literals(recv.type);
+              self.typed_walk_concrete(env, e, st2.concrete_ty(recv.type), name, type_args, args, dotted, st2)
+            },
+            nil() => fail@compiler/report(e.at, "'" ++ name ++ "' needs a value to walk")
+          }
+        }
+    }
+  }
+  else if name == program_tests_shape@compiler/check/builtins { self.typed_program_tests(e, type_args, args, dotted, st) }
   else if name == refuse_shape@compiler/check/builtins { self.typed_refuse(env, e, type_args, args, dotted, st) }
   else if name.is_closure_shape() { self.typed_closure_shape(env, e, name, type_args, args, st) }
   else if name.is_dotted_shape() {

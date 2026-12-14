@@ -88,9 +88,6 @@ assign         = reference "=" expression ;
 with-expr      = "with" [ "mut" ] reference "=" expression { "," [ "mut" ] reference "=" expression } block ;
 tuple          = "(" ")" | "(" expression "," [ expression { "," expression } ] ")" ;
 closure        = ( "|" [ name { "," name } ] "|" | "||" ) expression ;
-fold           = "fold" name "in" expression [ "," expression ] from [ "else" block ] ;
-build          = "build" ( "self" [ "case" expression ] | "like" expression ) from [ "else" block ] ;
-from           = "from" name "=" expression block ;
 list           = "[" [ expression { "," expression } ] "]" ;
 call           = reference [ type-args ] "(" [ expression { "," expression } ] ")" ;
 make           = reference [ type-args ] "(" name ":" expression { "," name ":" expression } ")" ;
@@ -108,5 +105,5 @@ region         = "region" block ;
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
-- `fold` and `build` start an expression only when a name follows them, and `derived` and `needs` only after a trait function's result type. `with` starts a record update only right after an `access` expression. In a type, `field.type` names the type of the field a `build` is making.
+- `derived` and `needs` are contextual words only after a trait function's result type. `with` starts a record update only right after an `access` expression. In a type, `field.type` names the type of a field inside a reflection closure.
 - An address is one token: no space comes between the name, the `@` and the path.

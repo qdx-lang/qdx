@@ -5,7 +5,7 @@ weight: 4
 
 ## Lists
 
-In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, and the functions on lists. The record `part[V, S]` that `fold` and `build` carry their state in is in `core/marker/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
+In `core/list/`. Declares the type `list[T]`, with its cases `nil` and `cons`, and the functions on lists. The record `part[V, S]` that `map_fields_with` and `build_case` carry their state in is in `core/marker/`. List literals and `++` are written as [lists]({{< relref "/language/lists#lists" >}}) describes.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

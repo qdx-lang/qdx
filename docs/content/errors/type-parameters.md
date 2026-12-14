@@ -393,7 +393,7 @@ fn main() -> i64 { 0 }
 ```qdx
 trait shown {
   fn show(self) -> bytes derived {
-    fold field in self from text = "" { text ++ field.value.show() }
+    self.fold_fields("", |text, field| text ++ field.value.show())
   }
 }
 
@@ -410,7 +410,7 @@ fn main() -> i64 { tag(label: true, size: 1).show().len() }
 'show' needs 'self' to have 'shown', but 'tag' has no impl of it, and cannot derive one: field 'label' has type 'bool', which has no 'shown'
 ```
 
-A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Other reasons are an opaque type that gives no view, and `build self`, which makes only records, on a union.
+A derived function serves a record or union only when every field type has the trait. The message names the first field that lacks it. Another reason is an opaque type that gives no view.
 
 ## ... needs each field to have .... Write 'derived needs ...'
 
@@ -421,7 +421,7 @@ trait shown {
 
 trait listed {
   fn listing(self) -> bytes derived {
-    fold field in self from text = "" { text ++ field.value.show() }
+    self.fold_fields("", |text, field| text ++ field.value.show())
   }
 }
 
@@ -452,23 +452,7 @@ this closure captures 's', a 'secret' with no 'equatable', and 'equatable' is us
 
 A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
 
-## ... takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
-
-```qdx
-record point { x: i64, y: i64 }
-
-fn total(p: point) -> i64 { fold field in p from sum = 0 { sum } }
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'fold' takes a value apart by its type, so it is only for a trait's functions, in its derived body or an impl
-```
-
-`fold` and `build` appear only in a trait's functions, in its derived body or in an `impl`, so code that reads a type's fields one by one stays with the trait that needs it. The shape functions such as `case_index` only ask which case a value holds, so they work in any function.
-
-## 'fold' and 'build' take apart a record, a union or a function value, and ... is none of them
+## 'fold_fields' and 'build_case' take apart a record, a union or a function value, and ... is none of them
 
 ```qdx
 trait counted {
@@ -476,7 +460,7 @@ trait counted {
 }
 
 impl counted for i64 {
-  fn count(self: i64) -> i64 { fold field in self from n = 0 { n + 1 } }
+  fn count(self: i64) -> i64 { self.fold_fields(0, |n, field| n + 1) }
 }
 
 fn main() -> i64 { 5.count() }
@@ -505,12 +489,12 @@ fn main() -> i64 {
 
 A shape function in a generic function is worked out for each type it is copied for, and an opaque type keeps its cases to its own directory. `type_name` and `type_notes` are still allowed. Ask the type's directory for what you need, or compare it through its view.
 
-## 'fold' goes through the fields of a value of the type being derived
+## 'fold_fields' goes through the fields of a value of the type being derived
 
 ```qdx
 trait sized {
   fn size(self) -> i64 derived {
-    fold field in 5 from total = 0 { total }
+    5.fold_fields(0, |total, field| total)
   }
 }
 
@@ -526,7 +510,7 @@ fn main() -> i64 { 0 }
 ```qdx
 trait sized {
   fn size(self) -> i64 derived {
-    fold field in self from total = 0 { field.width }
+    self.fold_fields(0, |total, field| field.width)
   }
 }
 
@@ -537,35 +521,17 @@ fn main() -> i64 { 0 }
 'field' here has name, index, notes and value, not 'width'
 ```
 
-A one-value `fold` and a `build like` give `name`, `index`, `notes` and `value`, a two-value `fold` gives `left` and `right` in place of `value`, and the other forms of `build` give `name`, `index` and `notes`. `field.type` is a type, written where a type goes.
-
-## ... needs an 'else' block, takes no 'else' block here
-
-```qdx
-trait same {
-  fn matches(self, other: self) -> bool derived {
-    fold field in self, other from ok = true { ok }
-  }
-}
-
-fn main() -> i64 { 0 }
-```
-
-```error
-'fold' needs an 'else' block for the case it cannot follow
-```
-
-A two-value `fold` and a `build self case` need an `else` block for when two values hold different cases or no case has that index. A one-value `fold`, `build self` and `build like` always have the fields they walk, so adding `else` there says `'fold' takes no 'else' block here` or `'build' takes no 'else' block here`.
+`fold_fields`, `map_fields` and `map_fields_with` give `name`, `index`, `notes` and `value`, `fold_fields_with` gives `left` and `right` in place of `value`, and `build_case` gives `name`, `index` and `notes`. `field.type` is a type, written where a type goes.
 
 ## 'field.type' is a type, so it is written where a type goes
 
 ```qdx
 trait read {
   fn read_from(input: bytes) -> part[self, bytes] derived {
-    build self from rest = input {
+    build_case[self](0, input, |rest, field| {
       let t = field.type;
       part(value: decode[i64](rest, 0).unwrap().value, state: rest)
-    }
+    }, || panic("no case"))
   }
 }
 
@@ -576,15 +542,14 @@ fn main() -> i64 { 0 }
 'field.type' is a type, so it is written where a type goes, as in decode[field.type](input, at)
 ```
 
-`field.type` names the type of the field a `build` is making, so it goes only in type brackets or annotations, not as a value.
+`field.type` names the type of the field a reflection closure is walking or building, so it goes only in type brackets or annotations, not as a value.
 
 ## 'others' is only the last arm of a match in an impl
 
 ```qdx
 trait renamed {
   fn rename(self) -> self derived {
-    let rebuilt = build like self from n = 0 { part(value: field.value.rename(), state: n) };
-    rebuilt.value
+    self.map_fields(|field| field.value.rename())
   }
 }
 
