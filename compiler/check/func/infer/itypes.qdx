@@ -31,7 +31,7 @@ fn queue_deferred(self: solver@compiler/check/context, item: deferred_item@compi
 fn fixed_int_kind(self: itype@compiler/check/context) -> option[int_kind@compiler/source] {
   match self {
     iv_fixed(t) => t.int_kind_of(),
-    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => none()
+    iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) => none()
   }
 }
 
@@ -40,6 +40,7 @@ pub fn to_itype(self: ty@compiler/source) -> itype@compiler/check/context {
     t_record(name, args) => iv_record(name: name, args: args.all_to_itype()),
     t_union(name, args) => iv_union(name: name, args: args.all_to_itype()),
     t_fn(params, ret) => iv_fn(params: params.all_to_itype(), ret: ret.to_itype()),
+    t_poly_fn(tp, cs, params, ret) => iv_poly_fn(type_params: tp, constraints: cs, params: params.all_to_itype(), ret: ret.to_itype()),
     t_vec(elem) => iv_vec(elem: elem.to_itype()),
     t_tuple(items) => iv_tuple(items: items.all_to_itype()),
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_) | t_simd(_) =>
@@ -80,9 +81,33 @@ fn substituted_itype(self: ty@compiler/source, bindings: ordered_map@std/collect
     t_record(name, args) => iv_record(name: name, args: args.all_substituted_itype(bindings)),
     t_union(name, args) => iv_union(name: name, args: args.all_substituted_itype(bindings)),
     t_fn(params, ret) => iv_fn(params: params.all_substituted_itype(bindings), ret: ret.substituted_itype(bindings)),
+    t_poly_fn(tp, cs, params, ret) => {
+      let inner = bindings.without_bound_itypes(tp);
+      iv_poly_fn(type_params: tp, constraints: cs, params: params.all_substituted_itype(inner), ret: ret.substituted_itype(inner))
+    },
     t_vec(elem) => iv_vec(elem: elem.substituted_itype(bindings)),
     t_tuple(items) => iv_tuple(items: items.all_substituted_itype(bindings)),
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_simd(_) => iv_fixed(t: self)
+  }
+}
+
+fn without_bound_itypes(self: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context], bound: list[bytes]) -> ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context] {
+  self.entries().folded(empty_ordered_map@std/collections/ordered_map(), |acc, e| if bound.contains(e.key) { acc } else { acc.with_entry(e.key, e.value) })
+}
+
+fn itype_substituted(self: itype@compiler/check/context, bindings: ordered_map@std/collections/ordered_map[bytes, itype@compiler/check/context]) -> itype@compiler/check/context {
+  match self {
+    iv_var(_) => self,
+    iv_record(name, args) => iv_record(name: name, args: args.mapped(|a| a.itype_substituted(bindings))),
+    iv_union(name, args) => iv_union(name: name, args: args.mapped(|a| a.itype_substituted(bindings))),
+    iv_fn(params, ret) => iv_fn(params: params.mapped(|p| p.itype_substituted(bindings)), ret: ret.itype_substituted(bindings)),
+    iv_poly_fn(tp, cs, params, ret) => {
+      let inner = bindings.without_bound_itypes(tp);
+      iv_poly_fn(type_params: tp, constraints: cs, params: params.mapped(|p| p.itype_substituted(inner)), ret: ret.itype_substituted(inner))
+    },
+    iv_vec(elem) => iv_vec(elem: elem.itype_substituted(bindings)),
+    iv_tuple(items) => iv_tuple(items: items.mapped(|i| i.itype_substituted(bindings))),
+    iv_fixed(t) => t.substituted_itype(bindings)
   }
 }
 
@@ -97,7 +122,7 @@ fn itype_base_name(self: itype@compiler/check/context) -> bytes {
   match self {
     iv_record(name, _) | iv_union(name, _) => name,
     iv_fixed(t) => t.base_name@compiler/check/context(),
-    iv_var(_) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) => ""
+    iv_var(_) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) => ""
   }
 }
 
@@ -105,7 +130,7 @@ fn itype_args_of(self: itype@compiler/check/context) -> list[itype@compiler/chec
   match self {
     iv_record(_, args) | iv_union(_, args) | iv_tuple(args) => args,
     iv_vec(elem) => [elem],
-    iv_fixed(_) | iv_var(_) | iv_fn(_, _) => []
+    iv_fixed(_) | iv_var(_) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) => []
   }
 }
 
@@ -113,7 +138,7 @@ fn receiver_ty(self: solver@compiler/check/context, raw: itype@compiler/check/co
   match self.resolve(raw) {
     iv_record(_, _) | iv_union(_, _) | iv_vec(_) =>
       if self.has_unresolved(raw) { head } else { self.concrete_ty(raw) },
-    iv_var(_) | iv_fn(_, _) | iv_tuple(_) | iv_fixed(_) => head
+    iv_var(_) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_tuple(_) | iv_fixed(_) => head
   }
 }
 
@@ -121,7 +146,7 @@ fn has_unresolved(self: solver@compiler/check/context, raw: itype@compiler/check
   match self.resolve(raw) {
     iv_var(_) => true,
     iv_record(_, args) | iv_union(_, args) | iv_tuple(args) => self.any_unresolved(args),
-    iv_fn(params, ret) => self.any_unresolved(params) or self.has_unresolved(ret),
+    iv_fn(params, ret) | iv_poly_fn(_, _, params, ret) => self.any_unresolved(params) or self.has_unresolved(ret),
     iv_vec(elem) => self.has_unresolved(elem),
     iv_fixed(_) => false
   }
@@ -139,7 +164,7 @@ fn head_ast_ty(self: itype@compiler/check/context) -> option[ty@compiler/source]
     iv_var(_) => none(),
     iv_record(name, _) => some(value: t_record(name: name, args: [])),
     iv_union(name, _) => some(value: t_union(name: name, args: [])),
-    iv_fn(_, _) => some(value: t_fn(params: [], ret: t_never())),
+    iv_fn(_, _) | iv_poly_fn(_, _, _, _) => some(value: t_fn(params: [], ret: t_never())),
     iv_vec(_) => some(value: t_vec(elem: t_never())),
     iv_tuple(_) => some(value: t_tuple(items: [])),
     iv_fixed(t) => some(value: t)
@@ -161,7 +186,7 @@ pub fn require_int(self: solver@compiler/check/context, at: pos@compiler/source,
           vk_general() | vk_number() | vk_char() => self.decided_as(id, vk_int(), at)
         }
       },
-      iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) =>
+      iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) =>
         self.not_an_integer(at, what, resolved, ro.decided_at)
     }
   }
@@ -183,7 +208,7 @@ fn require_number(self: solver@compiler/check/context, at: pos@compiler/source, 
         vk_text() | vk_char() => self.require_int(at, what, raw),
         vk_number() | vk_int() | vk_float() => self
       },
-      iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => self.require_int(at, what, raw)
+      iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => self.require_int(at, what, raw)
     }
   }
 }
@@ -200,7 +225,7 @@ fn decided_as(self: solver@compiler/check/context, id: i64, kind: var_kind@compi
 fn is_undecided_number(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> bool {
   match self.resolve(raw) {
     iv_var(id) => self.var_of(id).kind == vk_number@compiler/check/context(),
-    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
+    iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => false
   }
 }
 
@@ -222,16 +247,23 @@ fn soft_extract(self: solver@compiler/check/context, pattern: ty@compiler/source
         if params.len() == ap.len() {
           self.soft_extract(ret, ar, self.soft_extract_all(params, ap, bindings), true)
         } else { bindings },
-      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => bindings
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => bindings
+    },
+    t_poly_fn(tp, _, params, ret) => match actual {
+      iv_poly_fn(atp, _, ap, ar) =>
+        if tp.len() == atp.len() and params.len() == ap.len() {
+          self.soft_extract(ret, ar, self.soft_extract_all(params, ap, bindings), true)
+        } else { bindings },
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => bindings
     },
     t_vec(elem) => match actual {
       iv_vec(ae) => self.soft_extract(elem, ae, bindings, true),
-      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_tuple(_) | iv_fixed(_) => bindings
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_tuple(_) | iv_fixed(_) => bindings
     },
     t_tuple(items) => match actual {
       iv_tuple(ai) =>
         if items.len() == ai.len() { self.soft_extract_all(items, ai, bindings) } else { bindings },
-      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_vec(_) | iv_fixed(_) => bindings
+      iv_var(_) | iv_record(_, _) | iv_union(_, _) | iv_fn(_, _) | iv_poly_fn(_, _, _, _) | iv_vec(_) | iv_fixed(_) => bindings
     },
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_simd(_) => bindings
   }

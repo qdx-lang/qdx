@@ -1,0 +1,407 @@
+pub record mono_program {
+  shapes: shapes@compiler/check/checked,
+  funcs: list[func@compiler/check/checked]
+}
+
+record poly_site {
+  at: pos@compiler/source,
+  label: bytes,
+  name: bytes,
+  owner_type_args: list[ty@compiler/source],
+  captures: list[captured@compiler/check/checked]
+}
+
+record poly_union {
+  name: bytes,
+  union_ty: ty@compiler/source,
+  sites: list[poly_site],
+  index_by_label: map[bytes, i64]
+}
+
+record poly_collected {
+  by_type: map[bytes, list[poly_site]],
+  has_any: bool
+}
+
+fn empty_poly_collected() -> poly_collected { poly_collected(by_type: empty_map(), has_any: false) }
+
+fn with_poly_site(self: poly_collected, key: bytes, site: poly_site) -> poly_collected {
+  let existing = self.by_type.value_of(key).unwrap_or([]);
+  if existing.any(|s| s.label == site.label) { self with { has_any: true } }
+  else { poly_collected(by_type: self.by_type.with_entry(key, existing ++ [site]), has_any: true) }
+}
+
+fn poly_sites_in(self, acc: poly_collected) -> poly_collected derived {
+  fold field in self from found = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.poly_sites_in(found) }
+    else { found }
+  }
+}
+
+fn poly_fn_key(self: ty@compiler/source) -> bytes {
+  match self {
+    t_poly_fn(tp, cs, params, ret) => {
+      let names = tp.poly_canonical_names(0);
+      let bindings = tp.bindings_of@compiler/source(names.mapped(|n| t_param@compiler/source(name: n)));
+      let canon_cs = cs.mapped(|c| {
+        let idx = tp.poly_param_index(c.param, 0);
+        type_constraint@compiler/source(param: "#" ++ idx.to_text(), trait: c.trait)
+      });
+      t_poly_fn@compiler/source(type_params: names, constraints: canon_cs,
+        params: params.all_substituted@compiler/source(bindings), ret: ret.substituted(bindings)).type_name()
+    },
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+      | t_union(_, _) | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => self.type_name()
+  }
+}
+
+fn poly_canonical_names(self: list[bytes], index: i64) -> list[bytes] {
+  match self {
+    nil() => [],
+    cons(_, tail) => cons(head: "#" ++ index.to_text(), tail: tail.poly_canonical_names(index + 1))
+  }
+}
+
+fn poly_param_index(self: list[bytes], wanted: bytes, index: i64) -> i64 {
+  match self {
+    nil() => index,
+    cons(head, tail) => if head == wanted { index } else { tail.poly_param_index(wanted, index + 1) }
+  }
+}
+
+fn poly_sites_in(self: expr@compiler/check/checked, acc: poly_collected) -> poly_collected {
+  match self.kind {
+    k_fn(name, type_args, fn_type, captures) =>
+      if fn_type.is_poly_fn() {
+        let site = poly_site(at: self.at, label: name.instance_label@compiler/source(type_args),
+          name: name, owner_type_args: type_args, captures: captures);
+        captures.poly_sites_in(acc.with_poly_site(fn_type.poly_fn_key(), site))
+      } else { captures.poly_sites_in(acc) },
+    k_call_poly(callee, _, _, args, _) =>
+      args.poly_sites_in(callee.poly_sites_in(acc with { has_any: true })),
+    others => derived self.poly_sites_in(acc)
+  }
+}
+
+fn poly_sites_in_funcs(self: list[func@compiler/check/checked], acc: poly_collected) -> poly_collected {
+  self.folded(acc, |found, f| f.body.poly_sites_in(found))
+}
+
+fn poly_case_decls(self: list[poly_site], index: i64) -> list[case_decl@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let fields = head.captures.mapped(|c| plain_param@compiler/source(c.name, c.type));
+      cons(head: case_decl@compiler/source(at: head.at, name: "#c" ++ index.to_text(), fields: fields, notes: []),
+        tail: tail.poly_case_decls(index + 1))
+    }
+  }
+}
+
+fn poly_index_map(self: list[poly_site], index: i64, acc: map[bytes, i64]) -> map[bytes, i64] {
+  match self {
+    nil() => acc,
+    cons(head, tail) => tail.poly_index_map(index + 1, acc.with_entry(head.label, index))
+  }
+}
+
+record poly_tables {
+  shapes: shapes@compiler/check/checked,
+  unions: map[bytes, poly_union]
+}
+
+fn build_poly_tables(entries: list[map_entry[bytes, list[poly_site]]], next_id: i64,
+  shapes: shapes@compiler/check/checked, unions: map[bytes, poly_union]) -> poly_tables {
+  match entries {
+    nil() => poly_tables(shapes: shapes, unions: unions),
+    cons(head, tail) => {
+      let union_name = "#poly_fn_" ++ next_id.to_text();
+      let union_ty = t_union@compiler/source(name: union_name, args: []);
+      let cases = head.value.poly_case_decls(0);
+      let at = match head.value {
+        nil() => pos@compiler/source(file: "", line: 0, col: 0),
+        cons(first, _) => first.at
+      };
+      let decl = union_decl@compiler/source(at: at, name: union_name, params: [], cases: cases,
+        hidden: plain@compiler/source(), notes: []);
+      let info = poly_union(name: union_name, union_ty: union_ty, sites: head.value,
+        index_by_label: head.value.poly_index_map(0, empty_map()));
+      build_poly_tables(tail, next_id + 1,
+        shapes with { unions: shapes.unions.with_entry(union_name, decl) },
+        unions.with_entry(head.key, info))
+    }
+  }
+}
+
+fn poly_ty_replaced(self: ty@compiler/source, unions: map[bytes, poly_union]) -> ty@compiler/source {
+  match self {
+    t_poly_fn(_, _, _, _) => match unions.value_of(self.poly_fn_key()) {
+      some(info) => info.union_ty,
+      none() => self
+    },
+    t_record(name, args) => t_record(name: name, args: args.mapped(|a| a.poly_ty_replaced(unions))),
+    t_union(name, args) => t_union(name: name, args: args.mapped(|a| a.poly_ty_replaced(unions))),
+    t_fn(params, ret) => t_fn(params: params.mapped(|p| p.poly_ty_replaced(unions)), ret: ret.poly_ty_replaced(unions)),
+    t_vec(elem) => t_vec(elem: elem.poly_ty_replaced(unions)),
+    t_tuple(items) => t_tuple(items: items.mapped(|i| i.poly_ty_replaced(unions))),
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer()
+      | t_world(_) | t_param(_) | t_simd(_) => self
+  }
+}
+
+fn captures_as_placed(self: list[captured@compiler/check/checked], slot: i64, unions: map[bytes, poly_union]) -> list[placed@compiler/check/checked] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: placed@compiler/check/checked(slot: slot, value: head.value.poly_expr_rewritten(unions)),
+      tail: tail.captures_as_placed(slot + 1, unions))
+  }
+}
+
+fn capture_binder_names(count: i64, index: i64) -> list[bytes] {
+  if index >= count { [] }
+  else { cons(head: "#poly_cap_" ++ index.to_text(), tail: capture_binder_names(count, index + 1)) }
+}
+
+fn poly_switch_arms(sites: list[poly_site], index: i64, at: pos@compiler/source,
+  call_type_args: list[ty@compiler/source], args: list[expr@compiler/check/checked]) -> list[arm@compiler/check/checked] {
+  match sites {
+    nil() => [],
+    cons(head, tail) => {
+      let binders = capture_binder_names(head.captures.len(), 0);
+      let cap_exprs = binders.mapped(|b| expr@compiler/check/checked(at: at, kind: k_var(name: b)));
+      let call = expr@compiler/check/checked(at: at,
+        kind: k_call(name: head.name, type_args: head.owner_type_args ++ call_type_args, args: args ++ cap_exprs));
+      cons(head: only_case@compiler/check/checked(index, binders, call),
+        tail: poly_switch_arms(tail, index + 1, at, call_type_args, args))
+    }
+  }
+}
+
+fn poly_expr_rewritten(self, unions: map[bytes, poly_union]) -> self derived {
+  let rebuilt = build like self from state = 0 {
+    part(value: if type_holds[field.type, expr@compiler/check/checked]() { field.value.poly_expr_rewritten(unions) }
+      else if type_holds[field.type, ty@compiler/source]() { field.value.poly_expr_rewritten(unions) }
+      else { field.value }, state: state)
+  };
+  rebuilt.value
+}
+
+fn poly_expr_rewritten(self: ty@compiler/source, unions: map[bytes, poly_union]) -> ty@compiler/source {
+  self.poly_ty_replaced(unions)
+}
+
+fn poly_expr_rewritten(self: expr@compiler/check/checked, unions: map[bytes, poly_union]) -> expr@compiler/check/checked {
+  match self.kind {
+    k_fn(name, type_args, fn_type, captures) =>
+      if fn_type.is_poly_fn() {
+        match unions.value_of(fn_type.poly_fn_key()) {
+          some(info) => {
+            let label = name.instance_label@compiler/source(type_args);
+            let idx = match info.index_by_label.value_of(label) {
+              some(found) => found,
+              none() => panic("missing polymorphic closure site: {}", label)
+            };
+            self with { kind: k_make(of: info.union_ty, case_index: idx, fields: captures.captures_as_placed(0, unions)) }
+          },
+          none() => self
+        }
+      } else {
+        self with { kind: k_fn(name: name, type_args: type_args.mapped(|t| t.poly_ty_replaced(unions)),
+          fn_type: fn_type.poly_ty_replaced(unions),
+          captures: captures.mapped(|c| c with { type: c.type.poly_ty_replaced(unions), value: c.value.poly_expr_rewritten(unions) })) }
+      },
+    k_call_poly(callee, fn_type, call_type_args, args, _) =>
+      match unions.value_of(fn_type.poly_fn_key()) {
+        some(info) => {
+          let rw_callee = callee.poly_expr_rewritten(unions);
+          let rw_args = args.mapped(|a| a.poly_expr_rewritten(unions));
+          let rw_type_args = call_type_args.mapped(|t| t.poly_ty_replaced(unions));
+          let arms = poly_switch_arms(info.sites, 0, self.at, rw_type_args, rw_args);
+          self with { kind: k_switch(scrutinee: rw_callee, arms: arms, of: info.union_ty) }
+        },
+        none() => panic("no polymorphic closure flows to this call")
+      },
+    others => derived self.poly_expr_rewritten(unions)
+  }
+}
+
+fn poly_func_rewritten(self: func@compiler/check/checked, unions: map[bytes, poly_union], renames: map[bytes, bytes]) -> func@compiler/check/checked {
+  let new_name = renames.value_of(self.name).unwrap_or(self.name);
+  let new_bindings = self.bindings.entries().folded(empty_map(), |acc, e|
+    acc.with_entry(e.key, e.value.poly_ty_replaced(unions)));
+  self with {
+    name: new_name,
+    bindings: new_bindings,
+    param_types: self.param_types.mapped(|t| t.poly_ty_replaced(unions)),
+    ret: self.ret.poly_ty_replaced(unions),
+    body: self.body.poly_expr_rewritten(unions)
+  }
+}
+
+fn poly_instance_renames(order: list[instance@compiler/check/context], unions: map[bytes, poly_union], acc: map[bytes, bytes]) -> map[bytes, bytes] {
+  match order {
+    nil() => acc,
+    cons(head, tail) => {
+      let old_label = head.name.instance_label@compiler/source(head.args);
+      let new_label = head.name.instance_label@compiler/source(head.args.mapped(|t| t.poly_ty_replaced(unions)));
+      let next = if old_label == new_label { acc } else { acc.with_entry(old_label, new_label) };
+      poly_instance_renames(tail, unions, next)
+    }
+  }
+}
+
+fn poly_needed_in(self, unions: map[bytes, poly_union], acc: list[instance@compiler/check/context]) -> list[instance@compiler/check/context] derived {
+  fold field in self from found = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.poly_needed_in(unions, found) }
+    else { found }
+  }
+}
+
+fn poly_needed_in(self: expr@compiler/check/checked, unions: map[bytes, poly_union], acc: list[instance@compiler/check/context]) -> list[instance@compiler/check/context] {
+  match self.kind {
+    k_call_poly(callee, fn_type, call_type_args, args, _) => {
+      let base = args.poly_needed_in(unions, callee.poly_needed_in(unions, acc));
+      match unions.value_of(fn_type.poly_fn_key()) {
+        some(info) => info.sites.folded(base, |more, site|
+          cons(head: instance@compiler/check/context(at: self.at, name: site.name,
+            args: site.owner_type_args ++ call_type_args), tail: more)),
+        none() => base
+      }
+    },
+    others => derived self.poly_needed_in(unions, acc)
+  }
+}
+
+fn poly_shapes_rewritten(self: shapes@compiler/check/checked, unions: map[bytes, poly_union]) -> shapes@compiler/check/checked {
+  let records = self.records.entries().folded(self.records, |acc, e| {
+    let fields = e.value.fields.mapped(|p| p with { type: p.type.poly_ty_replaced(unions) });
+    acc.with_entry(e.key, e.value with { fields: fields })
+  });
+  let u_decls = self.unions.entries().folded(self.unions, |acc, e| {
+    let cases = e.value.cases.mapped(|c| c with { fields: c.fields.mapped(|p| p with { type: p.type.poly_ty_replaced(unions) }) });
+    acc.with_entry(e.key, e.value with { cases: cases })
+  });
+  self with { records: records, unions: u_decls }
+}
+
+fn poly_wanted_in(self, ctx: context@compiler/check/context, acc: list[wanted@compiler/check/context]) -> list[wanted@compiler/check/context] derived {
+  fold field in self from found = acc {
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.poly_wanted_in(ctx, found) }
+    else { found }
+  }
+}
+
+fn poly_wanted_in(self: expr@compiler/check/checked, ctx: context@compiler/check/context, acc: list[wanted@compiler/check/context]) -> list[wanted@compiler/check/context] {
+  match self.kind {
+    k_call_poly(callee, fn_type, call_type_args, args, _) => {
+      let base = args.poly_wanted_in(ctx, callee.poly_wanted_in(ctx, acc));
+      match fn_type {
+        t_poly_fn(tp, cs, _, _) =>
+          ctx.wanted_by_constraints@compiler/check/derive(cs, tp.bindings_of@compiler/source(call_type_args), base),
+        t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_record(_, _)
+          | t_union(_, _) | t_world(_) | t_param(_) | t_fn(_, _) | t_vec(_) | t_simd(_) | t_tuple(_) => base
+      }
+    },
+    others => derived self.poly_wanted_in(ctx, acc)
+  }
+}
+
+record poly_demand { inst: instance@compiler/check/context, chain: list[instance@compiler/check/context] }
+
+record poly_step {
+  seen: instances_seen,
+  ancestors: map[bytes, list[instance@compiler/check/context]]
+}
+
+fn mark_new_ancestors(order: list[instance@compiler/check/context], stop_at: i64,
+  chain: list[instance@compiler/check/context], ancestors: map[bytes, list[instance@compiler/check/context]])
+  -> map[bytes, list[instance@compiler/check/context]] {
+  if order.len() <= stop_at { ancestors }
+  else {
+    match order {
+      nil() => ancestors,
+      cons(head, tail) => {
+        let label = head.name.instance_label@compiler/source(head.args);
+        mark_new_ancestors(tail, stop_at, chain, ancestors.with_entry(label, chain))
+      }
+    }
+  }
+}
+
+fn instantiate_poly_demands(demands: list[poly_demand], shapes: shapes@compiler/check/checked,
+  generics: instancing, step: poly_step) -> poly_step {
+  match demands {
+    nil() => step,
+    cons(head, tail) => {
+      let label = head.inst.name.instance_label@compiler/source(head.inst.args);
+      if step.seen.labels.contains(label) {
+        instantiate_poly_demands(tail, shapes, generics, step)
+      } else {
+        if head.chain.has_instance_not_larger(head.inst) {
+          fail@compiler/report(head.inst.at, "polymorphic closures keep creating deeper types without ending")
+        };
+        let next_chain = cons(head: head.inst, tail: head.chain);
+        let before_len = step.seen.order.len();
+        let next_seen = shapes.instances_needed(generics, [head.inst], [], step.seen);
+        let next_anc = mark_new_ancestors(next_seen.order, before_len, next_chain, step.ancestors);
+        instantiate_poly_demands(tail, shapes, generics, poly_step(seen: next_seen, ancestors: next_anc))
+      }
+    }
+  }
+}
+
+fn poly_demands_in_funcs(funcs: list[func@compiler/check/checked], unions: map[bytes, poly_union],
+  seen: instances_seen, ancestors: map[bytes, list[instance@compiler/check/context]], acc: list[poly_demand]) -> list[poly_demand] {
+  match funcs {
+    nil() => acc,
+    cons(head, tail) => {
+      let chain = ancestors.value_of(head.name).unwrap_or([]);
+      let needed = head.body.poly_needed_in(unions, []);
+      let fresh = needed.filtered(|inst| not seen.labels.contains(inst.name.instance_label@compiler/source(inst.args)))
+        .mapped(|inst| poly_demand(inst: inst, chain: chain));
+      poly_demands_in_funcs(tail, unions, seen, ancestors, fresh ++ acc)
+    }
+  }
+}
+
+fn poly_fixpoint(last: last_round, ancestors: map[bytes, list[instance@compiler/check/context]], shapes: shapes@compiler/check/checked,
+  generics: instancing, state: checking@compiler/check/rounds, seen: instances_seen, concrete: list[func@compiler/check/checked]) -> mono_program {
+  let all_funcs = generics.instance_funcs(seen.order, concrete);
+  let collected = all_funcs.poly_sites_in_funcs(empty_poly_collected());
+  if not collected.has_any { mono_program(shapes: shapes, funcs: all_funcs) }
+  else {
+    let raw_wants = all_funcs.folded([], |acc, f| f.body.poly_wanted_in(last.ctx, acc));
+    let derived_next = last.ctx.checked_wants@compiler/check/rounds(last.d, raw_wants, state);
+    if derived_next.errors != [] { fail_all@compiler/report(derived_next.errors) };
+    match derived_next.checked {
+      cons(_, _) => {
+        let more = derived_next.checked.with_trait_calls_resolved(last.calls, shapes);
+        let now = generics with { generics: more.generic_table(generics.generics) };
+        let next_concrete = more.concrete_funcs() ++ concrete;
+        let next_seen = shapes.instances_needed(now, more.calls_in_funcs([]), [], seen);
+        poly_fixpoint(last, ancestors, shapes, now, derived_next with { checked: [] }, next_seen, next_concrete)
+      },
+      nil() => {
+        let tables = build_poly_tables(collected.by_type.entries(), 0, shapes, empty_map());
+        let demands = poly_demands_in_funcs(all_funcs, tables.unions, seen, ancestors, []);
+        match demands {
+          nil() => {
+            let final_shapes = tables.shapes.poly_shapes_rewritten(tables.unions);
+            let renames = poly_instance_renames(seen.order, tables.unions, empty_map());
+            mono_program(shapes: final_shapes, funcs: all_funcs.mapped(|f| f.poly_func_rewritten(tables.unions, renames)))
+          },
+          cons(_, _) => {
+            let next_step = instantiate_poly_demands(demands, tables.shapes, generics, poly_step(seen: seen, ancestors: ancestors));
+            poly_fixpoint(last, next_step.ancestors, shapes, generics, derived_next with { checked: [] }, next_step.seen, concrete)
+          }
+        }
+      }
+    }
+  }
+}
+
+fn defunctionalize_poly_fns(last: last_round, shapes: shapes@compiler/check/checked, generics: instancing,
+  state: checking@compiler/check/rounds, seen: instances_seen, concrete: list[func@compiler/check/checked]) -> mono_program {
+  poly_fixpoint(last, empty_map(), shapes, generics, state, seen, concrete)
+}
