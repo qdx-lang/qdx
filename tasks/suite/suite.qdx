@@ -181,9 +181,9 @@ test case_output_error_validates_exit_stdout_and_stderr {
     and case_output_error(0, 0, "ok\n", "no\n", files) == some(value: "wrote: no\n")
 }
 
-record running_case { name: bytes, workspace: bytes, expected_exit: i64, files: list[case_file] }
+pub opaque record running_case { name: bytes, workspace: bytes, expected_exit: i64, files: list[case_file] }
 
-record prepared_cases {
+pub record prepared_cases {
   bad: list[(bytes, bytes)],
   jobs: list[command_job@tasks/report[running_case]]
 }
@@ -246,22 +246,30 @@ test case_priority_starts_slow_tool_cases_first {
     and case_priority("tools/other") < case_priority("language/add")
 }
 
-pub fn check_case_group(self: tally@tasks/report) -> tally@tasks/report using (io) {
-  if not is_directory@std/io(cases_directory) { self } else {
-    let compiler = image_at@std/process(built_compiler@tasks/report).unwrap();
+pub fn collect_case_jobs(compiler: image@std/process) -> prepared_cases using (io) {
+  if not is_directory@std/io(cases_directory) { prepared_cases(bad: [], jobs: []) } else {
     let names = region {
       cases_directory.case_names("", file_names@std/io(cases_directory).unwrap()).sorted_by(|n| case_priority(n))
     };
-    let prep = region { prepare_cases(compiler, names, [], []) };
+    region { prepare_cases(compiler, names, [], []) }
+  }
+}
+
+pub fn report_case_result(res: command_result@tasks/report[running_case]) -> bool using (io) {
+  let rc = res.meta;
+  let printed = read_file@std/io(rc.workspace ++ ".stdout").unwrap().with_final_line_end();
+  let written = read_file@std/io(rc.workspace ++ ".stderr").unwrap().with_final_line_end();
+  report_outcome@tasks/report(rc.name, case_output_error(res.status.code(), rc.expected_exit, printed, written, rc.files))
+}
+
+pub fn check_case_group(self: tally@tasks/report) -> tally@tasks/report using (io) {
+  if not is_directory@std/io(cases_directory) { self } else {
+    let compiler = image_at@std/process(built_compiler@tasks/report).unwrap();
+    let prep = collect_case_jobs(compiler);
     let after_bad = prep.bad.folded(self, |acc, pair| acc.tallied(report_failure@tasks/report(pair.0, pair.1)));
     let results = run_commands@tasks/report(prep.jobs, available_cpus@std/process());
     compiler.close();
-    results.folded(after_bad, |acc, res| {
-      let rc = res.meta;
-      let printed = read_file@std/io(rc.workspace ++ ".stdout").unwrap().with_final_line_end();
-      let written = read_file@std/io(rc.workspace ++ ".stderr").unwrap().with_final_line_end();
-      acc.tallied(report_outcome@tasks/report(rc.name, case_output_error(res.status.code(), rc.expected_exit, printed, written, rc.files)))
-    })
+    results.folded(after_bad, |acc, res| acc.tallied(report_case_result(res)))
   }
 }
 

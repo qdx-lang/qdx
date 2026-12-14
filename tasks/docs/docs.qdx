@@ -158,7 +158,7 @@ test doc_programs_in_numbers_qdx_blocks_with_expectations {
         doc_program(number: 2, written: p2, expected: none())]
 }
 
-record doc_job { program: bytes, source: bytes, label: bytes, written: doc_block, expected: option[doc_block] }
+pub opaque record doc_job { program: bytes, source: bytes, label: bytes, written: doc_block, expected: option[doc_block] }
 
 fn doc_runs_directly(body: bytes, expected: option[doc_block]) -> bool {
   match expected {
@@ -196,7 +196,7 @@ fn prepare_doc_jobs(jobs: list[doc_job], acc: list[command_job@tasks/report[doc_
   }
 }
 
-fn evaluate_doc_result(res: command_result@tasks/report[doc_job]) -> bool using (io) {
+pub fn evaluate_doc_result(res: command_result@tasks/report[doc_job]) -> bool using (io) {
   let job = res.meta;
   let status = res.status.code();
   let errors = read_file@std/io(job.program ++ ".stderr").unwrap();
@@ -230,8 +230,22 @@ fn page_doc_jobs(page: bytes, blocks: list[doc_block]) -> list[doc_job] {
       label: format("{page} program {}", p.number), written: p.written, expected: p.expected)
   })
 }
+test page_doc_jobs_builds_paths_and_labels {
+  let code = doc_block(kind: "qdx", body: "fn main() -> i64 { 0 }\n");
+  let matched = match page_doc_jobs("language/a.md", [code]) {
+    nil() => false,
+    cons(j, rest) =>
+      rest.len() == 0
+        and j.program == "build/tests/doc_language_a_1"
+        and j.source == "build/tests/doc_language_a_1.qdx"
+        and j.label == "language/a.md program 1"
+        and j.written == code
+        and j.expected == none()
+  };
+  matched == true
+}
 
-pub fn check_doc_pages(self: tally@tasks/report) -> tally@tasks/report using (io) {
+pub fn collect_doc_jobs() -> list[command_job@tasks/report[doc_job]] using (io) {
   let jobs = region {
     let pages = pages_directory@tasks/report.doc_pages_under@tasks/report("").doc_page_names@tasks/report();
     let empty: list[doc_job] = [];
@@ -240,8 +254,11 @@ pub fn check_doc_pages(self: tally@tasks/report) -> tally@tasks/report using (io
       acc ++ page_doc_jobs(head, blocks)
     })
   };
-  let prepared = region { prepare_doc_jobs(jobs, []) };
-  let results = run_commands@tasks/report(prepared, available_cpus@std/process());
+  region { prepare_doc_jobs(jobs, []) }
+}
+
+pub fn check_doc_pages(self: tally@tasks/report) -> tally@tasks/report using (io) {
+  let results = run_commands@tasks/report(collect_doc_jobs(), available_cpus@std/process());
   results.folded(self, |acc, res| acc.tallied(evaluate_doc_result(res)))
 }
 
@@ -334,10 +351,14 @@ pub fn check_names_are_documented(self: tally@tasks/report) -> tally@tasks/repor
 
 fn flake_quoted_entry(self: bytes) -> option[bytes] {
   let first = self.index_of_byte('"', 0);
-  if first >= self.len() { none() } else {
-    let second = self.index_of_byte('"', first + 1);
-    if second >= self.len() { none() } else { some(value: self.slice(first + 1, second)) }
-  }
+  let second = self.index_of_byte('"', first + 1);
+  if second == self.len() { none() } else { some(value: self.slice(first + 1, second)) }
+}
+test flake_quoted_entry_extracts_quoted_page_name {
+  "  \"start\"".flake_quoted_entry() == some(value: "start")
+    and "no quotes".flake_quoted_entry() == none()
+    and "\"unclosed".flake_quoted_entry() == none()
+    and "".flake_quoted_entry() == none()
 }
 
 fn flake_doc_pages(self: list[bytes], inside: bool, acc: list[bytes]) -> list[bytes] {
@@ -356,6 +377,10 @@ fn flake_doc_pages(self: list[bytes], inside: bool, acc: list[bytes]) -> list[by
         }
       }
   }
+}
+test flake_doc_pages_collects_entries_inside_list {
+  ["before", "\"ignored\"", "docsPagesInReadingOrder = [", "  \"start\"", "  # skip", "  \"library/io\"", "];", "\"after\""]
+    .flake_doc_pages(false, []) == ["start", "library/io"]
 }
 
 fn flake_doc_pages_error(actual: list[bytes], listed: list[bytes]) -> option[bytes] {
