@@ -42,7 +42,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 | `tasks/bootstrap.qdx` | The three compiler builds, the byte-for-byte check and the reseed. |
 | `tasks/suite.qdx` | The harness that runs the compiler suite's cases, and the run of the tests of code. |
 | `tasks/docs.qdx` | The checks of the code blocks on these pages and of the names in the library pages. |
-| `tasks/floors.qdx` | The check that every page states the processor level and each OS floor `compiler/codegen/target` records, that the reasons page states each floor, and that `std/os/linux` keeps the compiler's Linux floor. |
+| `tasks/floors.qdx` | The check that every page states the processor level and each OS floor `compiler/codegen/target` records, that the reasons page states each floor, and that `std/syscall/linux` keeps the compiler's Linux floor. |
 
 ## The tests
 
@@ -99,7 +99,7 @@ The build reads every page in `docs/content/` and the directories under it, and 
 
 Any other kind, such as `sh` or `text`, is not checked. Run the build after changing an example, because a page that disagrees with the compiler fails the build.
 
-The build also fails if the [library]({{< relref "/library" >}}) pages do not name every `pub` function and constant in the prelude's modules, `std/sys/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in, or if the prelude lists a name `std` does not declare.
+The build also fails if the [library]({{< relref "/library" >}}) pages do not name every `pub` function and constant in the prelude's modules, `std/sys/machine/`, `std/syscall/`, `std/syscall/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/os/`, `std/os/exec/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in, or if the prelude lists a name `std` does not declare.
 
 ## The documentation site
 

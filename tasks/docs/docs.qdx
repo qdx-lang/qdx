@@ -5,7 +5,7 @@ const fence = "```"
 const library_pages = "library/"
 
 fn sources_in(directory: string) -> list[string] using (io) {
-  directory.source_paths(file_names@std/io(directory).unwrap())
+  directory.source_paths(file_names@std/os(directory).unwrap())
 }
 
 fn source_paths(self: string, names: list[string]) -> list[string] {
@@ -17,10 +17,10 @@ test source_paths_filters_qdx_files {
 
 fn library_sources() -> list[string] using (io) {
   always_loaded@std/prelude().folded([], |done, m| done ++ sources_in(m.path)) ++ sources_in("std/sys/machine")
-    ++ sources_in("std/os/linux") ++ sources_in("std/os/windows")
+    ++ sources_in("std/syscall") ++ sources_in("std/syscall/linux") ++ sources_in("std/syscall/windows")
     ++ sources_in("std/sys/fs") ++ sources_in("std/sys/process") ++ sources_in("std/sys/clock")
-    ++ sources_in("std/io") ++ sources_in("std/process") ++ sources_in("std/encoding/json")
-    ++ sources_in("std/crypto/sha256") ++ sources_in("std/crypto/blake3") ++ sources_in("std")
+    ++ sources_in("std/os") ++ sources_in("std/os/exec") ++ sources_in("std/encoding/json")
+    ++ sources_in("std/crypto/sha256") ++ sources_in("std/crypto/blake3")
 }
 
 record doc_block { kind: string, body: string }
@@ -172,15 +172,15 @@ test doc_runs_directly_matches_runnable_expectations {
     and not doc_runs_directly("fn main() -> i64 { 0 }", none())
 }
 
-fn doc_command(compiler_path: string, job: doc_job) -> command@std/process {
+fn doc_command(compiler_path: string, job: doc_job) -> command@std/os/exec {
   if doc_runs_directly(job.written.body, job.expected) {
-    command_of@std/process(compiler_path, ["run", job.source]) with {
-      stdout: file@std/process(path: job.program ++ ".out"),
-      stderr: file@std/process(path: job.program ++ ".stderr")
+    command_of@std/os/exec(compiler_path, ["run", job.source]) with {
+      stdout: file@std/os/exec(path: job.program ++ ".out"),
+      stderr: file@std/os/exec(path: job.program ++ ".stderr")
     }
   } else {
-    command_of@std/process(compiler_path, ["build", job.source, "-o", job.program]) with {
-      stderr: file@std/process(path: job.program ++ ".stderr")
+    command_of@std/os/exec(compiler_path, ["build", job.source, "-o", job.program]) with {
+      stderr: file@std/os/exec(path: job.program ++ ".stderr")
     }
   }
 }
@@ -193,11 +193,11 @@ test doc_command_selects_run_or_build_with_redirections {
   let run_cmd = doc_command("build/qdx3", run_job);
   let build_cmd = doc_command("build/qdx3", build_job);
   run_cmd.arguments == ["run", "build/tests/d1.qdx"]
-    and run_cmd.stdout == file@std/process(path: "build/tests/d1.out")
-    and run_cmd.stderr == file@std/process(path: "build/tests/d1.stderr")
+    and run_cmd.stdout == file@std/os/exec(path: "build/tests/d1.out")
+    and run_cmd.stderr == file@std/os/exec(path: "build/tests/d1.stderr")
     and build_cmd.arguments == ["build", "build/tests/d2.qdx", "-o", "build/tests/d2"]
-    and build_cmd.stdout == inherit@std/process()
-    and build_cmd.stderr == file@std/process(path: "build/tests/d2.stderr")
+    and build_cmd.stdout == inherit@std/os/exec()
+    and build_cmd.stderr == file@std/os/exec(path: "build/tests/d2.stderr")
 }
 
 fn prepare_doc_jobs(compiler_path: string, jobs: list[doc_job], acc: list[command_job@tasks/report[doc_job]])
@@ -205,7 +205,7 @@ fn prepare_doc_jobs(compiler_path: string, jobs: list[doc_job], acc: list[comman
   match jobs {
     nil() => acc.reversed(),
     cons(job, tail) => {
-      write_text@std/io(job.source, job.written.body, mode_plain@std/io).unwrap();
+      write_text@std/os(job.source, job.written.body, mode_plain@std/os).unwrap();
       prepare_doc_jobs(compiler_path, tail,
         cons(head: command_job@tasks/report(meta: job, cmd: doc_command(compiler_path, job)), tail: acc))
     }
@@ -241,9 +241,9 @@ test doc_compile_error_checks_expected_errors_and_compile_status {
 pub fn evaluate_doc_result(res: command_result@tasks/report[doc_job]) -> bool using (io) {
   let job = res.meta;
   let status = res.status.code();
-  let errors = read_file@std/io(job.program ++ ".stderr").unwrap().readable@compiler/report();
+  let errors = read_file@std/os(job.program ++ ".stderr").unwrap().readable@compiler/report();
   if doc_runs_directly(job.written.body, job.expected) {
-    let output = read_file@std/io(job.program ++ ".out").unwrap().readable@compiler/report();
+    let output = read_file@std/os(job.program ++ ".out").unwrap().readable@compiler/report();
     report_outcome@tasks/report(job.label, doc_run_error(status, output, errors, job.expected.unwrap()))
   } else {
     match doc_compile_error(status, errors, job.expected) {
@@ -251,7 +251,7 @@ pub fn evaluate_doc_result(res: command_result@tasks/report[doc_job]) -> bool us
       none() => match job.expected {
         some(expected) =>
           if expected.kind == "error" { true } else {
-            let out = command_of@std/process(job.program, []).output().unwrap();
+            let out = command_of@std/os/exec(job.program, []).output().unwrap();
             report_outcome@tasks/report(job.label, doc_run_error(out.status.code(), out.stdout.readable@compiler/report(), out.stderr.readable@compiler/report(), expected))
           },
         none() => true
@@ -287,7 +287,7 @@ pub fn collect_doc_jobs(compiler_path: string) -> list[command_job@tasks/report[
     let pages = pages_directory@tasks/report.doc_pages_under@tasks/report("").doc_page_names@tasks/report();
     let empty: list[doc_job] = [];
     pages.folded(empty, |acc, head| {
-      let blocks = read_text@std/io(format("{}/{head}", pages_directory@tasks/report)).unwrap().lines().doc_blocks_in([]);
+      let blocks = read_text@std/os(format("{}/{head}", pages_directory@tasks/report)).unwrap().lines().doc_blocks_in([]);
       acc ++ page_doc_jobs(head, blocks)
     })
   };
@@ -295,7 +295,7 @@ pub fn collect_doc_jobs(compiler_path: string) -> list[command_job@tasks/report[
 }
 
 pub fn check_doc_pages(self: tally@tasks/report) -> tally@tasks/report using (io) {
-  let results = run_commands@tasks/report(collect_doc_jobs(built_compiler@tasks/report), available_cpus@std/process());
+  let results = run_commands@tasks/report(collect_doc_jobs(built_compiler@tasks/report), available_cpus@std/os());
   results.folded(self, |acc, res| acc.tallied(evaluate_doc_result(res)))
 }
 
@@ -363,7 +363,7 @@ test builtins_missing_from_checks_builtin_signatures {
 }
 
 fn library_functions_missing(self: string, files: list[string], missing: list[string]) -> list[string] using (io) {
-  files.folded(missing, |acc, f| self.functions_missing_from(read_text@std/io(f).unwrap().lines(), acc))
+  files.folded(missing, |acc, f| self.functions_missing_from(read_text@std/os(f).unwrap().lines(), acc))
 }
 
 fn undocumented_names_error(names: list[string]) -> option[string] {
@@ -378,8 +378,8 @@ test undocumented_names_error_sorts_and_joins_missing {
 pub fn check_names_are_documented(self: tally@tasks/report) -> tally@tasks/report using (io) {
   let ok = region {
     let page = pages_directory@tasks/report.doc_pages_under@tasks/report(library_pages).doc_page_names@tasks/report()
-      .mapped(|p| read_text@std/io(format("{}/{p}", pages_directory@tasks/report)).unwrap()).joined("\n");
-    let missing = page.builtins_missing_from(read_text@std/io("compiler/check/builtins/builtins.qdx").unwrap().lines(),
+      .mapped(|p| read_text@std/os(format("{}/{p}", pages_directory@tasks/report)).unwrap()).joined("\n");
+    let missing = page.builtins_missing_from(read_text@std/os("compiler/check/builtins/builtins.qdx").unwrap().lines(),
       page.library_functions_missing(library_sources(), []));
     report_outcome@tasks/report("library pages", undocumented_names_error(missing))
   };
@@ -443,7 +443,7 @@ pub fn check_flake_doc_pages(self: tally@tasks/report) -> tally@tasks/report usi
   let ok = region {
     let actual = pages_directory@tasks/report.doc_pages_under@tasks/report("").doc_page_names@tasks/report()
       .mapped(|p| p.slice(0, p.len() - page_ending@tasks/report.len()));
-    let listed = read_text@std/io("flake.nix").unwrap().lines().flake_doc_pages(false, []);
+    let listed = read_text@std/os("flake.nix").unwrap().lines().flake_doc_pages(false, []);
     report_outcome@tasks/report("flake.nix docsPagesInReadingOrder", flake_doc_pages_error(actual, listed))
   };
   self.tallied(ok)

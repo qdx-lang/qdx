@@ -6,11 +6,11 @@ weight: 6
 ## ... is not pub
 
 ```qdx
-fn main() -> i64 { create_file@std/io("out.txt", mode_plain@std/io) }
+fn main() -> i64 { create_file@std/os("out.txt", mode_plain@std/os) }
 ```
 
 ```error
-'create_file' in std/io is not pub
+'create_file' in std/os is not pub
 ```
 
 The name exists in that directory, but only for that directory's own files. Mark the declaration `pub` if other directories should use it.
@@ -34,11 +34,11 @@ The name is in the prelude, the list in `std/prelude/`, as part of a module ever
 ## ... is not declared in ...
 
 ```qdx
-fn main() -> i64 { read_lines@std/io("a.txt").len() }
+fn main() -> i64 { read_lines@std/os("a.txt").len() }
 ```
 
 ```error
-'read_lines' is not declared in std/io
+'read_lines' is not declared in std/os
 ```
 
 The directory in the address has no such name. Search it for the declaration: `pub fn read_file`.

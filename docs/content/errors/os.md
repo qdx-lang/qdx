@@ -124,7 +124,7 @@ Every build checks the program for every OS, so code outside a branch, or in a b
 'raw_kernel_call' runs a Linux system call, so it cannot be built for x86_64-windows
 ```
 
-Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is its declaration in the `extern qdx` block. A function of `std` that reaches the OS, such as `print` or `read_file@std/io`, uses the Windows branch of its `target os` block when built for Windows, so it never meets this.
+Raised when a program built with `--target x86_64-windows` reaches `raw_kernel_call`, which has no meaning on Windows. The position is its declaration in the `extern qdx` block. A function of `std` that reaches the OS, such as `print` or `read_file@std/os`, uses the Windows branch of its `target os` block when built for Windows, so it never meets this.
 
 ## calls into ..., so it cannot be built for ...
 

@@ -13,7 +13,7 @@ In `std/testing/report/`, the trait `reported`, `report_file`, the `difference` 
 | `claim_untrue(part: string, returned: bool)` | `outcome` | Failure report for a call claim that returned `false` (or `true` after `not`). |
 | `stop_missed(returned: T)` | `outcome` | Failure report for a `stops` test whose body returned instead of stopping (with `returned.txt` when non-flat). |
 
-In `std/testing/testing.qdx`, `test_case`, `listing_line@std/testing`, `listing_text@std/testing`, `failure_report@std/testing`, `named_test@std/testing`, `run_named_test@std/testing`, `run_test_cases@std/testing` and `run_tests@std/testing` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/io`.
+In `std/testing/testing.qdx`, `test_case`, `listing_line@std/testing`, `listing_text@std/testing`, `failure_report@std/testing`, `named_test@std/testing`, `run_named_test@std/testing`, `run_test_cases@std/testing` and `run_tests@std/testing` (over the compiler's `program_tests()`) list and run tests and write their report files through `std/os`.
 
 ## Benchmarking
 

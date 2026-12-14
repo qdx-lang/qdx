@@ -18,8 +18,8 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_word(at: pointer)` | `i64` | The 64-bit value at that address. |
 | `raw_store(at: pointer, value: i64)` | `i64` | Writes `value` as 64 bits at that address. Returns `value`. |
 | `raw_copy(from: pointer, to: pointer, count: i64)` | `i64` | Copies `count` bytes from one address to another. Returns 0. |
-| `raw_kernel_call@std/os/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
-| `raw_args@std/os/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
+| `raw_kernel_call@std/syscall/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
+| `raw_args@std/syscall/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
 | `raw_pages_freed(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
 | `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `std/sys/machine` such as `counted_instructions_word`, as it stands when it is read. |
@@ -73,9 +73,9 @@ A
 
 ## The OS layer
 
-`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/io` and the root of `std` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give all of `std/sys/fs`, `std/sys/process`, the arguments and the clock.
+`std/sys` holds OS-specific code grouped by area, with every OS's implementation side by side in a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}). `std/os` and `std/os/exec` are written once on it, so a program uses them and seldom needs this layer itself. Its Windows branches give all of `std/sys/fs`, `std/sys/process`, the arguments and the clock.
 
-`std/sys/arguments` reads the arguments this program was started with, which `arg_count` and `arg` in the root of `std` are written on. Every name here takes the address `@std/sys/arguments`, and each function that reads the arguments uses `arguments`.
+`std/sys/arguments` reads the arguments this program was started with, which `arg_count` and `arg` in `std/os` are written on. Every name here takes the address `@std/sys/arguments`, and each function that reads the arguments uses `arguments`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ A
 
 On Linux the arguments are read from the stack the kernel left, through `raw_args` declared under `arguments`. On Windows they are split from the command line in the process parameters on each call, through `RtlGetCurrentPeb` and `RtlUnicodeToUTF8N` declared under `arguments`, so reading them never needs `io`.
 
-`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/io` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
+`std/sys/fs` works on files, directories and the standard streams through a `file` handle. Every name here takes the address `@std/sys/fs`. A failure is an `os_failure`, whose cases are `no_entry()`, `denied()`, `exists()`, `not_directory()`, `is_directory()`, `no_space()` and `other_failure(code)`, and `io_error_from@std/os` names its path. `entry_info` holds an entry's `kind` (`regular_entry()`, `directory_entry()` or `special_entry()`), `size`, `mtime_sec` and `mtime_nsec`. Each function that reaches the OS uses `io`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -108,9 +108,9 @@ On Linux the arguments are read from the stack the kernel left, through `raw_arg
 | `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
 | `bytes_from_zero_terminated(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
 | `failure_of_status(status: u32)` | `os_failure` | The failure a Windows status stands for. |
-| `done_by_windows(status: u32)` | `result[(), os_failure]` | Nothing for `status_success@std/os/windows`, and otherwise the failure the status stands for. |
+| `done_by_windows(status: u32)` | `result[(), os_failure]` | Nothing for `status_success@std/syscall/windows`, and otherwise the failure the status stands for. |
 
-`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/process` names the path of that step. `status_of_signal_base` is 128, and on Linux a child that a signal ended has 128 plus the signal's number as its status. Windows has no signals, and a child's status there is its whole 32-bit exit code, so one that crashed has the status of its exception, such as 3221225477 for an access violation. A `child` and a `watched` child are records of each OS's own, a process id on Linux and a process handle on Windows. An `image` is an executable to run, whose fields each OS's branch keeps to itself. On Linux it holds an open file, and on Windows a path and whether `image_of` made the file.
+`std/sys/process` starts other programs and waits for them. Every name here takes the address `@std/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/os/exec` names the path of that step. `status_of_signal_base` is 128, and on Linux a child that a signal ended has 128 plus the signal's number as its status. Windows has no signals, and a child's status there is its whole 32-bit exit code, so one that crashed has the status of its exception, such as 3221225477 for an access violation. A `child` and a `watched` child are records of each OS's own, a process id on Linux and a process handle on Windows. An `image` is an executable to run, whose fields each OS's branch keeps to itself. On Linux it holds an open file, and on Windows a path and whether `image_of` made the file.
 
 On Windows, `CreateProcessW` starts every program, given its path and a command line that quotes each argument so `arguments_in_command_line@std/sys/arguments` splits it back as it was. The parent opens the files for the child's streams and hands them on as inheritable copies, or copies of its own streams where a path is empty. `image_of` writes the executable to a new file in the directory named by `TEMP`, and closing the image removes it. `exec_image` starts the program, waits for it and ends this one with its status, since Windows cannot replace a running program. Windows sends Ctrl+C to every program on the console, so the child ends with this program, and `wait_watched` never gives `watch_interrupted()` there.
 
@@ -145,6 +145,16 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 
 `std/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
 
+## System calls
+
+In `std/syscall/`, the calls every OS has, with what only one OS has in `std/syscall/linux` and `std/syscall/windows` below. `print` and the files of `std/sys/fs` are written on them.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `read@std/syscall(handle: i64, to: pointer, length: i64)` | `i64` | Reads at most `length` bytes into `to`. Gives how many it read, 0 at the end of the stream, or less than 0 when the OS refuses. |
+| `write@std/syscall(handle: i64, from: pointer, length: i64)` | `i64` | Writes at most `length` bytes from `from`. Gives how many it wrote, or less than 0 when the OS refuses. |
+| `standard_input@std/syscall()`, `standard_output@std/syscall()`, `standard_error@std/syscall()` | `i64` | The handles of the three standard streams. |
+
 ## The machine
 
 In `std/sys/machine/`, a directory of its own. A program writes each of these names with the address `@std/sys/machine`. They hold on every OS qdx targets.
@@ -162,13 +172,13 @@ fn main() -> i64 { word_bits@std/sys/machine }
 
 ## Linux
 
-In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from the prelude and `word_size` from `std/sys/machine`. Its functions, which call Linux, are declared in the `linux` branch of a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}), so only code in a `linux` branch can call them, and a call from anywhere else is refused on every machine. Its numbers are constants that any code can read. Code meant for every OS uses `std/io` and `std/process` instead.
+In `std/syscall/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/syscall/linux`. It uses only the `io` capability from the prelude and `word_size` from `std/sys/machine`. Its functions, which call Linux, are declared in the `linux` branch of a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}), so only code in a `linux` branch can call them, and a call from anywhere else is refused on every machine. Its numbers are constants that any code can read. Code meant for every OS uses `std/os` and `std/os/exec` instead.
 
 ```qdx
 target os {
   linux => {
     fn written(message: string) -> i64 using (io) {
-      kernel_call@std/os/linux(sys_write@std/os/linux, fd_stdout@std/os/linux, raw_number_of(raw_addr(message.to_bytes())), message.len())
+      kernel_call@std/syscall/linux(sys_write@std/syscall/linux, fd_stdout@std/syscall/linux, raw_number_of(raw_addr(message.to_bytes())), message.len())
     }
   },
   windows => {
@@ -189,9 +199,9 @@ written by the kernel
 Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Linux uses on x86-64.
 
 - **A system call with three arguments:** `kernel_call(number, a, b, c)` (uses `io`).
-- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/os/linux` requires the `io` capability.
+- **The primitives under them:** `raw_kernel_call` and `raw_args`, declared in an `extern qdx` block under `io`. They can only be reached through an `extern qdx` block, so calling them through `@std/syscall/linux` requires the `io` capability.
 - **System calls:** `sys_read`, `sys_write`, `sys_open`, `sys_close`, `sys_stat`, `sys_lseek`, `sys_mmap`, `sys_munmap`, `sys_mremap`, `sys_dup2`, `sys_pipe2`, `sys_getpid`, `sys_fork`, `sys_execve`, `sys_wait4`, `wait_no_hang`, `sys_getcwd`, `sys_mkdir`, `sys_rename`, `sys_unlink`, `sys_rmdir`, `sys_chdir`, `sys_readlink`, `sys_sched_getaffinity`, `sys_getdents64`, `sys_exit_group`, `sys_memfd_create`, `sys_execveat`, `sys_kill`, `sys_poll`, `sys_rt_sigprocmask`, `sys_signalfd4`, `sys_pidfd_open`, `sys_sched_setaffinity`, `sys_getcpu`, `sys_clock_gettime`.
-- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/os/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
+- **Errors:** `error_not_permitted`, `error_no_entry`, `error_access`, `error_exists`, `error_not_directory`, `error_is_directory`, `error_no_space`, `error_no_such_call`, positive Linux error numbers (`kernel_call` returns their negation, such as `-error_no_entry@std/syscall/linux`), and `older_machine`, the message a program stops with when the machine lacks something it needs.
 - **The oldest machine a program runs on:** `processor_level`, which is `x86-64-v3`, and `linux_minimum`, which is `5.14`. `older_machine` is made from both.
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_max_rss_offset`, `usage_minor_faults_offset`, `usage_major_faults_offset`, `usage_swaps_offset`, `usage_inblock_offset`, `usage_oublock_offset`, `usage_msgsnd_offset`, `usage_msgrcv_offset`, `usage_signals_offset`, `usage_voluntary_switches_offset`, `usage_involuntary_switches_offset`, `bytes_per_kibibyte`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
@@ -208,19 +218,19 @@ One helper passes this program's environment to a program it starts.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `environment_addr@std/os/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. Uses `io`. |
+| `environment_addr@std/syscall/linux()` | `i64` | The address of this program's environment, to hand on to a program it starts. Uses `io`. |
 
 ## Windows
 
-In `std/os/windows/`, a directory of its own, holding what only Windows has. A program writes each of these names with the address `@std/os/windows`. Its functions are those of `ntdll.dll`, and `CreateProcessW` of `kernel32.dll`, which starts another program, since a process made through `ntdll.dll` alone is not registered with the Windows subsystem. Each is declared in an [`extern` block for the library]({{< relref "/language/modules#calling-a-system-library" >}}) under `io`, in the `windows` branch of a `target os` block with the functions here that call them, so only code in a `windows` branch can call them, and a call from anywhere else is refused on every machine. Its numbers, `unicode_string_of`, `object_attributes` and `most_text_bytes` only lay out memory or count, so any code can use them and their tests run on every machine. Code meant for every OS uses `std/io` instead.
+In `std/syscall/windows/`, a directory of its own, holding what only Windows has. A program writes each of these names with the address `@std/syscall/windows`. Its functions are those of `ntdll.dll`, and `CreateProcessW` of `kernel32.dll`, which starts another program, since a process made through `ntdll.dll` alone is not registered with the Windows subsystem. Each is declared in an [`extern` block for the library]({{< relref "/language/modules#calling-a-system-library" >}}) under `io`, in the `windows` branch of a `target os` block with the functions here that call them, so only code in a `windows` branch can call them, and a call from anywhere else is refused on every machine. Its numbers, `unicode_string_of`, `object_attributes` and `most_text_bytes` only lay out memory or count, so any code can use them and their tests run on every machine. Code meant for every OS uses `std/os` instead.
 
 ```qdx
 target os {
   linux => {
-    fn output_handle() -> i64 { fd_stdout@std/os/linux }
+    fn output_handle() -> i64 { fd_stdout@std/syscall/linux }
   },
   windows => {
-    fn output_handle() -> i64 using (io) { standard_handle@std/os/windows(parameters_standard_output_at@std/os/windows) }
+    fn output_handle() -> i64 using (io) { standard_handle@std/syscall/windows(parameters_standard_output_at@std/syscall/windows) }
   }
 }
 

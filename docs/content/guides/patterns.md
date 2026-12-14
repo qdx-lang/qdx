@@ -224,4 +224,4 @@ fn main() -> i64 {
 
 To keep code and checks apart, put the code in a directory of its own with `pub` on the declarations to check, and put the checking `main` in a separate file or directory that calls them with their address.
 
-To test that a function stops with the right message, write a `test` with `stops "message"` (see [tests]({{< relref "/language/tests" >}})). To test a whole program from outside, run it as another process with `command_of@std/process` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.
+To test that a function stops with the right message, write a `test` with `stops "message"` (see [tests]({{< relref "/language/tests" >}})). To test a whole program from outside, run it as another process with `command_of@std/os/exec` and read what it wrote. The repository's own build program, `tasks/`, tests the compiler this way.

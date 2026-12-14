@@ -19,7 +19,7 @@ From loosest to tightest:
 | `-` `~` before a value | an integer (and `-` on a float, and `~` on a SIMD vector) | its type |
 | `.field`, `.0`, `?` | a record, a tuple, or a `result` or `option` | the field's or element's type, or its unwrapped value |
 
-The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/io(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
+The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/os(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
 `/` rounds toward zero and `%` has the sign of its left side. Dividing by zero stops the program, and the smallest value of a signed type divided by -1 gives itself. An unsigned type compares by its unsigned value.
 

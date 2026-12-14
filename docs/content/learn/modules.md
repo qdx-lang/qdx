@@ -46,7 +46,7 @@ fn main() -> i64 {
 2:14: error: unknown function 'read_file'
 ```
 
-`read_file` lives in `std/io`, so it is written `read_file@std/io`.
+`read_file` lives in `std/os`, so it is written `read_file@std/os`.
 
 ## Why addresses
 
