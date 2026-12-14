@@ -1,5 +1,11 @@
+union into_target {
+  into_acc(),
+  into_gpr(reg: i64),
+  into_ymm(reg: i64)
+}
+
 fn emitted_arms(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject@compiler/codegen/function/body/fields,
-  arms: list[ir_arm@compiler/ir/tree], into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  arms: list[ir_arm@compiler/ir/tree], into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let word = from.case_word_of(arms.folded([], |cases, arm| arm.cases ++ cases));
   let chosen = self.arms_chosen(env, depth, tail, from, word, arms, into);
   if arms.needs_no_choice() { chosen } else { word.loaded.seq(chosen) }
@@ -16,7 +22,7 @@ fn needs_no_choice(self: list[ir_arm@compiler/ir/tree]) -> bool {
 }
 
 fn arms_chosen(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject@compiler/codegen/function/body/fields,
-  word: case_word@compiler/codegen/function/body/fields, arms: list[ir_arm@compiler/ir/tree], into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  word: case_word@compiler/codegen/function/body/fields, arms: list[ir_arm@compiler/ir/tree], into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match arms {
     nil() => c_empty(),
     cons(head, later) => if head.cases.same_layout@compiler/codegen/function/body/fields() {
@@ -53,14 +59,14 @@ fn arms_chosen(self: fn_info@compiler/codegen/function/state, env: ordered_map@s
 }
 
 fn emitted_common_arm(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, from: subject@compiler/codegen/function/body/fields,
-  binders: list[bytes], places: list[field_place@compiler/check/checked], body: term@compiler/ir/tree, into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  binders: list[bytes], places: list[field_place@compiler/check/checked], body: term@compiler/ir/tree, into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let kept = self.fields_bound@compiler/codegen/function/body/fields(binders, places, from, depth, bound_fields@compiler/codegen/function/body/fields(code: c_empty(), env: env, pushed: 0), false);
   let bound = self.fields_bound@compiler/codegen/function/body/fields(binders, places, from, depth, kept, true);
   bound.code.seq(self.emitted_term_to(bound.env, depth + bound.pushed, tail, body, into))
 }
 
 fn switched(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, scrutinee: atom@compiler/ir/tree,
-  arms: list[ir_arm@compiler/ir/tree], into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  arms: list[ir_arm@compiler/ir/tree], into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match env.subject_of@compiler/codegen/function/body/fields(scrutinee) {
     some(from) => self.emitted_arms(env, depth, tail, from, arms, into),
     none() => env.load_rax@compiler/codegen/places(scrutinee).seq(slot_stored@compiler/codegen/function/calls(depth, register_rax@compiler/codegen/x86))
@@ -69,7 +75,7 @@ fn switched(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/
 }
 
 fn emitted_if(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending@compiler/codegen/function/operators, cond: atom@compiler/ir/tree,
-  then_term: term@compiler/ir/tree, else_term: term@compiler/ir/tree, into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  then_term: term@compiler/ir/tree, else_term: term@compiler/ir/tree, into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   let else_code = self.emitted_term_to(env, depth, tail, else_term, into);
   if else_code.only_loops_back() and env.compare_of(p, cond) != none() {
     env.looped_back(p, cond, false).seq(self.emitted_term_to(env, depth, tail, then_term, into))
@@ -179,10 +185,12 @@ fn value_to_ymm(self: fn_info@compiler/codegen/function/state, env: ordered_map@
     v_builtin(which, args) =>
       if which.returns_ymm() { env.emitted_simd_builtin@compiler/codegen/function/body/simd(v.at, which, args, target) }
       else { self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm@compiler/codegen/x86(target, ymm_acc@compiler/codegen/places)) },
+    v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, into_ymm(reg: target)),
+    v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, into_ymm(reg: target)),
+    v_block(body) => self.emitted_term_to(env, depth, false, body, into_ymm(reg: target)),
     v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_)
-      | v_region(_, _, _) | v_switch(_, _) =>
+      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _)
+      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_region(_, _, _) =>
       self.emitted_value(env, depth, false, p, v).seq(vmovdqa_ymm@compiler/codegen/x86(target, ymm_acc@compiler/codegen/places))
   }
 }
@@ -236,7 +244,7 @@ fn emitted_value(self: fn_info@compiler/codegen/function/state, env: ordered_map
       }
     },
     v_compare(op, compared, left, right) => env.emitted_compare@compiler/codegen/function/operators(op, compared, left, right),
-    v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term, none()),
+    v_if(cond, then_term, else_term) => self.emitted_if(env, depth, tail, p, cond, then_term, else_term, into_acc()),
     v_call(name, type_args, args) => self.emitted_call(env, depth, tail, name.instance_label@compiler/source(type_args), args),
     v_call_indirect(callee, args, _) => self.emitted_indirect_call(env, v.at, tail, callee, args),
     v_builtin(which, args) => env.emitted_builtin(self.target, v.at, which, args),
@@ -254,7 +262,7 @@ fn emitted_value(self: fn_info@compiler/codegen/function/state, env: ordered_map
     },
     v_region(body, kept, loose) => self.emitted_region(env, depth, v.at, body, kept,
       loose != [] and ((tail and self.returns_fields) or self.fields_tail)),
-    v_switch(scrutinee, arms) => self.switched(env, depth, tail, scrutinee, arms, none())
+    v_switch(scrutinee, arms) => self.switched(env, depth, tail, scrutinee, arms, into_acc())
   }
 }
 
@@ -262,9 +270,9 @@ fn value_to(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/
   match env.emitted_into@compiler/codegen/function/operators(p, v, target) {
     some(direct) => direct,
     none() => match v.kind {
-      v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, some(value: target)),
-      v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, some(value: target)),
-      v_block(body) => self.emitted_term_to(env, depth, false, body, some(value: target)),
+      v_if(cond, then_term, else_term) => self.emitted_if(env, depth, false, p, cond, then_term, else_term, into_gpr(reg: target)),
+      v_switch(scrutinee, arms) => self.switched(env, depth, false, scrutinee, arms, into_gpr(reg: target)),
+      v_block(body) => self.emitted_term_to(env, depth, false, body, into_gpr(reg: target)),
       v_builtin(which, args) => match env.builtin_into(which, args, target) {
         some(direct) => direct,
         none() => self.emitted_value(env, depth, false, p, v).seq(mov_register_from_rax@compiler/codegen/x86(target))
@@ -278,15 +286,16 @@ fn value_to(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/
 }
 
 fn result_to(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending@compiler/codegen/function/operators, v: value@compiler/ir/tree,
-  into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match into {
-    some(target) => self.value_to(env, depth, p, v, target),
-    none() => self.emitted_value(env, depth, tail, p, v)
+    into_gpr(target) => self.value_to(env, depth, p, v, target),
+    into_ymm(target) => self.value_to_ymm(env, depth, p, v, target),
+    into_acc() => self.emitted_value(env, depth, tail, p, v)
   }
 }
 
 fn emitted_steps(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, p: pending@compiler/codegen/function/operators,
-  steps: list[step@compiler/ir/tree], result: value@compiler/ir/tree, into: option[i64]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  steps: list[step@compiler/ir/tree], result: value@compiler/ir/tree, into: into_target) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   match steps {
     nil() => self.result_to(env, depth, tail, p, result, into),
     cons(head, later) => match head {
@@ -311,8 +320,8 @@ fn emitted_steps(self: fn_info@compiler/codegen/function/state, env: ordered_map
         } else if made and self.shapes.read_next@compiler/codegen/function/regalloc(p, name, later, result) {
           let folded_result = match later {
             nil() => match into {
-              some(target) => env.load_folded(p, name, bound, result, target),
-              none() => none()
+              into_gpr(target) => env.load_folded(p, name, bound, result, target),
+              into_acc() | into_ymm(_) => none()
             },
             cons(_, _) => none()
           };
@@ -461,11 +470,11 @@ fn frame_copied(self: ordered_map@std/collections/ordered_map[bytes, place@compi
   }
 }
 
-fn emitted_term_to(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, t: term@compiler/ir/tree, into: option[i64])
+fn emitted_term_to(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, t: term@compiler/ir/tree, into: into_target)
   -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
   self.emitted_steps(env, depth, tail, t.noted_term@compiler/codegen/function/operators(), t.steps, t.result, into)
 }
 
 pub fn emitted_term(self: fn_info@compiler/codegen/function/state, env: ordered_map@std/collections/ordered_map[bytes, place@compiler/codegen/places], depth: i64, tail: bool, t: term@compiler/ir/tree) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  self.emitted_term_to(env, depth, tail, t, none())
+  self.emitted_term_to(env, depth, tail, t, into_acc())
 }
