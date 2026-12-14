@@ -74,7 +74,7 @@ let b = make_box(v.clone());
 
 ### Plain verb names
 
-With one value-returning form (and `take self` updating in place), past-participle method names disambiguate nothing and add friction for people and agents alike. As part of `O1`, `core/` and `std/` move from past participles to plain verb forms: `push`, `truncate`, `reverse`, `sort`, `sort_by`, `join`, `filter`, `fold`, `map_err`, and `clone`. Renaming `mapped` to `map` also separates `self`-function families from type names in the checker's symbol table so `xs.map(f)` does not collide with the bare `map[K, V]` type.
+With one value-returning form (and `take self` updating in place), past-participle method names disambiguate nothing and add friction for people and agents alike. As part of `O1`, `std/` moves from past participles to plain verb forms: `push`, `truncate`, `reverse`, `sort`, `sort_by`, `join`, `filter`, `fold`, `map_err`, and `clone`. Renaming `mapped` to `map` also separates `self`-function families from type names in the checker's symbol table so `xs.map(f)` does not collide with the bare `map[K, V]` type.
 
 ### Inside a `region`
 
@@ -113,7 +113,7 @@ Second-class borrows are a strict subset of first-class immutable borrows:
 
 ## Order of work
 
-1. **Plain verb names:** Convert past-participle methods in `core/` and `std/` (`pushed` -> `push`, `truncated` -> `truncate`, `reversed` -> `reverse`, `sorted` -> `sort`, `sorted_by` -> `sort_by`, `joined` -> `join`, `filtered` -> `filter`, `folded` -> `fold`, `mapped` -> `map`, `mapped_err` -> `map_err`), separating `self`-function families from type names in the symbol table so `map` does not collide with `map[K, V]`, and update callers and docs.
+1. **Plain verb names:** Convert past-participle methods in `std/` (`pushed` -> `push`, `truncated` -> `truncate`, `reversed` -> `reverse`, `sorted` -> `sort`, `sorted_by` -> `sort_by`, `joined` -> `join`, `filtered` -> `filter`, `folded` -> `fold`, `mapped` -> `map`, `mapped_err` -> `map_err`), separating `self`-function families from type names in the symbol table so `map` does not collide with `map[K, V]`, and update callers and docs.
 2. **Audit `compiler/` and `std/`** to count how many `pub fn` parameters are `take` vs borrowed, and verify the 32-byte inline copy threshold against real record sizes.
 3. **Allocator runtime:** Add the size-class freelist + large-block free path for Linux and Windows with unit tests verifying zero memory growth in a long-running loop.
 4. **Checker & borrow/move pass:** Implement `borrow`/`take` inference for private functions, explicit `take` checks on `pub fn`, move-after-use errors with `.clone()` suggestions, and region exemption.

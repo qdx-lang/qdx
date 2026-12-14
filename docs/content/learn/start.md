@@ -5,7 +5,7 @@ weight: 2
 
 ## What you need
 
-A checkout of the repository, on an x86-64-v3 processor, which has AVX2 and BMI2, with Linux 5.14 or later. There is nothing to install. The compiler is the file `bootstrap/qdx`, the core language source is in `core/`, and the standard libraries are in `std/`. Run every command below from the root of the checkout.
+A checkout of the repository, on an x86-64-v3 processor, which has AVX2 and BMI2, with Linux 5.14 or later. There is nothing to install. The compiler is the file `bootstrap/qdx`, and the library is in `std/`. Run every command below from the root of the checkout.
 
 ## Compile and run
 
@@ -97,4 +97,4 @@ The last line counts the tests that passed and failed.
 
 [The language]({{< relref "/language" >}}) has every rule, one topic to a page. If you already program in another language, [Coming from other languages]({{< relref "/guides/differences" >}}) is shorter and lists what differs.
 
-To see how real programs are written, read the source in the repository. `core/list/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.
+To see how real programs are written, read the source in the repository. `std/collections/list/list.qdx` is a short example of a list and its functions. `examples/scores/scores.qdx` is a small complete program, and `compiler/parse/` is a larger one that turns tokens into a syntax tree.

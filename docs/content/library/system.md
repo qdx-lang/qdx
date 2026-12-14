@@ -22,13 +22,13 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_args@std/os/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
 | `raw_pages_freed(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
-| `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `core/machine` such as `counted_instructions_word`, as it stands when it is read. |
+| `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `std/sys/machine` such as `counted_instructions_word`, as it stands when it is read. |
 | `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
-| `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `core/ptr/`. |
+| `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `std/ptr/`. |
 | `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. |
 | `raw_pointer_word(at: pointer)` | `pointer` | The 64-bit value at `at`, read as a pointer. |
-| `raw_number_of(at: pointer)` | `i64` | The number of the address, which changes from one run to the next. It is reached only through an `extern qdx` block that names a capability, and `core/capability/` declares it under `io`. |
-| `raw_pointer_at(number: i64)` | `pointer` | The address with that number. It is reached only through an `extern qdx` block that names a capability, and `core/capability/` declares it under `io`. |
+| `raw_number_of(at: pointer)` | `i64` | The number of the address, which changes from one run to the next. It is reached only through an `extern qdx` block that names a capability, and `std/ptr/` declares it under `io`. |
+| `raw_pointer_at(number: i64)` | `pointer` | The address with that number. It is reached only through an `extern qdx` block that names a capability, and `std/ptr/` declares it under `io`. |
 | `no_pointer()` | `pointer` | The pointer that is no address. `raw_pages` gives it when the OS gives no memory, and it ends the lists the kernel reads. |
 | `raw_heap_offset(at: pointer)` | `i64` | How far `at` lies past the start of the heap, or -1 when it is not in the heap. The same program gives the same offset on every run. |
 | `raw_page_offset(at: pointer)` | `i64` | Where `at` lies within its page, from 0 to the page size less one. It is the same on every run for an address in the program's image, its heap or its pages. |
@@ -147,10 +147,10 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 
 ## The machine
 
-In `core/machine/`, a directory of its own. A program writes each of these names with the address `@core/machine`. They hold on every OS qdx targets.
+In `std/sys/machine/`, a directory of its own. A program writes each of these names with the address `@std/sys/machine`. They hold on every OS qdx targets.
 
 ```qdx
-fn main() -> i64 { word_bits@core/machine }
+fn main() -> i64 { word_bits@std/sys/machine }
 ```
 
 ```status
@@ -162,7 +162,7 @@ fn main() -> i64 { word_bits@core/machine }
 
 ## Linux
 
-In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from `core` and `word_size` from `core/machine`. Its functions, which call Linux, are declared in the `linux` branch of a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}), so only code in a `linux` branch can call them, and a call from anywhere else is refused on every machine. Its numbers are constants that any code can read. Code meant for every OS uses `std/io` and `std/process` instead.
+In `std/os/linux/`, a directory of its own, holding what only Linux has. A program writes each of these names with the address `@std/os/linux`. It uses only the `io` capability from the prelude and `word_size` from `std/sys/machine`. Its functions, which call Linux, are declared in the `linux` branch of a [`target os` block]({{< relref "/language/modules#code-for-each-os" >}}), so only code in a `linux` branch can call them, and a call from anywhere else is refused on every machine. Its numbers are constants that any code can read. Code meant for every OS uses `std/io` and `std/process` instead.
 
 ```qdx
 target os {

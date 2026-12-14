@@ -13,4 +13,4 @@ file.qdx:2:7: error: right operand must be an integer type but is bool
 
 On these pages the file name is left out of each message.
 
-A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory, `core`, or the root of `std` has none.
+A message writes each name the way the file it points at would, so a name from another directory carries its address, as in `box@shapes`, while a name from the file's own directory or the prelude has none.

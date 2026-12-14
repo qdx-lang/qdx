@@ -5,7 +5,7 @@ weight: 5
 
 ## Input and output
 
-Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `core/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `core/capability/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
+Standard output is in `std/output.qdx`, in the root of `std`, and stopping a program in `std/panic/`. Both are written bare. `status_failure` is the exit status 1 that `panic` ends with. `io: ()` in `std/sys/` is the capability every function that reaches the OS needs, from `raw_kernel_call` up to `print`. `main` is given it and a test is not.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Standard output is in `std/output.qdx`, in the root of `std`, and stopping a pro
 | `print_error(template text: string, ..values)` | `i64` | As `print`, to standard error. |
 | `print_error_part(template text: string, ..values)` | `i64` | As `print_error`, with no line end. |
 | `print_bytes(data: bytes)` | `i64` | Writes `data` to standard output as it is, for output that is not text. |
-| `format(template text: string, ..values)` | `string` | The text `print_part` would write, as a value. In `core/fmt/`. |
+| `format(template text: string, ..values)` | `string` | The text `print_part` would write, as a value. In `std/fmt/`. |
 | `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
 | `panic(template text: string, ..values)` | `never` | Writes `text` with its values and a line end to standard error, then ends the program with status 1. |
 
@@ -165,7 +165,7 @@ the sheet is empty
 
 ## Arguments and processes
 
-The arguments a program was started with are in `std/arguments.qdx`, in the root of `std`, and written bare. Both functions use the capability `arguments: ()` from `core/capability/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
+The arguments a program was started with are in `std/arguments.qdx`, in the root of `std`, and written bare. Both functions use the capability `arguments: ()` from `std/sys/`, which `main` is given and a test is not. On Windows they split the command line the way the Microsoft C runtime does.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

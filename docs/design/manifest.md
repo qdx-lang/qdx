@@ -36,7 +36,7 @@ Every qdx project and library has a `qdx.json` file at its root.
 ```
 
 - `$schema` *(optional)*: Ignored at compile time; lets editors and agents validate `qdx.json` against the published schema.
-- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `core`, `std`, or `build`).
+- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std` or `build`).
 - `libs` *(optional, default `"build/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
 
 Every package's source code always lives in `src/`. This is a fixed project convention, not a manifest setting, so both people and coding agents always know where source files live.
@@ -71,7 +71,7 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 - `qdx update <name>` re-copies a pinned library (and refreshes any transitive dependencies it brings) from its source and updates `qdx.lock`.
 - `qdx update --compiler` updates the `"compiler"` hash in `qdx.lock` to the running `qdx` binary's identity (using `--compiler` rather than a positional name avoids colliding with a library named `compiler`, as in `qdx-ir`).
 - `qdx remove <name>` deletes `<libs>/<name>/` and removes the entry from `qdx.lock`.
-- `qdx verify` checks the compiler hash and every pinned library in `<libs>/` against `qdx.lock`, and the installed `core/` and `std/` against the running `qdx`.
+- `qdx verify` checks the compiler hash and every pinned library in `<libs>/` against `qdx.lock`, and the installed `std/` against the running `qdx`.
 
 ## Lockfile (`qdx.lock`)
 
@@ -107,14 +107,14 @@ Tools like Cargo pin dependency hashes in `Cargo.lock` but do not pin the compil
 
 ### Pinning the compiler
 
-- **Compiler identity:** When `qdx` is built, the SHA-256 hash of its own `compiler/` + `core/` + `std/` source tree is embedded into the compiler binary as a constant (`compiler_hash`).
+- **Compiler identity:** When `qdx` is built, the SHA-256 hash of its own `compiler/` + `std/` source tree is embedded into the compiler binary as a constant (`compiler_hash`).
 - **Cross-OS identity:** Using the source-tree hash rather than the host binary's file hash ensures that a Linux `qdx` and a Windows `qdx.exe` built from the same qdx revision share the exact same compiler identity and produce identical outputs for a given `--target`.
 - **Locking in `qdx.lock`:** `qdx.lock` records the `"compiler"` hash alongside pinned library hashes.
   - If the active `qdx` binary's `compiler_hash` does not match `qdx.lock`, `qdx build`, `run`, `test` and `verify` fail immediately with an error instead of silently producing a different binary. The error names the command that moves the project, as in `this project is pinned to another qdx, so run qdx update --compiler to move it to this one`. A warning was considered and left out, since the same lockfile could then give two different programs.
   - Moving a project to a newer compiler is always explicit via `qdx update --compiler`.
-- **Checking `core/` and `std/`:** `qdx` reads `core/` and `std/` from the folders installed beside it, so an edited file there changes what a project builds to while `compiler_hash` stays the same. That is expected, since the library is part of the sources, but it should be possible to find out. The binary therefore also embeds a hash of `core/` and `std/` alone, and `qdx verify` hashes the two folders and reports when they differ, with `std/ is not the one this qdx was built with, so install qdx again`.
-  - Builds do not check it. A check on every build would need an exception for work on `core/` and `std/` themselves, and a reseed before any other project could be built with a changed library.
-  - The folders stay plain files, as in Rust, Go and Zig, so that people and coding agents can read and search the library. Embedding them in the binary was considered and left out for that reason.
+- **Checking `std/`:** `qdx` reads `std/` from the folder installed beside it, so an edited file there changes what a project builds to while `compiler_hash` stays the same. That is expected, since the library is part of the sources, but it should be possible to find out. The binary therefore also embeds a hash of `std/` alone, and `qdx verify` hashes the folder and reports when it differs, with `std/ is not the one this qdx was built with, so install qdx again`.
+  - Builds do not check it. A check on every build would need an exception for work on `std/` itself, and a reseed before any other project could be built with a changed library.
+  - The folder stays plain files, as in Rust, Go and Zig, so that people and coding agents can read and search the library. Embedding it in the binary was considered and left out for that reason.
 
 ### Determinism invariants
 
@@ -131,4 +131,4 @@ To guarantee `(sources + qdx.lock + target) -> identical executable bytes`:
 1. Add a general-purpose RFC 8259 JSON parser and serializer in `std/encoding/json` (general JSON value type, strict parsing with duplicate object key rejection, and deterministic formatting) usable by any qdx program, not just the compiler. It reads and shows numbers with the `parse` and `show` of `f64`.
 2. Introduce `qdx.json` (`name`, `libs`, and workspace `members`) with the fixed `src/` convention, JSON `qdx.lock`, `qdx new <name>`, `qdx init`, `qdx remove <name>`, and update `compiler/workspace` and `compiler/libs` to read `libs` from `qdx.json` instead of hard-coding workspace root and `build/libs`. The same step moves the tests, since 769 of the 808 cases in `tasks/cases` and the 307 programs in `docs/content` are bare files today: `tasks/` puts each one in a project of its own (`qdx.json` and `src/main.qdx`) before running it, and the commands written in the cases change from `qdx run main.qdx` to `qdx run`.
 3. Update `qdx add` and `qdx update` to read the target library's `qdx.json`, copy only its `src/` tree, resolve and pin transitive dependencies (including sibling workspace members) from its `qdx.lock`/workspace, and refuse a library whose name is already taken.
-4. Embed the compiler's `compiler/` + `core/` + `std/` SHA-256 hash and the hash of `core/` + `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folders in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.
+4. Embed the compiler's `compiler/` + `std/` SHA-256 hash and the hash of `std/` alone during bootstrap, enforce the first as a hard check in `qdx.lock` (with `qdx update --compiler`) and check the second against the installed folder in `qdx verify`, add `qdx build --print-hash`, and verify determinism invariants across Linux and Windows targets.

@@ -18,11 +18,11 @@ A remainder can be a library function later.
 
 ## Text
 
-Reading and showing use one exact method on whole numbers of any size, in `core/num/read_float.qdx` and `core/num/show_float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
+Reading and showing use one exact method on whole numbers of any size, in `std/strconv/read_float.qdx` and `std/strconv/show_float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
 
 ## Generics
 
-- `float` and `number` in `core/marker/` gain each type as it is built, up to `f16 | bf16 | f32 | f64 | f128`.
+- `float` and `number` in `std/math/` gain each type as it is built, up to `f16 | bf16 | f32 | f64 | f128`.
 - Every new type has `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`, is read by `parse`, and has readers such as `f16_le_at`.
 
 ## `f128`
@@ -31,7 +31,7 @@ Reading and showing use one exact method on whole numbers of any size, in `core/
 | --- | --- | --- | --- | --- |
 | `f128` | 128 | about 34 | about 1.2e4932 | By library code in qdx |
 
-`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `core`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. They need the upper half of a 64-bit multiplication, which qdx has no operation for today, and tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
+`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. They need the upper half of a 64-bit multiplication, which qdx has no operation for today, and tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
 
 ## Vectors
 

@@ -3,7 +3,7 @@ title: Programs
 weight: 1
 ---
 
-- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, `core`, and every other directory its code [addresses]({{< relref "/language/modules#modules" >}}).
+- A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the [prelude]({{< relref "/language/modules#modules" >}})'s modules, and every other directory its code [addresses]({{< relref "/language/modules#modules" >}}).
 - A file contains declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, components, worlds, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
 - Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> result[i64, E]` where `E` has `shown` (or is `never`). When `main` returns `i64` or `ok(value: status)`, that number is the exit status. When it returns `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.

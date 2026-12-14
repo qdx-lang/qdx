@@ -17,7 +17,7 @@ fn main() -> i64 { 0 }
 3:1: error: 'point' is already a record
 ```
 
-Every top-level name is declared once in its directory, and no directory can take a built-in name. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse `core`'s names, as [modules]({{< relref "/language/modules#modules" >}}) explains.
+Every top-level name is declared once in its directory, and no directory can take a built-in name. A function that takes `self` holds its name only for its `self` type, so a second one for another type is fine, while a plain declaration of that name ends the message `a function that takes self`. The ending of the message names the kind of declaration that already holds the name, such as a record, a union case or a built-in function, and then gives where that declaration is, unless the name is built in. In a file `main.qdx`, the message above therefore ends `, declared at main.qdx:1:1`. A name that a world declaration makes ends with the world, as in `'w_new' is already a function of world 'w'`, and the place is the world's declaration. Rename one of them. A directory can still reuse the prelude's names, as [modules]({{< relref "/language/modules#modules" >}}) explains.
 
 ## field ... is declared more than once
 
@@ -67,7 +67,7 @@ fn main() -> i64 { nowhere(1) }
 unknown function 'nowhere'
 ```
 
-Nothing with that name is declared in the file's own directory, `pub` in `core`, or `pub` in the root of `std`. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `Did you mean step@engine/physics?`.
+Nothing with that name is declared in the file's own directory, and it is not in the prelude. A name from another directory needs its address, as in `step@engine/physics`. When exactly one directory the program already uses has a `pub` name like it, including a name its world declaration makes, the message ends with `Did you mean step@engine/physics?`.
 
 ## unknown record or union case
 

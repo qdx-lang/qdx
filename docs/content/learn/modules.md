@@ -33,7 +33,7 @@ fn main() -> i64 {
 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 ```
 
-A name written with no address is looked up in the file's own directory, then in `core`, which is part of the language, then in the files directly in `std/`. A name that is in none of them is refused, even when some other directory declares it.
+A name written with no address is looked up in the file's own directory, then in the prelude, the list of `std` names that need no address. A name that is in none of them is refused, even when some other directory declares it.
 
 ```qdx
 fn main() -> i64 {

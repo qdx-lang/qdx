@@ -5,7 +5,7 @@ weight: 2
 
 ## Bytes
 
-`bytes` is raw data, and text is a [`string`]({{< relref "/library/text" >}}). In `core/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
+`bytes` is raw data, and text is a [`string`]({{< relref "/library/text" >}}). In `std/bytes/`, built on the built-ins `byte`, `byte_at` and `slice` and the operators `++`, `==` and `<`. Positions count from zero. A function that "stops the program" writes a message to standard error and exits with status 1.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ A
 
 ## Integers
 
-In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/marker/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+In `std/math/`, which also declares the trait `integer`, with `to_text` in `std/fmt/`, `parse` in `std/strconv/`, and the functions between integers and bytes in `std/encoding/binary/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -50,6 +50,7 @@ In `core/num/`, with `to_text` in `core/fmt/` and the trait `integer` in `core/m
 | `x.to_text()` | `string` | `x` in decimal, with `-` in front if negative. | |
 | `text.parse()` | `result[T, parse_error]` | The number written in `text` as decimal digits, as the integer type `T` its result goes to, or `i64` when nothing says. A `-` in front is allowed for a signed type. Gives `parse_error`: `empty()`, `invalid_digit(at: i64)`, `too_large()` or `too_small()`, the last two meaning outside the range of `T`. It reads [floats]({{< relref "/library/bytes#floats" >}}) too. | |
 | `x.to_le_bytes()`, `x.to_be_bytes()` | `bytes` | The bytes of `x`, as many as its type is wide, lowest first or highest first, for every type from 16 bits up. | |
+| `x.byte_count()` | `i64` | How many bytes the type of `x` is wide, from 1 to 8. | |
 | `b.read_le[T](index: i64)`, `b.read_be[T](index: i64)` | `T` | The integer of type `T` in the bytes of `b` from `index`, lowest or highest byte first, for every integer type from `u8` to `i64`. `T` is an `explicit` type parameter and must be written at the call. | One load, one bounds check and, for big-endian multi-byte reads, one byte swap. |
 
 ```qdx
@@ -82,7 +83,7 @@ read_be[u32]: 16909060
 
 ## Floats
 
-In `core/num/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+In `std/math/`, with `parse` and the writing of numbers as text in `std/strconv/` and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
 
 The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
@@ -102,7 +103,7 @@ The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every inte
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
 
-`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `core/num/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
+`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `std/math/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 
 ```qdx
 fn half_of[T: float](self: T) -> T { self * 0.5 }

@@ -10,7 +10,7 @@ In order of importance:
 2. **No data races.** Values in qdx are immutable, so parallelism exposes no shared mutable memory, no locks to user code and no raw thread spawning.
 3. **Zero copy on join.** Returning a large record, list or `bytes` value from a parallel branch copies nothing, because only the result word (or words) crosses back to the parent.
 4. **No cost to sequential programs.** A program that never calls a parallel primitive runs with one thread, no worker pool and no atomic instructions on the heap path.
-5. **Library API over minimal primitives.** The compiler and runtime provide one fork-join primitive (`join`), while higher-level patterns (`par_map`, `par_fold`, parallel BLAKE3 Merkle hashing, parallel test/case execution) live in `core` and `std`.
+5. **Library API over minimal primitives.** The compiler and runtime provide one fork-join primitive (`join`), while higher-level patterns (`par_map`, `par_fold`, parallel BLAKE3 Merkle hashing, parallel test/case execution) live in `std`.
 6. **Everything in-house, no arbitrary magic numbers.** Worker count comes from the machine's CPU affinity mask (`sched_getaffinity`), not a hard-coded constant.
 
 ## API model
@@ -21,7 +21,7 @@ User code sees only deterministic fork-join, never raw threads or channels:
   - Runs `left()` and `right()` potentially in parallel and returns both results once both complete.
   - If either branch stops (`panic` or runtime error), the program stops deterministically (if both stop, `left`'s stop wins so the error message does not depend on scheduling).
   - Because `F1b` closures capture immutable values, `join(|| tree_cv(left), || tree_cv(right))` in `std/crypto/blake3` is a one-line change.
-- **Library operations (in `core` / `std`):**
+- **Library operations (in `std`):**
   - `par_mapped[T, U](self: list[T], f: fn(T) -> U) -> list[U]` (divide-and-conquer over `join`, preserving exact element order).
   - `par_folded[T, R](self: list[T], empty: R, leaf: fn(T) -> R, combine: fn(R, R) -> R) -> R` (fixed binary reduction tree, so `combine` is evaluated in a fixed tree shape independent of scheduling).
 
@@ -62,7 +62,7 @@ Instead of copying results out of isolated worker heaps on `join`, all threads s
 1. Add `sys_clone`, `sys_futex` and `sys_sched_getaffinity` to `std/os/linux`.
 2. Build shared atomic heap chunks and per-worker `r13` + growing stack + `sigaltstack` initialization in `compiler/codegen/`.
 3. Implement the work-stealing worker pool and the `join` primitive in the runtime, keeping sequential programs untouched when `join` is unreached.
-4. Add `par_mapped` / `par_folded` to `core` and wire `join` into `std/crypto/blake3` (`tree_cv`) and `tasks/` (`suite.qdx` / `docs.qdx`), measuring scaling from 1 to 24 threads.
+4. Add `par_mapped` / `par_folded` to `std/collections/vec` and wire `join` into `std/crypto/blake3` (`tree_cv`) and `tasks/` (`suite.qdx` / `docs.qdx`), measuring scaling from 1 to 24 threads.
 
 ## Sources
 

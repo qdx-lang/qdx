@@ -17,19 +17,19 @@ The name exists in that directory, but only for that directory's own files. Mark
 
 A dot call with an address finds the function for the type of its value, so the message names that type when only the function for it is private, as in `'size' for 'strip@sizes' in sizes is not pub`.
 
-## ... is part of the language in core, so it takes no address
+## ... is part of the language, so it takes no address
 
 ```qdx
-fn fed[H: hasher@core](state: H) -> H { state }
+fn fed[H: hasher@std/hash](state: H) -> H { state }
 
 fn main() -> i64 { 0 }
 ```
 
 ```error
-'hasher' is part of the language in core, so it takes no address, as in hasher
+'hasher' is part of the language, so it takes no address, as in hasher
 ```
 
-A name in `core` is always written bare. A directory that declares the same name uses its own in its own code.
+The name is in the prelude, the list in `std/prelude/`, as part of a module every program has, and such a name is always written bare. A directory that declares the same name uses its own in its own code.
 
 ## ... is not declared in ...
 
@@ -129,16 +129,3 @@ expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after
 ```
 
 `pub` goes only before a top-level declaration.
-
-## is declared in core, so the root of std cannot declare it too
-
-```text
-std/stop.qdx
-  pub fn panic(message: string) -> never { raw_stop(message) }
-```
-
-```text
-error: 'panic' is declared in core, so the root of std cannot declare it too
-```
-
-A bare name is looked up in `core` before the root of `std`, so a `pub` name there that repeats one in `core` would never be found. Give it another name, or move it into a subdirectory of `std`, where its address keeps it apart.

@@ -4,7 +4,7 @@ Proposed 6 December 2026, not decided. This note compares three ways to give qdx
 
 Today a function repeats by calling itself, and whatever changes between rounds becomes a parameter. A call in last position reuses the frame, so this costs what a loop would. The docs describe qdx this way, and `docs/content/internals/reasons.md` gives the reason as "a loop is only useful with something that changes".
 
-That reason no longer holds on its own, because `let mut` now lets a name change inside one function. Yet no function in `compiler/`, `core/`, `std/`, `engine/` or `tasks/` uses `let mut`, since nothing repeats inside a function for it to change across. About 1,700 of the 4,300 top-level functions there call themselves. That count also takes in recursion over trees and lists, which a loop would not replace, so it overstates the loops there would be, but it shows that recursion is how nearly all repetition is written.
+That reason no longer holds on its own, because `let mut` now lets a name change inside one function. Yet no function in `compiler/`, `std/`, `engine/` or `tasks/` uses `let mut`, since nothing repeats inside a function for it to change across. About 1,700 of the 4,300 top-level functions there call themselves. That count also takes in recursion over trees and lists, which a loop would not replace, so it overstates the loops there would be, but it shows that recursion is how nearly all repetition is written.
 
 ## The question
 
@@ -74,7 +74,7 @@ The stages after the rewrite see only the tail recursion they already compile, s
 
 ## Option C, library helpers
 
-No new syntax. `core` gains a few functions built on closures, alongside the `mapped`, `folded` and `filtered` it has for lists.
+No new syntax. `std/function` gains a few functions built on closures, alongside the `mapped`, `folded` and `filtered` it has for lists.
 
 ```text
 fn sum_of_squares(n: i64) -> i64 {
@@ -91,7 +91,7 @@ fn fib(n: i64) -> i64 {
 ## Evidence before deciding
 
 1. **Agent turns.** Give a coding agent the same set of tasks in each style and count the compile and fix rounds until the tests pass. This is the measure that matters most for an agent-first language.
-2. **Helper functions.** Count the functions in `compiler/`, `core/` and `std/` whose only caller is a wrapper that passes starting values, which are the loops recursion writes out as a function. That shows how much each option would remove.
+2. **Helper functions.** Count the functions in `compiler/` and `std/` whose only caller is a wrapper that passes starting values, which are the loops recursion writes out as a function. That shows how much each option would remove.
 3. **Readability.** Rewrite a handful of those functions in options A and C and compare them side by side.
 
 ## Recommendation

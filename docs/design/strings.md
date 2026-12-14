@@ -22,7 +22,7 @@ In order of importance:
 2. **Text has one type.** Ordinary text code never names `bytes` and never converts. `"hi"` is a `string`, and what shows, joins, prints or parses text speaks `string`.
 3. **It costs what `bytes` costs.** The layout is the same, and reading a string as bytes copies nothing.
 4. **Raw data stays possible.** A program can still read any file, use any file name and print any byte.
-5. **No tables of Unicode data in `core`.** They change with each Unicode version.
+5. **No tables of Unicode data in the prelude's modules.** They change with each Unicode version.
 
 ## The types
 
@@ -32,7 +32,7 @@ In order of importance:
 | `char` | One Unicode scalar value, which is any code point but a surrogate | One word, and 4 bytes as an item or field |
 | `bytes` | Any data | Unchanged |
 
-All three are primitives. Literals and operators need the compiler for them, and the rest is ordinary source in `core/string` and `core/char`.
+All three are primitives. Literals and operators need the compiler for them, and the rest is ordinary source in `std/string` and `std/char`.
 
 `==`, `<`, `++`, `len`, regions and constants run the same code for `string` as for `bytes`. Comparing UTF-8 byte by byte gives the order of the code points, so `<` needs nothing of its own. The types never mix, so `++` between a `string` and a `bytes` is an error that names both and the conversion to write.
 
@@ -134,7 +134,7 @@ A match of one valid string inside another always starts and ends between charac
 
 Names, messages, paths and source text are `string`. Machine code, executables, hashes and the content of a literal, which can be either type, are `bytes`. A source file that is not valid UTF-8 is refused with the position of the first wrong byte.
 
-`show`, `to_text`, `joined` and `panic` are shared by `core`, `std` and the compiler, so all of it moved together. Having two versions of each for a while would have meant changing every caller twice.
+`show`, `to_text`, `joined` and `panic` are shared by `std` and the compiler, so all of it moved together. Having two versions of each for a while would have meant changing every caller twice.
 
 ## Left out
 

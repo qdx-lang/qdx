@@ -64,7 +64,7 @@ fn main() -> i64 { i64(last_byte("abc")) }
 
 ## Dynamic arrays
 
-In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
+In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ In `core/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, bu
 
 ## SIMD vectors
 
-In `core/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
+In `std/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

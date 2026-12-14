@@ -49,13 +49,13 @@ qdx verify                check every library in build/libs/ against its pin
 
 A tool that works on qdx programs, such as one that shows what an optimiser pass did to a function, is an ordinary program in its own repository, and it takes the compiler as a library. Go's `go/types`, C#'s Roslyn and TypeScript's compiler API work the same way. The compiler needs no bridge, no exchange format and no debugging flags for it, because the tool calls the compiler's functions and reads its values directly.
 
-- The library is the `compiler/` directory of a qdx checkout, fetched with `qdx add compiler <checkout>/compiler` into `build/libs/compiler/`. Its code already addresses itself as `@compiler/...` and needs nothing but `core` and `std`, so it works there unchanged.
+- The library is the `compiler/` directory of a qdx checkout, fetched with `qdx add compiler <checkout>/compiler` into `build/libs/compiler/`. Its code already addresses itself as `@compiler/...` and needs nothing but `std`, so it works there unchanged.
 - Its interface is what is `pub`. `check_and_hash@compiler/check` goes from a program's directory to its checked and hashed program, `lowered@compiler/ir/lower` to the IR, and every pass is a function from `ir_program` to `ir_program`, so a tool can run the passes one at a time, keep the program before and after any of them, or apply one to some functions only. `optimised@compiler/ir` runs them all, `emitted_program@compiler/codegen/program` and `executable@compiler/codegen/exec` make the machine code, and every value shows itself with its derived `show()`.
-- A tool becomes a `qdx` command the way Cargo's and Git's do. When `qdx` is given a command that is not its own, it runs `qdx-<command>` from `PATH` with the remaining arguments, so a tool installed as `qdx-ir` runs as `qdx ir`. `qdx` passes the tool nothing else, since the tool reads `core` and `std` from the checkout its compiler library comes from, which `qdx.lock` names, and those match that library where another checkout's would not.
+- A tool becomes a `qdx` command the way Cargo's and Git's do. When `qdx` is given a command that is not its own, it runs `qdx-<command>` from `PATH` with the remaining arguments, so a tool installed as `qdx-ir` runs as `qdx ir`. `qdx` passes the tool nothing else, since the tool reads `std` from the checkout its compiler library comes from, which `qdx.lock` names, and that matches that library where another checkout's would not.
 - There is no separate stable interface. A tool pins the compiler by hash, so a change to the compiler reaches it only through `qdx update compiler`, and a change the tool did not expect then stops its build with a compile error instead of giving a wrong answer.
 - A tool that needs a fact a pass works out but does not keep, such as why a parameter is not uniquely owned, gets a `pub` function in that pass that returns it. That is a change to the compiler's interface like any other, made with the compiler's tests.
-- `core` and `std` come with the qdx that builds the tool, while the compiler library was written against the `core` and `std` of its own checkout. The two match when both come from the same checkout, which is how a tool is built while its compiler is being worked on.
-- The compiler finds the `core` and `std` it puts into a program through the ambient `bundled_root@compiler/workspace`. `qdx` binds it to the directory beside the running executable or its parent that holds `core`, and a tool binds it to the checkout its compiler library comes from, as in `with bundled_root@compiler/workspace = "../qdx/" { ... }`. Every `pub fn` that loads a program lists it in `using`.
+- `std` comes with the qdx that builds the tool, while the compiler library was written against the `std` of its own checkout. The two match when both come from the same checkout, which is how a tool is built while its compiler is being worked on.
+- The compiler finds the `std` it puts into a program through the ambient `bundled_root@compiler/workspace`. `qdx` binds it to the directory beside the running executable or its parent that holds `std`, and a tool binds it to the checkout its compiler library comes from, as in `with bundled_root@compiler/workspace = "../qdx/" { ... }`. Every `pub fn` that loads a program lists it in `using`.
 
 ### Trust
 
@@ -66,7 +66,7 @@ Trust comes from the hash in `qdx.lock`, not from the connection. The hash is SH
 
 ## Open questions
 
-1. Whether a library can declare the oldest compiler it works with. The compiler library makes this live, since it is written against the `core` and `std` of its own checkout. The first step takes no rule for it: a mismatch shows as a compile error when the tool is built, and the tool is built by the qdx of the checkout its compiler library comes from. A rule is worth having once libraries come from other repositories.
+1. Whether a library can declare the oldest compiler it works with. The compiler library makes this live, since it is written against the `std` of its own checkout. The first step takes no rule for it: a mismatch shows as a compile error when the tool is built, and the tool is built by the qdx of the checkout its compiler library comes from. A rule is worth having once libraries come from other repositories.
 
 ## Order of work
 

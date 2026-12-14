@@ -26,7 +26,7 @@ bootstrap/qdx run tasks -- check
 bootstrap/qdx run tasks -- seed
 ```
 
-Do this after any change to `compiler/`, `core/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
+Do this after any change to `compiler/` or `std/`, and commit the new binary with the change. [Internals]({{< relref "/internals/bootstrapping" >}}) explains why, and the rule for changing the language itself.
 
 Benchmarks live in `benches/`, each a program in a directory of its own (`allocation`, `blake3`, `floats`, `map`, `sha256`, `vec`), and are run directly with [`qdx bench`]({{< relref "/tools/commands#run-benchmarks" >}}):
 
@@ -48,7 +48,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "/language/tests" >}}) next to the functions across the workspace (`core`, `std`, `engine`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
+- **Tests of code** are the [`test` declarations]({{< relref "/language/tests" >}}) next to the functions across the workspace (`std`, `engine`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.
@@ -99,7 +99,7 @@ The build reads every page in `docs/content/` and the directories under it, and 
 
 Any other kind, such as `sh` or `text`, is not checked. Run the build after changing an example, because a page that disagrees with the compiler fails the build.
 
-The build also fails if the [library]({{< relref "/library" >}}) pages do not name every `pub` function and constant in `core/`, `core/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in.
+The build also fails if the [library]({{< relref "/library" >}}) pages do not name every `pub` function and constant in the prelude's modules, `std/sys/machine/`, the root of `std/`, `std/os/linux/`, `std/sys/fs/`, `std/sys/process/`, `std/sys/clock/`, `std/io/`, `std/process/`, `std/crypto/sha256/` and `std/crypto/blake3/`, and every built-in, or if the prelude lists a name `std` does not declare.
 
 ## The documentation site
 

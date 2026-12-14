@@ -5,7 +5,7 @@ weight: 3
 
 The compiler is written in qdx, so compiling it needs a compiler. The repository carries one, already built, as `bootstrap/qdx`. It is the only file in the repository that is not source.
 
-The build makes three compilers from the same source, each with the command `<compiler> build compiler -o <output>`. Each compiler reads `core/` and the standard library in `std/` from the directory above its own, so a seed knows only the libraries its source knew. The table gives each build in turn.
+The build makes three compilers from the same source, each with the command `<compiler> build compiler -o <output>`. Each compiler reads the library in `std/` from the directory above its own, so a seed knows only the libraries its source knew. The table gives each build in turn.
 
 | Built | By | Meaning |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The build makes three compilers from the same source, each with the command `<co
 
 **Changing the language takes two steps.** The bootstrap compiler has to be able to compile the compiler's own source, so the compiler cannot start using a feature in the same change that adds it. To add something the compiler or the library will use:
 
-1. Add the feature to the compiler, without using it anywhere in `compiler/`, `core/` or `std/`. Build, reseed, commit.
+1. Add the feature to the compiler, without using it anywhere in `compiler/` or `std/`. Build, reseed, commit.
 2. Use it. Build, reseed, commit.
 
 Removing a feature goes the other way: stop using it and reseed, then remove it and reseed. A feature that only other programs will use needs one step.

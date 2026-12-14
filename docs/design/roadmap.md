@@ -2,7 +2,7 @@
 
 Status: 14 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
-Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `core`, `std` or `engine`.
+Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std` or `engine`.
 
 ## Open and deferred work
 
@@ -13,7 +13,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `O1` | Open | Ownership and deterministic freeing outside regions (`region` + second-class `borrow`/`take` + explicit `.clone()`, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | none | General-purpose long-lived programs without leaks, lets `world` move to `engine/` |
 | `M3` | Partial | Project manifest `qdx.json` with a `src/` root, workspaces, and a lockfile that pins the compiler (`std/encoding/json` is built) | `manifest.md` | none | One shape for every project, reproducible builds across machines |
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | none | A faster compiler, cheap versions of a map for any program |
-| `S1` | Partial | Standard library layout (`core/` traits & primitives vs `std/` algorithms & collections) and contiguous `list` / `linked_list` (the prelude table, `unique` through record fields, `std/hash`, the hash `map` and `ordered_map`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
+| `S1` | Partial | Standard library layout (one `std`, with one prelude in `std/prelude`) and contiguous `list` / `linked_list` (the prelude table, `unique` through record fields, `std/hash`, the hash `map` and `ordered_map`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
 | `M2` | Open | GitHub fetch (DNS, TCP, TLS 1.3 with X25519 + ChaCha20-Poly1305, HTTP/1.1, gzip, tar) | `modules.md` | `M1`, `std/sys` sockets | Remote `qdx add`, drives streaming byte/hash traits |
 | `E1` | Open | Engine primitives (component queries, skip reasons, seeded PRNG, distinct `fixed`, world freeing) | `status.md` | Worlds-in-engine decision | PRNG for `T3`, declarative game rules |
 | `E2` | Open | World save/load and deterministic BLAKE3 world hash | `status.md` | `E1` | Replay verification across machines, persistence |

@@ -210,7 +210,7 @@ bootstrap/qdx verify
 
 A library is a directory kept outside the workspace and used through addresses, as `step@engine/physics(w)`, the same way as one of the workspace's own directories. Its code addresses itself with its own name, so it works wherever it is kept.
 
-- **`qdx add <name> <source>`** copies the directory `<source>` into `build/libs/<name>/` and pins it in `qdx.lock`. The name must be a module name, cannot be `core`, `std` or `build`, and cannot be the name of one of the workspace's top-level directories. Files and directories whose names start with `.`, and a `build/` directory at the library's top, are not copied.
+- **`qdx add <name> <source>`** copies the directory `<source>` into `build/libs/<name>/` and pins it in `qdx.lock`. The name must be a module name, cannot be `std` or `build`, and cannot be the name of one of the workspace's top-level directories. Files and directories whose names start with `.`, and a `build/` directory at the library's top, are not copied.
 - **`qdx update <name>`** copies a pinned library from its source again and pins what the source holds now.
 - **`qdx verify`** checks every library in `build/libs/` against its pin and reports each one that is missing or does not match, and each directory there that no pin names.
 
@@ -240,7 +240,7 @@ When the first argument is not one of the commands above and does not start with
 
 ## Core and the standard libraries
 
-The compiler adds `core/` to every program, reading it from beside the directory that holds the compiler (for `bootstrap/qdx`, `core/` in the checkout). Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
+The compiler adds the modules the prelude always loads to every program, reading them from `std/` beside the directory that holds the compiler (for `bootstrap/qdx`, `std/` in the checkout). A `std/` directory in a program's own workspace is never read in its place. Its files are never named on the command line. Addressed roots such as `std/` (`std/bench`, `std/cli`, `std/crypto/blake3`, `std/crypto/sha256`, `std/io`, `std/os/linux`, `std/process`, `std/sys/clock`, `std/sys/fs`, `std/sys/process`, `std/testing`) are loaded only when a program addresses them, from the workspace, from `build/libs/`, or from beside the compiler, in that order.
 
 ## What it writes
 

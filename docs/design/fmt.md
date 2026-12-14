@@ -29,7 +29,7 @@ At the same time, formatting rules, line-breaking heuristics and CLI options evo
    - Computes a content-addressed BLAKE3 key from the compiler binary hash and the reachable source files of `std/fmt` (reusing the same caching pattern as `compiler/test/cache/`).
    - On a cache hit, runs the cached executable in `build/fmt/` directly, with no compilation.
    - On a cache miss (first run or after editing `std/fmt`), compiles `std/fmt` once, writes the executable to `build/fmt/`, and runs it. `qdx clean` removes `build/fmt/` along with the rest of `build/`.
-3. **Stable token handoff:** Passes the flat token list (`kind`, `at` with `line`/`col`, `written`) to the `std/fmt` process (encoded via `core`'s `encoded`/`decoded` format) and receives the formatted bytes back.
+3. **Stable token handoff:** Passes the flat token list (`kind`, `at` with `line`/`col`, `written`) to the `std/fmt` process (encoded via the prelude's `encoded`/`decoded` format) and receives the formatted bytes back.
 
 Because the bridge only hands over the 7 primitive `token_kind` variants (`tk_int`, `tk_bytes`, `tk_ident`, `tk_keyword`, `tk_symbol`, `tk_address`, `tk_end`), the compiler-side code stays small and stable even as the language and `std/fmt` grow.
 
@@ -40,7 +40,7 @@ Because the bridge only hands over the 7 primitive `token_kind` variants (`tk_in
 - **Wadler-Lindig pretty-printer (`doc`, `group`, `nest`, `line`, `render`):** General-purpose, pure pretty-printer that lays out expressions on one line when they fit the target width and breaks them cleanly when they exceed it.
 - **Canonical qdx style (matching the existing codebase):**
   - 2-space indentation, LF line endings, single trailing newline.
-  - Target line width justified from the measured line-length distribution of `compiler/`, `core/` and `std/` (around 100 columns).
+  - Target line width justified from the measured line-length distribution of `compiler/` and `std/` (around 100 columns).
   - `test` declarations attached directly below their `fn` with no blank line, and one blank line separating all other top-level declarations.
   - Broken binary chains (`and`, `or`, `++`) and dot chains (`.method(...)`) place the operator or `.` at the start of the continuation line.
   - Literal spellings (`'a'`, `0xFF`, `1_000_000`, string escapes) preserved verbatim from each token's `written` field.
@@ -59,4 +59,4 @@ Exit status follows `docs/content/tools/commands.md`: `0` on success, `1` on syn
 
 1. **Phase 1 (`std/fmt` core).** Implement the Wadler-Lindig `doc` renderer and token-stream formatter in `std/fmt`, with unit tests covering every construct, idempotence (`fmt(fmt(x)) == fmt(x)`), and round-trip literal preservation.
 2. **Phase 2 (`compiler/fmt/` bridge & BLAKE3 cache).** Add the `qdx fmt` subcommand, `build/fmt/` executable cache, token handoff, `--check`, and `--stdin`.
-3. **Phase 3 (workspace check).** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `core/`, `std/` and `examples/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.
+3. **Phase 3 (workspace check).** Verify `parse(fmt(x)) == parse(x)` across `compiler/`, `std/` and `examples/`, and wire `qdx fmt --check` into `lefthook.yml` / CI once the style is settled.
