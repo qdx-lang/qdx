@@ -1,0 +1,284 @@
+pub union parse_outcome {
+  parse_help(text: bytes),
+  parse_error(text: bytes)
+}
+
+fn min3(a: i64, b: i64, c: i64) -> i64 {
+  let ab = if a < b { a } else { b };
+  if ab < c { ab } else { c }
+}
+
+fn edit_row(a: bytes, b: bytes, i: i64, j: i64, prev: vec[i64], left: i64, acc: vec[i64]) -> vec[i64] {
+  if j > b.len() { acc }
+  else {
+    let cost = if a.byte_at(i - 1) == b.byte_at(j - 1) { 0 } else { 1 };
+    let cur = min3(prev.at(j) + 1, left + 1, prev.at(j - 1) + cost);
+    edit_row(a, b, i, j + 1, prev, cur, acc.pushed(cur))
+  }
+}
+
+fn init_row(j: i64, n: i64, acc: vec[i64]) -> vec[i64] {
+  if j > n { acc } else { init_row(j + 1, n, acc.pushed(j)) }
+}
+
+fn edit_rows(a: bytes, b: bytes, i: i64, prev: vec[i64]) -> i64 {
+  if i > a.len() { prev.at(b.len()) }
+  else {
+    let row = edit_row(a, b, i, 1, prev, i, vec_with_capacity(b.len() + 1).pushed(i));
+    edit_rows(a, b, i + 1, row)
+  }
+}
+
+pub fn edit_distance(a: bytes, b: bytes) -> i64 {
+  edit_rows(a, b, 1, init_row(0, b.len(), vec_with_capacity(b.len() + 1)))
+}
+test edit_distance_computes_levenshtein {
+  edit_distance("build", "build") == 0 and edit_distance("buld", "build") == 1
+    and edit_distance("a", "") == 1 and edit_distance("--count", "--count-instructions") == 13
+}
+
+pub fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], best_score: i64) -> option[bytes] {
+  match candidates {
+    nil() => best,
+    cons(head, tail) => {
+      let is_prefix = head.len() > word.len() and head.starts_at(word, 0) and word.len() >= 3;
+      let score = if is_prefix { 1 } else { edit_distance(word, head) };
+      let limit = if is_prefix { 1 } else { 3 };
+      if score <= limit and score < best_score {
+        best_match(word, tail, some(value: head), score)
+      } else {
+        best_match(word, tail, best, best_score)
+      }
+    }
+  }
+}
+test best_match_prefers_prefix_or_closest_typo {
+  best_match("buld", ["run", "build", "test"], none(), 100) == some(value: "build")
+    and best_match("--count", ["--count-instructions", "--symbols"], none(), 100) == some(value: "--count-instructions")
+    and best_match("zzzzzzzz", ["run", "build"], none(), 100) == none()
+}
+
+fn all_option_spellings(items: list[item_spec@std/cli/types]) -> list[bytes] {
+  match items {
+    nil() => [],
+    cons(head, tail) => match head.kind {
+      ik_flag() | ik_option(_, _, _, _) => cons(head: head.spelling, tail: all_option_spellings(tail)),
+      ik_group(flags) => group_spellings@std/cli/types(flags) ++ all_option_spellings(tail),
+      ik_positional(_, _, _, _) | ik_after_dash() => all_option_spellings(tail)
+    }
+  }
+}
+
+union opt_lookup {
+  ol_none(),
+  ol_flag(spelling: bytes),
+  ol_group_flag(field_name: bytes, spelling: bytes, group: list[group_flag@std/cli/types]),
+  ol_option(spelling: bytes, value_kind: bytes)
+}
+
+fn lookup_option(items: list[item_spec@std/cli/types], word: bytes) -> opt_lookup {
+  match items {
+    nil() => ol_none(),
+    cons(head, tail) => match head.kind {
+      ik_flag() => if head.spelling == word { ol_flag(spelling: head.spelling) } else { lookup_option(tail, word) },
+      ik_option(_, _, vk, _) =>
+        if head.spelling == word { ol_option(spelling: head.spelling, value_kind: vk) }
+        else { lookup_option(tail, word) },
+      ik_group(flags) =>
+        if group_spellings@std/cli/types(flags).contains(word) { ol_group_flag(field_name: head.field_name, spelling: word, group: flags) }
+        else { lookup_option(tail, word) },
+      ik_positional(_, _, _, _) | ik_after_dash() => lookup_option(tail, word)
+    }
+  }
+}
+
+fn existing_group_flag(flags: list[group_flag@std/cli/types], active: map[bytes, bool]) -> option[bytes] {
+  flags.first_where(|f| active.contains(f.spelling)).mapped(|f| f.spelling)
+}
+
+pub fn cli_err_3(line1: bytes, line2: bytes, usage: bytes) -> parse_outcome {
+  parse_error(text: "error: " ++ line1 ++ "\n" ++ line2 ++ "\n" ++ usage ++ "\n")
+}
+test cli_err_3_formats_three_line_message {
+  cli_err_3("bad", "fix it", "usage: x") == parse_error(text: "error: bad\nfix it\nusage: x\n")
+}
+
+fn has_after_dash_item(items: list[item_spec@std/cli/types]) -> bool {
+  items.any(|it| match it.kind {
+    ik_after_dash() => true,
+    ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => false
+  })
+}
+
+fn check_variadic_ints(title: bytes, usage: bytes, spelling: bytes, vk: bytes, vals: list[bytes]) -> option[parse_outcome] {
+  if vk != "int" { none() }
+  else {
+    match vals {
+      nil() => none(),
+      cons(head, tail) =>
+        if head.parse().is_err() {
+          some(value: cli_err_3("'" ++ title ++ "' expected an integer for " ++ spelling ++ ", got '" ++ head ++ "'",
+            "pass a whole number for " ++ spelling, usage))
+        } else { check_variadic_ints(title, usage, spelling, vk, tail) }
+    }
+  }
+}
+
+fn check_positionals(title: bytes, usage: bytes, items: list[item_spec@std/cli/types], pos_vals: list[bytes], pos_idx: i64)
+  -> option[parse_outcome] {
+  match items {
+    nil() =>
+      if pos_idx < pos_vals.len() {
+        let extra = pos_vals.list_at@std/cli/types(pos_idx).unwrap_or("");
+        some(value: cli_err_3("'" ++ title ++ "' got unexpected argument '" ++ extra ++ "'",
+          "remove '" ++ extra ++ "'", usage))
+      } else { none() },
+    cons(head, tail) => match head.kind {
+      ik_positional(required, variadic, at_least_one, vk) =>
+        if variadic {
+          if at_least_one and pos_idx >= pos_vals.len() {
+            some(value: cli_err_3("'" ++ title ++ "' needs at least one " ++ head.spelling,
+              "missing " ++ head.spelling, usage))
+          } else {
+            check_variadic_ints(title, usage, head.spelling, vk, pos_vals.list_drop@std/cli/types(pos_idx))
+          }
+        } else {
+          match pos_vals.list_at@std/cli/types(pos_idx) {
+            none() =>
+              if required {
+                some(value: cli_err_3("'" ++ title ++ "' needs " ++ head.spelling,
+                  "missing " ++ head.spelling, usage))
+              } else { check_positionals(title, usage, tail, pos_vals, pos_idx) },
+            some(v) =>
+              if vk == "int" and v.parse().is_err() {
+                some(value: cli_err_3("'" ++ title ++ "' expected an integer for " ++ head.spelling ++ ", got '" ++ v ++ "'",
+                  "pass a whole number for " ++ head.spelling, usage))
+              } else { check_positionals(title, usage, tail, pos_vals, pos_idx + 1) }
+          }
+        },
+      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => check_positionals(title, usage, tail, pos_vals, pos_idx)
+    }
+  }
+}
+
+fn unknown_option_err(title: bytes, usage: bytes, items: list[item_spec@std/cli/types], word: bytes)
+  -> result[parsed_tokens@std/cli/types, parse_outcome] {
+  let suggestion = match best_match(word, all_option_spellings(items), none(), 100) {
+    some(s) => "did you mean '" ++ s ++ "'?",
+    none() => "run '" ++ title ++ " --help' to see the options"
+  };
+  err(error: cli_err_3("'" ++ title ++ "' has no option '" ++ word ++ "'", suggestion, usage))
+}
+
+pub fn parse_args_loop(title: bytes, help: bytes, usage: bytes, items: list[item_spec@std/cli/types], args: list[bytes],
+  pos_rev: list[bytes], flags: map[bytes, bool], opts: map[bytes, bytes])
+  -> result[parsed_tokens@std/cli/types, parse_outcome] {
+  match args {
+    nil() => {
+      let pos_vals = pos_rev.reversed();
+      match check_positionals(title, usage, items, pos_vals, 0) {
+        some(e) => err(error: e),
+        none() => ok(value: parsed_tokens@std/cli/types(positionals: pos_vals, trailing: [], flags: flags, options: opts))
+      }
+    },
+    cons(head, tail) =>
+      if head == "--help" or head == "-h" {
+        err(error: parse_help(text: help))
+      } else if head == "--" {
+        if has_after_dash_item(items) {
+          let pos_vals = pos_rev.reversed();
+          match check_positionals(title, usage, items, pos_vals, 0) {
+            some(e) => err(error: e),
+            none() => ok(value: parsed_tokens@std/cli/types(positionals: pos_vals, trailing: tail, flags: flags, options: opts))
+          }
+        } else {
+          err(error: cli_err_3("'" ++ title ++ "' does not take arguments after '--'",
+            "remove '--' and the arguments after it", usage))
+        }
+      } else if head.len() > 1 and head.byte_at(0) == '-' {
+        let eq_at = head.index_of_byte('=', 0);
+        if eq_at < head.len() {
+          let opt_name = head.slice(0, eq_at);
+          let opt_val = head.slice(eq_at + 1, head.len());
+          match lookup_option(items, opt_name) {
+            ol_option(spelling, _) =>
+              err(error: cli_err_3("'" ++ title ++ "' takes a space after '" ++ spelling ++ "'",
+                "write '" ++ spelling ++ " " ++ opt_val ++ "'", usage)),
+            ol_none() | ol_flag(_) | ol_group_flag(_, _, _) =>
+              unknown_option_err(title, usage, items, head)
+          }
+        } else {
+          match lookup_option(items, head) {
+            ol_none() => unknown_option_err(title, usage, items, head),
+            ol_flag(spelling) =>
+              parse_args_loop(title, help, usage, items, tail, pos_rev, flags.with_entry(spelling, true), opts),
+            ol_group_flag(_, spelling, group) =>
+              match existing_group_flag(group, flags) {
+                some(prev) =>
+                  if prev == spelling {
+                    parse_args_loop(title, help, usage, items, tail, pos_rev, flags, opts)
+                  } else {
+                    err(error: cli_err_3("'" ++ prev ++ "' and '" ++ spelling ++ "' cannot be used together",
+                      "choose either '" ++ prev ++ "' or '" ++ spelling ++ "'", usage))
+                  },
+                none() =>
+                  parse_args_loop(title, help, usage, items, tail, pos_rev, flags.with_entry(spelling, true), opts)
+              },
+            ol_option(spelling, vk) => match tail {
+              nil() => err(error: cli_err_3("option '" ++ spelling ++ "' needs a value",
+                "write '" ++ spelling ++ " <value>'", usage)),
+              cons(val, rest) =>
+                if vk == "int" and val.parse().is_err() {
+                  err(error: cli_err_3("option '" ++ spelling ++ "' expects an integer, got '" ++ val ++ "'",
+                    "write '" ++ spelling ++ " <int>'", usage))
+                } else {
+                  parse_args_loop(title, help, usage, items, rest, pos_rev, flags, opts.with_entry(spelling, val))
+                }
+            }
+          }
+        }
+      } else {
+        parse_args_loop(title, help, usage, items, tail, cons(head: head, tail: pos_rev), flags, opts)
+      }
+  }
+}
+
+pub fn unknown_subcommand_err(program_name: bytes, sub: bytes, sub_names: list[bytes], top_usage: bytes) -> parse_outcome {
+  let suggestion = match best_match(sub, sub_names, none(), 100) {
+    some(s) => "did you mean '" ++ s ++ "'?",
+    none() => "run '" ++ program_name ++ " --help' to see all subcommands"
+  };
+  cli_err_3("'" ++ program_name ++ "' has no subcommand '" ++ sub ++ "'", suggestion, top_usage)
+}
+test unknown_subcommand_err_suggests_close_match_or_help {
+  unknown_subcommand_err("qdx", "buld", ["build", "run"], "usage: qdx")
+    == parse_error(text: "error: 'qdx' has no subcommand 'buld'\ndid you mean 'build'?\nusage: qdx\n")
+    and unknown_subcommand_err("qdx", "zzzz", ["build", "run"], "usage: qdx")
+      == parse_error(text: "error: 'qdx' has no subcommand 'zzzz'\nrun 'qdx --help' to see all subcommands\nusage: qdx\n")
+}
+
+pub fn find_command_index(cmds: list[command_spec@std/cli/types], name: bytes, index: i64) -> i64 {
+  match cmds {
+    nil() => -1,
+    cons(head, tail) => if head.name == name { index } else { find_command_index(tail, name, index + 1) }
+  }
+}
+test find_command_index_finds_matching_name_or_minus_one {
+  let cs = [
+    command_spec@std/cli/types(name: "build", about: "B.", items: []),
+    command_spec@std/cli/types(name: "run", about: "R.", items: [])
+  ];
+  find_command_index(cs, "run", 0) == 1 and find_command_index(cs, "other", 0) == -1
+}
+
+pub fn command_at(cmds: list[command_spec@std/cli/types], index: i64) -> command_spec@std/cli/types {
+  match cmds {
+    nil() => panic("command index out of bounds"),
+    cons(head, tail) => if index == 0 { head } else { command_at(tail, index - 1) }
+  }
+}
+test command_at_returns_indexed_command {
+  let b = command_spec@std/cli/types(name: "build", about: "B.", items: []);
+  let r = command_spec@std/cli/types(name: "run", about: "R.", items: []);
+  command_at([b, r], 0) == b and command_at([b, r], 1) == r
+}

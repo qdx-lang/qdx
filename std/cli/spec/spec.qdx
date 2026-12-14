@@ -1,0 +1,296 @@
+fn unknown_note_in(notes: list[note], allowed: list[bytes]) -> option[bytes] {
+  match notes {
+    nil() => none(),
+    cons(head, tail) =>
+      if allowed.contains(head.name) { unknown_note_in(tail, allowed) }
+      else { some(value: head.name) }
+  }
+}
+
+pub fn check_allowed_notes(notes: list[note], allowed: list[bytes], what: bytes) -> option[bytes] {
+  match unknown_note_in(notes, allowed) {
+    none() => none(),
+    some(bad) => some(value: "unknown note '" ++ bad ++ "' on " ++ what)
+  }
+}
+test check_allowed_notes_flags_unknown_note_names {
+  check_allowed_notes([note(name: "help", value: note_text(value: "H."))], ["help"], "field 'x'") == none()
+    and check_allowed_notes([note(name: "bogus", value: note_flag())], ["help"], "field 'x'")
+      == some(value: "unknown note 'bogus' on field 'x'")
+}
+
+pub fn check_short_note(notes: list[note]) -> option[bytes] {
+  match notes.note_of("short") {
+    none() => none(),
+    some(v) => match v {
+      note_text(s) =>
+        if s.len() != 1 { some(value: "short spelling '" ++ s ++ "' must be one letter") }
+        else { none() },
+      note_flag() | note_int(_) | note_bool(_) => some(value: "short spelling must be a one-letter bytes value")
+    }
+  }
+}
+test check_short_note_requires_single_letter_bytes {
+  check_short_note([]) == none()
+    and check_short_note([note(name: "short", value: note_text(value: "o"))]) == none()
+    and check_short_note([note(name: "short", value: note_text(value: "ab"))])
+      == some(value: "short spelling 'ab' must be one letter")
+    and check_short_note([note(name: "short", value: note_int(value: 1))])
+      == some(value: "short spelling must be a one-letter bytes value")
+}
+
+pub fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_int: bool) -> field_spec_result@std/cli/types {
+  match check_allowed_notes(notes, ["help", "positional", "short", "default", "after_dash", "value"], "field '" ++ name ++ "'") {
+    some(e) => field_spec_result@std/cli/types(items: [], error: some(value: e)),
+    none() => {
+      let help = notes.note_text_of("help").unwrap_or("");
+      let short = short_of@std/cli/types(notes);
+      let label = option_label@std/cli/types(name, short);
+      if help == "" {
+        field_spec_result@std/cli/types(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
+      } else if notes.has_note("after_dash") {
+        field_spec_result@std/cli/types(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
+      } else if notes.has_note("positional") {
+        if short.len() > 0 {
+          field_spec_result@std/cli/types(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[short = ...] note"))
+        } else if notes.has_note("default") {
+          field_spec_result@std/cli/types(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[default = ...] note"))
+        } else {
+          field_spec_result@std/cli/types(
+            items: [item_spec@std/cli/types(field_name: name, spelling: "<" ++ name.cli_spelling@std/cli/types() ++ ">", help: help,
+              kind: ik_positional@std/cli/types(required: true, variadic: false, at_least_one: false, value_kind: value_kind))],
+            error: none())
+        }
+      } else {
+        match check_short_note(notes) {
+          some(err_msg) => field_spec_result@std/cli/types(items: [], error: some(value: err_msg)),
+          none() =>
+            if label == "--help" or label == "-h" or label == "--help-all" {
+              field_spec_result@std/cli/types(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
+            } else {
+              match notes.note_of("default") {
+                none() => field_spec_result@std/cli/types(items: [],
+                  error: some(value: "option '" ++ label ++ "' cannot be required. Add #[positional], add #[default = ...], or use option[...]")),
+                some(dv) => match dv {
+                  note_text(t) =>
+                    if is_int {
+                      field_spec_result@std/cli/types(items: [], error: some(value: "default for '" ++ name ++ "' must be i64, not bytes"))
+                    } else {
+                      field_spec_result@std/cli/types(
+                        items: [item_spec@std/cli/types(field_name: name, spelling: label, help: help,
+                          kind: ik_option@std/cli/types(short: short, default_text: some(value: t), value_kind: value_kind,
+                            placeholder: option_placeholder@std/cli/types(name, notes, value_kind)))],
+                        error: none())
+                    },
+                  note_int(n) =>
+                    if not is_int {
+                      field_spec_result@std/cli/types(items: [], error: some(value: "default for '" ++ name ++ "' must be bytes, not i64"))
+                    } else {
+                      field_spec_result@std/cli/types(
+                        items: [item_spec@std/cli/types(field_name: name, spelling: label, help: help,
+                          kind: ik_option@std/cli/types(short: short, default_text: some(value: n.to_text()), value_kind: value_kind,
+                            placeholder: option_placeholder@std/cli/types(name, notes, value_kind)))],
+                        error: none())
+                    },
+                  note_flag() | note_bool(_) =>
+                    field_spec_result@std/cli/types(items: [],
+                      error: some(value: "default for '" ++ name ++ "' must be " ++ (if is_int { "i64" } else { "bytes" })))
+                }
+              }
+            }
+        }
+      }
+    }
+  }
+}
+
+pub fn check_bool_field(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+  let help = notes.note_text_of("help").unwrap_or("");
+  let short = short_of@std/cli/types(notes);
+  let label = option_label@std/cli/types(name, short);
+  if help == "" {
+    field_spec_result@std/cli/types(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
+  } else if notes.has_note("positional") or notes.has_note("after_dash") or notes.has_note("default") {
+    field_spec_result@std/cli/types(items: [], error: some(value: "flag '" ++ label ++ "' cannot be positional, after_dash, or have a default"))
+  } else {
+    match check_short_note(notes) {
+      some(e) => field_spec_result@std/cli/types(items: [], error: some(value: e)),
+      none() =>
+        if label == "--help" or label == "-h" or label == "--help-all" {
+          field_spec_result@std/cli/types(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
+        } else {
+          field_spec_result@std/cli/types(
+            items: [item_spec@std/cli/types(field_name: name, spelling: label, help: help, kind: ik_flag@std/cli/types())],
+            error: none())
+        }
+    }
+  }
+}
+
+pub fn check_option_field(name: bytes, notes: list[note], opt: choice_spec@std/cli/types) -> field_spec_result@std/cli/types {
+  match opt.error {
+    some(e) => field_spec_result@std/cli/types(items: [], error: some(value: e)),
+    none() =>
+      if opt.is_group {
+        if notes.has_note("positional") or notes.has_note("short") or notes.has_note("default") or notes.has_note("after_dash") {
+          field_spec_result@std/cli/types(items: [], error: some(value: "flag group '" ++ name ++ "' takes no positional, short, default or after_dash notes"))
+        } else {
+          field_spec_result@std/cli/types(
+            items: [item_spec@std/cli/types(field_name: name, spelling: "", help: "", kind: ik_group@std/cli/types(flags: opt.flags))],
+            error: none())
+        }
+      } else {
+        let help = notes.note_text_of("help").unwrap_or("");
+        let short = short_of@std/cli/types(notes);
+        let label = option_label@std/cli/types(name, short);
+        if help == "" {
+          field_spec_result@std/cli/types(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
+        } else if notes.has_note("default") {
+          field_spec_result@std/cli/types(items: [], error: some(value: "optional field '" ++ name ++ "' cannot have a #[default = ...] note"))
+        } else if notes.has_note("after_dash") {
+          field_spec_result@std/cli/types(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
+        } else if notes.has_note("positional") {
+          if short.len() > 0 {
+            field_spec_result@std/cli/types(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[short = ...] note"))
+          } else {
+            field_spec_result@std/cli/types(
+              items: [item_spec@std/cli/types(field_name: name, spelling: "<" ++ name.cli_spelling@std/cli/types() ++ ">", help: help,
+                kind: ik_positional@std/cli/types(required: false, variadic: false, at_least_one: false, value_kind: opt.value_kind))],
+              error: none())
+          }
+        } else {
+          match check_short_note(notes) {
+            some(e) => field_spec_result@std/cli/types(items: [], error: some(value: e)),
+            none() =>
+              if label == "--help" or label == "-h" or label == "--help-all" {
+                field_spec_result@std/cli/types(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
+              } else {
+                field_spec_result@std/cli/types(
+                  items: [item_spec@std/cli/types(field_name: name, spelling: label, help: help,
+                    kind: ik_option@std/cli/types(short: short, default_text: none(), value_kind: opt.value_kind,
+                      placeholder: option_placeholder@std/cli/types(name, notes, opt.value_kind)))],
+                  error: none())
+              }
+          }
+        }
+      }
+  }
+}
+
+pub fn check_list_field(name: bytes, notes: list[note], vk: bytes) -> field_spec_result@std/cli/types {
+  let help = notes.note_text_of("help").unwrap_or("");
+  if help == "" {
+    field_spec_result@std/cli/types(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
+  } else if notes.has_note("default") or notes.has_note("short") {
+    field_spec_result@std/cli/types(items: [], error: some(value: "list field '" ++ name ++ "' cannot have #[short] or #[default]"))
+  } else if notes.has_note("after_dash") {
+    if vk != "text" {
+      field_spec_result@std/cli/types(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
+    } else {
+      field_spec_result@std/cli/types(
+        items: [item_spec@std/cli/types(field_name: name, spelling: "<" ++ name.cli_spelling@std/cli/types() ++ ">...", help: help, kind: ik_after_dash@std/cli/types())],
+        error: none())
+    }
+  } else if notes.has_note("positional") {
+    let req = notes.has_note("at_least_one");
+    field_spec_result@std/cli/types(
+      items: [item_spec@std/cli/types(field_name: name, spelling: "<" ++ name.cli_spelling@std/cli/types() ++ ">...", help: help,
+        kind: ik_positional@std/cli/types(required: req, variadic: true, at_least_one: req, value_kind: vk))],
+      error: none())
+  } else {
+    field_spec_result@std/cli/types(items: [], error: some(value: "list field '" ++ name ++ "' must have #[positional] or #[after_dash]"))
+  }
+}
+
+pub record check_acc {
+  items: list[item_spec@std/cli/types],
+  spellings: list[bytes],
+  has_variadic: bool,
+  has_optional_pos: bool,
+  has_after_dash: bool
+}
+
+pub fn empty_check_acc() -> check_acc {
+  check_acc(items: [], spellings: [], has_variadic: false, has_optional_pos: false, has_after_dash: false)
+}
+
+pub record add_result {
+  acc: check_acc,
+  error: option[bytes]
+}
+
+fn check_group_dups(flags: list[group_flag@std/cli/types], seen: list[bytes]) -> option[bytes] {
+  match flags {
+    nil() => none(),
+    cons(head, tail) =>
+      if seen.contains(head.spelling) { some(value: "duplicate option spelling '" ++ head.spelling ++ "'") }
+      else { check_group_dups(tail, cons(head: head.spelling, tail: seen)) }
+  }
+}
+
+fn acc_with_item(acc: check_acc, item: item_spec@std/cli/types) -> add_result {
+  match item.kind {
+    ik_positional(required, variadic, _, _) =>
+      if acc.has_variadic {
+        add_result(acc: acc, error: some(value: "positional '" ++ item.field_name ++ "' cannot follow a variadic positional"))
+      } else if required and acc.has_optional_pos {
+        add_result(acc: acc, error: some(value: "required positional '" ++ item.field_name ++ "' cannot follow an optional positional"))
+      } else {
+        add_result(
+          acc: acc with {
+            items: acc.items ++ [item],
+            has_variadic: acc.has_variadic or variadic,
+            has_optional_pos: acc.has_optional_pos or not required
+          },
+          error: none())
+      },
+    ik_after_dash() =>
+      if acc.has_after_dash {
+        add_result(acc: acc, error: some(value: "a command can have at most one #[after_dash] field"))
+      } else {
+        add_result(acc: acc with { items: acc.items ++ [item], has_after_dash: true }, error: none())
+      },
+    ik_flag() | ik_option(_, _, _, _) =>
+      if acc.spellings.contains(item.spelling) {
+        add_result(acc: acc, error: some(value: "duplicate option spelling '" ++ item.spelling ++ "'"))
+      } else {
+        add_result(acc: acc with { items: acc.items ++ [item], spellings: cons(head: item.spelling, tail: acc.spellings) },
+          error: none())
+      },
+    ik_group(flags) => match check_group_dups(flags, acc.spellings) {
+      some(e) => add_result(acc: acc, error: some(value: e)),
+      none() => add_result(
+        acc: acc with { items: acc.items ++ [item], spellings: group_spellings@std/cli/types(flags) ++ acc.spellings },
+        error: none())
+    }
+  }
+}
+
+pub fn acc_with_items(acc: check_acc, items: list[item_spec@std/cli/types]) -> add_result {
+  match items {
+    nil() => add_result(acc: acc, error: none()),
+    cons(head, tail) => {
+      let one = acc_with_item(acc, head);
+      match one.error {
+        some(_) => one,
+        none() => acc_with_items(one.acc, tail)
+      }
+    }
+  }
+}
+
+pub fn find_active_flag(flags: list[group_flag@std/cli/types], active: map[bytes, bool], index: i64) -> i64 {
+  match flags {
+    nil() => -1,
+    cons(head, tail) =>
+      if active.contains(head.spelling) { index } else { find_active_flag(tail, active, index + 1) }
+  }
+}
+test find_active_flag_returns_matching_index_or_minus_one {
+  let fs = [
+    group_flag@std/cli/types(name: "fast", spelling: "--fast", help: "F."),
+    group_flag@std/cli/types(name: "slow", spelling: "--slow", help: "S.")
+  ];
+  find_active_flag(fs, empty_map().with_entry("--slow", true), 0) == 1
+    and find_active_flag(fs, empty_map(), 0) == -1
+}

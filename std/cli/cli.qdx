@@ -3,199 +3,10 @@ pub union cli_outcome {
   cli_error(text: bytes)
 }
 
-pub union item_kind {
-  ik_positional(required: bool, variadic: bool, at_least_one: bool, value_kind: bytes),
-  ik_after_dash(),
-  ik_flag(),
-  ik_option(short: bytes, default_text: option[bytes], value_kind: bytes, placeholder: bytes),
-  ik_group(flags: list[group_flag])
-}
-
-pub record group_flag {
-  name: bytes,
-  spelling: bytes,
-  help: bytes
-}
-
-pub record item_spec {
-  field_name: bytes,
-  spelling: bytes,
-  help: bytes,
-  kind: item_kind
-}
-
-pub record field_spec_result {
-  items: list[item_spec],
-  error: option[bytes]
-}
-
-pub record command_spec {
-  name: bytes,
-  about: bytes,
-  items: list[item_spec]
-}
-
-pub record parsed_tokens {
-  positionals: list[bytes],
-  trailing: list[bytes],
-  flags: map[bytes, bool],
-  options: map[bytes, bytes]
-}
-
-fn spelling_from(self: bytes, from: i64) -> bytes {
-  let at = self.index_of_byte('_', from);
-  if at >= self.len() { self.slice(from, self.len()) }
-  else { self.slice(from, at) ++ "-" ++ self.spelling_from(at + 1) }
-}
+pub const status_bad_command_line = 2
 
 pub fn cli_spelling(self: bytes) -> bytes {
-  self.spelling_from(0)
-}
-test cli_spelling_turns_underscores_into_hyphens {
-  "layout_seed".cli_spelling() == "layout-seed" and "build".cli_spelling() == "build"
-}
-
-fn unknown_note_in(notes: list[note], allowed: list[bytes]) -> option[bytes] {
-  match notes {
-    nil() => none(),
-    cons(head, tail) =>
-      if allowed.contains(head.name) { unknown_note_in(tail, allowed) }
-      else { some(value: head.name) }
-  }
-}
-
-fn check_allowed_notes(notes: list[note], allowed: list[bytes], what: bytes) -> option[bytes] {
-  match unknown_note_in(notes, allowed) {
-    none() => none(),
-    some(bad) => some(value: "unknown note '" ++ bad ++ "' on " ++ what)
-  }
-}
-
-fn check_short_note(notes: list[note]) -> option[bytes] {
-  match notes.note_of("short") {
-    none() => none(),
-    some(v) => match v {
-      note_text(s) =>
-        if s.len() != 1 { some(value: "short spelling '" ++ s ++ "' must be one letter") }
-        else { none() },
-      note_flag() | note_int(_) | note_bool(_) => some(value: "short spelling must be a one-letter bytes value")
-    }
-  }
-}
-
-fn short_of(notes: list[note]) -> bytes {
-  notes.note_text_of("short").unwrap_or("")
-}
-
-fn option_label(field_name: bytes, short: bytes) -> bytes {
-  if short.len() > 0 { "-" ++ short } else { "--" ++ field_name.cli_spelling() }
-}
-
-fn option_placeholder(name: bytes, notes: list[note], value_kind: bytes) -> bytes {
-  let shown = match notes.note_text_of("value") {
-    some(text) => text,
-    none() => if value_kind == "int" { "int" } else { name.cli_spelling() }
-  };
-  "<" ++ shown ++ ">"
-}
-test option_placeholder_prefers_the_value_note {
-  option_placeholder("save", [note(name: "value", value: note_text(value: "name"))], "text") == "<name>"
-    and option_placeholder("save", [], "text") == "<save>"
-    and option_placeholder("size", [], "int") == "<int>"
-}
-
-fn check_scalar_field(name: bytes, notes: list[note], value_kind: bytes, is_int: bool) -> field_spec_result {
-  match check_allowed_notes(notes, ["help", "positional", "short", "default", "after_dash", "value"], "field '" ++ name ++ "'") {
-    some(e) => field_spec_result(items: [], error: some(value: e)),
-    none() => {
-      let help = notes.note_text_of("help").unwrap_or("");
-      let is_pos = notes.has_note("positional");
-      let short = short_of(notes);
-      let label = option_label(name, short);
-      if help == "" {
-        field_spec_result(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
-      } else if notes.has_note("after_dash") {
-        field_spec_result(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
-      } else if is_pos {
-        if short.len() > 0 {
-          field_spec_result(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[short = ...] note"))
-        } else if notes.has_note("default") {
-          field_spec_result(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[default = ...] note"))
-        } else {
-          field_spec_result(
-            items: [item_spec(field_name: name, spelling: "<" ++ name.cli_spelling() ++ ">", help: help,
-              kind: ik_positional(required: true, variadic: false, at_least_one: false, value_kind: value_kind))],
-            error: none())
-        }
-      } else {
-        match check_short_note(notes) {
-          some(err_msg) => field_spec_result(items: [], error: some(value: err_msg)),
-          none() =>
-            if label == "--help" or label == "-h" {
-              field_spec_result(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
-            } else {
-              match notes.note_of("default") {
-                none() => field_spec_result(items: [],
-                  error: some(value: "option '" ++ label ++ "' cannot be required. Add #[positional], add #[default = ...], or use option[...]")),
-                some(dv) => match dv {
-                  note_text(t) =>
-                    if is_int {
-                      field_spec_result(items: [], error: some(value: "default for '" ++ name ++ "' must be i64, not bytes"))
-                    } else {
-                      field_spec_result(
-                        items: [item_spec(field_name: name, spelling: label, help: help,
-                          kind: ik_option(short: short, default_text: some(value: t), value_kind: value_kind,
-                            placeholder: option_placeholder(name, notes, value_kind)))],
-                        error: none())
-                    },
-                  note_int(n) =>
-                    if not is_int {
-                      field_spec_result(items: [], error: some(value: "default for '" ++ name ++ "' must be bytes, not i64"))
-                    } else {
-                      field_spec_result(
-                        items: [item_spec(field_name: name, spelling: label, help: help,
-                          kind: ik_option(short: short, default_text: some(value: n.to_text()), value_kind: value_kind,
-                            placeholder: option_placeholder(name, notes, value_kind)))],
-                        error: none())
-                    },
-                  note_flag() | note_bool(_) =>
-                    field_spec_result(items: [],
-                      error: some(value: "default for '" ++ name ++ "' must be " ++ (if is_int { "i64" } else { "bytes" })))
-                }
-              }
-            }
-        }
-      }
-    }
-  }
-}
-
-fn positional_index_of(items: list[item_spec], target: bytes, index: i64) -> i64 {
-  match items {
-    nil() => -1,
-    cons(head, tail) => match head.kind {
-      ik_positional(_, _, _, _) =>
-        if head.field_name == target { index } else { positional_index_of(tail, target, index + 1) },
-      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => positional_index_of(tail, target, index)
-    }
-  }
-}
-
-fn list_at(self: list[bytes], index: i64) -> option[bytes] {
-  match self {
-    nil() => none(),
-    cons(head, tail) => if index == 0 { some(value: head) } else { tail.list_at(index - 1) }
-  }
-}
-
-fn list_drop(self: list[bytes], count: i64) -> list[bytes] {
-  if count <= 0 { self }
-  else {
-    match self {
-      nil() => [],
-      cons(_, tail) => tail.list_drop(count - 1)
-    }
-  }
+  self.cli_spelling@std/cli/types()
 }
 
 pub trait cli_scalar {
@@ -216,45 +27,32 @@ impl cli_scalar for i64 {
   fn cli_scalar_placeholder() -> i64 { 0 }
 }
 
-pub record choice_spec {
-  is_group: bool,
-  value_kind: bytes,
-  flags: list[group_flag],
-  error: option[bytes]
-}
-
-fn collect_group_flags[T](index: i64, count: i64) -> choice_spec {
-  if index >= count { choice_spec(is_group: true, value_kind: "", flags: [], error: none()) }
+fn collect_group_flags[T](index: i64, count: i64) -> choice_spec@std/cli/types {
+  if index >= count { choice_spec@std/cli/types(is_group: true, value_kind: "", flags: [], error: none()) }
   else {
     let cname = case_name_at[T](index);
     let cnotes = case_notes_at[T](index);
     let spelling = "--" ++ cnotes.note_text_of("long").unwrap_or(cname.cli_spelling());
     let help = cnotes.note_text_of("help").unwrap_or("");
-    if spelling == "--help" {
-      choice_spec(is_group: true, value_kind: "", flags: [], error: some(value: "'--help' is reserved for help"))
+    if spelling == "--help" or spelling == "--help-all" {
+      choice_spec@std/cli/types(is_group: true, value_kind: "", flags: [], error: some(value: "'" ++ spelling ++ "' is reserved for help"))
     } else if help == "" {
-      choice_spec(is_group: true, value_kind: "", flags: [],
+      choice_spec@std/cli/types(is_group: true, value_kind: "", flags: [],
         error: some(value: "flag '" ++ spelling ++ "' needs a #[help = \"...\"] note"))
     } else {
       let rest = collect_group_flags[T](index + 1, count);
       match rest.error {
-        some(e) => rest,
-        none() => rest with { flags: cons(head: group_flag(name: cname, spelling: spelling, help: help), tail: rest.flags) }
+        some(_) => rest,
+        none() => rest with {
+          flags: cons(head: group_flag@std/cli/types(name: cname, spelling: spelling, help: help), tail: rest.flags)
+        }
       }
     }
   }
 }
 
-fn find_active_flag(flags: list[group_flag], active: map[bytes, bool], index: i64) -> i64 {
-  match flags {
-    nil() => -1,
-    cons(head, tail) =>
-      if active.contains(head.spelling) { index } else { find_active_flag(tail, active, index + 1) }
-  }
-}
-
 pub trait cli_option_value {
-  fn cli_opt_spec() -> choice_spec derived {
+  fn cli_opt_spec() -> choice_spec@std/cli/types derived {
     let count = case_count[self]();
     build_case[self](0, 0, |n, field| {
       refuse("flag-group union case '" ++ case_name_at[self](0) ++ "' cannot have fields");
@@ -263,9 +61,9 @@ pub trait cli_option_value {
     collect_group_flags[self](0, count)
   }
 
-  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[self] derived {
+  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> option[self] derived {
     let spec = collect_group_flags[self](0, case_count[self]());
-    let chosen = find_active_flag(spec.flags, tokens.flags, 0);
+    let chosen = find_active_flag@std/cli/spec(spec.flags, tokens.flags, 0);
     if chosen < 0 { none() }
     else {
       let built = build_case[self](chosen, 0, |s, field| {
@@ -285,28 +83,28 @@ pub trait cli_option_value {
 }
 
 impl cli_option_value for bytes {
-  fn cli_opt_spec() -> choice_spec {
-    choice_spec(is_group: false, value_kind: "text", flags: [], error: none())
+  fn cli_opt_spec() -> choice_spec@std/cli/types {
+    choice_spec@std/cli/types(is_group: false, value_kind: "text", flags: [], error: none())
   }
-  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[bytes] {
+  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> option[bytes] {
     if notes.has_note("positional") {
-      tokens.positionals.list_at(positional_index_of(items, name, 0))
+      tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0))
     } else {
-      tokens.options.value_of(option_label(name, short_of(notes)))
+      tokens.options.value_of(option_label@std/cli/types(name, short_of@std/cli/types(notes)))
     }
   }
   fn cli_opt_placeholder() -> bytes { "" }
 }
 
 impl cli_option_value for i64 {
-  fn cli_opt_spec() -> choice_spec {
-    choice_spec(is_group: false, value_kind: "int", flags: [], error: none())
+  fn cli_opt_spec() -> choice_spec@std/cli/types {
+    choice_spec@std/cli/types(is_group: false, value_kind: "int", flags: [], error: none())
   }
-  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[i64] {
+  fn cli_opt_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> option[i64] {
     let raw = if notes.has_note("positional") {
-      tokens.positionals.list_at(positional_index_of(items, name, 0))
+      tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0))
     } else {
-      tokens.options.value_of(option_label(name, short_of(notes)))
+      tokens.options.value_of(option_label@std/cli/types(name, short_of@std/cli/types(notes)))
     };
     raw.mapped(|t| t.parse().unwrap())
   }
@@ -314,20 +112,20 @@ impl cli_option_value for i64 {
 }
 
 pub trait cli_field {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> self
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> self
   fn cli_field_placeholder() -> self
 }
 
 impl cli_field for bytes {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result {
-    check_scalar_field(name, notes, "text", false)
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+    check_scalar_field@std/cli/spec(name, notes, "text", false)
   }
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> bytes {
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> bytes {
     if notes.has_note("positional") {
-      tokens.positionals.list_at(positional_index_of(items, name, 0)).unwrap()
+      tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0)).unwrap()
     } else {
-      let label = option_label(name, short_of(notes));
+      let label = option_label@std/cli/types(name, short_of@std/cli/types(notes));
       match tokens.options.value_of(label) {
         some(v) => v,
         none() => notes.note_text_of("default").unwrap()
@@ -338,14 +136,14 @@ impl cli_field for bytes {
 }
 
 impl cli_field for i64 {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result {
-    check_scalar_field(name, notes, "int", true)
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+    check_scalar_field@std/cli/spec(name, notes, "int", true)
   }
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> i64 {
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> i64 {
     if notes.has_note("positional") {
-      tokens.positionals.list_at(positional_index_of(items, name, 0)).unwrap().parse().unwrap()
+      tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0)).unwrap().parse().unwrap()
     } else {
-      let label = option_label(name, short_of(notes));
+      let label = option_label@std/cli/types(name, short_of@std/cli/types(notes));
       match tokens.options.value_of(label) {
         some(v) => v.parse().unwrap(),
         none() => notes.note_int_of("default").unwrap()
@@ -356,210 +154,38 @@ impl cli_field for i64 {
 }
 
 impl cli_field for bool {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result {
-    let help = notes.note_text_of("help").unwrap_or("");
-    let short = short_of(notes);
-    let label = option_label(name, short);
-    if help == "" {
-      field_spec_result(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
-    } else if notes.has_note("positional") or notes.has_note("after_dash") or notes.has_note("default") {
-      field_spec_result(items: [], error: some(value: "flag '" ++ label ++ "' cannot be positional, after_dash, or have a default"))
-    } else {
-      match check_short_note(notes) {
-        some(e) => field_spec_result(items: [], error: some(value: e)),
-        none() =>
-          if label == "--help" or label == "-h" {
-            field_spec_result(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
-          } else {
-            field_spec_result(
-              items: [item_spec(field_name: name, spelling: label, help: help, kind: ik_flag())],
-              error: none())
-          }
-      }
-    }
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+    check_bool_field@std/cli/spec(name, notes)
   }
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> bool {
-    tokens.flags.contains(option_label(name, short_of(notes)))
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> bool {
+    tokens.flags.contains(option_label@std/cli/types(name, short_of@std/cli/types(notes)))
   }
   fn cli_field_placeholder() -> bool { false }
 }
 
 impl[T: cli_option_value] cli_field for option[T] {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result {
-    let opt = cli_opt_spec[T]();
-    match opt.error {
-      some(e) => field_spec_result(items: [], error: some(value: e)),
-      none() =>
-        if opt.is_group {
-          if notes.has_note("positional") or notes.has_note("short") or notes.has_note("default") or notes.has_note("after_dash") {
-            field_spec_result(items: [], error: some(value: "flag group '" ++ name ++ "' takes no positional, short, default or after_dash notes"))
-          } else {
-            field_spec_result(
-              items: [item_spec(field_name: name, spelling: "", help: "", kind: ik_group(flags: opt.flags))],
-              error: none())
-          }
-        } else {
-          let help = notes.note_text_of("help").unwrap_or("");
-          let short = short_of(notes);
-          let label = option_label(name, short);
-          if help == "" {
-            field_spec_result(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
-          } else if notes.has_note("default") {
-            field_spec_result(items: [], error: some(value: "optional field '" ++ name ++ "' cannot have a #[default = ...] note"))
-          } else if notes.has_note("after_dash") {
-            field_spec_result(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
-          } else if notes.has_note("positional") {
-            if short.len() > 0 {
-              field_spec_result(items: [], error: some(value: "positional field '" ++ name ++ "' cannot have a #[short = ...] note"))
-            } else {
-              field_spec_result(
-                items: [item_spec(field_name: name, spelling: "<" ++ name.cli_spelling() ++ ">", help: help,
-                  kind: ik_positional(required: false, variadic: false, at_least_one: false, value_kind: opt.value_kind))],
-                error: none())
-            }
-          } else {
-            match check_short_note(notes) {
-              some(e) => field_spec_result(items: [], error: some(value: e)),
-              none() =>
-                if label == "--help" or label == "-h" {
-                  field_spec_result(items: [], error: some(value: "'" ++ label ++ "' is reserved for help"))
-                } else {
-                  field_spec_result(
-                    items: [item_spec(field_name: name, spelling: label, help: help,
-                      kind: ik_option(short: short, default_text: none(), value_kind: opt.value_kind,
-                        placeholder: option_placeholder(name, notes, opt.value_kind)))],
-                    error: none())
-                }
-            }
-          }
-        }
-    }
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+    check_option_field@std/cli/spec(name, notes, cli_opt_spec[T]())
   }
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[T] {
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> option[T] {
     cli_opt_parse[T](name, notes, items, tokens)
   }
   fn cli_field_placeholder() -> option[T] { none() }
 }
 
 impl[T: cli_scalar] cli_field for list[T] {
-  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result {
-    let help = notes.note_text_of("help").unwrap_or("");
-    let vk = cli_scalar_kind[T]();
-    if help == "" {
-      field_spec_result(items: [], error: some(value: "field '" ++ name ++ "' needs a #[help = \"...\"] note"))
-    } else if notes.has_note("default") or notes.has_note("short") {
-      field_spec_result(items: [], error: some(value: "list field '" ++ name ++ "' cannot have #[short] or #[default]"))
-    } else if notes.has_note("after_dash") {
-      if vk != "text" {
-        field_spec_result(items: [], error: some(value: "#[after_dash] is only for list[bytes] fields"))
-      } else {
-        field_spec_result(
-          items: [item_spec(field_name: name, spelling: "<" ++ name.cli_spelling() ++ ">...", help: help, kind: ik_after_dash())],
-          error: none())
-      }
-    } else if notes.has_note("positional") {
-      let req = notes.has_note("at_least_one");
-      field_spec_result(
-        items: [item_spec(field_name: name, spelling: "<" ++ name.cli_spelling() ++ ">...", help: help,
-          kind: ik_positional(required: req, variadic: true, at_least_one: req, value_kind: vk))],
-        error: none())
-    } else {
-      field_spec_result(items: [], error: some(value: "list field '" ++ name ++ "' must have #[positional] or #[after_dash]"))
-    }
+  fn cli_field_spec(name: bytes, notes: list[note]) -> field_spec_result@std/cli/types {
+    check_list_field@std/cli/spec(name, notes, cli_scalar_kind[T]())
   }
-  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> list[T] {
+  fn cli_field_parse(name: bytes, notes: list[note], items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> list[T] {
     let raw = if notes.has_note("after_dash") {
       tokens.trailing
     } else {
-      tokens.positionals.list_drop(positional_index_of(items, name, 0))
+      tokens.positionals.list_drop@std/cli/types(positional_index_of@std/cli/types(items, name, 0))
     };
     raw.mapped(|t| cli_scalar_parse[T](t))
   }
   fn cli_field_placeholder() -> list[T] { [] }
-}
-
-record check_acc {
-  items: list[item_spec],
-  spellings: list[bytes],
-  has_variadic: bool,
-  has_optional_pos: bool,
-  has_after_dash: bool
-}
-
-fn empty_check_acc() -> check_acc {
-  check_acc(items: [], spellings: [], has_variadic: false, has_optional_pos: false, has_after_dash: false)
-}
-
-record add_result {
-  acc: check_acc,
-  error: option[bytes]
-}
-
-fn check_group_dups(flags: list[group_flag], seen: list[bytes]) -> option[bytes] {
-  match flags {
-    nil() => none(),
-    cons(head, tail) =>
-      if seen.contains(head.spelling) { some(value: "duplicate option spelling '" ++ head.spelling ++ "'") }
-      else { check_group_dups(tail, cons(head: head.spelling, tail: seen)) }
-  }
-}
-
-fn group_spellings(flags: list[group_flag]) -> list[bytes] {
-  match flags {
-    nil() => [],
-    cons(head, tail) => cons(head: head.spelling, tail: group_spellings(tail))
-  }
-}
-
-fn acc_with_item(acc: check_acc, item: item_spec) -> add_result {
-  match item.kind {
-    ik_positional(required, variadic, _, _) =>
-      if acc.has_variadic {
-        add_result(acc: acc, error: some(value: "positional '" ++ item.field_name ++ "' cannot follow a variadic positional"))
-      } else if required and acc.has_optional_pos {
-        add_result(acc: acc, error: some(value: "required positional '" ++ item.field_name ++ "' cannot follow an optional positional"))
-      } else {
-        add_result(
-          acc: acc with {
-            items: acc.items ++ [item],
-            has_variadic: acc.has_variadic or variadic,
-            has_optional_pos: acc.has_optional_pos or not required
-          },
-          error: none())
-      },
-    ik_after_dash() =>
-      if acc.has_after_dash {
-        add_result(acc: acc, error: some(value: "a command can have at most one #[after_dash] field"))
-      } else {
-        add_result(acc: acc with { items: acc.items ++ [item], has_after_dash: true }, error: none())
-      },
-    ik_flag() | ik_option(_, _, _, _) =>
-      if acc.spellings.contains(item.spelling) {
-        add_result(acc: acc, error: some(value: "duplicate option spelling '" ++ item.spelling ++ "'"))
-      } else {
-        add_result(acc: acc with { items: acc.items ++ [item], spellings: cons(head: item.spelling, tail: acc.spellings) },
-          error: none())
-      },
-    ik_group(flags) => match check_group_dups(flags, acc.spellings) {
-      some(e) => add_result(acc: acc, error: some(value: e)),
-      none() => add_result(
-        acc: acc with { items: acc.items ++ [item], spellings: group_spellings(flags) ++ acc.spellings },
-        error: none())
-    }
-  }
-}
-
-fn acc_with_items(acc: check_acc, items: list[item_spec]) -> add_result {
-  match items {
-    nil() => add_result(acc: acc, error: none()),
-    cons(head, tail) => {
-      let one = acc_with_item(acc, head);
-      match one.error {
-        some(_) => one,
-        none() => acc_with_items(one.acc, tail)
-      }
-    }
-  }
 }
 
 fn check_cases_about[T](index: i64, count: i64) -> option[bytes] {
@@ -578,7 +204,7 @@ fn check_cases_about[T](index: i64, count: i64) -> option[bytes] {
 }
 
 pub trait command_line {
-  fn cli_case_items(case_idx: i64) -> list[item_spec] derived needs cli_field {
+  fn cli_case_items(case_idx: i64) -> list[item_spec@std/cli/types] derived needs cli_field {
     let top_about = type_notes[self]().note_text_of("about").unwrap_or("");
     if top_about == "" {
       refuse("command_line type '" ++ type_name[self]() ++ "' needs an #[about = \"...\"] note")
@@ -590,12 +216,12 @@ pub trait command_line {
         none() => ()
       }
     };
-    let built = build_case[self](case_idx, empty_check_acc(), |acc, field| {
+    let built = build_case[self](case_idx, empty_check_acc@std/cli/spec(), |acc, field| {
       let spec = cli_field_spec[field.type](field.name, field.notes);
       let next = match spec.error {
         some(msg) => refuse(msg),
         none() => {
-          let added = acc_with_items(acc, spec.items);
+          let added = acc_with_items@std/cli/spec(acc, spec.items);
           match added.error {
             some(msg) => refuse(msg),
             none() => added.acc
@@ -609,7 +235,7 @@ pub trait command_line {
     built.state.items
   }
 
-  fn cli_build(case_idx: i64, items: list[item_spec], tokens: parsed_tokens) -> self derived needs cli_field {
+  fn cli_build(case_idx: i64, items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> self derived needs cli_field {
     let built = build_case[self](case_idx, 0, |s, field| {
       part(value: cli_field_parse[field.type](field.name, field.notes, items, tokens), state: s)
     }, || {
@@ -619,347 +245,37 @@ pub trait command_line {
   }
 }
 
-
 impl[T: cli_scalar] command_line for list[T] {
-  fn cli_case_items(case_idx: i64) -> list[item_spec] { [] }
-  fn cli_build(case_idx: i64, items: list[item_spec], tokens: parsed_tokens) -> list[T] { [] }
+  fn cli_case_items(case_idx: i64) -> list[item_spec@std/cli/types] { [] }
+  fn cli_build(case_idx: i64, items: list[item_spec@std/cli/types], tokens: parsed_tokens@std/cli/types) -> list[T] { [] }
 }
 
 fn is_single_command[T: command_line]() -> bool {
   case_count[T]() == 1 and case_name_at[T](0) == type_name[T]()
 }
 
-fn collect_commands[T: command_line](index: i64, count: i64) -> list[command_spec] {
+fn collect_commands[T: command_line](index: i64, count: i64) -> list[command_spec@std/cli/types] {
   if index >= count { [] }
   else {
     let cname = case_name_at[T](index).cli_spelling();
     let about = case_notes_at[T](index).note_text_of("about").unwrap_or("");
     let items = cli_case_items[T](index);
-    cons(head: command_spec(name: cname, about: about, items: items),
+    cons(head: command_spec@std/cli/types(name: cname, about: about, items: items),
       tail: collect_commands[T](index + 1, count))
   }
 }
 
-fn group_usage(flags: list[group_flag]) -> bytes {
-  flags.mapped(|f| f.spelling).joined(" | ")
-}
-
-fn item_usage(self: item_spec) -> bytes {
-  match self.kind {
-    ik_positional(required, _, _, _) => if required { self.spelling } else { "[" ++ self.spelling ++ "]" },
-    ik_after_dash() => "[-- " ++ self.spelling ++ "]",
-    ik_flag() => "[" ++ self.spelling ++ "]",
-    ik_option(_, _, _, placeholder) => "[" ++ self.spelling ++ " " ++ placeholder ++ "]",
-    ik_group(flags) => "[" ++ group_usage(flags) ++ "]"
+fn outcome_of(p: parse_outcome@std/cli/parse) -> cli_outcome {
+  match p {
+    parse_help(text) => cli_help(text: text),
+    parse_error(text) => cli_error(text: text)
   }
 }
 
-fn command_synopsis(prefix: bytes, cmd: command_spec) -> bytes {
-  let parts = cmd.items.mapped(|it| it.item_usage());
-  let head = if prefix == "" { cmd.name } else if cmd.name == "" { prefix } else { prefix ++ " " ++ cmd.name };
-  if parts.len() == 0 { head }
-  else { head ++ " " ++ parts.joined(" ") }
-}
-
-fn command_usage_line(prefix: bytes, cmd: command_spec) -> bytes {
-  "usage: " ++ command_synopsis(prefix, cmd)
-}
-
-record help_row { label: bytes, desc: bytes }
-
-fn item_help_rows(self: item_spec) -> list[help_row] {
-  match self.kind {
-    ik_positional(_, _, _, _) | ik_flag() => [help_row(label: self.spelling, desc: self.help)],
-    ik_after_dash() => [help_row(label: "-- " ++ self.spelling, desc: self.help)],
-    ik_option(_, default_text, _, placeholder) => {
-      let def = default_text.mapped(|d| " [default: " ++ d ++ "]").unwrap_or("");
-      [help_row(label: self.spelling ++ " " ++ placeholder, desc: self.help ++ def)]
-    },
-    ik_group(flags) => flags.mapped(|f| help_row(label: f.spelling, desc: f.help))
-  }
-}
-
-fn all_help_rows(items: list[item_spec]) -> list[help_row] {
-  match items {
-    nil() => [],
-    cons(head, tail) => head.item_help_rows() ++ all_help_rows(tail)
-  }
-}
-
-fn max_label_len(rows: list[help_row], best: i64) -> i64 {
-  rows.folded(best, |b, r| if r.label.len() > b { r.label.len() } else { b })
-}
-
-fn spaces(count: i64) -> bytes {
-  if count <= 0 { "" } else { " " ++ spaces(count - 1) }
-}
-
-fn format_help_rows(rows: list[help_row], width: i64) -> bytes {
-  rows.mapped(|r| "  " ++ r.label ++ spaces(width - r.label.len() + 2) ++ r.desc).joined("\n")
-}
-
-fn format_command_help(prefix: bytes, cmd: command_spec, show_help_flag: bool) -> bytes {
-  let syn = command_synopsis(prefix, cmd);
-  let header = if cmd.about == "" { syn } else { syn ++ "\n  " ++ cmd.about };
-  let base_rows = all_help_rows(cmd.items);
-  let rows = if show_help_flag { base_rows ++ [help_row(label: "--help", desc: "Print help.")] } else { base_rows };
-  if rows.len() == 0 { header ++ "\n" }
-  else {
-    let w = max_label_len(rows, 0);
-    header ++ "\n\n" ++ format_help_rows(rows, w) ++ "\n"
-  }
-}
-
-fn format_top_help(program_name: bytes, about: bytes, cmds: list[command_spec]) -> bytes {
-  let header = if about == "" { program_name ++ "\n\n" } else { about ++ "\n\n" };
-  header ++ cmds.mapped(|c| format_command_help(program_name, c, false)).joined("\n")
-    ++ "\n" ++ program_name ++ " --help\n  Print help.\n"
-}
-test format_top_help_lists_help_after_the_last_command {
-  format_top_help("qdx", "Tools.", [command_spec(name: "clean", about: "Remove outputs.", items: [])])
-    == "Tools.\n\nqdx clean\n  Remove outputs.\n\nqdx --help\n  Print help.\n"
-}
-
-fn min3(a: i64, b: i64, c: i64) -> i64 {
-  let ab = if a < b { a } else { b };
-  if ab < c { ab } else { c }
-}
-
-fn edit_row(a: bytes, b: bytes, i: i64, j: i64, prev: vec[i64], left: i64, acc: vec[i64]) -> vec[i64] {
-  if j > b.len() { acc }
-  else {
-    let cost = if a.byte_at(i - 1) == b.byte_at(j - 1) { 0 } else { 1 };
-    let cur = min3(prev.at(j) + 1, left + 1, prev.at(j - 1) + cost);
-    edit_row(a, b, i, j + 1, prev, cur, acc.pushed(cur))
-  }
-}
-
-fn init_row(j: i64, n: i64, acc: vec[i64]) -> vec[i64] {
-  if j > n { acc } else { init_row(j + 1, n, acc.pushed(j)) }
-}
-
-fn edit_rows(a: bytes, b: bytes, i: i64, prev: vec[i64]) -> i64 {
-  if i > a.len() { prev.at(b.len()) }
-  else {
-    let row = edit_row(a, b, i, 1, prev, i, vec_with_capacity(b.len() + 1).pushed(i));
-    edit_rows(a, b, i + 1, row)
-  }
-}
-
-fn edit_distance(a: bytes, b: bytes) -> i64 {
-  edit_rows(a, b, 1, init_row(0, b.len(), vec_with_capacity(b.len() + 1)))
-}
-test edit_distance_computes_levenshtein {
-  edit_distance("build", "build") == 0 and edit_distance("buld", "build") == 1
-    and edit_distance("a", "") == 1 and edit_distance("--count", "--count-instructions") == 13
-}
-
-fn best_match(word: bytes, candidates: list[bytes], best: option[bytes], best_score: i64) -> option[bytes] {
-  match candidates {
-    nil() => best,
-    cons(head, tail) => {
-      let is_prefix = head.len() > word.len() and head.starts_at(word, 0) and word.len() >= 3;
-      let score = if is_prefix { 1 } else { edit_distance(word, head) };
-      let limit = if is_prefix { 1 } else { 3 };
-      if score <= limit and score < best_score {
-        best_match(word, tail, some(value: head), score)
-      } else {
-        best_match(word, tail, best, best_score)
-      }
-    }
-  }
-}
-
-fn all_option_spellings(items: list[item_spec]) -> list[bytes] {
-  match items {
-    nil() => [],
-    cons(head, tail) => match head.kind {
-      ik_flag() | ik_option(_, _, _, _) => cons(head: head.spelling, tail: all_option_spellings(tail)),
-      ik_group(flags) => group_spellings(flags) ++ all_option_spellings(tail),
-      ik_positional(_, _, _, _) | ik_after_dash() => all_option_spellings(tail)
-    }
-  }
-}
-
-union opt_lookup {
-  ol_none(),
-  ol_flag(spelling: bytes),
-  ol_group_flag(field_name: bytes, spelling: bytes, group: list[group_flag]),
-  ol_option(spelling: bytes, value_kind: bytes)
-}
-
-fn lookup_option(items: list[item_spec], word: bytes) -> opt_lookup {
-  match items {
-    nil() => ol_none(),
-    cons(head, tail) => match head.kind {
-      ik_flag() => if head.spelling == word { ol_flag(spelling: head.spelling) } else { lookup_option(tail, word) },
-      ik_option(_, _, vk, _) =>
-        if head.spelling == word { ol_option(spelling: head.spelling, value_kind: vk) }
-        else { lookup_option(tail, word) },
-      ik_group(flags) =>
-        if group_spellings(flags).contains(word) { ol_group_flag(field_name: head.field_name, spelling: word, group: flags) }
-        else { lookup_option(tail, word) },
-      ik_positional(_, _, _, _) | ik_after_dash() => lookup_option(tail, word)
-    }
-  }
-}
-
-fn existing_group_flag(flags: list[group_flag], active: map[bytes, bool]) -> option[bytes] {
-  flags.first_where(|f| active.contains(f.spelling)).mapped(|f| f.spelling)
-}
-
-fn cli_err_3(line1: bytes, line2: bytes, usage: bytes) -> cli_outcome {
-  cli_error(text: "error: " ++ line1 ++ "\n" ++ line2 ++ "\n" ++ usage ++ "\n")
-}
-
-fn has_after_dash_item(items: list[item_spec]) -> bool {
-  items.any(|it| match it.kind {
-    ik_after_dash() => true,
-    ik_positional(_, _, _, _) | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => false
-  })
-}
-
-fn check_positionals(title: bytes, usage: bytes, items: list[item_spec], pos_vals: list[bytes], pos_idx: i64) -> option[cli_outcome] {
-  match items {
-    nil() =>
-      if pos_idx < pos_vals.len() {
-        let extra = pos_vals.list_at(pos_idx).unwrap_or("");
-        some(value: cli_err_3("'" ++ title ++ "' got unexpected argument '" ++ extra ++ "'",
-          "remove '" ++ extra ++ "'", usage))
-      } else { none() },
-    cons(head, tail) => match head.kind {
-      ik_positional(required, variadic, at_least_one, vk) =>
-        if variadic {
-          if at_least_one and pos_idx >= pos_vals.len() {
-            some(value: cli_err_3("'" ++ title ++ "' needs at least one " ++ head.spelling,
-              "missing " ++ head.spelling, usage))
-          } else {
-            check_variadic_ints(title, usage, head.spelling, vk, pos_vals.list_drop(pos_idx))
-          }
-        } else {
-          match pos_vals.list_at(pos_idx) {
-            none() =>
-              if required {
-                some(value: cli_err_3("'" ++ title ++ "' needs " ++ head.spelling,
-                  "missing " ++ head.spelling, usage))
-              } else { check_positionals(title, usage, tail, pos_vals, pos_idx) },
-            some(v) =>
-              if vk == "int" and v.parse().is_err() {
-                some(value: cli_err_3("'" ++ title ++ "' expected an integer for " ++ head.spelling ++ ", got '" ++ v ++ "'",
-                  "pass a whole number for " ++ head.spelling, usage))
-              } else { check_positionals(title, usage, tail, pos_vals, pos_idx + 1) }
-          }
-        },
-      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => check_positionals(title, usage, tail, pos_vals, pos_idx)
-    }
-  }
-}
-
-fn check_variadic_ints(title: bytes, usage: bytes, spelling: bytes, vk: bytes, vals: list[bytes]) -> option[cli_outcome] {
-  if vk != "int" { none() }
-  else {
-    match vals {
-      nil() => none(),
-      cons(head, tail) =>
-        if head.parse().is_err() {
-          some(value: cli_err_3("'" ++ title ++ "' expected an integer for " ++ spelling ++ ", got '" ++ head ++ "'",
-            "pass a whole number for " ++ spelling, usage))
-        } else { check_variadic_ints(title, usage, spelling, vk, tail) }
-    }
-  }
-}
-
-fn parse_args_loop(title: bytes, help: bytes, usage: bytes, items: list[item_spec], args: list[bytes],
-  pos_rev: list[bytes], flags: map[bytes, bool], opts: map[bytes, bytes]) -> result[parsed_tokens, cli_outcome] {
-  match args {
-    nil() => {
-      let pos_vals = pos_rev.reversed();
-      match check_positionals(title, usage, items, pos_vals, 0) {
-        some(e) => err(error: e),
-        none() => ok(value: parsed_tokens(positionals: pos_vals, trailing: [], flags: flags, options: opts))
-      }
-    },
-    cons(head, tail) =>
-      if head == "--help" {
-        err(error: cli_help(text: help))
-      } else if head == "--" {
-        if has_after_dash_item(items) {
-          let pos_vals = pos_rev.reversed();
-          match check_positionals(title, usage, items, pos_vals, 0) {
-            some(e) => err(error: e),
-            none() => ok(value: parsed_tokens(positionals: pos_vals, trailing: tail, flags: flags, options: opts))
-          }
-        } else {
-          err(error: cli_err_3("'" ++ title ++ "' does not take arguments after '--'",
-            "remove '--' and the arguments after it", usage))
-        }
-      } else if head.len() > 1 and head.byte_at(0) == '-' {
-        let eq_at = head.index_of_byte('=', 0);
-        if eq_at < head.len() {
-          let opt_name = head.slice(0, eq_at);
-          let opt_val = head.slice(eq_at + 1, head.len());
-          match lookup_option(items, opt_name) {
-            ol_option(spelling, _) =>
-              err(error: cli_err_3("'" ++ title ++ "' takes a space after '" ++ spelling ++ "'",
-                "write '" ++ spelling ++ " " ++ opt_val ++ "'", usage)),
-            ol_none() | ol_flag(_) | ol_group_flag(_, _, _) =>
-              unknown_option_err(title, usage, items, head)
-          }
-        } else {
-          match lookup_option(items, head) {
-            ol_none() => unknown_option_err(title, usage, items, head),
-            ol_flag(spelling) =>
-              parse_args_loop(title, help, usage, items, tail, pos_rev, flags.with_entry(spelling, true), opts),
-            ol_group_flag(_, spelling, group) =>
-              match existing_group_flag(group, flags) {
-                some(prev) =>
-                  if prev == spelling {
-                    parse_args_loop(title, help, usage, items, tail, pos_rev, flags, opts)
-                  } else {
-                    err(error: cli_err_3("'" ++ prev ++ "' and '" ++ spelling ++ "' cannot be used together",
-                      "choose either '" ++ prev ++ "' or '" ++ spelling ++ "'", usage))
-                  },
-                none() =>
-                  parse_args_loop(title, help, usage, items, tail, pos_rev, flags.with_entry(spelling, true), opts)
-              },
-            ol_option(spelling, vk) => match tail {
-              nil() => err(error: cli_err_3("option '" ++ spelling ++ "' needs a value",
-                "write '" ++ spelling ++ " <value>'", usage)),
-              cons(val, rest) =>
-                if vk == "int" and val.parse().is_err() {
-                  err(error: cli_err_3("option '" ++ spelling ++ "' expects an integer, got '" ++ val ++ "'",
-                    "write '" ++ spelling ++ " <int>'", usage))
-                } else {
-                  parse_args_loop(title, help, usage, items, rest, pos_rev, flags, opts.with_entry(spelling, val))
-                }
-            }
-          }
-        }
-      } else {
-        parse_args_loop(title, help, usage, items, tail, cons(head: head, tail: pos_rev), flags, opts)
-      }
-  }
-}
-
-fn unknown_option_err(title: bytes, usage: bytes, items: list[item_spec], word: bytes) -> result[parsed_tokens, cli_outcome] {
-  let suggestion = match best_match(word, all_option_spellings(items), none(), 100) {
-    some(s) => "did you mean '" ++ s ++ "'?",
-    none() => "run '" ++ title ++ " --help' to see the options"
-  };
-  err(error: cli_err_3("'" ++ title ++ "' has no option '" ++ word ++ "'", suggestion, usage))
-}
-
-fn find_command_index(cmds: list[command_spec], name: bytes, index: i64) -> i64 {
-  match cmds {
-    nil() => -1,
-    cons(head, tail) => if head.name == name { index } else { find_command_index(tail, name, index + 1) }
-  }
-}
-
-fn command_at(cmds: list[command_spec], index: i64) -> command_spec {
-  match cmds {
-    nil() => panic("command index out of bounds"),
-    cons(head, tail) => if index == 0 { head } else { command_at(tail, index - 1) }
+fn or_cli_outcome[T](self: result[T, parse_outcome@std/cli/parse]) -> result[T, cli_outcome] {
+  match self {
+    ok(value) => ok(value: value),
+    err(e) => err(error: outcome_of(e))
   }
 }
 
@@ -1001,13 +317,27 @@ union test_multi_cli {
   )
 }
 
+fn error_text[T](self: result[T, cli_outcome]) -> bytes {
+  match self {
+    ok(_) => "",
+    err(o) => match o { cli_help(_) => "", cli_error(text) => text }
+  }
+}
+
+fn help_given[T](self: result[T, cli_outcome]) -> bytes {
+  match self {
+    ok(_) => "",
+    err(o) => match o { cli_help(text) => text, cli_error(_) => "" }
+  }
+}
+
 pub fn help_text[T: command_line](program_name: bytes) -> bytes {
   let about = type_notes[T]().note_text_of("about").unwrap_or("");
   if is_single_command[T]() {
-    let cmd = command_spec(name: "", about: about, items: cli_case_items[T](0));
-    format_command_help(program_name, cmd, true)
+    let cmd = command_spec@std/cli/types(name: "", about: about, items: cli_case_items[T](0));
+    format_command_help@std/cli/help(program_name, cmd, true)
   } else {
-    format_top_help(program_name, about, collect_commands[T](0, case_count[T]()))
+    format_top_help@std/cli/help(program_name, about, collect_commands[T](0, case_count[T]()))
   }
 }
 test help_text_starts_a_single_command_cli_with_its_usage {
@@ -1016,44 +346,78 @@ test help_text_starts_a_single_command_cli_with_its_usage {
 test help_text_lists_the_help_flag_of_a_single_command_cli {
   help_text[test_single_cli]("tool").contains("--help")
 }
-test help_text_starts_a_multi_command_cli_with_its_about_and_lists_each_command {
+test help_text_starts_a_multi_command_cli_with_compact_overview {
   let text = help_text[test_multi_cli]("tool");
-  text.starts_at("Multi tool.\n", 0) and text.contains("tool run") and text.contains("tool sum")
+  text.starts_at("Multi tool.\n", 0)
+    and text.contains("  run")
+    and text.contains("  sum")
+    and text.contains("--help-all")
+    and not text.contains("--seed")
+}
+
+pub fn help_all_text[T: command_line](program_name: bytes) -> bytes {
+  let about = type_notes[T]().note_text_of("about").unwrap_or("");
+  if is_single_command[T]() {
+    let cmd = command_spec@std/cli/types(name: "", about: about, items: cli_case_items[T](0));
+    format_command_help@std/cli/help(program_name, cmd, true)
+  } else {
+    format_full_help@std/cli/help(program_name, about, collect_commands[T](0, case_count[T]()))
+  }
+}
+test help_all_text_lists_every_command_and_option {
+  let text = help_all_text[test_multi_cli]("tool");
+  text.starts_at("Multi tool.\n", 0)
+    and text.contains("tool run")
+    and text.contains("--seed")
+    and text.contains("tool sum")
+}
+
+pub fn usage_line[T: command_line](program_name: bytes, command: bytes) -> bytes {
+  if is_single_command[T]() {
+    command_usage_line@std/cli/help(program_name, command_spec@std/cli/types(name: "", about: "", items: cli_case_items[T](0)))
+  } else {
+    match collect_commands[T](0, case_count[T]()).first_where(|c| c.name == command) {
+      some(cmd) => command_usage_line@std/cli/help(program_name, cmd),
+      none() => panic("usage_line: no command named '{}'", command)
+    }
+  }
+}
+test usage_line_gives_the_named_command_usage {
+  usage_line[test_multi_cli]("tool", "sum") == "usage: tool sum [<nums>...]"
 }
 
 pub fn command_parsed[T: command_line](program_name: bytes, arguments: list[bytes]) -> result[T, cli_outcome] {
   let about = type_notes[T]().note_text_of("about").unwrap_or("");
   if is_single_command[T]() {
     let items = cli_case_items[T](0);
-    let cmd = command_spec(name: "", about: about, items: items);
-    let usage = command_usage_line(program_name, cmd);
-    let help = format_command_help(program_name, cmd, true);
-    let tokens = parse_args_loop(program_name, help, usage, items, arguments, [], empty_map(), empty_map())?;
+    let cmd = command_spec@std/cli/types(name: "", about: about, items: items);
+    let usage = command_usage_line@std/cli/help(program_name, cmd);
+    let help = format_command_help@std/cli/help(program_name, cmd, true);
+    let tokens = parse_args_loop@std/cli/parse(program_name, help, usage, items, arguments, [], empty_map(), empty_map()).or_cli_outcome()?;
     ok(value: cli_build[T](0, items, tokens))
   } else {
     let cmds = collect_commands[T](0, case_count[T]());
-    let top_help = format_top_help(program_name, about, cmds);
+    let top_help = format_top_help@std/cli/help(program_name, about, cmds);
+    let full_help = format_full_help@std/cli/help(program_name, about, cmds);
     let sub_names = cmds.mapped(|c| c.name);
-    let top_usage = "usage: " ++ program_name ++ " <" ++ sub_names.joined(" | ") ++ "> [options]";
+    let top_usage = top_usage_line@std/cli/help(program_name, sub_names);
     match arguments {
       nil() => err(error: cli_help(text: top_help)),
       cons(sub, rest) =>
-        if sub == "--help" {
+        if sub == "--help" or sub == "-h" {
           err(error: cli_help(text: top_help))
+        } else if sub == "--help-all" {
+          err(error: cli_help(text: full_help))
         } else {
-          let idx = find_command_index(cmds, sub, 0);
+          let idx = find_command_index@std/cli/parse(cmds, sub, 0);
           if idx < 0 {
-            let suggestion = match best_match(sub, sub_names, none(), 100) {
-              some(s) => "did you mean '" ++ s ++ "'?",
-              none() => "run '" ++ program_name ++ " --help' to see all subcommands"
-            };
-            err(error: cli_err_3("'" ++ program_name ++ "' has no subcommand '" ++ sub ++ "'", suggestion, top_usage))
+            err(error: outcome_of(unknown_subcommand_err@std/cli/parse(program_name, sub, sub_names, top_usage)))
           } else {
-            let cmd = command_at(cmds, idx);
+            let cmd = command_at@std/cli/parse(cmds, idx);
             let title = program_name ++ " " ++ cmd.name;
-            let usage = command_usage_line(program_name, cmd);
-            let help = format_command_help(program_name, cmd, true);
-            let tokens = parse_args_loop(title, help, usage, cmd.items, rest, [], empty_map(), empty_map())?;
+            let usage = command_usage_line@std/cli/help(program_name, cmd);
+            let help = format_command_help@std/cli/help(program_name, cmd, true);
+            let tokens = parse_args_loop@std/cli/parse(title, help, usage, cmd.items, rest, [], empty_map(), empty_map()).or_cli_outcome()?;
             ok(value: cli_build[T](idx, cmd.items, tokens))
           }
         }
@@ -1084,31 +448,22 @@ test command_parsed_refuses_two_options_of_one_group {
 test command_parsed_gives_the_top_help_without_arguments {
   command_parsed[test_multi_cli]("tool", []).help_given() == help_text[test_multi_cli]("tool")
 }
-test command_parsed_gives_the_top_help_for_help {
+test command_parsed_gives_the_top_help_for_help_and_short_h {
   command_parsed[test_multi_cli]("tool", ["--help"]).help_given() == help_text[test_multi_cli]("tool")
+    and command_parsed[test_multi_cli]("tool", ["-h"]).help_given() == help_text[test_multi_cli]("tool")
+}
+test command_parsed_gives_full_help_for_help_all {
+  command_parsed[test_multi_cli]("tool", ["--help-all"]).help_given() == help_all_text[test_multi_cli]("tool")
 }
 test command_parsed_gives_a_single_command_its_help {
   command_parsed[test_single_cli]("tool", ["--help"]).help_given() == help_text[test_single_cli]("tool")
 }
 test command_parsed_gives_a_subcommand_its_own_help {
   command_parsed[test_multi_cli]("tool", ["run", "--help"]).help_given().starts_at("tool run", 0)
+    and command_parsed[test_multi_cli]("tool", ["run", "-h"]).help_given().starts_at("tool run", 0)
 }
 test command_parsed_lists_the_help_flag_in_a_subcommand_help {
   command_parsed[test_multi_cli]("tool", ["run", "--help"]).help_given().contains("--help")
-}
-
-fn error_text[T](self: result[T, cli_outcome]) -> bytes {
-  match self {
-    ok(_) => "",
-    err(o) => match o { cli_help(_) => "", cli_error(text) => text }
-  }
-}
-
-fn help_given[T](self: result[T, cli_outcome]) -> bytes {
-  match self {
-    ok(_) => "",
-    err(o) => match o { cli_help(text) => text, cli_error(_) => "" }
-  }
 }
 
 fn program_arguments_from(index: i64) -> list[bytes] {
@@ -1116,25 +471,9 @@ fn program_arguments_from(index: i64) -> list[bytes] {
   else { cons(head: arg(index), tail: program_arguments_from(index + 1)) }
 }
 
-pub const status_bad_command_line = 2
-
-pub fn usage_line[T: command_line](program_name: bytes, command: bytes) -> bytes {
-  if is_single_command[T]() {
-    command_usage_line(program_name, command_spec(name: "", about: "", items: cli_case_items[T](0)))
-  } else {
-    match collect_commands[T](0, case_count[T]()).first_where(|c| c.name == command) {
-      some(cmd) => command_usage_line(program_name, cmd),
-      none() => panic("usage_line: no command named '{}'", command)
-    }
-  }
-}
-test usage_line_gives_the_named_command_usage {
-  usage_line[test_multi_cli]("tool", "sum") == "usage: tool sum [<nums>...]"
-}
-
 pub fn refused_command_line[T: command_line](program_name: bytes, command: bytes, problem: bytes, fix: bytes)
   -> never using (io) {
-  match cli_err_3(problem, fix, usage_line[T](program_name, command)) {
+  match outcome_of(cli_err_3@std/cli/parse(problem, fix, usage_line[T](program_name, command))) {
     cli_error(text) => {
       print_error_part("{}", text);
       halt(status_bad_command_line)
@@ -1158,3 +497,5 @@ pub fn parsed_command[T: command_line](program_name: bytes) -> T using (io, argu
     }
   }
 }
+
+

@@ -18,10 +18,11 @@ Compiles one program and writes an executable to `output` (default `build/out`, 
 ```sh
 bootstrap/qdx
 bootstrap/qdx --help
+bootstrap/qdx --help-all
 bootstrap/qdx <subcommand> --help
 ```
 
-Running `qdx` with no arguments or `--help` writes usage and option descriptions to standard output and exits with 0.
+Running `qdx` with no arguments, `-h`, or `--help` writes a compact overview of every subcommand and exits with 0. `--help-all` prints every subcommand and option at once, and `<subcommand> --help` prints the options for one subcommand.
 
 ## Compile and run
 

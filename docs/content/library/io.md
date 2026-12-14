@@ -241,7 +241,8 @@ pub union cli_outcome { cli_help(text: bytes), cli_error(text: bytes) }
 | --- | --- | --- |
 | `parsed_command@std/cli[T](program_name: bytes)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
 | `command_parsed@std/cli[T](program_name: bytes, arguments: list[bytes])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
-| `help_text@std/cli[T](program_name: bytes)` | `bytes` | The formatted `--help` text for `T`. |
+| `help_text@std/cli[T](program_name: bytes)` | `bytes` | The compact `--help` overview for `T` (or the full help of a single-command record). |
+| `help_all_text@std/cli[T](program_name: bytes)` | `bytes` | The full `--help-all` reference listing every subcommand and option of `T`. |
 | `name.cli_spelling@std/cli()` | `bytes` | Converts underscores in `name` to hyphens. |
 | `usage_line@std/cli[T](program_name: bytes, command: bytes)` | `bytes` | The `usage:` line of the command named `command`, or of the one command a record declares. |
 | `refused_command_line@std/cli[T](program_name: bytes, command: bytes, problem: bytes, fix: bytes)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |

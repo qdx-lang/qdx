@@ -1,0 +1,151 @@
+pub union item_kind {
+  ik_positional(required: bool, variadic: bool, at_least_one: bool, value_kind: bytes),
+  ik_after_dash(),
+  ik_flag(),
+  ik_option(short: bytes, default_text: option[bytes], value_kind: bytes, placeholder: bytes),
+  ik_group(flags: list[group_flag])
+}
+
+pub record group_flag {
+  name: bytes,
+  spelling: bytes,
+  help: bytes
+}
+
+pub record item_spec {
+  field_name: bytes,
+  spelling: bytes,
+  help: bytes,
+  kind: item_kind
+}
+
+pub record field_spec_result {
+  items: list[item_spec],
+  error: option[bytes]
+}
+
+pub record choice_spec {
+  is_group: bool,
+  value_kind: bytes,
+  flags: list[group_flag],
+  error: option[bytes]
+}
+
+pub record command_spec {
+  name: bytes,
+  about: bytes,
+  items: list[item_spec]
+}
+
+pub record parsed_tokens {
+  positionals: list[bytes],
+  trailing: list[bytes],
+  flags: map[bytes, bool],
+  options: map[bytes, bytes]
+}
+
+fn spelling_from(self: bytes, from: i64) -> bytes {
+  let at = self.index_of_byte('_', from);
+  if at == self.len() { self.slice(from, self.len()) }
+  else { self.slice(from, at) ++ "-" ++ self.spelling_from(at + 1) }
+}
+
+pub fn cli_spelling(self: bytes) -> bytes {
+  self.spelling_from(0)
+}
+test cli_spelling_turns_underscores_into_hyphens {
+  "layout_seed".cli_spelling() == "layout-seed"
+    and "a_b_c".cli_spelling() == "a-b-c"
+    and "build".cli_spelling() == "build"
+}
+
+pub fn short_of(notes: list[note]) -> bytes {
+  notes.note_text_of("short").unwrap_or("")
+}
+test short_of_reads_short_note_or_empty {
+  short_of([note(name: "short", value: note_text(value: "o"))]) == "o"
+    and short_of([]) == ""
+}
+
+pub fn option_label(field_name: bytes, short: bytes) -> bytes {
+  if short.len() > 0 { "-" ++ short } else { "--" ++ field_name.cli_spelling() }
+}
+test option_label_uses_short_or_long_flag {
+  option_label("output", "o") == "-o"
+    and option_label("layout_seed", "") == "--layout-seed"
+}
+
+pub fn option_placeholder(name: bytes, notes: list[note], value_kind: bytes) -> bytes {
+  let shown = match notes.note_text_of("value") {
+    some(text) => text,
+    none() => if value_kind == "int" { "int" } else { name.cli_spelling() }
+  };
+  "<" ++ shown ++ ">"
+}
+test option_placeholder_prefers_the_value_note {
+  option_placeholder("save", [note(name: "value", value: note_text(value: "name"))], "text") == "<name>"
+    and option_placeholder("save", [], "text") == "<save>"
+    and option_placeholder("size", [], "int") == "<int>"
+}
+
+pub fn group_spellings(flags: list[group_flag]) -> list[bytes] {
+  match flags {
+    nil() => [],
+    cons(head, tail) => cons(head: head.spelling, tail: group_spellings(tail))
+  }
+}
+test group_spellings_collects_every_flag_spelling {
+  group_spellings([group_flag(name: "a", spelling: "--a", help: "A."), group_flag(name: "b", spelling: "--b", help: "B.")])
+    == ["--a", "--b"]
+    and group_spellings([]) == []
+}
+
+pub fn positional_index_of(items: list[item_spec], target: bytes, index: i64) -> i64 {
+  match items {
+    nil() => -1,
+    cons(head, tail) => match head.kind {
+      ik_positional(_, _, _, _) =>
+        if head.field_name == target { index } else { positional_index_of(tail, target, index + 1) },
+      ik_after_dash() | ik_flag() | ik_option(_, _, _, _) | ik_group(_) => positional_index_of(tail, target, index)
+    }
+  }
+}
+test positional_index_of_skips_non_positionals {
+  let items = [
+    item_spec(field_name: "v", spelling: "--v", help: "V.", kind: ik_flag()),
+    item_spec(field_name: "first", spelling: "<first>", help: "F.",
+      kind: ik_positional(required: true, variadic: false, at_least_one: false, value_kind: "text")),
+    item_spec(field_name: "second", spelling: "<second>", help: "S.",
+      kind: ik_positional(required: false, variadic: false, at_least_one: false, value_kind: "text"))
+  ];
+  positional_index_of(items, "first", 0) == 0
+    and positional_index_of(items, "second", 0) == 1
+    and positional_index_of(items, "missing", 0) == -1
+}
+
+pub fn list_at(self: list[bytes], index: i64) -> option[bytes] {
+  match self {
+    nil() => none(),
+    cons(head, tail) => if index == 0 { some(value: head) } else { tail.list_at(index - 1) }
+  }
+}
+test list_at_reads_element_or_none {
+  ["a", "b"].list_at(0) == some(value: "a")
+    and ["a", "b"].list_at(1) == some(value: "b")
+    and ["a", "b"].list_at(2) == none()
+}
+
+pub fn list_drop(self: list[bytes], count: i64) -> list[bytes] {
+  if count <= 0 { self }
+  else {
+    match self {
+      nil() => [],
+      cons(_, tail) => tail.list_drop(count - 1)
+    }
+  }
+}
+test list_drop_removes_leading_items {
+  ["a", "b", "c"].list_drop(0) == ["a", "b", "c"]
+    and ["a", "b", "c"].list_drop(2) == ["c"]
+    and ["a"].list_drop(5) == []
+}
