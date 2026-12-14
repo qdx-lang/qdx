@@ -179,7 +179,21 @@ fn main() -> i64 { 0 }
 '..values' takes the rest of the arguments, so it must be the last parameter
 ```
 
-When its type is neither a type parameter nor a tuple, the message says that instead. Fields and the functions of an `extern` block take neither `const` nor `..`.
+When its type is neither a type parameter nor a tuple, the message says that instead. Fields and the functions of an `extern` block take none of `const`, `template` and `..`.
+
+## a 'template' parameter is bytes with the rest of the arguments right after it
+
+```qdx
+fn said(template text: bytes) -> bytes { text }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+a 'template' parameter is bytes with the rest of the arguments right after it, as in 'template text: bytes, ..values: T'
+```
+
+A variable named in a hole becomes one of those arguments, so there has to be a place for it. A function with `self`, or in a trait, takes `const` instead.
 
 ## ... has a 'const' or '..' parameter, so it can be called but not used as a function value
 

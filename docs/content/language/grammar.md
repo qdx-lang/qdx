@@ -53,7 +53,7 @@ component   = "component" name "{" [ typed-names ] "}" ;
 world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
 params      = param { "," param } ;
-param       = [ "const" | ".." ] name ":" type ;
+param       = [ "const" | "template" | ".." ] name ":" type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"

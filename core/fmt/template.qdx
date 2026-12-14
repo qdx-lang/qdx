@@ -30,10 +30,6 @@ impl[T: shown] displayed for vec[T] {
   fn display(self: vec[T]) -> bytes { self.show() }
 }
 
-const display_hole = "{}"
-
-const show_hole = "{:?}"
-
 const open_brace = "{{"
 
 const close_brace = "}}"
@@ -55,8 +51,14 @@ fn hole_from(self: bytes, at: i64) -> i64 {
   if self.writes_brace(brace) { self.hole_from(brace + open_brace.len()) } else { brace }
 }
 
-fn after_hole(self: bytes, at: i64) -> i64 {
-  at + (if self.holds(show_hole, at) { show_hole.len() } else { display_hole.len() })
+fn after_hole(self: bytes, at: i64) -> i64 { self.brace_from(at + 1) + 1 }
+
+fn is_hole(self: bytes, at: i64) -> bool {
+  let end = self.brace_from(at + 1);
+  self.byte_at(at) == '{' and self.byte_or_zero(end) == '}' and (end == at + 1 or self.byte_at(at + 1) == ':')
+}
+test is_hole_needs_nothing_or_a_colon_between_the_braces {
+  "{}".is_hole(0) and "a{:>5}".is_hole(1) and not "{name}".is_hole(0) and not "{".is_hole(0) and not "{ {}".is_hole(0)
 }
 
 fn hole_numbered(self: bytes, index: i64, from: i64) -> i64 {
@@ -84,7 +86,14 @@ test text_after_gives_the_text_before_the_first_hole_and_after_each {
     and text_after("plain", -1, 0, "!") == "plain!"
 }
 
-fn shows_hole(template: bytes, index: i64) -> bool { template.holds(show_hole, template.hole_numbered(index, 0)) }
+fn options_in(template: bytes, index: i64) -> bytes {
+  let at = template.hole_numbered(index, 0);
+  let end = template.after_hole(at) - 1;
+  if end <= at + 1 { "" } else { template.slice(at + 2, end) }
+}
+test options_in_gives_what_follows_the_colon_of_a_hole {
+  options_in("{} {:>5} {:?}", 0) == "" and options_in("{} {:>5} {:?}", 1) == ">5" and options_in("{} {:>5} {:?}", 2) == "?"
+}
 
 fn template_problem(template: bytes, at: i64, holes: i64, given: i64) -> bytes {
   let brace = template.brace_from(at);
@@ -96,10 +105,8 @@ fn template_problem(template: bytes, at: i64, holes: i64, given: i64) -> bytes {
     }
   }
   else if template.writes_brace(brace) { template_problem(template, brace + open_brace.len(), holes, given) }
-  else if template.holds(display_hole, brace) or template.holds(show_hole, brace) {
-    template_problem(template, template.after_hole(brace), holes + 1, given)
-  }
-  else if template.byte_at(brace) == '{' { "a hole is written {} or {:?}, so write {{ for a brace" }
+  else if template.is_hole(brace) { template_problem(template, template.after_hole(brace), holes + 1, given) }
+  else if template.byte_at(brace) == '{' { "a hole is written {}, {name} or {name:options}, so write {{ for a brace" }
   else { "'}' closes no hole, so write }} for a brace" }
 }
 test template_problem_accepts_a_value_for_each_hole {
@@ -110,25 +117,43 @@ test template_problem_says_how_many_holes_and_values_there_are {
     and template_problem("{}{}", 0, 0, 1) == "this template has 2 holes but the call gives 1 value"
 }
 test template_problem_refuses_a_brace_that_opens_or_closes_nothing {
-  template_problem("a{b", 0, 0, 0) == "a hole is written {} or {:?}, so write {{ for a brace"
+  template_problem("a{b", 0, 0, 0) == "a hole is written {}, {name} or {name:options}, so write {{ for a brace"
     and template_problem("a}b", 0, 0, 0) == "'}' closes no hole, so write }} for a brace"
 }
 
 pub trait formatted {
-  fn fill(self, const template: bytes, const ending: bytes) -> bytes derived needs displayed + shown {
+  fn fill(self, const template: bytes, const ending: bytes) -> bytes derived needs displayed + shown + spelled {
     let given = fold field in self from count = 0 { count + 1 };
     let problem = template_problem(template, 0, 0, given);
     if problem != "" { refuse(problem) }
     else {
       fold field in self from text = text_after(template, -1, given, ending) {
-        text ++ (if shows_hole(template, field.index) { field.value.show() } else { field.value.display() })
-          ++ text_after(template, field.index, given, ending)
+        let options = options_in(template, field.index);
+        text ++ (if options == "" { field.value.display() }
+          else if options == "?" { field.value.show() }
+          else {
+            let problem = options_problem(options, spelling[field.type]());
+            if problem != "" { refuse(problem) };
+            let kind = kind_of(options);
+            let digits = digits_of(options);
+            let plain = if base_of(kind) != 0 { field.value.spell(base_of(kind), kind == "X") }
+              else if digits >= 0 { field.value.spell(digits, false) }
+              else if kind == "?" { field.value.show() }
+              else { field.value.display() };
+            let prefixed = if writes_prefix(options) { prefix_of(kind) ++ plain } else { plain };
+            let signed = if writes_plus(options) { with_plus(prefixed) } else { prefixed };
+            let align = align_for(options, spelling[field.type]());
+            let width = width_of(options);
+            if width == 0 { signed }
+            else if fills_with_zeros(options) { filled_with_zeros(signed, width) }
+            else { padded(signed, fill_of(options), align, width) }
+          }) ++ text_after(template, field.index, given, ending)
       }
     }
   }
 }
 
-pub fn format[T: formatted](const template: bytes, ..values: T) -> bytes { values.fill(template, "") }
+pub fn format[T: formatted](template text: bytes, ..values: T) -> bytes { values.fill(text, "") }
 test format_puts_each_value_in_its_hole {
   format("{} is {}", "mira", 31) == "mira is 31" and format("{:?} {}", "a", "b") == "\"a\" b" and format("{{{}}}", 1) == "{1}"
     and format("plain") == "plain"

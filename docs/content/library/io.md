@@ -9,25 +9,25 @@ Standard output is in `std/output.qdx`, in the root of `std`, and stopping a pro
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `print(const template: bytes, ..values)` | `i64` | Writes `template` with the values in its [holes]({{< relref "/library/io#templates" >}}), and a line end, to standard output. Returns 0. |
-| `print_part(const template: bytes, ..values)` | `i64` | As `print`, with no line end. |
-| `print_error(const template: bytes, ..values)` | `i64` | As `print`, to standard error. |
-| `print_error_part(const template: bytes, ..values)` | `i64` | As `print_error`, with no line end. |
-| `format(const template: bytes, ..values)` | `bytes` | The text `print_part` would write, as a value. In `core/fmt/`. |
+| `print(template text: bytes, ..values)` | `i64` | Writes `text` with the values in its [holes]({{< relref "/library/io#templates" >}}), and a line end, to standard output. Returns 0. |
+| `print_part(template text: bytes, ..values)` | `i64` | As `print`, with no line end. |
+| `print_error(template text: bytes, ..values)` | `i64` | As `print`, to standard error. |
+| `print_error_part(template text: bytes, ..values)` | `i64` | As `print_error`, with no line end. |
+| `format(template text: bytes, ..values)` | `bytes` | The text `print_part` would write, as a value. In `core/fmt/`. |
 | `put(value: u8)` | `u8` | Writes one byte to standard output. Returns `value`. |
-| `panic(message: bytes)` | `never` | Writes `message` and a line end to standard error, then ends the program with status 1. |
+| `panic(template text: bytes, ..values)` | `never` | Writes `text` with its values and a line end to standard error, then ends the program with status 1. |
 
 ### Templates
 
-A template is text with a hole for each value. `{}` writes the value as a reader wants it, so text goes in as it is. `{:?}` writes it with `show`, as it would be written in source. `{{` and `}}` write a brace.
+A template is text with a hole for each value. `{}` takes the next value after the template, and `{name}` the variable or constant of that name where the call is. A hole writes its value as a reader wants it, so text goes in as it is. `{:?}` and `{name:?}` write it with `show`, as it would be written in source. `{{` and `}}` write a brace.
 
 ```qdx
 record point { x: i64, y: i64 }
 
 fn main() -> i64 {
   let name = "mira";
-  print("{} is {} years old", name, 31);
-  print("{:?} is at {}", name, point(x: 1, y: 2));
+  print("{name} is {} years old", 31);
+  print("{name:?} is at {}", point(x: 1, y: 2));
   print("{{\"done\": {}}}", true);
   print("bye")
 }
@@ -40,7 +40,34 @@ mira is 31 years old
 bye
 ```
 
-The template is a [`const` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), so it is written out or a constant, and a value that is only known at run time goes in a hole, as in `print("{}", text)`. The number of holes is checked when the program is compiled, and nothing looks for holes when it runs. A template costs what joining its pieces with `++` would.
+Options after a colon say how a value is written, in this order, and each can be left out:
+
+| Option | Meaning |
+| --- | --- |
+| `<`, `^` or `>` | Puts the value on the left, in the middle or on the right of its width. Without one, numbers go right and everything else left. A byte before it fills the space, as in `{:*^9}`. |
+| `+` | Writes a plus in front of a number that is not negative. |
+| `#` | Writes `0x`, `0o` or `0b` in front of a number in that base. |
+| `0` | Fills a number's width with zeros after its sign and prefix. |
+| a number | The least width, in bytes. A longer value is never cut. |
+| `.` and a number | The digits after a float's dot. The exact value is rounded, with ties to the even digit. |
+| `?` | Writes the value with `show`. |
+| `x`, `X`, `o`, `b` | Writes a whole number in base 16, 8 or 2. A negative one gives the bits of its type. |
+
+```qdx
+fn main() -> i64 {
+  print("[{:>6}] [{:*^6}] [{:6}]", "ab", "ab", 12);
+  print("{:.2} {:08.3} {:+}", 3.14159, -1.5, 7);
+  print("{:x} {:#06X} {:b}", 255, 255, 5)
+}
+```
+
+```output
+[    ab] [**ab**] [    12]
+3.14 -001.500 +7
+ff 0x00FF 101
+```
+
+The template is known when the program is compiled, so it is written out or a constant, and text that is only known at run time goes in a hole, as in `print("{}", text)`. Only a template written at the call can name variables. The number of holes is checked when the program is compiled, and nothing looks for holes when it runs. A template costs what joining its pieces with `++` would.
 
 ```qdx
 fn main() -> i64 { print("{} and {}", 1) }
@@ -50,14 +77,17 @@ fn main() -> i64 { print("{} and {}", 1) }
 this template has 2 holes but the call gives 1 value
 ```
 
-Every type with `shown` can fill a hole. A type chooses what `{}` writes with an `impl` of [`displayed`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template by using `values.fill(template, "")` on its last parameter, as `format` does:
+Every type with `shown` can fill a hole. A type chooses what `{}` writes with an `impl` of [`displayed`]({{< relref "/library/traits#showing" >}}). A function of a program's own takes a template with a [`template` parameter]({{< relref "/language/functions#parameters-known-when-compiling" >}}), and fills it with `values.fill(text, "")`, as `format` does:
 
 ```qdx
-fn warn[T: formatted](const template: bytes, ..values: T) -> i64 using (io) {
-  print("warning: {}", values.fill(template, ""))
+fn warn[T: formatted](template text: bytes, ..values: T) -> i64 using (io) {
+  print("warning: {}", values.fill(text, ""))
 }
 
-fn main() -> i64 { warn("{} of {} left", 3, 10) }
+fn main() -> i64 {
+  let left = 3;
+  warn("{left} of {} left", 10)
+}
 ```
 
 ```output

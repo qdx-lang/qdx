@@ -138,6 +138,21 @@ Each value gets its own copy of the function, with everything that depends only 
 
 A function with a `const` parameter can be called but is not a [function value]({{< relref "/language/functions#function-values" >}}), and an `impl` writes `const` where its trait does.
 
+A `bytes` parameter written `template name: bytes`, with the rest of the arguments right after it, is a `const` parameter that can also name variables. In a literal given for it, `{name}` becomes `{}`, and the variable `name` at the call becomes the argument for it, in the order of the holes. `{name:options}` becomes `{:options}` in the same way, and `{{` is left alone. What the holes then mean is up to the function, as [`print`]({{< relref "/library/io#templates" >}}) shows. Only a function without `self` can have one.
+
+```qdx
+fn filled[T: shown](template text: bytes, ..values: T) -> bytes { text ++ " " ++ values.show() }
+
+fn main() -> i64 {
+  let a = 1;
+  print("{}", filled("{a} {} {a:x}", 2))
+}
+```
+
+```output
+{} {} {:x} (1, 2, 1)
+```
+
 ## The rest of the arguments
 
 The last parameter can be written `..name: type`. It takes every argument from its place on, as one [tuple]({{< relref "/language/types#tuples" >}}), which is `()` when there are none. Its type is a type parameter, or a tuple type that fixes what the call gives.

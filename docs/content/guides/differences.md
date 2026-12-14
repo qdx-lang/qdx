@@ -89,7 +89,7 @@ fn main() -> i64 {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. There is no interpolation, as in `"{round}"`.
+`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join bytes with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
 
 ```qdx
 fn main() -> i64 {

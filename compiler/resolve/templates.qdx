@@ -1,0 +1,103 @@
+record named_holes { text: list[bytes], values: list[expr@compiler/source], later: list[expr@compiler/source], found: bool }
+
+fn template_places(self: list[func@compiler/source]) -> map[bytes, i64] {
+  self.folded(empty_map(), |places, f| match f.params.template_place(0) {
+    none() => places,
+    some(index) => places.with_entry(f.name, index)
+  })
+}
+
+fn template_place(self: list[param@compiler/source], index: i64) -> option[i64] {
+  match self {
+    nil() => none(),
+    cons(head, tail) => if head.passing == by_template@compiler/source() { some(value: index) } else { tail.template_place(index + 1) }
+  }
+}
+
+fn written_text(self: expr@compiler/source) -> option[bytes] {
+  match self.kind {
+    e_bytes(text) => some(value: text),
+    e_binary(op, left, right) => match op {
+      op_append(_) => match left.written_text() {
+        some(before) => right.written_text().mapped(|after| before ++ after),
+        none() => none()
+      },
+      op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_compare(_, _) | op_and() | op_or() | op_bit_and()
+        | op_bit_or() | op_bit_xor() | op_shift_left() | op_shift_right() | op_shift_right_zero() => none()
+    },
+    e_int(_, _, _) | e_float(_, _) | e_bool(_) | e_var(_) | e_fn_ref(_, _) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_if(_, _, _) | e_call(_, _, _, _, _) | e_call_expr(_, _) | e_closure(_, _, _) | e_make(_, _, _) | e_update(_, _)
+      | e_field(_, _) | e_match(_, _) | e_block(_) | e_region(_) | e_list(_, _, _) | e_tuple(_) | e_tuple_index(_, _)
+      | e_fold(_, _, _, _, _, _) | e_build(_, _, _, _, _) | e_try(_, _) | e_with(_, _) | e_assign(_, _) => none()
+  }
+}
+
+fn is_name_byte(self: u8, first: bool) -> bool {
+  (self >= 'a' and self <= 'z') or (self >= 'A' and self <= 'Z') or self == '_' or (not first and self >= '0' and self <= '9')
+}
+
+fn name_end(text: bytes, start: i64, at: i64) -> i64 {
+  if at < text.len() and text.byte_at(at).is_name_byte(at == start) { name_end(text, start, at + 1) } else { at }
+}
+
+fn is_brace_pair(text: bytes, at: i64) -> bool {
+  at + 1 < text.len() and text.byte_at(at + 1) == text.byte_at(at) and (text.byte_at(at) == '{' or text.byte_at(at) == '}')
+}
+
+fn next_brace(text: bytes, at: i64) -> i64 {
+  if at == text.len() or text.byte_at(at) == '{' or text.byte_at(at) == '}' { at } else { next_brace(text, at + 1) }
+}
+
+fn holes_named(self: named_holes, text: bytes, start: i64, at: i64, place: pos@compiler/source) -> named_holes {
+  let brace = next_brace(text, at);
+  if brace == text.len() { self with { text: cons(head: text.slice(start, brace), tail: self.text) } }
+  else if is_brace_pair(text, brace) { self.holes_named(text, start, brace + 2, place) }
+  else if text.byte_at(brace) == '}' { self.holes_named(text, start, brace + 1, place) }
+  else {
+    let end = name_end(text, brace + 1, brace + 1);
+    let closes = end < text.len() and (text.byte_at(end) == '}' or text.byte_at(end) == ':');
+    let options_end = next_brace(text, end);
+    let after = if options_end < text.len() { options_end + 1 } else { options_end };
+    if closes and end > brace + 1 {
+      let value = expr@compiler/source(at: place, kind: e_var(name: text.slice(brace + 1, end)));
+      (self with { text: cons(head: text.slice(start, brace + 1), tail: self.text), values: cons(head: value, tail: self.values), found: true })
+        .holes_named(text, end, after, place)
+    }
+    else if closes {
+      match self.later {
+        nil() => self.holes_named(text, start, after, place),
+        cons(next, rest) => (self with { values: cons(head: next, tail: self.values), later: rest }).holes_named(text, start, after, place)
+      }
+    }
+    else { self.holes_named(text, start, brace + 1, place) }
+  }
+}
+
+fn args_with_names(self: list[expr@compiler/source], index: i64) -> list[expr@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      if index > 0 { cons(head: head, tail: tail.args_with_names(index - 1)) }
+      else {
+        match head.written_text() {
+          none() => self,
+          some(text) => {
+            let got = named_holes(text: [], values: [], later: tail, found: false).holes_named(text, 0, 0, head.at);
+            if not got.found { self }
+            else {
+              cons(head: expr@compiler/source(at: head.at, kind: e_bytes(text: got.text.reversed().joined(""))),
+                tail: got.values.reversed() ++ got.later)
+            }
+          }
+        }
+      }
+  }
+}
+test args_with_names_gives_a_named_hole_its_variable_in_order {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let text: fn(bytes) -> expr@compiler/source = |t| expr@compiler/source(at: at, kind: e_bytes(text: t));
+  let name: fn(bytes) -> expr@compiler/source = |n| expr@compiler/source(at: at, kind: e_var(name: n));
+  [text("{} {who:>5} {:?} {{no}} {n}"), name("a"), name("b")].args_with_names(0)
+    == [text("{} {:>5} {:?} {{no}} {}"), name("a"), name("who"), name("b"), name("n")]
+    and [text("{} {1}"), name("a")].args_with_names(0) == [text("{} {1}"), name("a")]
+}

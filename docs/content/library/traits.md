@@ -124,7 +124,7 @@ fn main() -> i64 {
 [some(value: point(x: 1, y: -2)), none()] "tab\t"
 ```
 
-The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own. An opaque type that writes its own `show` and gives no view needs an `impl` of `displayed` too.
+The trait `displayed` writes a value as the hole `{}` of a [template]({{< relref "/library/io#templates" >}}) does. For `bytes` that is the text itself, and for every other type it is what `show` gives, unless the type has an `impl` of its own.
 
 ```text
 pub trait displayed {
@@ -146,7 +146,7 @@ fn main() -> i64 { print("{} {:?}", version(major: 1, minor: 4), version(major: 
 v1.4 version(major: 1, minor: 4)
 ```
 
-The trait `formatted` fills a template from the fields of a value, with `values.fill(template, ending)`. Every tuple whose items can fill a hole has it, which is how `print` takes any number of values.
+The trait `formatted` fills a template from the fields of a value, with `values.fill(template, ending)`. Every tuple whose items can fill a hole has it, which is how `print` takes any number of values. The trait `spelled` writes numbers for the options of a hole. `spelling[T]()` says whether `T` is a `"whole number"`, a `"float"` or `"text"`, and `spell` writes a whole number in a base or a float with a number of digits. A program's own types have it derived as text.
 
 ## Encoding
 
