@@ -36,6 +36,10 @@ target os {
 
     const pipe_chunk_size = 16384
 
+    const pipe_atomic_write = 4096
+
+    const error_no_child = 10
+
     fn close_fd(fd: i64) -> i64 { kernel_call@std/os/linux(sys_close@std/os/linux, fd, 0, 0) }
 
     fn signal_bit(self: i64) -> i64 { 1 << (self - first_signal) }
@@ -73,8 +77,17 @@ target os {
       raw_poke(at.offset(poll_events_offset), poll_readable@std/os/linux)
     }
 
+    fn watch_events(at: pointer, fd: i64, events: i64) -> i64 {
+      raw_store(at, fd);
+      raw_poke(at.offset(poll_events_offset), events)
+    }
+
+    fn returned_events(self: bytes, index: i64) -> i64 {
+      raw_peek(raw_addr(self).offset(index * poll_entry_size + poll_returned_offset))
+    }
+
     fn became_readable(self: bytes, index: i64) -> bool {
-      raw_peek(raw_addr(self).offset(index * poll_entry_size + poll_returned_offset)) != 0
+      self.returned_events(index) != 0
     }
     test became_readable_checks_returned_events_slot {
       let entries = poll_entries(3, 4);
@@ -91,6 +104,11 @@ target os {
 
     pub fn kill_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
       let r = kernel_call@std/os/linux(sys_kill@std/os/linux, self.id, signal_kill@std/os/linux, 0);
+      if r < 0 { err(error: failure_of@std/sys/fs(r)) } else { ok(value: ()) }
+    }
+
+    pub fn terminate_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      let r = kernel_call@std/os/linux(sys_kill@std/os/linux, self.id, signal_terminate@std/os/linux, 0);
       if r < 0 { err(error: failure_of@std/sys/fs(r)) } else { ok(value: ()) }
     }
 
@@ -141,6 +159,39 @@ target os {
         if r < 0 { err(error: failure_of@std/sys/fs(r)) }
         else if r == 0 { ok(value: none()) }
         else { ok(value: some(value: status.exit_status_in())) }
+      }
+    }
+
+    fn find_child_index(children: list[child@std/sys/process/types], pid: i64, index: i64) -> option[i64] {
+      match children {
+        nil() => none(),
+        cons(head, tail) =>
+          if head.id == pid { some(value: index) } else { find_child_index(tail, pid, index + 1) }
+      }
+    }
+    test find_child_index_locates_matching_pid {
+      let cs = [child@std/sys/process/types(id: 10), child@std/sys/process/types(id: 20), child@std/sys/process/types(id: 30)];
+      find_child_index(cs, 20, 0) == some(value: 1) and find_child_index(cs, 99, 0) == none()
+    }
+
+    fn wait_any_loop(children: list[child@std/sys/process/types], status: bytes)
+      -> result[(i64, exit_status@std/sys/process/types), os_failure@std/sys/fs] using (io) {
+      let r = kernel_call@std/os/linux(sys_wait4@std/os/linux, -1, raw_number_of(raw_addr(status)), 0);
+      if r < 0 { err(error: failure_of@std/sys/fs(r)) } else {
+        match find_child_index(children, r, 0) {
+          some(idx) => ok(value: (idx, status.exit_status_in())),
+          none() => wait_any_loop(children, status)
+        }
+      }
+    }
+
+    pub fn wait_any_exit(children: list[child@std/sys/process/types])
+      -> result[(i64, exit_status@std/sys/process/types), os_failure@std/sys/fs] using (io) {
+      if children.len() == 0 { err(error: other_failure@std/sys/fs(code: error_no_child)) } else {
+        region {
+          let status = raw_alloc(word_size@core/machine);
+          wait_any_loop(children, status)
+        }
       }
     }
 
@@ -294,9 +345,92 @@ target os {
       err.close_file();
       res
     }
+
+    fn poll_three(in_fd: i64, out_fd: i64, err_fd: i64) -> bytes {
+      let entries = raw_alloc(3 * poll_entry_size);
+      let base = raw_addr(entries);
+      watch_events(base, in_fd, poll_writable@std/os/linux);
+      watch_events(base.offset(poll_entry_size), out_fd, poll_readable@std/os/linux);
+      watch_events(base.offset(2 * poll_entry_size), err_fd, poll_readable@std/os/linux);
+      entries
+    }
+
+    fn drain_communicate(in_fd: i64, out_fd: i64, err_fd: i64, input: bytes, offset: i64,
+      in_open: bool, out_open: bool, err_open: bool, out_acc: list[bytes], err_acc: list[bytes])
+      -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      if not in_open and not out_open and not err_open {
+        ok(value: (out_acc.reversed().joined(""), err_acc.reversed().joined("")))
+      } else {
+        let entries = poll_three(if in_open { in_fd } else { -1 }, if out_open { out_fd } else { -1 },
+          if err_open { err_fd } else { -1 });
+        let polled = raw_kernel_call@std/os/linux(sys_poll@std/os/linux, raw_number_of(raw_addr(entries)), 3, wait_forever, 0, 0, 0);
+        if polled < 0 {
+          if in_open { close_fd(in_fd); };
+          err(error: failure_of@std/sys/fs(polled))
+        } else {
+          let in_res = if in_open {
+            let rev = entries.returned_events(0);
+            if (rev & (poll_error@std/os/linux | poll_hangup@std/os/linux)) != 0 {
+              close_fd(in_fd);
+              (false, offset)
+            } else if (rev & poll_writable@std/os/linux) != 0 {
+              let rem = input.len() - offset;
+              let chunk_len = if rem > pipe_atomic_write { pipe_atomic_write } else { rem };
+              let n = kernel_call@std/os/linux(sys_write@std/os/linux, in_fd,
+                raw_number_of(raw_addr(input).offset(offset)), chunk_len);
+              if n <= 0 {
+                close_fd(in_fd);
+                (false, offset)
+              } else if offset + n >= input.len() {
+                close_fd(in_fd);
+                (false, offset + n)
+              } else { (true, offset + n) }
+            } else { (true, offset) }
+          } else { (false, offset) };
+          let out_step = if out_open and entries.became_readable(1) {
+            match read_pipe_chunk(out_fd) {
+              err(e) => { if in_res.0 { close_fd(in_fd); }; err(error: e) },
+              ok(chunk) => ok(value: if chunk.len() == 0 { (false, out_acc) } else { (true, cons(head: chunk, tail: out_acc)) })
+            }
+          } else { ok(value: (out_open, out_acc)) };
+          let out_res = out_step?;
+          let err_step = if err_open and entries.became_readable(2) {
+            match read_pipe_chunk(err_fd) {
+              err(e) => { if in_res.0 { close_fd(in_fd); }; err(error: e) },
+              ok(chunk) => ok(value: if chunk.len() == 0 { (false, err_acc) } else { (true, cons(head: chunk, tail: err_acc)) })
+            }
+          } else { ok(value: (err_open, err_acc)) };
+          let err_res = err_step?;
+          drain_communicate(in_fd, out_fd, err_fd, input, in_res.1, in_res.0, out_res.0, err_res.0, out_res.1, err_res.1)
+        }
+      }
+    }
+
+    pub fn communicate_pipes(in_file: file@std/sys/fs, out_file: file@std/sys/fs, err_file: file@std/sys/fs, input: bytes)
+      -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      if input.len() == 0 {
+        in_file.close_file();
+        read_both_pipes(out_file, err_file)
+      } else {
+        let res = drain_communicate(in_file.handle, out_file.handle, err_file.handle, input, 0, true, true, true, [], []);
+        out_file.close_file();
+        err_file.close_file();
+        res
+      }
+    }
   },
   windows => {
     const killed_status = 137
+
+    const terminated_status = 143
+
+    const max_wait_objects = 64
+
+    const wait_failed_win = 0xFFFFFFFF
+
+    const wait_infinite_win = 0xFFFFFFFF
+
+    const error_invalid_parameter_win = 87
 
     fn closed(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/windows(handle)) } }
 
@@ -340,6 +474,40 @@ target os {
       } else { ok(value: none()) }
     }
 
+    fn fill_handles(at: pointer, children: list[child@std/sys/process/types]) -> i64 {
+      match children {
+        nil() => 0,
+        cons(head, tail) => {
+          raw_store(at, head.handle);
+          fill_handles(at.offset(word_size@core/machine), tail)
+        }
+      }
+    }
+
+    pub fn wait_any_exit(children: list[child@std/sys/process/types])
+      -> result[(i64, exit_status@std/sys/process/types), os_failure@std/sys/fs] using (io) {
+      let count = children.len();
+      if count == 0 or count > max_wait_objects {
+        err(error: other_failure@std/sys/fs(code: error_invalid_parameter_win))
+      } else {
+        let handles = raw_alloc(count * word_size@core/machine);
+        fill_handles(raw_addr(handles), children);
+        let r = WaitForMultipleObjects@std/os/windows(u32(count), raw_addr(handles), u32(0), u32(wait_infinite_win));
+        if r == u32(wait_failed_win) or i64(r) >= count {
+          err(error: failure_of_error@std/sys/process/types(RtlGetLastWin32Error@std/os/windows()))
+        } else {
+          let idx = i64(r);
+          let handle = raw_word(raw_addr(handles).offset(idx * word_size@core/machine));
+          let info = information_of(handle, process_basic_information@std/os/windows, basic_information_size@std/os/windows);
+          closed(handle);
+          match info {
+            err(e) => err(error: e),
+            ok(p) => ok(value: (idx, exited@std/sys/process/types(code: i64(u32(raw_word(p.offset(basic_exit_status_at@std/os/windows)))))))
+          }
+        }
+      }
+    }
+
     fn usage_once_ended(self: child@std/sys/process/types) -> result[child_usage@std/sys/process/types, os_failure@std/sys/fs] using (io) {
       let status = self.status_once_ended()?;
       let times = information_of(self.handle, process_times@std/os/windows, times_size@std/os/windows)?;
@@ -358,6 +526,10 @@ target os {
 
     pub fn kill_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
       done_by_windows@std/sys/fs(NtTerminateProcess@std/os/windows(self.handle, u32(killed_status)))
+    }
+
+    pub fn terminate_child(self: child@std/sys/process/types) -> result[(), os_failure@std/sys/fs] using (io) {
+      done_by_windows@std/sys/fs(NtTerminateProcess@std/os/windows(self.handle, u32(terminated_status)))
     }
 
     fn kill_and_close(self: child@std/sys/process/types) -> i64 using (io) {
@@ -404,6 +576,13 @@ target os {
       let b = read_win_pipe(err, []);
       err.close_file();
       ok(value: (a?, b?))
+    }
+
+    pub fn communicate_pipes(in_file: file@std/sys/fs, out_file: file@std/sys/fs, err_file: file@std/sys/fs, input: bytes)
+      -> result[(bytes, bytes), os_failure@std/sys/fs] using (io) {
+      if input.len() > 0 { in_file.write_whole(raw_addr(input), input.len()); };
+      in_file.close_file();
+      read_both_pipes(out_file, err_file)
     }
   }
 }

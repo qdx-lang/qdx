@@ -167,7 +167,7 @@ The arguments a program was started with are in `std/arguments.qdx`, in the root
 | `arg_count()` | `i64` | The number of command-line arguments, counting the program's own name. |
 | `arg(index: i64)` | `bytes` | The argument at `index`. `arg(0)` is the program's name. Stops the program with `arg: index is outside the arguments` if `index` is outside them. |
 
-The rest is in `std/process/`. Every name here takes the address `@std/process`. A `command` describes a program or in-memory `image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`stdio`: `inherit()`, `null()`, `file(path)`, `piped()`), environment (`env_mode`: `inherit_env()` or `clear_env()`, plus `env: list[env_var]`) and optional `timeout_ms`.
+The rest is in `std/process/`. Every name here takes the address `@std/process`. A `command` describes a program or in-memory `image` to run, its arguments, optional working `directory`, `stdin`/`stdout`/`stderr` (`stdio`: `inherit()`, `null()`, `file(path)`, `piped()`, `merge_with_stdout()`), environment (`env_mode`: `inherit_env()` or `clear_env()`, `env: list[env_var]`, `env_remove: list[bytes]`) and optional `timeout_ms`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -176,12 +176,16 @@ The rest is in `std/process/`. Every name here takes the address `@std/process`.
 | `cmd.spawn()` | `result[child@std/process, io_error@std/io]` | Starts `cmd` without waiting and returns a `child` handle (with `.handle`, `.stdin`, `.stdout`, `.stderr`). |
 | `cmd.run()` | `result[wait_outcome@std/process, io_error@std/io]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`completed(status)`, `timed_out()` or `interrupted()`). |
 | `cmd.output()` | `result[command_output@std/process, io_error@std/io]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `command_output(status, stdout, stderr)`. |
+| `cmd.output_with_input(data: bytes)` | `result[command_output@std/process, io_error@std/io]` | Runs `cmd` with piped `stdin`, `stdout` and `stderr`, feeding `data` while draining both outputs concurrently without deadlocking. |
+| `cmd.combined_output()` | `result[command_output@std/process, io_error@std/io]` | Runs `cmd` with `stderr` merged into `stdout`, returning all combined output in `stdout` and `""` in `stderr`. |
 | `cmd.measure()` | `result[program_usage@std/process, io_error@std/io]` | Runs `cmd` and returns its exit status, CPU times, peak memory and fault counts. |
 | `child.id()` | `i64` | The child process id. |
 | `child.wait()` | `result[exit_status@std/process, io_error@std/io]` | Waits for `child` to finish and returns `exited(code)` or `signaled(signal)`. |
 | `child.wait_watched()` | `result[wait_outcome@std/process, io_error@std/io]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
 | `child.try_wait()` | `result[option[exit_status@std/process], io_error@std/io]` | Checks without blocking whether `child` has finished. |
-| `child.kill()` | `result[(), io_error@std/io]` | Terminates `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
+| `wait_any@std/process(children: list[child@std/process])` | `result[(i64, exit_status@std/process), io_error@std/io]` | Blocks until any child in `children` finishes and returns its list index and `exit_status`. |
+| `child.kill()` | `result[(), io_error@std/io]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
+| `child.terminate()` | `result[(), io_error@std/io]` | Requests graceful termination of `child` (`SIGTERM` on Linux, `NtTerminateProcess` on Windows). |
 | `child.wait_usage()` | `result[program_usage@std/process, io_error@std/io]` | Waits for `child` and returns its resource usage. |
 | `status.code()` | `i64` | The exit code, or `128 + signal` when ended by a signal. |
 | `status.is_success()` | `bool` | `true` only when `status` is `exited(code: 0)`. |
@@ -197,6 +201,7 @@ The rest is in `std/process/`. Every name here takes the address `@std/process`.
 | `own_path@std/process()` | `result[bytes, io_error@std/io]` | The path of this program's own executable. |
 | `own_id@std/process()` | `i64` | This program's process id. |
 | `current_directory@std/process()` | `result[bytes, io_error@std/io]` | This program's current working directory. |
+| `set_current_directory@std/process(path: bytes)` | `result[(), io_error@std/io]` | Changes this program's current working directory to `path`. |
 | `exit@std/process(code: i64)` | `never` | Exits this program immediately with `code`. |
 | `environment_variable@std/process(name: bytes)` | `option[bytes]` | The value of the environment variable `name`, or `none()`. |
 | `environment_variables@std/process()` | `list[env_var@std/process]` | Every environment variable this program was started with. |
@@ -204,7 +209,7 @@ The rest is in `std/process/`. Every name here takes the address `@std/process`.
 | `pin_to_cpu@std/process(core: i64)` | `result[(), io_error@std/io]` | Pins this process to `core`. |
 
 ```text
-union stdio { inherit(), null(), file(path: bytes), piped() }
+union stdio { inherit(), null(), file(path: bytes), piped(), merge_with_stdout() }
 union env_mode { inherit_env(), clear_env() }
 record env_var { name: bytes, value: bytes }
 union exit_status { exited(code: i64), signaled(signal: i64) }

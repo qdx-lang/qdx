@@ -1,0 +1,164 @@
+pub const built_compiler = "build/qdx3"
+
+pub const pages_directory = "docs/content"
+
+pub const page_ending = ".md"
+
+pub record tally { passed: i64, failed: i64 }
+
+pub fn tallied(self: tally, ok: bool) -> tally {
+  if ok { tally(passed: self.passed + 1, failed: self.failed) }
+  else { tally(passed: self.passed, failed: self.failed + 1) }
+}
+test tallied_counts_passes_and_failures {
+  let t = tally(passed: 1, failed: 2);
+  t.tallied(true) == tally(passed: 2, failed: 2)
+    and t.tallied(false) == tally(passed: 1, failed: 3)
+}
+
+pub fn summary_line(self: tally) -> bytes {
+  format("{} passed, {} failed\n", self.passed, self.failed)
+}
+test summary_line_formats_tally_counts {
+  tally(passed: 12, failed: 3).summary_line() == "12 passed, 3 failed\n"
+}
+
+pub fn exit_status_of(self: tally) -> i64 {
+  if self.failed == 0 { 0 } else { status_failure }
+}
+test exit_status_of_returns_zero_only_without_failures {
+  tally(passed: 5, failed: 0).exit_status_of() == 0
+    and tally(passed: 5, failed: 1).exit_status_of() == status_failure
+}
+
+fn report_text_of(name: bytes, reason: option[bytes]) -> bytes {
+  match reason {
+    none() => "",
+    some(r) => format("FAIL {name}: {r}\n")
+  }
+}
+test report_text_of_formats_failure_or_is_empty_on_pass {
+  report_text_of("a", none()) == ""
+    and report_text_of("a", some(value: "bad")) == "FAIL a: bad\n"
+}
+
+pub fn report_outcome(name: bytes, reason: option[bytes]) -> bool using (io) {
+  print_part("{}", report_text_of(name, reason));
+  match reason {
+    none() => true,
+    some(_) => false
+  }
+}
+
+pub fn report_failure(name: bytes, reason: bytes) -> bool using (io) {
+  print("FAIL {name}: {reason}");
+  false
+}
+
+pub fn panic_if_error(error: option[bytes]) -> i64 {
+  match error {
+    none() => 0,
+    some(message) => panic("{}", message)
+  }
+}
+test panic_if_error_returns_zero_on_none {
+  panic_if_error(none()) == 0
+}
+
+pub fn test_output(self: bytes) -> bytes { "build/tests/" ++ self }
+test test_output_prefixes_build_tests {
+  "sample".test_output() == "build/tests/sample"
+}
+
+pub fn compile_test(source: bytes, program: bytes) -> i64 using (io) {
+  let cmd = command_of@std/process(built_compiler, ["build", source, "-o", program]) with {
+    stderr: file@std/process(path: program ++ ".err")
+  };
+  cmd.spawn().unwrap().wait().unwrap().code()
+}
+
+pub fn doc_page_names(self: list[bytes]) -> list[bytes] {
+  self.filtered(|h| h.ends_with(page_ending))
+}
+test doc_page_names_filters_markdown_files {
+  ["a.md", "b.txt", "c.md"].doc_page_names() == ["a.md", "c.md"]
+}
+
+pub fn doc_pages_under(self: bytes, prefix: bytes) -> list[bytes] using (io) {
+  let empty: list[bytes] = [];
+  file_names@std/io(self ++ "/" ++ prefix).unwrap().folded(empty, |found, name| {
+    let path = prefix ++ name;
+    if is_directory@std/io(self ++ "/" ++ path) { found ++ self.doc_pages_under(path ++ "/") }
+    else { found ++ [path] }
+  })
+}
+
+pub record command_job[Meta] { meta: Meta, cmd: command@std/process }
+
+pub record command_result[Meta] { meta: Meta, status: exit_status@std/process }
+
+record indexed[T] { index: i64, value: T }
+
+record active_job[Meta] { index: i64, child: child@std/process, meta: Meta }
+
+fn number_items[T](items: list[T], at: i64, acc: list[indexed[T]]) -> list[indexed[T]] {
+  match items {
+    nil() => acc.reversed(),
+    cons(head, tail) => number_items(tail, at + 1, cons(head: indexed(index: at, value: head), tail: acc))
+  }
+}
+
+record pool_state[Meta] {
+  pending: list[indexed[command_job[Meta]]],
+  running: list[active_job[Meta]],
+  done: list[indexed[command_result[Meta]]]
+}
+
+fn fill_pool[Meta](st: pool_state[Meta], width: i64) -> pool_state[Meta] using (io) {
+  if st.running.len() >= width { st } else {
+    match st.pending {
+      nil() => st,
+      cons(head, tail) => {
+        let ch = head.value.cmd.spawn().unwrap();
+        fill_pool(pool_state(pending: tail,
+          running: st.running ++ [active_job(index: head.index, child: ch, meta: head.value.meta)],
+          done: st.done), width)
+      }
+    }
+  }
+}
+
+record removed_job[Meta] {
+  taken: active_job[Meta],
+  rest: list[active_job[Meta]]
+}
+
+fn remove_at[Meta](jobs: list[active_job[Meta]], at: i64, kept: list[active_job[Meta]]) -> removed_job[Meta] {
+  match jobs {
+    nil() => panic("tasks/report: wait_any index out of range"),
+    cons(head, tail) =>
+      if at == 0 { removed_job(taken: head, rest: kept.reversed() ++ tail) }
+      else { remove_at(tail, at - 1, cons(head: head, tail: kept)) }
+  }
+}
+
+fn drain_pool[Meta](st: pool_state[Meta], width: i64) -> list[indexed[command_result[Meta]]] using (io) {
+  let filled = fill_pool(st, width);
+  match filled.running {
+    nil() => filled.done,
+    cons(_, _) => {
+      let (idx, status) = wait_any@std/process(filled.running.mapped(|j| j.child)).unwrap();
+      let split = remove_at(filled.running, idx, []);
+      let finished = indexed(index: split.taken.index, value: command_result(meta: split.taken.meta, status: status));
+      drain_pool(pool_state(pending: filled.pending, running: split.rest, done: cons(head: finished, tail: filled.done)), width)
+    }
+  }
+}
+
+const max_pool_width = 64
+
+pub fn run_commands[Meta](items: list[command_job[Meta]], width: i64) -> list[command_result[Meta]] using (io) {
+  let initial = pool_state(pending: number_items(items, 0, []), running: [], done: []);
+  let w = if width < 1 { 1 } else if width > max_pool_width { max_pool_width } else { width };
+  drain_pool(initial, w).sorted_by(|e| e.index).mapped(|e| e.value)
+}

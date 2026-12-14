@@ -121,10 +121,13 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `spawn_image(program: image, arguments: list[bytes], options: spawn_options)` | `result[spawned_child, spawn_failure]` | Starts an `image` with the given `spawn_options`. |
 | `c.wait_exit()` | `result[exit_status, os_failure@std/sys/fs]` | Waits for a child and gives `exited(code)` or `signaled(signal)`. |
 | `c.try_wait_exit()` | `result[option[exit_status], os_failure@std/sys/fs]` | Checks without blocking whether a child has exited. |
+| `wait_any_exit(children: list[child])` | `result[(i64, exit_status), os_failure@std/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
 | `c.wait_usage()` | `result[child_usage, os_failure@std/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
 | `c.wait_watched(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/sys/fs]` | Waits for a child, giving `watch_completed(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
 | `c.kill_child()` | `result[(), os_failure@std/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |
+| `c.terminate_child()` | `result[(), os_failure@std/sys/fs]` | Sends `SIGTERM` (or `NtTerminateProcess`) to `c`. |
 | `read_both_pipes(out: file, err: file)` | `result[(bytes, bytes), os_failure@std/sys/fs]` | Drains both pipes concurrently (via `poll` on Linux) and closes them. |
+| `communicate_pipes(in_file: file, out_file: file, err_file: file, input: bytes)` | `result[(bytes, bytes), os_failure@std/sys/fs]` | Feeds `input` to `in_file` while draining `out_file` and `err_file` concurrently, closing all three. |
 | `image_of(code: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
 | `image_at(path: bytes)` | `result[image, os_failure@std/sys/fs]` | An image of the executable at `path`. |
 | `own_image()` | `result[image, os_failure@std/sys/fs]` | An image of this program's own executable. |
@@ -132,6 +135,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `own_path()` | `result[bytes, os_failure@std/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
 | `current_directory()` | `result[bytes, os_failure@std/sys/fs]` | This program's current working directory. |
+| `set_current_directory(path: bytes)` | `result[(), os_failure@std/sys/fs]` | Changes this program's current working directory to `path`. |
 | `exit_now(code: i64)` | `never` | Exits this program immediately with `code`. |
 | `environment_variable(name: bytes)` | `option[bytes]` | The value of an environment variable, read on Linux from the block after the arguments and on Windows through `RtlQueryEnvironmentVariable_U`. |
 | `environment_variables()` | `list[env_entry]` | Every environment variable in this program's environment. |
@@ -192,7 +196,7 @@ Each number is a [constant]({{< relref "/language/functions#constants" >}}) hold
 - **File descriptors:** `fd_stdin`, `fd_stdout`, `fd_stderr`.
 - **Resource use from `wait4` and clocks:** `usage_size`, `usage_user_time_offset`, `usage_system_time_offset`, `usage_max_rss_offset`, `usage_minor_faults_offset`, `usage_major_faults_offset`, `usage_swaps_offset`, `usage_inblock_offset`, `usage_oublock_offset`, `usage_msgsnd_offset`, `usage_msgrcv_offset`, `usage_signals_offset`, `usage_voluntary_switches_offset`, `usage_involuntary_switches_offset`, `bytes_per_kibibyte`, `time_value_microseconds_offset`, `microseconds_per_second`, `clock_monotonic` and `nanoseconds_per_second`.
 - **File metadata from `stat`:** `stat_size`, `stat_mode_offset`, `stat_file_size_offset`, `stat_mtime_sec_offset` and `stat_mtime_nsec_offset`, and `file_type_mask`, `file_type_regular` and `file_type_directory`, which tell a regular file and a directory apart from a device in the mode.
-- **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`.
+- **Signals:** `signal_interrupt`, `signal_kill`, `signal_terminate`, `signal_block`, `signal_unblock`, `poll_readable`, `poll_writable`, `poll_error`, `poll_hangup`.
 - **Opening files:** `open_read_only`, `open_write_only`, `open_create`, `open_exclusive`, `open_truncate`, `open_directory`, `open_close_on_exec`, `at_empty_path`.
 - **Seeking:** `seek_from_start`, `seek_from_end`.
 - **Mapping memory:** `protect_read`, `protect_write`, `map_private`, `map_anonymous`, `remap_may_move`.
@@ -230,7 +234,7 @@ fn main() -> i64 { output_handle() }
 Each number is a [constant]({{< relref "/language/functions#constants" >}}) holding the value Windows uses on x86-64, and each status is written in hex as Microsoft writes it.
 
 - **Functions of `ntdll.dll`:** `RtlGetCurrentPeb()`, `NtReadFile` and `NtWriteFile` (each taking a handle, three zeros, a status block, a buffer, a `u32` length and two null pointers), `NtWaitForSingleObject(handle, alertable, timeout)`, `NtQueryPerformanceCounter(counter, frequency)`, `NtCreateFile`, `NtClose`, `NtQueryInformationFile`, `NtSetInformationFile`, `NtQueryFullAttributesFile`, `NtQueryDirectoryFile`, `RtlDosPathNameToNtPathName_U_WithStatus`, `RtlFreeUnicodeString`, `RtlUTF8ToUnicodeN`, `RtlUnicodeToUTF8N`, `RtlQueryEnvironmentVariable_U`, `RtlGetLastWin32Error`, `NtQueryInformationProcess`, `NtSetInformationProcess`, `NtTerminateProcess` and `NtDuplicateObject`, each with the parameters Microsoft documents. Each status is a `u32`.
-- **The functions of `kernel32.dll`:** `CreateProcessW` (whose result is 0 when it fails, after which `RtlGetLastWin32Error` gives the reason as a Win32 error code), `CreatePipe`, `SetHandleInformation`, `GetSystemInfo`, `GetCurrentDirectoryW`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW` and `ExitProcess`.
+- **The functions of `kernel32.dll`:** `CreateProcessW` (whose result is 0 when it fails, after which `RtlGetLastWin32Error` gives the reason as a Win32 error code), `CreatePipe`, `SetHandleInformation`, `GetSystemInfo`, `GetCurrentDirectoryW`, `SetCurrentDirectoryW`, `WaitForMultipleObjects`, `GetEnvironmentStringsW`, `FreeEnvironmentStringsW` and `ExitProcess`.
 - **Statuses:** `status_success`, `status_timeout`, which `NtWaitForSingleObject` gives when the time runs out, `status_pending`, `status_end_of_file`, `status_pipe_broken`, `status_no_more_files`, `status_access_denied`, `status_object_name_not_found`, `status_object_name_collision`, `status_object_path_not_found`, `status_disk_full`, `status_file_is_a_directory`, `status_not_a_directory`.
 - **Process parameters:** `peb_process_parameters_at`, the place in the PEB that leads to them, `parameters_standard_input_at`, `parameters_standard_output_at` and `parameters_standard_error_at`, the places of the standard handles in them, `parameters_command_line_at`, the place of the command line, and `parameters_image_path_at`, the place of the path of this program's executable.
 - **Processes:** `current_process`, the handle that always means this program, `process_basic_information` with `basic_information_size`, `basic_exit_status_at` and `basic_process_id_at`, `process_vm_counters` with `vm_counters_size`, `vm_page_faults_at` and `vm_peak_working_set_at`, `process_times` with `times_size`, `times_kernel_at` and `times_user_at`, and `process_affinity_mask`, the information classes of `NtQueryInformationProcess` and `NtSetInformationProcess` and their layouts.

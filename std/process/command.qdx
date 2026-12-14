@@ -2,7 +2,8 @@ pub union stdio {
   inherit(),
   null(),
   file(path: bytes),
-  piped()
+  piped(),
+  merge_with_stdout()
 }
 
 pub union env_mode {
@@ -26,19 +27,20 @@ pub record command {
   stderr: stdio,
   env_mode: env_mode,
   env: list[env_var],
+  env_remove: list[bytes],
   timeout_ms: option[i64]
 }
 
 pub fn command_of(path: bytes, arguments: list[bytes]) -> command {
   command(target: program_target(path: path), arguments: arguments, directory: none(),
     stdin: inherit(), stdout: inherit(), stderr: inherit(),
-    env_mode: inherit_env(), env: [], timeout_ms: none())
+    env_mode: inherit_env(), env: [], env_remove: [], timeout_ms: none())
 }
 
 pub fn image_command(program: image, arguments: list[bytes]) -> command {
   command(target: image_target(program: program), arguments: arguments, directory: none(),
     stdin: inherit(), stdout: inherit(), stderr: inherit(),
-    env_mode: clear_env(), env: [], timeout_ms: none())
+    env_mode: clear_env(), env: [], env_remove: [], timeout_ms: none())
 }
 
 fn stdio_to_spec(s: stdio) -> stdio_spec@std/sys/process/types {
@@ -46,7 +48,8 @@ fn stdio_to_spec(s: stdio) -> stdio_spec@std/sys/process/types {
     inherit() => stdio_inherit@std/sys/process/types(),
     null() => stdio_null@std/sys/process/types(),
     file(path) => stdio_file@std/sys/process/types(path: path),
-    piped() => stdio_piped@std/sys/process/types()
+    piped() => stdio_piped@std/sys/process/types(),
+    merge_with_stdout() => stdio_merge_stdout@std/sys/process/types()
   }
 }
 
@@ -60,7 +63,7 @@ fn env_to_spec(m: env_mode) -> env_spec@std/sys/process/types {
 fn stdio_path(s: stdio) -> bytes {
   match s {
     file(path) => path,
-    inherit() | null() | piped() => ""
+    inherit() | null() | piped() | merge_with_stdout() => ""
   }
 }
 
@@ -116,7 +119,8 @@ pub fn spawn(self: command) -> result[child, io_error@std/io] using (io) {
     stdout: stdio_to_spec(self.stdout),
     stderr: stdio_to_spec(self.stderr),
     env_mode: env_to_spec(self.env_mode),
-    env: self.env.mapped(|e| env_entry@std/sys/process/types(name: e.name, value: e.value)));
+    env: self.env.mapped(|e| env_entry@std/sys/process/types(name: e.name, value: e.value)),
+    env_remove: self.env_remove);
   let raw = match self.target {
     program_target(path) => spawn_program@std/sys/process(path, self.arguments, opts),
     image_target(img) => spawn_image@std/sys/process(img.held, self.arguments, opts)
@@ -142,6 +146,24 @@ pub fn output(self: command) -> result[command_output, io_error@std/io] using (i
     .or_io_error@std/io(ch.handle.label)?;
   let status = ch.wait()?;
   ok(value: command_output(status: status, stdout: pair.0, stderr: pair.1))
+}
+
+pub fn output_with_input(self: command, data: bytes) -> result[command_output, io_error@std/io] using (io) {
+  let piped_cmd = self with { stdin: piped(), stdout: piped(), stderr: piped() };
+  let ch = piped_cmd.spawn()?;
+  let pair = communicate_pipes@std/sys/process(ch.stdin.unwrap().file, ch.stdout.unwrap().file,
+    ch.stderr.unwrap().file, data).or_io_error@std/io(ch.handle.label)?;
+  let status = ch.wait()?;
+  ok(value: command_output(status: status, stdout: pair.0, stderr: pair.1))
+}
+
+pub fn combined_output(self: command) -> result[command_output, io_error@std/io] using (io) {
+  let piped_cmd = self with { stdout: piped(), stderr: merge_with_stdout() };
+  let ch = piped_cmd.spawn()?;
+  match ch.stdin { some(w) => { w.close(); 0 }, none() => 0 };
+  let out = ch.stdout.unwrap().read_all()?;
+  let status = ch.wait()?;
+  ok(value: command_output(status: status, stdout: out, stderr: ""))
 }
 
 pub fn measure(self: command) -> result[program_usage, io_error@std/io] using (io) {

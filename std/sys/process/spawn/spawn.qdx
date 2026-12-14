@@ -178,7 +178,7 @@ target os {
       -> result[option[pipe_fds], spawn_failure@std/sys/process/types] {
       match spec {
         stdio_piped() => ok(value: some(value: open_pipe(step)?)),
-        stdio_inherit() | stdio_null() | stdio_file(_) => ok(value: none())
+        stdio_inherit() | stdio_null() | stdio_file(_) | stdio_merge_stdout() => ok(value: none())
       }
     }
 
@@ -251,7 +251,8 @@ target os {
             close_fd(fds.read_fd)
           },
           none() => 0
-        }
+        },
+        stdio_merge_stdout() => 0
       }
     }
 
@@ -285,19 +286,21 @@ target os {
             close_fd(fds.write_fd)
           },
           none() => 0
-        }
+        },
+        stdio_merge_stdout() => dup_or_fail(write_fd, fd_stdout@std/os/linux, fd, target)
       }
     }
 
     record prepared_env { entries: list[bytes], ptrs: bytes, raw_ptr: i64 }
 
-    fn prepare_env(mode: env_spec@std/sys/process/types, overrides: list[env_entry@std/sys/process/types]) -> prepared_env using (io) {
+    fn prepare_env(mode: env_spec@std/sys/process/types, removed: list[bytes], overrides: list[env_entry@std/sys/process/types])
+      -> prepared_env using (io) {
       match mode {
         env_inherit() =>
-          if overrides.len() == 0 {
+          if removed.len() == 0 and overrides.len() == 0 {
             prepared_env(entries: [], ptrs: "", raw_ptr: environment_addr@std/os/linux())
           } else {
-            let merged = merge_env_entries@std/sys/process/types(environment_variables@std/sys/process/system(), overrides);
+            let merged = merge_env_entries@std/sys/process/types(environment_variables@std/sys/process/system(), removed, overrides);
             let strs = merged.mapped(|e| e.name ++ "=" ++ e.value);
             let ptrs = strs.pointer_array();
             prepared_env(entries: strs, ptrs: ptrs, raw_ptr: raw_number_of(raw_addr(ptrs)))
@@ -338,7 +341,7 @@ target os {
         lt_image(_, name) => name
       };
       let argv = cons(head: argv0, tail: arguments).pointer_array();
-      let env = prepare_env(options.env_mode, options.env);
+      let env = prepare_env(options.env_mode, options.env_remove, options.env);
       let pid = kernel_call@std/os/linux(sys_fork@std/os/linux, 0, 0, 0);
       if pid < 0 {
         close_fd(err_pipe.read_fd); close_fd(err_pipe.write_fd);
@@ -443,7 +446,7 @@ target os {
     fn open_win_pipe(step: child_step@std/sys/process/types) -> result[win_pipe, spawn_failure@std/sys/process/types] using (io) {
       let r_at = raw_addr(raw_alloc(word_size@core/machine));
       let w_at = raw_addr(raw_alloc(word_size@core/machine));
-      let ok_made = CreatePipe@std/os/windows(r_at, w_at, no_pointer(), u32(0));
+      let ok_made = CreatePipe@std/os/windows(r_at, w_at, no_pointer(), u32(65536));
       if ok_made == u32(0) {
         err(error: spawn_failure@std/sys/process/types(step: step, failure: failure_of_error@std/sys/process/types(RtlGetLastWin32Error@std/os/windows())))
       } else {
@@ -476,12 +479,15 @@ target os {
           SetHandleInformation@std/os/windows(p.read_handle, u32(handle_flag_inherit), u32(handle_flag_inherit));
           SetHandleInformation@std/os/windows(p.write_handle, u32(handle_flag_inherit), u32(0));
           ok(value: prepared_stream(child_handle: p.read_handle, parent_file: some(value: file@std/sys/fs(handle: p.write_handle))))
-        }
+        },
+        stdio_merge_stdout() =>
+          ok(value: prepared_stream(child_handle: inheritable(standard_input@std/sys/fs().handle).or_step@std/sys/process/types(step)?,
+            parent_file: none()))
       }
     }
 
-    fn prepare_output(spec: stdio_spec@std/sys/process/types, standard: file@std/sys/fs, step: child_step@std/sys/process/types)
-      -> result[prepared_stream, spawn_failure@std/sys/process/types] using (io) {
+    fn prepare_output(spec: stdio_spec@std/sys/process/types, standard: file@std/sys/fs, merge_target: i64,
+      step: child_step@std/sys/process/types) -> result[prepared_stream, spawn_failure@std/sys/process/types] using (io) {
       match spec {
         stdio_inherit() =>
           ok(value: prepared_stream(child_handle: inheritable(standard.handle).or_step@std/sys/process/types(step)?, parent_file: none())),
@@ -498,7 +504,9 @@ target os {
           SetHandleInformation@std/os/windows(p.write_handle, u32(handle_flag_inherit), u32(handle_flag_inherit));
           SetHandleInformation@std/os/windows(p.read_handle, u32(handle_flag_inherit), u32(0));
           ok(value: prepared_stream(child_handle: p.write_handle, parent_file: some(value: file@std/sys/fs(handle: p.read_handle))))
-        }
+        },
+        stdio_merge_stdout() =>
+          ok(value: prepared_stream(child_handle: inheritable(merge_target).or_step@std/sys/process/types(step)?, parent_file: none()))
       }
     }
 
@@ -523,12 +531,13 @@ target os {
       body ++ "\x00\x00"
     }
 
-    fn env_block_pointer(mode: env_spec@std/sys/process/types, overrides: list[env_entry@std/sys/process/types]) -> (bytes, pointer) using (io) {
+    fn env_block_pointer(mode: env_spec@std/sys/process/types, removed: list[bytes], overrides: list[env_entry@std/sys/process/types])
+      -> (bytes, pointer) using (io) {
       match mode {
         env_inherit() =>
-          if overrides.len() == 0 { ("", no_pointer()) }
+          if removed.len() == 0 and overrides.len() == 0 { ("", no_pointer()) }
           else {
-            let block = env_block_bytes(merge_env_entries@std/sys/process/types(environment_variables@std/sys/process/system(), overrides));
+            let block = env_block_bytes(merge_env_entries@std/sys/process/types(environment_variables@std/sys/process/system(), removed, overrides));
             (block, raw_addr(block))
           },
         env_clear() =>
@@ -564,20 +573,20 @@ target os {
     fn spawn_win(application: bytes, command_line: bytes, options: spawn_options@std/sys/process/types)
       -> result[spawned_child@std/sys/process/types, spawn_failure@std/sys/process/types] using (io) {
       let in_s = prepare_stdin(options.stdin)?;
-      match prepare_output(options.stdout, standard_output@std/sys/fs(), output_step@std/sys/process/types()) {
+      match prepare_output(options.stdout, standard_output@std/sys/fs(), standard_output@std/sys/fs().handle, output_step@std/sys/process/types()) {
         err(e) => {
           closed(in_s.child_handle);
           close_parent_file(in_s.parent_file);
           err(error: e)
         },
-        ok(out_s) => match prepare_output(options.stderr, standard_error@std/sys/fs(), error_step@std/sys/process/types()) {
+        ok(out_s) => match prepare_output(options.stderr, standard_error@std/sys/fs(), out_s.child_handle, error_step@std/sys/process/types()) {
           err(e) => {
             closed(in_s.child_handle); close_parent_file(in_s.parent_file);
             closed(out_s.child_handle); close_parent_file(out_s.parent_file);
             err(error: e)
           },
           ok(err_s) => {
-            let env_pair = env_block_pointer(options.env_mode, options.env);
+            let env_pair = env_block_pointer(options.env_mode, options.env_remove, options.env);
             let started_child = match directory_checked(options.directory) {
               err(e) => err(error: e),
               ok(_) => started(application, command_line, env_pair.1, options.directory,
@@ -622,7 +631,7 @@ target os {
       };
       let opts = spawn_options@std/sys/process/types(directory: none(), stdin: stdio_inherit@std/sys/process/types(),
         stdout: stdio_inherit@std/sys/process/types(), stderr: stdio_inherit@std/sys/process/types(),
-        env_mode: env_inherit@std/sys/process/types(), env: []);
+        env_mode: env_inherit@std/sys/process/types(), env: [], env_remove: []);
       match spawn_win(program.path, command_line, opts) {
         err(e) => e.failure,
         ok(started_child) => match started_child.child.wait_exit@std/sys/process/wait() {
