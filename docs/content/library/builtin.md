@@ -99,5 +99,5 @@ In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer ve
 | `b.read_simd[V](offset: i64)` | `V` | 32 bytes loaded little-endian from `b` at `offset` as any 256-bit SIMD type `V`. `V` is an `explicit` type parameter. |
 | `v.as_simd[U]()` | `U` | Zero-cost bitcast from any 256-bit SIMD vector `v` to another SIMD type `U`. `U` is an `explicit` type parameter. |
 | `x.splat()` | matching SIMD vector | A 256-bit SIMD vector with every lane set to `x` (`u8` → `u8x32`, ..., `i64` → `i64x4`). |
-| `u32x8_from(a0..a7)`, `i32x8_from(a0..a7)` | `u32x8`, `i32x8` | Pack 8 scalar 32-bit lanes into a 256-bit vector. |
-| `u64x4_from(a0..a3)`, `i64x4_from(a0..a3)` | `u64x4`, `i64x4` | Pack 4 scalar 64-bit lanes into a 256-bit vector. |
+| `u32x8_from@std/arch/simd(a0..a7)`, `i32x8_from@std/arch/simd(a0..a7)` | `u32x8`, `i32x8` | Pack 8 scalar 32-bit lanes into a 256-bit vector. |
+| `u64x4_from@std/arch/simd(a0..a3)`, `i64x4_from@std/arch/simd(a0..a3)` | `u64x4`, `i64x4` | Pack 4 scalar 64-bit lanes into a 256-bit vector. |
