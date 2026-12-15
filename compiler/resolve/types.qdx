@@ -1,0 +1,494 @@
+union type_kind { k_world(), k_record(), k_union(), k_trait() }
+
+record type_entry { kind: type_kind, public: bool, module: string }
+
+record type_found { identity: string, kind: type_kind, public: bool, module: string }
+
+record type_resolver {
+  kinds: map[string, type_entry], module: string, program_module: string, prelude: map[string, string]
+}
+
+fn in_type_module(self: type_resolver, module: string) -> type_resolver {
+  self with { module: module }
+}
+
+fn add_record_types(self: program@compiler/source, records: list[record_decl@compiler/source],
+  kinds: map[string, type_entry]) -> map[string, type_entry] {
+  match records {
+    nil() => kinds,
+    cons(head, tail) => self.add_record_types(tail,
+      kinds.with_first_entry(head.name,
+        type_entry(kind: k_record(), public: self.is_public(head.name), module: head.at.file.module_of@compiler/source())))
+  }
+}
+
+fn add_union_types(self: program@compiler/source, unions: list[union_decl@compiler/source],
+  kinds: map[string, type_entry]) -> map[string, type_entry] {
+  match unions {
+    nil() => kinds,
+    cons(head, tail) => self.add_union_types(tail,
+      kinds.with_first_entry(head.name,
+        type_entry(kind: k_union(), public: self.is_public(head.name), module: head.at.file.module_of@compiler/source())))
+  }
+}
+
+fn add_world_types(self: program@compiler/source, worlds: list[world_decl@compiler/source],
+  kinds: map[string, type_entry]) -> map[string, type_entry] {
+  match worlds {
+    nil() => kinds,
+    cons(head, tail) => {
+      let public = self.is_public(head.name);
+      let module = head.at.file.module_of@compiler/source();
+      let union_entry = type_entry(kind: k_union(), public: public, module: module);
+      self.add_world_types(tail,
+        kinds
+          .with_first_entry(head.name, type_entry(kind: k_world(), public: public, module: module))
+          .with_first_entry(head.name.with_suffix@compiler/source("change"), union_entry)
+          .with_first_entry(head.name.with_suffix@compiler/source("part"), union_entry))
+    }
+  }
+}
+
+fn add_trait_types(self: program@compiler/source, traits: list[trait_decl@compiler/source],
+  kinds: map[string, type_entry]) -> map[string, type_entry] {
+  match traits {
+    nil() => kinds,
+    cons(head, tail) => self.add_trait_types(tail,
+      kinds.with_first_entry(head.name,
+        type_entry(kind: k_trait(), public: self.is_public(head.name), module: head.at.file.module_of@compiler/source())))
+  }
+}
+
+fn program_type_entries(self: program@compiler/source) -> map[string, type_entry] {
+  self.add_trait_types(self.traits,
+    self.add_world_types(self.worlds,
+      self.add_union_types(self.unions,
+        self.add_record_types(self.records, empty_map()))))
+}
+
+fn type_in(self: type_resolver, identity: string, module: string) -> option[type_found] {
+  match self.kinds.value_of(identity) {
+    none() => none(),
+    some(entry) =>
+      if entry.module != module { none() }
+      else {
+        some(value: type_found(identity: identity, kind: entry.kind, public: entry.public, module: module))
+      }
+  }
+}
+
+fn public_type_in(self: type_resolver, identity: string, module: string) -> option[type_found] {
+  match self.type_in(identity, module) {
+    none() => none(),
+    some(value) => if value.public { some(value: value) } else { none() }
+  }
+}
+
+fn resolved_type(self: type_resolver, at: pos@compiler/source, name: string) -> option[type_found] {
+  if name.has_address@compiler/source() {
+    let path = name.address_part@compiler/source();
+    let bare = name.bare_name@compiler/source();
+    if path.is_language_module@compiler/source() and self.prelude.value_of(bare) == some(value: path) {
+      language_addressed@compiler/report(at, bare)
+    };
+    match self.type_in(path.identity_in@compiler/source(self.program_module, bare), path) {
+      none() => fail@compiler/report(at, "'" ++ bare ++ "' is not declared in " ++ path),
+      some(value) =>
+        if value.public or path == self.module { some(value: value) }
+        else { fail@compiler/report(at, "'" ++ bare ++ "' in " ++ path ++ " is not pub") }
+    }
+  } else {
+    match self.type_in(self.module.identity_in@compiler/source(self.program_module, name), self.module) {
+      some(value) => some(value: value),
+      none() => match self.prelude.value_of(name) {
+        some(mod) => self.public_type_in(mod.identity_in@compiler/source(self.program_module, name), mod),
+        none() => none()
+      }
+    }
+  }
+}
+
+fn type_candidates(self: list[map_entry[string, type_entry]], name: string, own: string) -> list[string] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let module = head.value.module;
+      let later = tail.type_candidates(name, own);
+      if head.key.bare_name@compiler/source() == name and head.value.public and module != own
+        and head.key.has_address@compiler/source() and not module.is_language_module@compiler/source()
+        and not module.is_privileged_address@compiler/source() {
+        cons(head: name ++ address_mark@compiler/source ++ module, tail: later)
+      } else { later }
+    }
+  }
+}
+
+fn type_suggestion(self: type_resolver, name: string) -> string {
+  match self.kinds.entries().type_candidates(name, self.module) {
+    nil() => "",
+    cons(head, tail) => if tail.len() == 0 { ". Did you mean " ++ head ++ "?" } else { "" }
+  }
+}
+
+fn resolve_trait(self: type_resolver, at: pos@compiler/source, raw: string) -> type_found {
+  let s = raw.unpack_site@compiler/source(at);
+  let not_a_trait = "'" ++ s.name ++ "' is not a trait";
+  match self.resolved_type(s.at, s.name) {
+    none() => fail@compiler/report(s.at, not_a_trait),
+    some(value) => match value.kind {
+      k_trait() => value,
+      k_world() | k_record() | k_union() => fail@compiler/report(s.at, not_a_trait)
+    }
+  }
+}
+
+fn resolve_trait_names(self: type_resolver, at: pos@compiler/source, names: list[string]) -> list[string] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: self.resolve_trait(at, head).identity, tail: self.resolve_trait_names(at, tail))
+  }
+}
+
+fn resolve_constraints(self: type_resolver, at: pos@compiler/source,
+  constraints: list[type_constraint@compiler/source]) -> list[type_constraint@compiler/source] {
+  match constraints {
+    nil() => [],
+    cons(head, tail) => cons(
+      head: type_constraint@compiler/source(param: head.param, trait: self.resolve_trait(at, head.trait).identity),
+      tail: self.resolve_constraints(at, tail))
+  }
+}
+
+fn resolve_type(self: type_resolver, at: pos@compiler/source, t: ty@compiler/source) -> ty@compiler/source {
+  match t {
+    t_record(raw, args) => {
+      let s = raw.unpack_site@compiler/source(at);
+      match self.resolved_type(s.at, s.name) {
+        none() => {
+          let suggestion = self.type_suggestion(s.name);
+          fail@compiler/report(s.at, "unknown type '" ++ s.name ++ "'" ++ (if suggestion.len() > 0 { suggestion }
+            else { ". Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds" }))
+        },
+        some(named) => match named.kind {
+          k_world() =>
+            if args.len() > 0 { fail@compiler/report(s.at, "'" ++ s.name ++ "' is a world and takes no type arguments") }
+            else { t_world(name: named.identity) },
+          k_record() => t_record(name: named.identity, args: self.resolve_types(at, args)),
+          k_union() => t_union(name: named.identity, args: self.resolve_types(at, args)),
+          k_trait() => fail@compiler/report(s.at, "'" ++ s.name ++ "' is a trait, not a type. Use it as a constraint like [T: "
+            ++ s.name ++ "]")
+        }
+      }
+    },
+    t_union(name, args) => t_union(name: name, args: self.resolve_types(at, args)),
+    t_fn(params, ret) => t_fn(params: self.resolve_types(at, params), ret: self.resolve_type(at, ret)),
+    t_poly_fn(type_params, constraints, params, ret) =>
+      t_poly_fn(type_params: type_params, constraints: self.resolve_constraints(at, constraints),
+        params: self.resolve_types(at, params), ret: self.resolve_type(at, ret)),
+    t_vec(elem) => t_vec(elem: self.resolve_type(at, elem)),
+    t_tuple(items) => t_tuple(items: self.resolve_types(at, items)),
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer()
+      | t_world(_) | t_param(_) | t_simd(_) => t
+  }
+}
+
+fn resolve_types(self: type_resolver, at: pos@compiler/source, types: list[ty@compiler/source]) -> list[ty@compiler/source] {
+  match types {
+    nil() => [],
+    cons(head, tail) => cons(head: self.resolve_type(at, head), tail: self.resolve_types(at, tail))
+  }
+}
+
+fn resolve_opt_type(self: type_resolver, at: pos@compiler/source, t: option[ty@compiler/source])
+  -> option[ty@compiler/source] {
+  match t {
+    none() => none(),
+    some(value) => some(value: self.resolve_type(at, value))
+  }
+}
+
+fn resolve_params(self: type_resolver, params: list[param@compiler/source]) -> list[param@compiler/source] {
+  match params {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { type: self.resolve_type(head.at, head.type) },
+      tail: self.resolve_params(tail))
+  }
+}
+
+fn resolve_records_types(self: type_resolver, records: list[record_decl@compiler/source])
+  -> list[record_decl@compiler/source] {
+  match records {
+    nil() => [],
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      cons(head: head with { fields: here.resolve_params(head.fields) }, tail: self.resolve_records_types(tail))
+    }
+  }
+}
+
+fn resolve_cases_types(self: type_resolver, cases: list[case_decl@compiler/source]) -> list[case_decl@compiler/source] {
+  match cases {
+    nil() => [],
+    cons(head, tail) => cons(head: head with { fields: self.resolve_params(head.fields) },
+      tail: self.resolve_cases_types(tail))
+  }
+}
+
+fn resolve_unions_types(self: type_resolver, unions: list[union_decl@compiler/source])
+  -> list[union_decl@compiler/source] {
+  match unions {
+    nil() => [],
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      cons(head: head with { cases: here.resolve_cases_types(head.cases) }, tail: self.resolve_unions_types(tail))
+    }
+  }
+}
+
+fn component_identity(self: type_resolver, at: pos@compiler/source, name: string) -> string {
+  match self.resolved_type(at, name) {
+    none() => name,
+    some(value) => value.identity
+  }
+}
+
+fn component_identities(self: type_resolver, at: pos@compiler/source, names: list[string]) -> list[string] {
+  match names {
+    nil() => [],
+    cons(head, tail) => cons(head: self.component_identity(at, head), tail: self.component_identities(at, tail))
+  }
+}
+
+fn resolve_worlds_types(self: type_resolver, worlds: list[world_decl@compiler/source])
+  -> list[world_decl@compiler/source] {
+  match worlds {
+    nil() => [],
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      cons(head: head with {
+        components: here.component_identities(head.at, head.components),
+        list_type: here.component_identity(head.at, head.list_type)
+      }, tail: self.resolve_worlds_types(tail))
+    }
+  }
+}
+
+fn resolve_ambients_types(self: type_resolver, ambients: list[ambient_decl@compiler/source])
+  -> list[ambient_decl@compiler/source] {
+  match ambients {
+    nil() => [],
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      cons(head: head with { type: here.resolve_type(head.at, head.type) }, tail: self.resolve_ambients_types(tail))
+    }
+  }
+}
+
+fn resolve_derived_needs(self: type_resolver, at: pos@compiler/source, derived: option[derived_body@compiler/source])
+  -> option[derived_body@compiler/source] {
+  match derived {
+    none() => none(),
+    some(d) => some(value: d with { needs: self.resolve_trait_names(at, d.needs) })
+  }
+}
+
+fn resolve_trait_funcs_types(self: type_resolver, funcs: list[trait_func@compiler/source])
+  -> list[trait_func@compiler/source] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => cons(head: head with {
+      constraints: self.resolve_constraints(head.at, head.constraints),
+      params: self.resolve_params(head.params),
+      ret: self.resolve_type(head.at, head.ret),
+      derived: self.resolve_derived_needs(head.at, head.derived)
+    }, tail: self.resolve_trait_funcs_types(tail))
+  }
+}
+
+fn resolve_traits_types(self: type_resolver, traits: list[trait_decl@compiler/source])
+  -> list[trait_decl@compiler/source] {
+  match traits {
+    nil() => [],
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      cons(head: head with {
+        funcs: here.resolve_trait_funcs_types(head.funcs),
+        members: here.resolve_types(head.at, head.members)
+      }, tail: self.resolve_traits_types(tail))
+    }
+  }
+}
+
+record impl_rename { name: string, trait_id: string }
+
+record resolved_impl_funcs { funcs: list[impl_func@compiler/source], renames: map[string, impl_rename] }
+
+fn resolve_impl_funcs(self: type_resolver, trait: type_found, for_type: ty@compiler/source,
+  funcs: list[impl_func@compiler/source], renames: map[string, impl_rename]) -> resolved_impl_funcs {
+  match funcs {
+    nil() => resolved_impl_funcs(funcs: [], renames: renames),
+    cons(head, tail) => {
+      let trait_name = trait.module.declared_identity@compiler/source(self.program_module, head.written, trait.public);
+      let new_name = trait_name.impl_label@compiler/source(for_type);
+      let next_renames = renames.with_entry(head.name, impl_rename(name: new_name, trait_id: trait.identity));
+      let more = self.resolve_impl_funcs(trait, for_type, tail, next_renames);
+      resolved_impl_funcs(
+        funcs: cons(head: impl_func@compiler/source(written: head.written, name: new_name), tail: more.funcs),
+        renames: more.renames)
+    }
+  }
+}
+
+record resolved_impls { impls: list[impl_decl@compiler/source], renames: map[string, impl_rename] }
+
+fn resolve_impls_types(self: type_resolver, impls: list[impl_decl@compiler/source],
+  renames: map[string, impl_rename]) -> resolved_impls {
+  match impls {
+    nil() => resolved_impls(impls: [], renames: renames),
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      let trait = here.resolve_trait(head.at, head.trait);
+      let for_type = here.resolve_type(head.at, head.for_type);
+      let constraints = here.resolve_constraints(head.at, head.constraints);
+      let parts = here.resolve_impl_funcs(trait, for_type, head.funcs, renames);
+      let more = self.resolve_impls_types(tail, parts.renames);
+      resolved_impls(
+        impls: cons(head: head with {
+          trait: trait.identity,
+          constraints: constraints,
+          for_type: for_type,
+          funcs: parts.funcs
+        }, tail: more.impls),
+        renames: more.renames)
+    }
+  }
+}
+
+record resolved_funcs_state {
+  funcs: list[func@compiler/source], public: map[string, bool], renamed: map[string, string]
+}
+
+fn resolve_funcs_types(self: type_resolver, funcs: list[func@compiler/source], externs: list[string],
+  impl_renames: map[string, impl_rename], state: resolved_funcs_state) -> resolved_funcs_state {
+  match funcs {
+    nil() => state with { funcs: state.funcs.reversed() },
+    cons(head, tail) => {
+      let here = self.in_type_module(head.at.file.module_of@compiler/source());
+      let resolved_constraints = here.resolve_constraints(head.at, head.constraints);
+      let resolved_params = here.resolve_params(head.params);
+      let resolved_ret = here.resolve_type(head.at, head.ret);
+      match head.impl_of {
+        some(_) => match impl_renames.value_of(head.name) {
+          some(ren) => self.resolve_funcs_types(tail, externs, impl_renames, state with {
+            funcs: cons(head: head with {
+              name: ren.name, impl_of: some(value: ren.trait_id),
+              constraints: resolved_constraints, params: resolved_params, ret: resolved_ret
+            }, tail: state.funcs)
+          }),
+          none() => self.resolve_funcs_types(tail, externs, impl_renames, state with {
+            funcs: cons(head: head with {
+              constraints: resolved_constraints, params: resolved_params, ret: resolved_ret
+            }, tail: state.funcs)
+          })
+        },
+        none() => match head.test {
+          some(t) => {
+            let subject = match state.renamed.value_of(t.subject) {
+              some(s) => s,
+              none() => t.subject
+            };
+            self.resolve_funcs_types(tail, externs, impl_renames, state with {
+              funcs: cons(head: head with {
+                constraints: resolved_constraints, params: resolved_params, ret: resolved_ret,
+                test: some(value: t with { subject: subject })
+              }, tail: state.funcs)
+            })
+          },
+          none() => {
+            let new_name = if externs.contains(head.name) { head.name }
+              else { head.name.unlabelled@compiler/source().labelled_by_self@compiler/source(resolved_params) };
+            let next_public = if new_name != head.name and state.public.value_of(head.name) == some(value: true) {
+              state.public.with_entry(new_name, true)
+            } else { state.public };
+            let next_renamed = if new_name != head.name {
+              state.renamed.with_entry(head.name, new_name)
+            } else { state.renamed };
+            self.resolve_funcs_types(tail, externs, impl_renames, resolved_funcs_state(
+              funcs: cons(head: head with {
+                name: new_name, constraints: resolved_constraints, params: resolved_params, ret: resolved_ret
+              }, tail: state.funcs),
+              public: next_public, renamed: next_renamed))
+          }
+        }
+      }
+    }
+  }
+}
+
+const derived_family_mark = "#"
+
+fn is_derived_family(self: trait_decl@compiler/source) -> bool {
+  self.name.starts_at(derived_family_mark, 0)
+}
+
+fn typed_self(self: func@compiler/source) -> option[ty@compiler/source] {
+  match self.impl_of {
+    some(_) => none(),
+    none() => match self.params {
+      nil() => none(),
+      cons(first, _) => if first.name == self_param@compiler/source { some(value: first.type) } else { none() }
+    }
+  }
+}
+
+record got_family { funcs: list[func@compiler/source], impls: list[impl_decl@compiler/source] }
+
+fn family_member(self: got_family, f: func@compiler/source, families: map[string, trait_decl@compiler/source])
+  -> got_family {
+  let kept = got_family(funcs: cons(head: f, tail: self.funcs), impls: self.impls);
+  match f.typed_self() {
+    none() => kept,
+    some(own) => match families.value_of(f.name.unlabelled@compiler/source()) {
+      none() => kept,
+      some(family) => {
+        let derived = f.name.unlabelled@compiler/source();
+        let name = derived.self_label@compiler/source(own);
+        let part = impl_func@compiler/source(written: derived.bare_name@compiler/source(), name: name);
+        got_family(funcs: cons(head: f with { name: name, impl_of: some(value: family.name) }, tail: self.funcs),
+          impls: cons(head: impl_decl@compiler/source(at: f.at, trait: family.name, type_params: own.params_in_order(),
+            constraints: [], for_type: own, funcs: [part]), tail: self.impls))
+      }
+    }
+  }
+}
+
+fn with_derived_families(self: program@compiler/source) -> program@compiler/source {
+  let families = self.traits.folded(empty_map(), |m, t| if not t.is_derived_family() { m } else {
+    match t.funcs {
+      nil() => m,
+      cons(derived, _) => m.with_entry(derived.name, t)
+    }
+  });
+  if families.entries() == [] { self }
+  else {
+    let got = self.funcs.folded(got_family(funcs: [], impls: self.impls), |g, f| g.family_member(f, families));
+    self with { funcs: got.funcs.reversed(), impls: got.impls }
+  }
+}
+
+fn with_types_resolved(self: program@compiler/source, tr: type_resolver) -> program@compiler/source {
+  let impls_res = tr.resolve_impls_types(self.impls, empty_map());
+  let funcs_res = tr.resolve_funcs_types(self.funcs, self.externs, impls_res.renames,
+    resolved_funcs_state(funcs: [], public: self.public, renamed: empty_map()));
+  let typed = self with {
+    records: tr.resolve_records_types(self.records),
+    unions: tr.resolve_unions_types(self.unions),
+    worlds: tr.resolve_worlds_types(self.worlds),
+    ambients: tr.resolve_ambients_types(self.ambients),
+    traits: tr.resolve_traits_types(self.traits),
+    impls: impls_res.impls,
+    funcs: funcs_res.funcs,
+    public: funcs_res.public
+  };
+  typed.with_derived_families().with_all_world_impls(tr, typed.worlds)
+}

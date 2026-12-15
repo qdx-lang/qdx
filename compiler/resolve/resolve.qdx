@@ -2,7 +2,8 @@ record place { module: string, public: bool }
 
 record resolver {
   places: ordered_map@std/collections/ordered_map[string, place], builtins: map[string, bool], module: string, program_module: string, type_params: list[string],
-  case_names: map[string, bool], elsewhere: map[string, list[string]], prelude: map[string, string], templates: map[string, i64]
+  case_names: map[string, bool], elsewhere: map[string, list[string]], prelude: map[string, string], templates: map[string, i64],
+  types: type_resolver
 }
 
 fn refused_elsewhere(self: resolver, at: pos@compiler/source, identity: string) -> i64 {
@@ -194,7 +195,7 @@ fn builtin_names(self: list[signature@compiler/check/builtins], names: map[strin
 }
 
 fn in_module(self: resolver, module: string) -> resolver {
-  self with { module: module }
+  self with { module: module, types: self.types.in_type_module(module) }
 }
 
 fn place_in(self: resolver, identity: string, module: string) -> option[place] {
@@ -291,7 +292,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[string]) -> 
   let at = self.at;
   match self.kind {
     e_var(name) => self with { kind: e_var(name: r.variable_resolved(at, name, bound)) },
-    e_fn_ref(name, type_args) => self with { kind: e_fn_ref(name: r.variable_resolved(at, name, bound), type_args: type_args) },
+    e_fn_ref(name, type_args) => self with { kind: e_fn_ref(name: r.variable_resolved(at, name, bound), type_args: r.types.resolve_types(at, type_args)) },
     e_binary(op, left, right) =>
       self with { kind: e_binary(op: r.op_resolved(at, op), left: left.resolved_by(r, bound), right: right.resolved_by(r, bound)) },
     e_call(name, type_args, args, dotted, lookup) => {
@@ -303,7 +304,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[string]) -> 
           some(index) => args.args_with_names(index)
         }
       };
-      self with { kind: e_call(name: called, type_args: type_args, args: given.resolved_by(r, bound), dotted: dotted,
+      self with { kind: e_call(name: called, type_args: r.types.resolve_types(at, type_args), args: given.resolved_by(r, bound), dotted: dotted,
         lookup: if dotted and lookup == by_name() { by_type() } else { lookup }) }
     },
     e_closure(params, body, _) => {
@@ -311,7 +312,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[string]) -> 
       self with { kind: e_closure(params: params, body: resolved_body, captures: resolved_body.captures_of(params, bound)) }
     },
     e_make(name, type_args, inits) =>
-      self with { kind: e_make(name: r.name_resolved(at, name), type_args: type_args, inits: inits.resolved_by(r, bound)) },
+      self with { kind: e_make(name: r.name_resolved(at, name), type_args: r.types.resolve_types(at, type_args), inits: inits.resolved_by(r, bound)) },
     e_list(items, empty, item) => self with { kind: e_list(items: items.resolved_by(r, bound),
       empty: r.name_resolved(at, empty), item: r.name_resolved(at, item)) },
     e_try(operand, names) => self with { kind: e_try(operand: operand.resolved_by(r, bound),
@@ -385,13 +386,13 @@ fn stmts_resolved(self: resolver, bound: list[string], remaining: list[stmt@comp
     nil() => block(stmts: done.reversed(), result: result.resolved_by(self, bound)),
     cons(head, tail) => match head {
       s_let(at, name, annotation, value) => self.stmts_resolved(cons(head: name, tail: bound), tail,
-        cons(head: s_let(at: at, name: name, annotation: annotation,
+        cons(head: s_let(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation),
           value: value.resolved_by(self, bound)), tail: done), result),
       s_let_mut(at, name, annotation, value) => self.stmts_resolved(cons(head: name, tail: bound), tail,
-        cons(head: s_let_mut(at: at, name: name, annotation: annotation,
+        cons(head: s_let_mut(at: at, name: name, annotation: self.types.resolve_opt_type(at, annotation),
           value: value.resolved_by(self, bound)), tail: done), result),
       s_let_tuple(at, pat, annotation, value) => self.stmts_resolved(pat.let_pattern_names() ++ bound, tail,
-        cons(head: s_let_tuple(at: at, pat: pat, annotation: annotation,
+        cons(head: s_let_tuple(at: at, pat: pat, annotation: self.types.resolve_opt_type(at, annotation),
           value: value.resolved_by(self, bound)), tail: done), result),
       s_expr(value) => self.stmts_resolved(bound, tail,
         cons(head: s_expr(value: value.resolved_by(self, bound)), tail: done), result),
@@ -778,26 +779,29 @@ fn with_builtin_types(self: map[string, bool], names: list[string]) -> map[strin
 }
 
 pub fn with_names_resolved(self: program@compiler/source, program_module: string) -> named {
-  let r = resolver(places: self.program_places(),
+  let prelude = prelude_table@compiler/source();
+  let tr = type_resolver(kinds: self.program_type_entries(), module: program_module, program_module: program_module, prelude: prelude);
+  let typed = self.with_types_resolved(tr);
+  let r = resolver(places: typed.program_places(),
     builtins: builtin_signatures@compiler/check/builtins([]).builtin_names(empty_map())
       .with_builtin_types(["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f16", "bf16", "f32", "f64"]),
-    module: program_module, program_module: program_module, type_params: [], case_names: self.program_case_names(),
-    elsewhere: self.elsewhere, prelude: prelude_table@compiler/source(), templates: self.funcs.template_places());
+    module: program_module, program_module: program_module, type_params: [], case_names: typed.program_case_names(),
+    elsewhere: typed.elsewhere, prelude: prelude, templates: typed.funcs.template_places(), types: tr);
   region {
-    r.check_public_funcs(self, self.funcs);
-    r.check_public_records(self, self.records);
-    r.check_public_unions(self, self.unions);
-    r.check_public_worlds(self, self.worlds);
-    r.check_public_ambients(self, self.ambients)
+    r.check_public_funcs(typed, typed.funcs);
+    r.check_public_records(typed, typed.records);
+    r.check_public_unions(typed, typed.unions);
+    r.check_public_worlds(typed, typed.worlds);
+    r.check_public_ambients(typed, typed.ambients)
   };
-  region { r.check_public_traits(self, self.traits) };
-  let resolved = self with {
-    records: r.records_viewed(self.records),
-    unions: r.unions_viewed(self.unions),
-    funcs: r.funcs_resolved(self.funcs),
-    consts: r.consts_resolved(self.consts),
-    traits: r.traits_resolved(self.traits),
-    main_notes: r.main_notes_resolved(self.main_notes)
+  region { r.check_public_traits(typed, typed.traits) };
+  let resolved = typed with {
+    records: r.records_viewed(typed.records),
+    unions: r.unions_viewed(typed.unions),
+    funcs: r.funcs_resolved(typed.funcs),
+    consts: r.consts_resolved(typed.consts),
+    traits: r.traits_resolved(typed.traits),
+    main_notes: r.main_notes_resolved(typed.main_notes)
   };
   named(program: resolved, layers: region { r.check_no_cycles(resolved) })
 }
@@ -809,6 +813,8 @@ fn prelude_test_program(core_source: string, std_source: string, app_source: str
 
 fn prelude_test_resolver(core_source: string, std_source: string, app_source: string) -> resolver {
   let prog = prelude_test_program(core_source, std_source, app_source);
+  let prelude = prelude_table@compiler/source();
+  let tr = type_resolver(kinds: prog.program_type_entries(), module: "app", program_module: "app", prelude: prelude);
   resolver(places: prog.program_places(), builtins: empty_map(), module: "app", program_module: "app", type_params: [],
-    case_names: prog.program_case_names(), elsewhere: prog.elsewhere, prelude: prelude_table@compiler/source(), templates: empty_map())
+    case_names: prog.program_case_names(), elsewhere: prog.elsewhere, prelude: prelude, templates: empty_map(), types: tr)
 }
