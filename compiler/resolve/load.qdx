@@ -1,0 +1,364 @@
+record mod_request { module: string, at: pos@compiler/source }
+
+record dep_walk {
+  triggers: map[string, list[string]],
+  reqs: list[mod_request]
+}
+
+fn with_mod(self: dep_walk, module: string, at: pos@compiler/source) -> dep_walk {
+  if module.len() == 0 or module.is_privileged_address@compiler/source() { self }
+  else { self with { reqs: cons(head: mod_request(module: module, at: at), tail: self.reqs) } }
+}
+
+fn with_mods(self: dep_walk, modules: list[string], at: pos@compiler/source) -> dep_walk {
+  match modules {
+    nil() => self,
+    cons(head, tail) => self.with_mod(head, at).with_mods(tail, at)
+  }
+}
+
+fn with_ref(self: dep_walk, raw: string, at: pos@compiler/source) -> dep_walk {
+  let s = raw.unpack_site@compiler/source(at);
+  if s.name.has_address@compiler/source() {
+    let bare = s.name.bare_name@compiler/source();
+    self.with_mod(s.name.address_part@compiler/source(), s.at with { col: s.at.col + bare.len() })
+  } else {
+    match self.triggers.value_of(s.name) {
+      none() => self,
+      some(mods) => self.with_mods(mods, s.at)
+    }
+  }
+}
+
+fn with_refs(self: dep_walk, names: list[string], at: pos@compiler/source) -> dep_walk {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_ref(head, at).with_refs(tail, at)
+  }
+}
+
+fn with_constraints(self: dep_walk, cs: list[type_constraint@compiler/source], at: pos@compiler/source) -> dep_walk {
+  match cs {
+    nil() => self,
+    cons(head, tail) => self.with_ref(head.trait, at).with_constraints(tail, at)
+  }
+}
+
+fn with_type(self: dep_walk, t: ty@compiler/source, at: pos@compiler/source) -> dep_walk {
+  match t {
+    t_record(raw, args) => self.with_ref(raw, at).with_types(args, at),
+    t_union(raw, args) => self.with_ref(raw, at).with_types(args, at),
+    t_world(raw) => self.with_ref(raw, at),
+    t_vec(elem) => self.with_mod("std/collections/vec", at).with_type(elem, at),
+    t_simd(_) => self.with_mod("std/arch/simd", at),
+    t_float(_) => self.with_mod("std/math", at).with_mod("std/fmt/float", at),
+    t_bytes() => self.with_mod("std/bytes", at).with_mod("std/text/string", at),
+    t_string() => self.with_mod("std/text/string", at),
+    t_char() => self.with_mod("std/text/char", at),
+    t_pointer() => self.with_mod("std/ptr", at),
+    t_fn(params, ret) => self.with_types(params, at).with_type(ret, at),
+    t_poly_fn(_, cs, params, ret) => self.with_constraints(cs, at).with_types(params, at).with_type(ret, at),
+    t_tuple(items) => self.with_types(items, at),
+    t_int(_) | t_bool() | t_never() | t_entity() | t_param(_) => self
+  }
+}
+
+fn with_types(self: dep_walk, types: list[ty@compiler/source], at: pos@compiler/source) -> dep_walk {
+  match types {
+    nil() => self,
+    cons(head, tail) => self.with_type(head, at).with_types(tail, at)
+  }
+}
+
+fn with_opt_type(self: dep_walk, t: option[ty@compiler/source], at: pos@compiler/source) -> dep_walk {
+  match t {
+    none() => self,
+    some(value) => self.with_type(value, at)
+  }
+}
+
+fn with_notes(self: dep_walk, notes: list[note_decl@compiler/source]) -> dep_walk {
+  match notes {
+    nil() => self,
+    cons(head, tail) => {
+      let next = match head.kind {
+        nk_expr(value) => value.deps_in(self),
+        nk_flag() | nk_text(_) | nk_int(_) | nk_bool(_) => self
+      };
+      next.with_notes(tail)
+    }
+  }
+}
+
+fn with_params(self: dep_walk, params: list[param@compiler/source]) -> dep_walk {
+  match params {
+    nil() => self,
+    cons(head, tail) => {
+      let with_t = self.with_type(head.type, head.at).with_notes(head.notes);
+      let with_p = if head.passing == by_template@compiler/source() { with_t.with_mod("std/fmt", head.at) } else { with_t };
+      with_p.with_params(tail)
+    }
+  }
+}
+
+fn with_hiding(self: dep_walk, h: hiding@compiler/source) -> dep_walk {
+  match h.view {
+    none() => self,
+    some(v) => self.with_ref(v.order_trait, v.at)
+  }
+}
+
+fn deps_in(self, w: dep_walk) -> dep_walk derived {
+  self.fold_fields(w, |found, field| {
+    if type_holds[field.type, expr@compiler/source]() { field.value.deps_in(found) } else { found }
+  })
+}
+
+fn deps_in(self: expr@compiler/source, w: dep_walk) -> dep_walk {
+  let at = self.at;
+  match self.kind {
+    e_var(name) => w.with_ref(name, at),
+    e_fn_ref(name, type_args) => w.with_ref(name, at).with_types(type_args, at),
+    e_call(name, type_args, args, _, _) => args.deps_in(w.with_ref(name, at).with_types(type_args, at)),
+    e_make(name, type_args, inits) => inits.deps_in(w.with_ref(name, at).with_types(type_args, at)),
+    e_list(items, _, _) => items.deps_in(w.with_mod("std/collections/list", at)),
+    e_try(operand, _) => operand.deps_in(w.with_mod("std/option", at).with_mod("std/result", at)),
+    e_closure(_, body, _) => body.deps_in(w.with_mod("std/function", at)),
+    e_float(_, _) => w.with_mod("std/math", at).with_mod("std/fmt/float", at),
+    e_bytes(_) => w.with_mod("std/bytes", at).with_mod("std/text/string", at),
+    e_char(_, _) => w.with_mod("std/text/char", at),
+    e_binary(op, left, right) => {
+      let with_op = match op {
+        op_compare(_, _) => w.with_mod("std/cmp", at),
+        op_append(_) => w.with_mod("std/collections/list", at).with_mod("std/bytes", at).with_mod("std/text/string", at),
+        op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_and() | op_or()
+          | op_bit_and() | op_bit_or() | op_bit_xor() | op_shift_left()
+          | op_shift_right() | op_shift_right_zero() => w
+      };
+      right.deps_in(left.deps_in(with_op))
+    },
+    e_assign(name, value) => value.deps_in(w.with_ref(name, at)),
+    e_int(_, _, _) | e_bool(_) => w,
+    others => derived self.deps_in(w)
+  }
+}
+
+fn deps_in(self: ambient_bind@compiler/source, w: dep_walk) -> dep_walk {
+  self.value.deps_in(w.with_ref(self.name, self.at))
+}
+
+fn deps_in(self: block@compiler/source, w: dep_walk) -> dep_walk {
+  self.result.deps_in(self.stmts.deps_in_stmts(w))
+}
+
+fn deps_in_stmts(self: list[stmt@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_stmts(match head {
+      s_let(at, _, annotation, value) | s_let_mut(at, _, annotation, value)
+        | s_let_tuple(at, _, annotation, value) => value.deps_in(w.with_opt_type(annotation, at)),
+      s_expr(value) | s_block(value) => value.deps_in(w)
+    })
+  }
+}
+
+fn deps_in_records(self: list[record_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_records(w.with_params(head.fields).with_hiding(head.hidden).with_notes(head.notes))
+  }
+}
+
+fn deps_in_cases(self: list[case_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_cases(w.with_params(head.fields).with_notes(head.notes))
+  }
+}
+
+fn deps_in_unions(self: list[union_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_unions(head.cases.deps_in_cases(w).with_hiding(head.hidden).with_notes(head.notes))
+  }
+}
+
+fn deps_in_worlds(self: list[world_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_worlds(
+      w.with_mod("std/collections/list", head.at)
+        .with_mod("std/cmp", head.at)
+        .with_mod("std/fmt", head.at)
+        .with_mod("std/test/report", head.at)
+        .with_refs(head.components, head.at))
+  }
+}
+
+fn deps_in_ambients(self: list[ambient_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_ambients(w.with_type(head.type, head.at))
+  }
+}
+
+fn deps_in_trait_funcs(self: list[trait_func@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => {
+      let base = w.with_constraints(head.constraints, head.at).with_params(head.params)
+        .with_type(head.ret, head.at).with_refs(head.ambients, head.at);
+      let with_amb = if head.ambients.len() > 0 { base.with_mod("std/os/sys", head.at) } else { base };
+      let with_der = match head.derived {
+        none() => with_amb,
+        some(d) => d.body.deps_in(with_amb.with_mod("std/reflect", head.at).with_refs(d.needs, head.at))
+      };
+      tail.deps_in_trait_funcs(with_der)
+    }
+  }
+}
+
+fn deps_in_traits(self: list[trait_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_traits(head.funcs.deps_in_trait_funcs(w.with_types(head.members, head.at)))
+  }
+}
+
+fn deps_in_impls(self: list[impl_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_impls(
+      w.with_ref(head.trait, head.at).with_constraints(head.constraints, head.at).with_type(head.for_type, head.at))
+  }
+}
+
+fn deps_in_funcs(self: list[func@compiler/source], include_tests: bool, w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => {
+      let is_test = head.test != none();
+      let with_test = if is_test and include_tests { w.with_mod("std/test/report", head.at) } else { w };
+      let with_sys = if head.name == "main" or head.ambients.len() > 0 { with_test.with_mod("std/os/sys", head.at) } else { with_test };
+      let sig = with_sys.with_constraints(head.constraints, head.at).with_params(head.params)
+        .with_type(head.ret, head.at).with_refs(head.ambients, head.at);
+      tail.deps_in_funcs(include_tests, head.body.deps_in(sig))
+    }
+  }
+}
+
+fn deps_in_consts(self: list[const_decl@compiler/source], w: dep_walk) -> dep_walk {
+  match self {
+    nil() => w,
+    cons(head, tail) => tail.deps_in_consts(head.value.deps_in(w))
+  }
+}
+
+fn module_deps(self: program@compiler/source, triggers: map[string, list[string]], include_tests: bool)
+  -> list[mod_request] {
+  let w0 = dep_walk(triggers: triggers, reqs: []);
+  let w1 = if self.externs.len() > 0 { w0.with_mod("std/os/sys", pos@compiler/source(file: "", line: 0, col: 0)) } else { w0 };
+  let w2 = self.records.deps_in_records(w1);
+  let w3 = self.unions.deps_in_unions(w2);
+  let w4 = self.worlds.deps_in_worlds(w3);
+  let w5 = self.ambients.deps_in_ambients(w4);
+  let w6 = self.traits.deps_in_traits(w5);
+  let w7 = self.impls.deps_in_impls(w6);
+  let w8 = self.funcs.deps_in_funcs(include_tests, w7);
+  let w9 = self.consts.deps_in_consts(w8);
+  w9.with_notes(self.main_notes).reqs.reversed()
+}
+
+fn merge_bool_map(self: map[string, bool], other: map[string, bool]) -> map[string, bool] {
+  other.entries().folded(self, |acc, e| acc.with_entry(e.key, e.value))
+}
+
+fn merge_elsewhere_map(self: map[string, list[string]], other: map[string, list[string]]) -> map[string, list[string]] {
+  other.entries().folded(self, |acc, e| acc.with_entry(e.key, acc.value_of(e.key).unwrap_or([]) ++ e.value))
+}
+
+fn joined_program(self: program@compiler/source, other: program@compiler/source) -> program@compiler/source {
+  program@compiler/source(
+    records: self.records ++ other.records,
+    unions: self.unions ++ other.unions,
+    funcs: self.funcs ++ other.funcs,
+    components: self.components ++ other.components,
+    worlds: self.worlds ++ other.worlds,
+    consts: self.consts ++ other.consts,
+    ambients: self.ambients ++ other.ambients,
+    traits: self.traits ++ other.traits,
+    impls: self.impls ++ other.impls,
+    public: self.public.merge_bool_map(other.public),
+    main_notes: self.main_notes ++ other.main_notes,
+    elsewhere: self.elsewhere.merge_elsewhere_map(other.elsewhere),
+    externs: self.externs ++ other.externs,
+    library_funcs: self.library_funcs ++ other.library_funcs)
+}
+
+record load_state {
+  program_module: string,
+  os: string,
+  triggers: map[string, list[string]],
+  loaded: map[string, bool],
+  world_runtime_loaded: bool,
+  program: program@compiler/source,
+  dirs: list[string],
+  file_paths: list[string]
+}
+
+fn with_world_runtime_if_needed(self: load_state, added: program@compiler/source) -> load_state {
+  if self.world_runtime_loaded or added.worlds.len() == 0 { self }
+  else {
+    let rt = parse_world_runtime@compiler/parse(self.program_module, self.os);
+    self with { world_runtime_loaded: true, program: rt.joined_program(self.program) }
+  }
+}
+
+fn load_loop(self: load_state, queue: list[mod_request]) -> load_state using (bundled_root@compiler/workspace, io) {
+  match queue {
+    nil() => self,
+    cons(head, tail) =>
+      if self.loaded.contains(head.module) { self.load_loop(tail) }
+      else {
+        let m = load_module@compiler/workspace(head.at, head.module, self.program_module, self.os);
+        let more = m.program.module_deps(self.triggers, false);
+        let next = (self with {
+          loaded: self.loaded.with_entry(head.module, true),
+          program: self.program.joined_program(m.program),
+          dirs: self.dirs ++ m.dirs,
+          file_paths: self.file_paths ++ m.file_paths
+        }).with_world_runtime_if_needed(m.program);
+        next.load_loop(more ++ tail)
+      }
+  }
+}
+
+pub record resolved_program {
+  source: loaded_program@compiler/workspace,
+  named: named
+}
+
+pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> resolved_program
+  using (bundled_root@compiler/workspace, io) {
+  let entry = load_root_module@compiler/workspace(program_path, os);
+  let triggers = prelude_loaded_on_use@compiler/source();
+  let include_tests = root != "main";
+  let root_reqs: list[mod_request] = if root.has_address@compiler/source() {
+    [mod_request(module: root.address_part@compiler/source(), at: pos@compiler/source(file: "", line: 0, col: 0))]
+  } else { [] };
+  let initial_reqs = root_reqs ++ entry.program.module_deps(triggers, include_tests);
+  let init = load_state(
+    program_module: entry.module,
+    os: os,
+    triggers: triggers,
+    loaded: empty_map().with_entry(entry.module, true),
+    world_runtime_loaded: false,
+    program: entry.program,
+    dirs: entry.dirs,
+    file_paths: entry.file_paths).with_world_runtime_if_needed(entry.program);
+  let final = init.load_loop(initial_reqs);
+  let named = final.program.with_names_resolved(entry.module);
+  resolved_program(
+    source: loaded_program@compiler/workspace(module: entry.module, files: [], dirs: final.dirs, file_paths: final.file_paths),
+    named: named)
+}
