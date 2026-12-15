@@ -8,7 +8,7 @@ In order of importance:
 
 1. **One uniform project model.** Every project and library has a manifest and a source root; there is no split between "manifest projects" and "manifest-free workspaces".
 2. **AI-first, strict and schema-verifiable.** Formats must have zero syntactic ambiguity for coding agents and standard tooling.
-3. **Clean separation between logical addresses and physical layout.** Directory layout (`src/`, `build/libs/`, `vendor/`) is configuration, never part of a `@module` address.
+3. **Clean separation between logical addresses and physical layout.** Directory layout (`src/`, `target/libs/`, `vendor/`) is configuration, never part of a `@module` address.
 4. **Bit-for-bit reproducible builds.** Given the same sources, `qdx.lock` and `--target`, any machine on any OS produces the exact same executable, byte for byte.
 5. **Explicit over implicit.** Configuration, library pins and compiler identity are visible in files checked into the repository.
 
@@ -31,17 +31,17 @@ Every qdx project and library has a `qdx.json` file at its root.
 {
   "$schema": "qdx.schema.json",
   "name": "qdx_ir",
-  "libs": "build/libs"
+  "libs": "target/libs"
 }
 ```
 
 - `$schema` *(optional)*: Ignored at compile time; lets editors and agents validate `qdx.json` against the published schema.
-- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std` or `build`).
-- `libs` *(optional, default `"build/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
+- `name` *(required)*: The package's module root name (lowercase letters, digits, underscores; cannot be `std`). Because build outputs live under `target/` and logical addresses are decoupled from physical directories, `build` is not reserved.
+- `libs` *(optional, default `"target/libs"`)*: Physical directory where pinned external libraries are copied. Changing this to `"vendor"` or `"deps"` moves where libraries live on disk without changing any code.
 
-Every package's source code always lives in `src/`. This is a fixed project convention, not a manifest setting, so both people and coding agents always know where source files live.
+Every package's source code always lives in `src/`, and build outputs/caches live in the fixed `target/` directory.
 
-`qdx clean` removes build outputs under `build/` while preserving the configured `libs` directory (if it sits inside `build/`).
+`qdx clean` removes build outputs under `target/` while preserving the configured `libs` directory (if it sits inside `target/`).
 
 ### Workspaces (monorepos)
 
@@ -50,15 +50,16 @@ A repository containing multiple programs or libraries (such as `qdx` itself wit
 ```json
 {
   "$schema": "qdx.schema.json",
-  "libs": "build/libs",
+  "libs": "target/libs",
   "members": ["compiler", "tasks", "examples/scores"]
 }
 ```
 
-- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`.
+- **Virtual workspaces only:** A workspace root `qdx.json` declares `"members"` (and optionally `"libs"`) and does not declare `"name"` or have its own `src/`. Every package is an explicit member directory holding its own `qdx.json` (`name`) and `src/`. An entry in `"members"` may end with `/*` (e.g. `"pkgs/*"`, `"cmd/*"`, `"examples/*"`) to include every direct subdirectory containing a `qdx.json`, sorted alphabetically.
 - **Single lockfile and `<libs>/`:** The workspace root owns the single `qdx.lock` and `<libs>/` directory shared by all members, so every member builds with the same pinned compiler and external library set.
 - **No name collisions:** Two workspace members cannot share the same `"name"`, and a member's `"name"` cannot collide with a pinned external library in `qdx.lock`; both are rejected as errors.
 - **Direct sibling resolution:** Members in the same workspace resolve each other directly from each member's `src/` directory without copying into `<libs>/` or pinning in `qdx.lock`. External libraries (outside the workspace) still go through `qdx add`, `<libs>/`, and `qdx.lock`.
+- **Dual executable + library packages:** A package containing `src/main.qdx` can simultaneously be built as an executable and imported as a library (`@<name>/...`) by sibling members or external projects (just as `compiler/` is both the `qdx` binary and `@compiler/...`). Because `qdx` checks and compiles only declarations reachable from the importing program's own `main`, the library package's `main()` is ignored and never collides.
 - **External `qdx add` of a workspace member:** When another repository runs `qdx add` on a member of a workspace, `qdx` also fetches and pins any sibling workspace members that member references as transitive dependencies.
 - **Running from root or inside a member:**
   - From the workspace root: `qdx test` runs tests across all members; `qdx build <member>` and `qdx run <member>` target that member; `qdx verify` checks the shared `qdx.lock`.
