@@ -14,6 +14,34 @@ test declares_finds_functions_types_and_cases_but_not_other_names {
     and not source.declares("panic") and not source.declares("value")
 }
 
+fn method_name_on_line(self: string) -> option[string] {
+  if not self.starts_at("pub fn ", 0) { none() }
+  else {
+    let rest = self.slice(7, self.len());
+    match rest.index_of("(", 0) {
+      none() => none(),
+      some(open) => {
+        let after_open = rest.slice(open + 1, rest.len());
+        if not after_open.starts_at("self:", 0) and not after_open.starts_at("self,", 0) and not after_open.starts_at("self)", 0) {
+          none()
+        } else {
+          let head = rest.slice(0, open);
+          match head.index_of("[", 0) {
+            some(br) => some(value: head.slice(0, br)),
+            none() => some(value: head)
+          }
+        }
+      }
+    }
+  }
+}
+test method_name_on_line_extracts_pub_self_methods {
+  "pub fn len[T](self: list[T]) -> i64 {".method_name_on_line() == some(value: "len")
+    and "pub fn byte_at(self: bytes, i: i64) -> u8 {".method_name_on_line() == some(value: "byte_at")
+    and "pub fn make(x: i64) -> i64 {".method_name_on_line() == none()
+    and "fn helper(self: i64) -> i64 {".method_name_on_line() == none()
+}
+
 fn module_text(path: string) -> string using (io) {
   if not is_directory@std/os(path) { "" } else {
     file_names@std/os(path).unwrap().filtered(|name| name.ends_with(".qdx"))
@@ -27,16 +55,35 @@ fn undeclared_in(self: prelude_module@std/prelude) -> list[string] using (io) {
   else { self.names.filtered(|name| not text.declares(name)).mapped(|name| name ++ "@" ++ self.path) }
 }
 
-fn undeclared_error(names: list[string]) -> option[string] {
-  if names == [] { none() } else { some(value: format("std does not declare {}", names.joined(", "))) }
+fn untriggered_methods_in(self: prelude_module@std/prelude) -> list[string] using (io) {
+  if self.triggers == [] { [] }
+  else {
+    let covered = self.names ++ self.triggers;
+    module_text(self.path).lines().folded([], |acc, line| {
+      match line.method_name_on_line() {
+        none() => acc,
+        some(name) =>
+          if covered.contains(name) or acc.contains(name ++ "@" ++ self.path) { acc }
+          else { cons(head: name ++ "@" ++ self.path, tail: acc) }
+      }
+    })
+  }
 }
-test undeclared_error_lists_every_name_or_stays_quiet {
-  undeclared_error([]) == none()
-    and undeclared_error(["a@std", "std/b"]) == some(value: "std does not declare a@std, std/b")
+
+fn prelude_error(missing: list[string], untriggered: list[string]) -> option[string] {
+  if missing != [] { some(value: format("std does not declare {}", missing.joined(", "))) }
+  else if untriggered != [] { some(value: format("std/prelude misses method triggers for {}", untriggered.joined(", "))) }
+  else { none() }
+}
+test prelude_error_reports_missing_names_or_untriggered_methods {
+  prelude_error([], []) == none()
+    and prelude_error(["a@std", "std/b"], []) == some(value: "std does not declare a@std, std/b")
+    and prelude_error([], ["foo@std/bytes"]) == some(value: "std/prelude misses method triggers for foo@std/bytes")
 }
 
 pub fn check_prelude_is_declared(self: tally@tasks/report) -> tally@tasks/report using (io) {
-  let modules = always_loaded@std/prelude() ++ loaded_on_use@std/prelude();
-  let missing = modules.folded([], |found, m| found ++ m.undeclared_in());
-  self.tallied(report_outcome@tasks/report("std/prelude", undeclared_error(missing)))
+  let all = modules@std/prelude();
+  let missing = all.folded([], |found, m| found ++ m.undeclared_in());
+  let untriggered = all.folded([], |found, m| found ++ m.untriggered_methods_in());
+  self.tallied(report_outcome@tasks/report("std/prelude", prelude_error(missing, untriggered)))
 }

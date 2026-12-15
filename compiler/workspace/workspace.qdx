@@ -131,7 +131,14 @@ fn explicit_addresses_in_files(self: list[list[token@compiler/lex]], uses: list[
   }
 }
 
-fn addresses_in(self: list[token@compiler/lex], prelude: map[string, string], uses: list[address_use]) -> list[address_use] {
+fn triggered_uses(self: map[string, list[string]], key: string, at: pos@compiler/source, uses: list[address_use]) -> list[address_use] {
+  match self.value_of(key) {
+    none() => uses,
+    some(paths) => paths.folded(uses, |acc, path| cons(head: address_use(path: path, at: at), tail: acc))
+  }
+}
+
+fn addresses_in(self: list[token@compiler/lex], prelude: map[string, list[string]], uses: list[address_use]) -> list[address_use] {
   match self {
     nil() => uses,
     cons(head, tail) =>
@@ -139,23 +146,23 @@ fn addresses_in(self: list[token@compiler/lex], prelude: map[string, string], us
         tk_address(path) => tail.addresses_in(prelude, cons(head: address_use(path: path, at: head.at), tail: uses)),
         tk_ident(name) =>
           if tail.starts_with_address() { tail.addresses_in(prelude, uses) }
-          else {
-            match prelude.value_of(name) {
-              some(path) => tail.addresses_in(prelude, cons(head: address_use(path: path, at: head.at), tail: uses)),
-              none() => tail.addresses_in(prelude, uses)
-            }
-          },
-        tk_int(_, _, _) | tk_float(_, _) | tk_bytes(_) | tk_char(_, _) | tk_keyword(_) | tk_symbol(_) | tk_end() => tail.addresses_in(prelude, uses)
+          else { tail.addresses_in(prelude, prelude.triggered_uses(name, head.at, uses)) },
+        tk_keyword(word) => tail.addresses_in(prelude, prelude.triggered_uses(word, head.at, uses)),
+        tk_symbol(sym) => tail.addresses_in(prelude, prelude.triggered_uses(sym, head.at, uses)),
+        tk_float(_, _) => tail.addresses_in(prelude, prelude.triggered_uses("<float>", head.at, uses)),
+        tk_bytes(_) => tail.addresses_in(prelude, prelude.triggered_uses("<bytes>", head.at, uses)),
+        tk_char(_, _) => tail.addresses_in(prelude, prelude.triggered_uses("<char>", head.at, uses)),
+        tk_int(_, _, _) | tk_end() => tail.addresses_in(prelude, uses)
       }
   }
 }
 test addresses_in_finds_explicit_and_bare_prelude_modules {
   let tokens = tokenize@compiler/lex("app/main.qdx", "fn main() -> i64 { arg(0); print@other(); own_id@std/os/sys/process() }");
   let paths = tokens.addresses_in(prelude_loaded_on_use@compiler/source(), []).mapped(|u| u.path);
-  paths == ["std/os/sys/process", "other", "std/os"]
+  paths == ["std/os/sys/process", "other", "std/os", "std/os/sys"]
 }
 
-fn addresses_in_files(self: list[list[token@compiler/lex]], prelude: map[string, string], uses: list[address_use])
+fn addresses_in_files(self: list[list[token@compiler/lex]], prelude: map[string, list[string]], uses: list[address_use])
   -> list[address_use] {
   match self {
     nil() => uses,
@@ -180,7 +187,7 @@ fn is_loaded(self: map[string, bool], module: string) -> bool {
   }
 }
 
-fn reached(self: list[address_use], prelude: map[string, string], loaded: map[string, bool]) -> module_loaded {
+fn reached(self: list[address_use], prelude: map[string, list[string]], loaded: map[string, bool]) -> module_loaded {
   match self {
     nil() => nothing_loaded(),
     cons(head, tail) =>
@@ -220,12 +227,11 @@ fn program_source_of(path: string) -> program_source {
   }
 }
 
-fn language_beside(program_module: string) -> module_loaded {
+fn ensure_library_beside() -> i64 {
   if not is_directory@std/os(library_module@compiler/source.bundled_directory()) {
     fail_program@compiler/report("cannot find the '" ++ library_module@compiler/source ++ "' directory beside the compiler")
   };
-  language_modules@compiler/source().filtered(|module| module != program_module and is_directory@std/os(module.bundled_directory()))
-    .folded(nothing_loaded(), |done, module| done.joined_with(module_tokens(module, module.bundled_directory())))
+  0
 }
 
 pub record loaded_program {
@@ -237,18 +243,17 @@ pub record loaded_program {
 
 pub fn loaded_program_at(path: string, root: string) -> loaded_program using (bundled_root, io) {
   let source = program_source_of(path);
+  ensure_library_beside();
   let none_loaded: map[string, bool] = empty_map();
-  let loaded = language_modules@compiler/source().folded(none_loaded.with_entry(source.module, true), |done, module| done.with_entry(module, true));
+  let loaded = none_loaded.with_entry(source.module, true);
   let prelude = prelude_loaded_on_use@compiler/source();
-  let libs = language_beside(source.module);
-  let own_files = libs.files ++ source.files;
   let root_uses: list[address_use] = if root.has_address@compiler/source() {
     [address_use(path: root.address_part@compiler/source(), at: pos@compiler/source(file: "", line: 0, col: 0))]
   } else { [] };
-  let extra = source.files.addresses_in_files(prelude, libs.files.explicit_addresses_in_files(root_uses)).reached(prelude, loaded);
+  let extra = source.files.addresses_in_files(prelude, root_uses).reached(prelude, loaded);
   loaded_program(
     module: source.module,
-    files: own_files ++ extra.files,
-    dirs: libs.dirs ++ source.dirs ++ extra.dirs,
-    file_paths: libs.file_paths ++ source.file_paths ++ extra.file_paths)
+    files: source.files ++ extra.files,
+    dirs: source.dirs ++ extra.dirs,
+    file_paths: source.file_paths ++ extra.file_paths)
 }
