@@ -18,7 +18,7 @@ A remainder can be a library function later.
 
 ## Text
 
-Reading and showing use one exact method on whole numbers of any size, in `std/text/parse/float.qdx` and `std/fmt/float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
+Reading and showing use one exact method on whole numbers of any size, in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
 
 ## Generics
 
