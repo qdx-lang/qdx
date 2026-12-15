@@ -2,26 +2,8 @@ record mod_request { module: string, at: pos@compiler/source }
 
 record dep_walk {
   prelude: map[string, string],
-  method_triggers: map[string, list[string]],
+  triggers: map[string, list[string]],
   reqs: list[mod_request]
-}
-
-fn vec_only_method(name: string) -> bool {
-  name == "at" or name == "cleared" or name == "get" or name == "is_empty" or name == "last"
-    or name == "pop" or name == "pushed" or name == "sliced" or name == "truncated"
-    or name == "with_at" or name == "without_last"
-    or name == "all" or name == "any" or name == "appended" or name == "contains"
-    or name == "filtered" or name == "first_where" or name == "folded" or name == "mapped"
-    or name == "reversed" or name == "sorted" or name == "sorted_by"
-}
-
-fn build_method_triggers() -> map[string, list[string]] {
-  prelude_loaded_on_use@compiler/source().entries().folded(empty_map(), |acc, e| {
-    let filtered = if vec_only_method(e.key) {
-      e.value.filtered(|m| m != "std/collections/vec")
-    } else { e.value };
-    if filtered.len() == 0 { acc } else { acc.with_entry(e.key, filtered) }
-  })
 }
 
 fn with_mod(self: dep_walk, module: string, at: pos@compiler/source) -> dep_walk {
@@ -36,39 +18,13 @@ fn with_mods(self: dep_walk, modules: list[string], at: pos@compiler/source) -> 
   }
 }
 
-fn with_free_ref(self: dep_walk, raw: string, at: pos@compiler/source) -> dep_walk {
+fn with_ref(self: dep_walk, raw: string, at: pos@compiler/source) -> dep_walk {
   let s = raw.unpack_site@compiler/source(at);
   if s.name.has_address@compiler/source() {
     let bare = s.name.bare_name@compiler/source();
     self.with_mod(s.name.address_part@compiler/source(), s.at with { col: s.at.col + bare.len() })
   } else {
-    match self.prelude.value_of(s.name) {
-      some(mod) => self.with_mod(mod, s.at),
-      none() => match self.method_triggers.value_of(s.name) {
-        none() => self,
-        some(mods) =>
-          if s.name == "raw_stop" or s.name == "empty_vec" or s.name == "vec_with_capacity"
-            or s.name == "splat" or s.name.starts_at("raw_", 0) or s.name.ends_with("_le_at")
-            or s.name == "read_simd" or s.name == "as_simd" or s.name == "no_pointer"
-            or s.name == "function_hash" or s.name == "function_hash_at" or s.name == "char_from"
-            or s.name == "hex_of" or s.name == "byte" or s.name == "fill" or s.name == "show"
-            or s.name == "display" or s.name == "spell" or s.name == "encode" or s.name == "parse"
-            or s.name == "hash" or s.name == "equals" or s.name == "order" or s.name == "compare_with"
-            or s.name == "vec_at" or s.name == "vec_pushed" or s.name == "vec_truncated" or s.name == "vec_with_at" {
-            self.with_mods(mods, s.at)
-          } else { self }
-      }
-    }
-  }
-}
-
-fn with_method_ref(self: dep_walk, raw: string, at: pos@compiler/source) -> dep_walk {
-  let s = raw.unpack_site@compiler/source(at);
-  if s.name.has_address@compiler/source() {
-    let bare = s.name.bare_name@compiler/source();
-    self.with_mod(s.name.address_part@compiler/source(), s.at with { col: s.at.col + bare.len() })
-  } else {
-    match self.method_triggers.value_of(s.name) {
+    match self.triggers.value_of(s.name) {
       none() => self,
       some(mods) => self.with_mods(mods, s.at)
     }
@@ -175,16 +131,14 @@ fn deps_in(self, bound: list[string], w: dep_walk) -> dep_walk derived {
 fn deps_in(self: expr@compiler/source, bound: list[string], w: dep_walk) -> dep_walk {
   let at = self.at;
   match self.kind {
-    e_var(name) => if bound.contains(name) { w } else { w.with_free_ref(name, at) },
+    e_var(name) => if bound.contains(name) { w } else { w.with_ref(name, at) },
     e_fn_ref(name, type_args) =>
-      (if bound.contains(name) { w } else { w.with_free_ref(name, at) }).with_types(type_args, at),
+      (if bound.contains(name) { w } else { w.with_ref(name, at) }).with_types(type_args, at),
     e_call(name, type_args, args, dotted, lookup) => {
-      let with_callee = if lookup.calls_local(dotted, name, bound) { w }
-        else if dotted { w.with_method_ref(name, at) }
-        else { w.with_free_ref(name, at) };
+      let with_callee = if lookup.calls_local(dotted, name, bound) { w } else { w.with_ref(name, at) };
       args.deps_in(bound, with_callee.with_types(type_args, at))
     },
-    e_make(name, type_args, inits) => inits.deps_in(bound, w.with_free_ref(name, at).with_types(type_args, at)),
+    e_make(name, type_args, inits) => inits.deps_in(bound, w.with_ref(name, at).with_types(type_args, at)),
     e_list(items, _, _) => items.deps_in(bound, w.with_mod("std/collections/list", at)),
     e_try(operand, _) => operand.deps_in(bound, w.with_mod("std/option", at).with_mod("std/result", at)),
     e_closure(params, body, _) => body.deps_in(params ++ bound, w.with_mod("std/function", at)),
@@ -201,14 +155,14 @@ fn deps_in(self: expr@compiler/source, bound: list[string], w: dep_walk) -> dep_
       };
       right.deps_in(bound, left.deps_in(bound, with_op))
     },
-    e_assign(name, value) => value.deps_in(bound, if bound.contains(name) { w } else { w.with_free_ref(name, at) }),
+    e_assign(name, value) => value.deps_in(bound, if bound.contains(name) { w } else { w.with_ref(name, at) }),
     e_int(_, _, _) | e_bool(_) => w,
     others => derived self.deps_in(bound, w)
   }
 }
 
 fn deps_in(self: ambient_bind@compiler/source, bound: list[string], w: dep_walk) -> dep_walk {
-  self.value.deps_in(bound, w.with_free_ref(self.name, self.at))
+  self.value.deps_in(bound, w.with_ref(self.name, self.at))
 }
 
 fn deps_in(self: arm@compiler/source, bound: list[string], w: dep_walk) -> dep_walk {
@@ -326,8 +280,8 @@ fn deps_in_consts(self: list[const_decl@compiler/source], w: dep_walk) -> dep_wa
 }
 
 fn module_deps(self: program@compiler/source, prelude: map[string, string],
-  method_triggers: map[string, list[string]], include_tests: bool) -> list[mod_request] {
-  let w0 = dep_walk(prelude: prelude, method_triggers: method_triggers, reqs: []);
+  triggers: map[string, list[string]], include_tests: bool) -> list[mod_request] {
+  let w0 = dep_walk(prelude: prelude, triggers: triggers, reqs: []);
   let w1 = if self.externs.len() > 0 { w0.with_mod("std/os/sys", pos@compiler/source(file: "", line: 0, col: 0)) } else { w0 };
   let w2 = self.records.deps_in_records(w1);
   let w3 = self.unions.deps_in_unions(w2);
@@ -339,10 +293,10 @@ fn module_deps(self: program@compiler/source, prelude: map[string, string],
   let w9 = self.consts.deps_in_consts(w8);
   w9.with_notes(self.main_notes).reqs.reversed()
 }
-test module_deps_ignores_shadowed_local_variables_and_vec_only_methods {
-  let src = "record box { n: i64 }\nfn at(self: box, i: i64) -> i64 { self.n + i }\nfn f(b: box) -> i64 { let same = 1; same + b.at(0) }\n";
+test module_deps_ignores_shadowed_local_variables {
+  let src = "fn f() -> i64 { let same = 1; same }\n";
   let prog = [tokenize@compiler/lex("app/a.qdx", src)].parse_module@compiler/parse("app", linux_os@compiler/source);
-  prog.module_deps(prelude_table@compiler/source(), build_method_triggers(), false) == []
+  prog.module_deps(prelude_table@compiler/source(), prelude_loaded_on_use@compiler/source(), false) == []
 }
 
 fn merge_bool_map(self: map[string, bool], other: map[string, bool]) -> map[string, bool] {
@@ -400,7 +354,7 @@ record load_state {
   program_module: string,
   os: string,
   prelude: map[string, string],
-  method_triggers: map[string, list[string]],
+  triggers: map[string, list[string]],
   loaded: map[string, bool],
   world_runtime_loaded: bool,
   programs: list[program@compiler/source],
@@ -423,7 +377,7 @@ fn load_loop(self: load_state, queue: list[mod_request]) -> load_state using (bu
       if self.loaded.contains(head.module) { self.load_loop(tail) }
       else {
         let m = load_module@compiler/workspace(head.at, head.module, self.program_module, self.os);
-        let more = m.program.module_deps(self.prelude, self.method_triggers, false);
+        let more = m.program.module_deps(self.prelude, self.triggers, false);
         let next = (self with {
           loaded: self.loaded.with_entry(head.module, true),
           programs: cons(head: m.program, tail: self.programs),
@@ -444,17 +398,17 @@ pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> re
   using (bundled_root@compiler/workspace, io) {
   let entry = load_root_module@compiler/workspace(program_path, os);
   let prelude = prelude_table@compiler/source();
-  let method_triggers = build_method_triggers();
+  let triggers = prelude_loaded_on_use@compiler/source();
   let include_tests = root != "main";
   let root_reqs: list[mod_request] = if root.has_address@compiler/source() {
     [mod_request(module: root.address_part@compiler/source(), at: pos@compiler/source(file: "", line: 0, col: 0))]
   } else { [] };
-  let initial_reqs = root_reqs ++ entry.program.module_deps(prelude, method_triggers, include_tests);
+  let initial_reqs = root_reqs ++ entry.program.module_deps(prelude, triggers, include_tests);
   let init = load_state(
     program_module: entry.module,
     os: os,
     prelude: prelude,
-    method_triggers: method_triggers,
+    triggers: triggers,
     loaded: empty_map().with_entry(entry.module, true),
     world_runtime_loaded: false,
     programs: [entry.program],
