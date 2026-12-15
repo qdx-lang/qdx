@@ -5,7 +5,7 @@ weight: 2
 
 ## Strings
 
-In `std/string/`, for the type [`string`]({{< relref "/language/types#text" >}}). Positions count bytes from zero, so `len` and `slice` need no walk through the text. A position given to `slice`, `char_at` or `char_end` must be between two characters, and any other stops the program with a message.
+In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text" >}}). Positions count bytes from zero, so `len` and `slice` need no walk through the text. A position given to `slice`, `char_at` or `char_end` must be between two characters, and any other stops the program with a message.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ Two strings are equal when their bytes are, so two that look alike can differ, a
 
 ## Characters
 
-In `std/char/`, for the type `char`. `u32(c)` gives a character's number, and these go the other way and to text.
+In `std/text/char/`, for the type `char`. `u32(c)` gives a character's number, and these go the other way and to text.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

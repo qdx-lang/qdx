@@ -39,7 +39,7 @@ A
 
 ## Integers
 
-In `std/math/`, which also declares the trait `integer`, with `to_text` in `std/fmt/`, `parse` in `std/strconv/`, and the functions between integers and bytes in `std/encoding/binary/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+In `std/math/`, which also declares the trait `integer`, with `to_text` in `std/fmt/`, `parse` in `std/text/parse/`, and the functions between integers and bytes in `std/encoding/binary/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ read_be[u32]: 16909060
 
 ## Floats
 
-In `std/math/`, with `parse` and the writing of numbers as text in `std/strconv/` and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
 
 The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
@@ -103,7 +103,7 @@ The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every inte
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
 
-`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `std/math/checked.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
+`checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `std/math/number.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 
 ```qdx
 fn half_of[T: float](self: T) -> T { self * 0.5 }
@@ -134,3 +134,15 @@ parse: ok(value: 0.1)
 show: 0.30000000000000004
 to_bits: 4004000000000000
 ```
+
+## Natural numbers
+
+In `std/math/`, arbitrary-precision whole numbers (`natural`) and IEEE-754 layout descriptors (`float_layout`) shared by exact float formatting in `std/fmt/` and exact float parsing in `std/text/parse/`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `natural_of@std/math(value: u64)` | `natural` | Makes a `natural` from a `u64`. |
+| `n.is_zero()`, `n.is_odd()`, `n.low_word()`, `n.bit_length()` | `bool`, `bool`, `u64`, `i64` | Queries zero/parity, low 64 bits, and bit width. |
+| `n.plus(other)`, `n.minus(smaller)`, `n.size_against(other)` | `natural`, `natural`, `i64` | Addition, subtraction (`n >= smaller`), and three-way comparison. |
+| `n.times(factor)`, `n.times_plus(factor, plus)`, `n.times_power_of_ten(power)`, `n.times_power_of_two(power)` | `natural` | Scaling by a `u64` or by powers of 10 or 2. |
+| `x.layout()`, `l.exponent_past_largest()`, `l.smallest_unit()`, `l.infinity_bits()` | `float_layout`, `i64`, `i64`, `natural` | Precision, exponent range and infinity bit pattern for `f16`, `bf16`, `f32` and `f64`. |

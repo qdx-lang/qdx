@@ -32,7 +32,7 @@ In order of importance:
 | `char` | One Unicode scalar value, which is any code point but a surrogate | One word, and 4 bytes as an item or field |
 | `bytes` | Any data | Unchanged |
 
-All three are primitives. Literals and operators need the compiler for them, and the rest is ordinary source in `std/string` and `std/char`.
+All three are primitives. Literals and operators need the compiler for them, and the rest is ordinary source in `std/text/string` and `std/text/char`.
 
 `==`, `<`, `++`, `len`, regions and constants run the same code for `string` as for `bytes`. Comparing UTF-8 byte by byte gives the order of the code points, so `<` needs nothing of its own. The types never mix, so `++` between a `string` and a `bytes` is an error that names both and the conversion to write.
 
