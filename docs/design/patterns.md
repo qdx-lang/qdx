@@ -1,6 +1,30 @@
-# Nested union patterns
+# Union patterns (`U3`, `U4`)
 
-Status: deferred, 24 November 2026. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. What is left is nested union patterns (`U3`), recounted after `G1` and `F1b` at 118 arms across the workspace (69 `cons`, 31 `some`, 18 other, with 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`some(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`.
+Status: `U4` (`case(..)` wildcard-field patterns and compacting flat compiler unions) approved 17 December 2026 and scheduled first; `U3` (nested union patterns) remains deferred. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`.
+
+## Wildcard field patterns and compact unions (`U4`)
+
+Matching cases whose fields are all ignored currently repeats `_` for every field (`v_world(_, _, _, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)`), and flat 60-case unions such as `machine_op` (`m_simd_*` with 25 cases, `m_raw_*` with 18 cases) force ~20 compiler passes to repeat the same long arm lists.
+
+### Design
+
+1. **`case(..)` pattern (Rust / Gleam syntax):** Writing `..` inside a case pattern's parentheses ignores all fields of that case regardless of arity (`v_world(..) | v_binary(..) | v_compare(..)`).
+   - **Exhaustiveness is 100% preserved.** Every case name is still listed explicitly, so adding a new case to a union still produces a compile error at every `match`.
+   - **No field-count churn.** Adding or removing a field on a case no longer breaks unrelated `match` arms that ignored all of its fields.
+   - **Rules:** `..` stands alone as the only item in `case(..)`; it is refused on fieldless cases (`nil(..)` → write `nil()`), and binds no names (so it combines freely with `|` arms that bind no names).
+2. **Compact flat compiler unions:** Group flat `machine_op` families into nested unions following the existing `m_float(op: float_op)` pattern (`m_simd(op: simd_op)`, `m_raw(op: raw_op)`, `m_vec(op: vec_op)`), shrinking 60-arm compiler matches to a handful of category arms while keeping full exhaustiveness within each category.
+
+### Order of work (`U4`)
+
+1. **Parser and checker:** Accept `..` in case patterns (`compiler/parse/`, `compiler/source/ast.qdx`, `compiler/check/`), refuse `case(..)` on zero-field cases, and add `.case` tests and docs (`docs/content/language/records.md`, `docs/content/errors/records.md`).
+2. **Migrate compiler matches:** Replace multi-`_` ignored patterns with `case(..)` across `compiler/` and `std/`.
+3. **Group `machine_op`:** Split `m_simd_*`, `m_raw_*`, and `m_vec_*` into nested unions (`simd_op`, `raw_op`, `vec_op`) like `m_float(float_op)`, reseed, and verify `build/qdx2 == build/qdx3`.
+
+---
+
+## Nested union patterns (`U3`)
+
+Status: deferred, 24 November 2026. Recounted after `G1` and `F1b` at 118 arms across the workspace (69 `cons`, 31 `some`, 18 other, with 116 in `compiler/` and 2 in `core/`). Roughly half (54 `cons(head, tail)` matching `head` on multi-case statement/AST unions) read no better flattened, leaving ~64 sites (`some(...)`, `cons(_, nil())`, small inner unions), almost all internal to `compiler/`.
 
 When an arm of a `match` only opens a second `match` on a field it bound, the code repeats the outer case and indents the real work a level deeper.
 
