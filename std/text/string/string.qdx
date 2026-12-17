@@ -2,10 +2,8 @@ pub fn len(self: string) -> i64 { self.to_bytes().len() }
 
 fn outside(self: string, at: i64) -> never { panic("position {} is outside a string of {} bytes", at, self.len()) }
 
-pub fn byte_at(self: string, at: i64) -> u8 {
-  if at < 0 or at >= self.len() { self.outside(at) } else { self.to_bytes().byte_at(at) }
-}
-test byte_at_refuses_a_position_outside_the_text stops "position 3 is outside a string of 3 bytes" { "abc".byte_at(3) }
+pub fn byte_at(self: string, at: i64) -> u8 { self.to_bytes().byte_at(at) }
+test byte_at_refuses_a_position_outside_the_text stops "byte_at: index is outside the bytes" { "abc".byte_at(3) }
 
 pub fn is_boundary(self: string, at: i64) -> bool {
   let data = self.to_bytes();
@@ -142,16 +140,23 @@ test index_of_finds_empty_text_only_between_characters {
   text.index_of("", 0) == some(value: 0) and text.index_of("", 1) == some(value: 2) and text.index_of("", 3) == none()
 }
 
-fn pieces_between(self: bytes, separator: bytes, start: i64, done: list[bytes]) -> list[bytes] {
+fn pieces_between(self: bytes, separator: bytes, start: i64, done: list[string]) -> list[string] {
   match self.part_from(separator, start) {
-    none() => cons(head: self.slice(start, self.len()), tail: done).reversed(),
-    some(at) => self.pieces_between(separator, at + separator.len(), cons(head: self.slice(start, at), tail: done))
+    none() => cons(head: raw_string(self.slice(start, self.len())), tail: done).reversed(),
+    some(at) => self.pieces_between(separator, at + separator.len(), cons(head: raw_string(self.slice(start, at)), tail: done))
   }
+}
+
+fn pieces_by_byte(self: bytes, sep: u8, start: i64, done: list[string]) -> list[string] {
+  let hit = self.index_of_byte(sep, start);
+  if hit >= self.len() { cons(head: raw_string(self.slice(start, self.len())), tail: done).reversed() }
+  else { self.pieces_by_byte(sep, hit + 1, cons(head: raw_string(self.slice(start, hit)), tail: done)) }
 }
 
 pub fn split(self: string, separator: string) -> list[string] {
   if separator.len() == 0 { panic("an empty string separates nothing, so 'split' needs at least one character") }
-  else { self.to_bytes().pieces_between(separator.to_bytes(), 0, []).mapped(raw_string) }
+  else if separator.len() == 1 { self.to_bytes().pieces_by_byte(separator.byte_at(0), 0, []) }
+  else { self.to_bytes().pieces_between(separator.to_bytes(), 0, []) }
 }
 test split_gives_the_pieces_between_separators {
   let text: string = "a, b,, c";
@@ -176,9 +181,65 @@ fn lines_from(self: bytes, start: i64, done: list[string]) -> list[string] {
   }
 }
 
+fn count_matches(self: bytes, old: bytes, start: i64, found: i64) -> i64 {
+  match self.part_from(old, start) {
+    none() => found,
+    some(at) => self.count_matches(old, at + old.len(), found + 1)
+  }
+}
+
+fn count_byte_matches(self: bytes, needle: u8, start: i64, found: i64) -> i64 {
+  let hit = self.index_of_byte(needle, start);
+  if hit >= self.len() { found } else { self.count_byte_matches(needle, hit + 1, found + 1) }
+}
+
+fn fill_replaced(self: bytes, old: bytes, new_ptr: pointer, new_len: i64, src_ptr: pointer, start: i64, dst: pointer, out_at: i64) -> i64 {
+  match self.part_from(old, start) {
+    none() => {
+      let rest = self.len() - start;
+      if rest > 0 { raw_copy(raw_offset(src_ptr, start), raw_offset(dst, out_at), rest); }
+      0
+    },
+    some(at) => {
+      let keep = at - start;
+      if keep > 0 { raw_copy(raw_offset(src_ptr, start), raw_offset(dst, out_at), keep); }
+      if new_len > 0 { raw_copy(new_ptr, raw_offset(dst, out_at + keep), new_len); }
+      self.fill_replaced(old, new_ptr, new_len, src_ptr, at + old.len(), dst, out_at + keep + new_len)
+    }
+  }
+}
+
+fn fill_replaced_byte(self: bytes, needle: u8, new_ptr: pointer, new_len: i64, src_ptr: pointer, start: i64, dst: pointer, out_at: i64) -> i64 {
+  let hit = self.index_of_byte(needle, start);
+  if hit >= self.len() {
+    let rest = self.len() - start;
+    if rest > 0 { raw_copy(raw_offset(src_ptr, start), raw_offset(dst, out_at), rest); }
+    0
+  } else {
+    let keep = hit - start;
+    if keep > 0 { raw_copy(raw_offset(src_ptr, start), raw_offset(dst, out_at), keep); }
+    if new_len > 0 { raw_copy(new_ptr, raw_offset(dst, out_at + keep), new_len); }
+    self.fill_replaced_byte(needle, new_ptr, new_len, src_ptr, hit + 1, dst, out_at + keep + new_len)
+  }
+}
+
 pub fn replaced(self: string, old: string, new: string) -> string {
   if old.len() == 0 { panic("an empty string is everywhere, so 'replaced' needs at least one character to look for") }
-  else { raw_string(self.to_bytes().pieces_between(old.to_bytes(), 0, []).joined(new.to_bytes())) }
+  else {
+    let src = self.to_bytes();
+    let ob = old.to_bytes();
+    let nb = new.to_bytes();
+    let hits = if ob.len() == 1 { src.count_byte_matches(ob.byte_at(0), 0, 0) } else { src.count_matches(ob, 0, 0) };
+    if hits == 0 { self } else {
+      let out = raw_alloc(src.len() + hits * (nb.len() - ob.len()));
+      if ob.len() == 1 {
+        src.fill_replaced_byte(ob.byte_at(0), raw_addr(nb), nb.len(), raw_addr(src), 0, raw_addr(out), 0);
+      } else {
+        src.fill_replaced(ob, raw_addr(nb), nb.len(), raw_addr(src), 0, raw_addr(out), 0);
+      }
+      raw_string(out)
+    }
+  }
 }
 test replaced_changes_every_match_from_left_to_right {
   let text: string = "aaa é";
