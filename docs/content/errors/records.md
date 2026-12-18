@@ -242,7 +242,26 @@ fn main() -> i64 {
 'pair' has 2 field(s) but the pattern names 1
 ```
 
-A pattern gives one name for each field of the case. Write `_` for a field the arm does not use: `pair(a, _)`.
+A pattern gives one name for each field of the case. Write `_` for a field the arm does not use: `pair(a, _)`, or `pair(..)` when it uses none of them.
+
+## has no fields, so write ...() instead of ...(..)
+
+```qdx
+union maybe { some(value: i64), none() }
+
+fn main() -> i64 {
+  match none() {
+    some(x) => x,
+    none(..) => 0
+  }
+}
+```
+
+```error
+'none' has no fields, so write 'none()' instead of 'none(..)'
+```
+
+`..` ignores every field of a case, and a case without fields has none to ignore. Write `none()`.
 
 ## a match has no catch-all arm
 

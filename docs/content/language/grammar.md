@@ -95,7 +95,7 @@ if             = "if" expression block [ "else" ( if | block ) ] ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = pattern { "|" pattern } "=>" expression
                | "others" "=>" "derived" expression ;
-pattern        = name "(" [ name { "," name } ] ")" ;
+pattern        = name "(" [ name { "," name } | ".." ] ")" ;
 region         = "region" block ;
 ```
 

@@ -47,7 +47,7 @@ fn main() -> i64 {
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
 
-`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives one or more case patterns joined with `|`, then `=>` and an expression. Each pattern names a case and one new name for each of its fields in declared order. `_` ignores a field, binds nothing and may appear more than once. When an arm joins cases with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it is handled. The one exception is [`others`]({{< relref "/language/generics#derived-functions" >}}), which hands the remaining cases to a derived function inside an `impl` (and cannot be combined with `|`).
+`match` takes a union value and runs the arm for its case. It must have exactly one arm for every case, in any order. An arm gives one or more case patterns joined with `|`, then `=>` and an expression. Each pattern names a case and one new name for each of its fields in declared order. `_` ignores a field, binds nothing and may appear more than once. `..` written alone in the parentheses, as in `rectangle(..)`, ignores every field of the case, however many it has, so adding a field to that case changes nothing in the arm. A case without fields is written `nothing()`, and `nothing(..)` is refused. When an arm joins cases with `|`, every alternative must bind the same names (outside `_`) with the same concrete types, even if those fields sit at different positions or in a different order. All arms produce the same type. There is no catch-all arm, so adding a case to a union makes every `match` on it an error until it is handled. The one exception is [`others`]({{< relref "/language/generics#derived-functions" >}}), which hands the remaining cases to a derived function inside an `impl` (and cannot be combined with `|`).
 
 ```qdx
 union shape { circle(radius: i64), rectangle(width: i64, height: i64), square(side: i64), nothing() }
@@ -63,7 +63,7 @@ fn area(self: shape) -> i64 {
 
 fn kind_code(self: shape) -> i64 {
   match self {
-    circle(_) | nothing() => 0,
+    circle(..) | nothing() => 0,
     rectangle(x, _) | square(x) => x
   }
 }
