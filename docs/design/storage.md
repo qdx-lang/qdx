@@ -1,6 +1,6 @@
 # Records inside a `vec` (`S3`)
 
-Status: 13 December 2026. The rest of compact storage is built: `vec` items and fields take the size of their type, and a union spends memory on its case number only where it needs one. `docs/content/internals/generated-code.md` documents it. This step is open and has to be measured first.
+Status: 13 December 2026. The rest of compact storage is built: `vec` items and fields take the size of their type, and a union spends memory on its case number only where it needs one. `docs/content/internals/generated-code.md` documents it. This step is open and has to be measured first. On 18 December 2026 it was folded into step 3 of `O1` (`ownership.md`), which makes small records inline values and stores them in a `vec` themselves. Large records stay heap blocks, so the problem below remains only for them. Building this step apart from `O1` would do the work twice.
 
 ## Problem
 

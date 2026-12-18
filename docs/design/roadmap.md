@@ -11,7 +11,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `U4` | Open | Wildcard field patterns (`case(..)`) and compacting flat `machine_op` unions (`m_simd`, `m_raw`, `m_vec`) | `patterns.md` | none | Eliminates `(_, _, _, _, _)` noise and 60-arm compiler matches while keeping 100% exhaustiveness |
 | `G1` | Open | Unified codegen and IR register-class pipeline (remove GPR-only vs mixed YMM fork, fix float-in-region leak, unify calls/regalloc/rotate/unbox, fix `ambient.qdx` typed `let mut` joins) | `codegen.md` | none | Fixes float `region` leak, enables float tail calls/unboxing/rotation, clean base for `L4`, `N1` and `O1` |
 | `L4` | Open | Value-semantics field assignment (`p.x = v`, `p.a.b = v`) and `&mut` parameters, removing record `with { ... }` | `records.md` | `G1` | Systems-language record updates with pure value semantics, cleaner `O1` without legacy record-`with` |
-| `S3` | Partial | Records held inside a `vec`, the open step of compact storage | `storage.md` | none | Records side by side in memory |
+| `S3` | Partial | Records held inside a `vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
 | `N1` | Partial | `f128`, float vectors and mathematical functions (`f16`, `bf16`, `f32` and `f64` are built, with their text and traits) | `floats.md` | none | `f32x8` and `f64x4` |
 | `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `L4` | General-purpose long-lived programs without leaks, lets `world` move to `engine/` |
 | `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
@@ -34,7 +34,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `I2` | Proposal | Numbers in place of text for names inside the compiler | `names.md` | `S4` | One-word keys in the compiler's hot tables |
 | `U3` | Deferred | Nested union patterns (`some(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |
-| `P15` | Deferred | Automatic `region` insertion for discarded expressions, flat-returning functions and non-escaping tail-loop iterations | `performance.md` | none | Reclaims temporary bump-heap allocations automatically without GC or manual `region` placement |
+| `P15` | Open | Automatic `region` insertion for discarded expressions, flat-returning functions and non-escaping tail-loop iterations | `performance.md` | `O1` placement analysis | Reclaims temporary bump-heap allocations automatically without GC or manual `region` placement |
 
 ## Suggested order
 
@@ -42,8 +42,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 2. **Unified codegen and IR register-class pipeline (`G1`).** Merge the forked GPR-only vs mixed (GPR+YMM) paths in `function.qdx`, `allocation.qdx`, `body.qdx`, `loops.qdx`, and `call.qdx`/`simd.qdx` (fixing the float-in-region memory leak and restoring mixed tail calls), fix `ambient.qdx` typed `let mut` joins, and lift YMM bailouts in `ir/rotate` and `ir/unbox`. Comes before `L4`, `N1`, and `O1` so they build on one clean pipeline.
 3. **Value-semantics field assignment and `&mut` parameters (`L4`).** Add `&mut` parameters and field-path assignment (`p.x = v`, `p.a.b = v`) on `let mut`, `ambient mut`, and `&mut` parameters, migrate existing record `with { ... }` sites, and remove record `with { ... }`. Comes ahead of `O1` so ownership analysis builds directly on the final update syntax.
 4. **Floating-point types (`N1`).** `f128`, then the vectors and the mathematical functions.
-5. **Ownership and memory (`O1`).** Plain verb names first (`push`, `sort`, `filter`, `map`, `clone`), then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `rc[T]`/`arc[T]`. Comes early so the rest of `std/` and long-lived programs build on the final memory model. Owned regions (`O2`) follow it directly, and task regions wait for `P11`.
-6. **Records inside a `vec` (`S3`),** if measuring supports it. Nothing waits for it.
+5. **Ownership and memory (`O1`).** Plain verb names first (`push`, `sort`, `filter`, `map`, `clone`), then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `rc[T]`/`arc[T]`. Comes early so the rest of `std/` and long-lived programs build on the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
+6. **Records inside a `vec` (`S3`),** now part of step 3 of `O1`. What remains after it is large records, if measuring supports them.
 7. **The project manifest (`M3`).** `string` and `char` are built, and the library and the compiler use them, and `std/encoding/json` is built on them. Next is `qdx.json`, `src/`, workspaces and the pinned compiler.
 8. **Map families (`S4`).** The persistent hash trie on one table first, then the rest of the compiler's scope tables if it pays. Its small nodes are possible now that fields take their own size.
 9. **A tool for the optimiser, on the compiler library.** Local libraries (`M1`) are built, so a tool in its own repository takes the compiler with `qdx add compiler` and runs its passes one at a time. The first one shows a function after each pass, bisects a miscompile by applying a pass to some functions only, and explains why `unique` kept or dropped a parameter. It is worth having early because finding what a pass did otherwise takes a throwaway compiler build for every question.
@@ -56,7 +56,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 16. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
 17. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `std/sync`).** Per-worker stacks, deterministic fork-join `join(f, g)`, `ambient collect`/`reduce`, and `std/sync` (`channel`, `atomic`, `mutex[T]`) over `O1` + `arc[T]` for concurrent mutable state and future async/task runtimes.
 18. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-19. **Proposals & deferred (`L3`, `A1`, `I2`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
+19. **Proposals & deferred (`L3`, `A1`, `I2`, `U3`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
 
 ## Open proposals
 

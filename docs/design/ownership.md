@@ -64,7 +64,7 @@ A borrow can be passed, returned and held in a record field. Values are immutabl
 `&mut T` keeps value semantics. A call `v.push(x)` with `push(self: &mut vec[T], item: T)` means exactly what `v = v.pushed(x)` means today, and no other name can see the change while it happens.
 
 - While a `&mut` to a value is alive, nothing else may read or change that value. The checker follows this across statements, as Rust's non-lexical borrow checker does, so `f(&mut v, &v)` is refused and so is reading `v` while a `&mut` returned from `v.get_mut(k)` is still used.
-- A `&mut` can be passed and returned, with its lifetime written as for `&T`.
+- A `&mut` can be passed and returned, with its lifetime written as for `&T`. A returned `&mut` must reach through an item of a `vec`, as `get_mut` on a `map` does, since only such a place always has an address. A result that is a parameter itself, or a field path of one that passes through no item, is refused, because a `&mut` to a local binding or an inline value travels in registers and has no address. Refusing costs nothing at run time, since the caller branches once where a returned choice of place would make it branch on every use.
 - A `&mut` cannot be held in a record field. A field that could change another binding would end value semantics, and holding one gains no speed over passing it.
 
 `&mut` replaces the consume-and-return `mut` parameters of `L4` (`records.md`). Field assignment (`p.x = v`, `p.a.b = v`) stays, and works on any `let mut`, `ambient mut` or `&mut` parameter.
@@ -159,9 +159,7 @@ Regions can do more than a library arena can, because the compiler keeps types u
 
 A region in `O1` is an owned region tied to a scope, so `O2` extends it and changes no program.
 
-## Open questions
-
-- **Returning a `&mut` without an address.** A `&mut` to a local binding, or to a field of an inline value, travels in registers, so `fn pick['a](a: &'a mut T, b: &'a mut T) -> &'a mut T` and `fn x_of['a](p: &'a mut point) -> &'a mut i64` have no address to return. Settle before step 5 whether such a result is refused, or lowered by returning which place it is so the caller writes the right one.
+Automatic regions (`P15`, `performance.md`) come right after `O1` as well. They use its placement analysis to add a region wherever an allocation provably dies, with no region written, so they change only speed.
 
 ## Order of work
 
