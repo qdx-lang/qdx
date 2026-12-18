@@ -23,8 +23,17 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 
 A value is either copied or owned.
 
-- **Copied values** are copied implicitly, like integers today. Integers, floats, `bool`, `char`, `entity` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory. Adding a field never changes whether a type is copied, because only the `impl` decides.
+- **Copied values** are copied implicitly, like integers today. Integers, floats, `bool`, `char`, `entity` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory or is too large to be inline. Adding a field never changes whether a type is copied, because only the `impl` decides, and a field that makes it too large is refused at the `impl`.
 - **Owned values** have exactly one owner. `bytes`, `string`, `vec[T]`, `map[K, V]` and every type without an `impl copy` are owned.
+
+### Representation
+
+Today every record and every union case with fields is a heap block, and making one allocates. Under ownership a value has one owner and is read through borrows, so nothing needs a small value to have an address.
+
+- **Inline values.** A record, tuple or union value of at most `inline_value_words` words is its words, kept in registers or frame slots and moved by copying them, with no allocation and no drop. A larger one is a heap block. The compiler chooses, the writer never sees it, and what a program computes does not change. The number is set by the audit in step 2, bounded by how many words a call passes and returns in registers.
+- **Recursive fields.** A field whose type contains the type itself, such as a list's tail or a tree's children, is always a heap block.
+- **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `option[&V]` costs what a pointer costs.
+- **Items.** A `vec` and a record field hold inline values themselves, side by side, which settles most of `S3`.
 
 ## Modes
 
@@ -33,7 +42,7 @@ Every parameter and result says how it holds its value, in Rust's spelling.
 | Written | Meaning | Machine |
 | --- | --- | --- |
 | `x: T` | Consumes the value. The caller's binding is moved and cannot be used again. | The value's words |
-| `x: &T` | Borrows the value to read it. The caller keeps it. | A copied value of a few words travels in registers. Any other value passes its pointer. |
+| `x: &T` | Borrows the value to read it. The caller keeps it. | An inline value passes its words. A heap block passes its pointer. |
 | `x: &mut T` | Borrows the value to change it. The caller sees the changed value when the call returns. | See Lowering below |
 
 The mode is written on every parameter, `pub` or private, and on function types, so `fn(S, T) -> S` consumes `S` and `fn(&mut S, &T)` changes `S` in place. The compiler infers no mode.
@@ -89,6 +98,8 @@ An owned value that is not moved is dropped after its last use, using the livene
 
 A type with an `impl drop`, such as a file or a lock, is dropped at the end of its scope instead, so a lock is never released before the block that holds it ends.
 
+Nothing is dropped when `main` returns. The OS takes back all memory at once, so a large structure alive at the end costs nothing to tear down. A type with an `impl drop` is still dropped there, since a file may have bytes to flush.
+
 ## Regions
 
 A region is a way to allocate and free, not a second set of rules. Ownership is the same inside and outside it.
@@ -108,9 +119,9 @@ Where each allocation goes is decided at compile time. A function gets one varia
 
 The stack grows when it faults (`reasons.md`), so no value is placed on the stack and passed by its address. Borrows are lowered within that rule.
 
-- A `&T` or `&mut T` to a place inside a heap value, such as a field of a record or an entry of a map, passes a pointer to that place. The value it lives in is kept whole for as long as the borrow is alive.
-- A `&mut T` to a whole local binding passes the binding's words in registers and returns them changed, as an `ambient mut` is lowered today. A binding is a pointer or a few words, so this costs what passing a pointer would.
-- A `&T` to a copied value of a few words passes the value itself.
+- A `&T` or `&mut T` to a place inside a heap block, such as a field of a large record or an entry of a map, passes a pointer to that place. The block is kept whole for as long as the borrow is alive.
+- A `&T` to an inline value passes the value's words. Nothing can change the value while the borrow is alive, so a copy of its words and a pointer to them mean the same.
+- A `&mut T` to a whole local binding, or to a field of an inline value in a binding, passes the words in registers and returns them changed, as an `ambient mut` is lowered today. An inline value is at most `inline_value_words` words, so this costs what passing a pointer would.
 
 ## In-place updates in `std`
 
@@ -120,8 +131,8 @@ Without held `&mut`, the standard library carries the updates that would otherwi
 
 - **Bump heap.** Unchanged (`compiler/codegen/program/runtime/regions.qdx`).
 - **Small blocks.** Size-class freelists. Every size is known at compile time from `compiler/check/checked/layout.qdx`, so an allocation pops the freelist of its class and a free pushes it, inline at the call site, with no call into the runtime and no size header.
-- **Large buffers.** `vec`, `bytes` and hash tables take whole pages, from `mmap` and `munmap` on Linux and `NtAllocateVirtualMemory` and `NtFreeVirtualMemory` on Windows.
-- **Threads.** Each thread has its own freelists, so `P11` workers never share them.
+- **Large buffers.** `vec`, `bytes` and hash tables take whole pages, from `mmap` on Linux and `NtAllocateVirtualMemory` on Windows. A buffer that grows is moved with `mremap` on Linux, which remaps its pages and copies no byte. On Windows a large buffer reserves address space ahead and commits pages as it grows. Freed large blocks go into a cache, so the next large allocation takes no system call and no page fault, and the cache returns memory to the OS only above `large_cache_bytes`, set by the measurements of step 9.
+- **Threads.** Each thread has its own freelists, so `P11` workers never share them. The heads sit in the block `r13` points at, which each worker gets its own of, so an allocation reaches its list with one load and no thread-local lookup. A block freed by a thread other than the one that made it, such as one received through a `channel`, goes onto a remote list of the thread that made it, with one atomic operation, and that thread takes the list back when its own freelist runs empty. A free on the thread that made the block takes no atomic operation.
 - **No per-object refcount word.** Record and union layouts stay those of compact storage (`7a043ff`, `98abae1`).
 
 ## Plain verb names
@@ -136,6 +147,8 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **Shared ownership.** `rc[T]` (not atomic) and `arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `vec`. Persistent structures (`S4`) share their nodes through `rc[T]`.
 - **`std/sync`.** A task spawned without a scope accepts only owned values and `arc[T]`, since a borrow's lifetime cannot be shown to outlive it. `channel`, `atomic` and `mutex[T]` build on `O1` and `arc[T]`. A `mutex[T]` guard has an `impl drop`, so it is released at the end of its scope.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
+- **Records inside a `vec` (`S3`).** Inline values are stored in a `vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `vec` goes away. `S3` keeps only large records, which stay heap blocks.
+- **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for large records.
 
 ## Later, owned regions and task regions (`O2`)
 
@@ -148,17 +161,18 @@ A region in `O1` is an owned region tied to a scope, so `O2` extends it and chan
 
 ## Open questions
 
-- **Returning a whole `&mut` parameter.** A `&mut` to a local binding travels in registers, so `fn pick['a](a: &'a mut T, b: &'a mut T) -> &'a mut T` has no address to return. Settle before step 4 whether such a result is refused, or lowered by returning which parameter it is so the caller writes the right binding.
+- **Returning a `&mut` without an address.** A `&mut` to a local binding, or to a field of an inline value, travels in registers, so `fn pick['a](a: &'a mut T, b: &'a mut T) -> &'a mut T` and `fn x_of['a](p: &'a mut point) -> &'a mut i64` have no address to return. Settle before step 5 whether such a result is refused, or lowered by returning which place it is so the caller writes the right one.
 
 ## Order of work
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
-2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the records small enough for `impl copy`.
-3. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists and the page path for large buffers on Linux and Windows, with tests that show no memory growth in a long-running loop.
-4. **Checker.** Check written modes and lifetimes, moves with `.clone()` suggestions, `&mut` exclusivity across statements, and `impl copy` and `impl drop`.
-5. **Drop.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, and free `vec` and `map` buffers when they are replaced.
-6. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
-7. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
-8. **Shared ownership.** Add `rc[T]` and `arc[T]`.
-9. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, and measure whether `world` can move to `engine/`.
-10. **Concurrency (`std/sync`, with `P11`).** Add `channel`, `atomic` and `mutex[T]` over `O1` and `arc[T]`.
+2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the sizes of records and union cases, and set `inline_value_words` from the sizes and the registers a call passes and returns.
+3. **Representation.** Make values up to `inline_value_words` inline, keep recursive fields as heap blocks, give `option[&V]` and its kind one word, and store inline items side by side in `vec`, measured with `qdx bench` and the compiler's own build.
+4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
+5. **Checker.** Check written modes and lifetimes, moves with `.clone()` suggestions, `&mut` exclusivity across statements, and `impl copy` and `impl drop`.
+6. **Drop.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, free `vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
+7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
+8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
+9. **Shared ownership.** Add `rc[T]` and `arc[T]`.
+10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, set `large_cache_bytes`, and measure whether `world` can move to `engine/`.
+11. **Concurrency (`std/sync`, with `P11`).** Add `channel`, `atomic` and `mutex[T]` over `O1` and `arc[T]`.
