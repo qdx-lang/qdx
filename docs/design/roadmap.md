@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 18 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 18 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std` or `engine`.
 
@@ -28,6 +28,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `A1` | Proposal | Fixed-size value arrays (`[T; N]`) with const generics and static uniqueness in-place updates | `arrays.md` | none | Flat O(1) inline buffers without heap indirection |
 | `C1` | Partial | Phase 4: deterministic `ambient collect`/`reduce` with `P11` `join` (Phases 1 to 3 `ambient`, `ambient mut`, `with`, `using`, `io` built) | `ambient.md` | `P11` | Parallel deterministic accumulation without locks |
 | `P10` | Active | Stage 1 general-purpose optimisations (`P10a` to `P10f` and the parity of `P10g` built, the loop state of `P10g`, `P10h` and `P10i` next, ahead of Stage 2 `P12` to `P14`) | `performance.md` | none | Exhausts general-purpose headroom against `gcc -O2` before whole-program qdx passes |
+| `X1` | Open | Calls from programs in other languages, through exported functions behind a thunk that takes the System V or Windows x64 convention, switches to a qdx stack and sets up `r13`, `r14` and `r15`, with a page under `docs/content` for their writers | none yet | `P12` (`abi.md`) | Libraries and plugins written in qdx for C, Rust and other languages |
 | `F1` | Open | Canonical formatter (`qdx fmt`) with minimal token bridge in `compiler/fmt` and BLAKE3-cached `std/fmt` | `fmt.md` | none | Zero-config canonical formatting, CI/editor integration, and live-editable `std/fmt` without rebuilding `bootstrap/qdx` |
 | `I1` | Deferred | Parsing once for every OS, then checking each declaration once by a hash of its source, in memory and later on disk | `incremental.md` | none | Cheaper cross-OS checking, incremental rebuilds |
 | `I2` | Proposal | Numbers in place of text for names inside the compiler | `names.md` | `S4` | One-word keys in the compiler's hot tables |
@@ -49,12 +50,13 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 10. **Standard library, prelude & collections (`S1`).** The compiler moved its tables to the hash `map` and `ordered_map` on 13 December 2026, and building `tasks` takes about 9% less time with 9% more memory, while the compiler building itself takes about 4% longer. A table stays ordered when the compiler goes back to an earlier version of it, as with names in scope, or carries it out of a region once for each function, since a hash map is copied whole in both cases. Moving the rules of `compiler/ir/known` to hash maps was measured and dropped, because the compiler's own build then peaked at 2.3 GiB. What remains is the `core/`/`std/` subdirectory cleanup, then `vec` → `list` (`linked_list` explicit).
 11. **Performance Stage 1 (`P10g` to `P10i`).** Finish all remaining general-purpose optimisations first (a loop's record state kept in registers, a match on a case already decided, a match on a field read kept in a register and names bound to names) so benchmarks remain apples-to-apples with `gcc -O2` / Rust before Stage 2 whole-program passes (`P12` to `P14`, `P11`).
 12. **Canonical formatter (`F1`).** Minimal token bridge in `compiler/fmt` + BLAKE3-cached Wadler-Lindig formatter in `std/fmt` (`qdx fmt`, `--check`, `--stdin`), keeping formatting rules out of the compiler binary.
-13. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: IPRA, closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
-14. **Remote packages (`M2`).** Networking and TLS 1.3 for remote `qdx add`, on the local libraries of `M1`.
-15. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
-16. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `std/sync`).** Per-worker stacks, deterministic fork-join `join(f, g)`, `ambient collect`/`reduce`, and `std/sync` (`channel`, `atomic`, `mutex[T]`) over `O1` + `arc[T]` for concurrent mutable state and future async/task runtimes.
-17. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-18. **Proposals & deferred (`L3`, `A1`, `I2`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
+13. **Performance Stage 2 (`P12` -> `P13` -> `P14`).** Whole-program qdx passes: the qdx calling convention of `abi.md` (IPRA), closed-world closure devirtualisation, unboxed/SoA `vec[Record]` + pure loop auto-vectorisation.
+14. **Calls from other languages (`X1`).** Once the convention inside a program is settled, exported functions get a thunk from the System V and Windows x64 conventions, and `docs/content` gets a page for programs that call qdx.
+15. **Remote packages (`M2`).** Networking and TLS 1.3 for remote `qdx add`, on the local libraries of `M1`.
+16. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
+17. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `std/sync`).** Per-worker stacks, deterministic fork-join `join(f, g)`, `ambient collect`/`reduce`, and `std/sync` (`channel`, `atomic`, `mutex[T]`) over `O1` + `arc[T]` for concurrent mutable state and future async/task runtimes.
+18. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
+19. **Proposals & deferred (`L3`, `A1`, `I2`, `U3`, `R2`, `P15`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
 
 ## Open proposals
 
