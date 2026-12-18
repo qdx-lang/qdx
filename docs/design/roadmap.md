@@ -8,7 +8,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 | ID | Status | Item | Design doc | Depends on | Enables |
 | --- | --- | --- | --- | --- | --- |
-| `U4` | Open | Wildcard field patterns (`case(..)`) and compacting flat `machine_op` unions (`m_simd`, `m_raw`, `m_vec`) | `patterns.md` | none | Eliminates `(_, _, _, _, _)` noise and 60-arm compiler matches while keeping 100% exhaustiveness |
+| `U4` | Open | Wildcard field patterns (`case(..)`), cases packed into their number, nested unions sharing one space of numbers, one-step arm tests, and grouping `machine_op` (`m_simd`, `m_raw`, `m_vec`) | `patterns.md` | none | No allocation for small and nested cases, constant-time arms, and no `(_, _, _, _, _)` noise or 60-arm compiler matches, with full exhaustiveness |
 | `G1` | Open | Unified codegen and IR register-class pipeline (remove GPR-only vs mixed YMM fork, fix float-in-region leak, unify calls/regalloc/rotate/unbox, fix `ambient.qdx` typed `let mut` joins) | `codegen.md` | none | Fixes float `region` leak, enables float tail calls/unboxing/rotation, clean base for `L4`, `N1` and `O1` |
 | `L4` | Open | Value-semantics field assignment (`p.x = v`, `p.a.b = v`) and `&mut` parameters, removing record `with { ... }` | `records.md` | `G1` | Systems-language record updates with pure value semantics, cleaner `O1` without legacy record-`with` |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
@@ -38,7 +38,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Wildcard field patterns and compact unions (`U4`).** Add `case(..)` (Rust/Gleam syntax) to ignore all fields of a case without losing exhaustiveness, migrate multi-`_` matches, and group flat `machine_op` families (`m_simd`, `m_raw`, `m_vec`) into nested unions like `m_float(float_op)`. Comes first to cut compiler-pass boilerplate ahead of `G1` and `L4`.
+1. **Wildcard field patterns and compact unions (`U4`).** Add `case(..)` (Rust/Gleam syntax), test each arm in one step, pack cases of fieldless fields into their number, let a nested union share its outer union's numbers so it allocates nothing, then group flat `machine_op` families (`m_simd`, `m_raw`, `m_vec`) and migrate multi-`_` matches. Comes first to cut allocations and compiler-pass boilerplate ahead of `G1` and `L4`.
 2. **Unified codegen and IR register-class pipeline (`G1`).** Merge the forked GPR-only vs mixed (GPR+YMM) paths in `function.qdx`, `allocation.qdx`, `body.qdx`, `loops.qdx`, and `call.qdx`/`simd.qdx` (fixing the float-in-region memory leak and restoring mixed tail calls), fix `ambient.qdx` typed `let mut` joins, and lift YMM bailouts in `ir/rotate` and `ir/unbox`. Comes before `L4`, `N1`, and `O1` so they build on one clean pipeline.
 3. **Value-semantics field assignment and `&mut` parameters (`L4`).** Add `&mut` parameters and field-path assignment (`p.x = v`, `p.a.b = v`) on `let mut`, `ambient mut`, and `&mut` parameters, migrate existing record `with { ... }` sites, and remove record `with { ... }`. Comes ahead of `O1` so ownership analysis builds directly on the final update syntax.
 4. **Floating-point types (`N1`).** `f128`, then the vectors and the mathematical functions.

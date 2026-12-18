@@ -1,24 +1,41 @@
 # Union patterns (`U3`, `U4`)
 
-Status: `U4` (`case(..)` wildcard-field patterns and compacting flat compiler unions) approved 17 December 2026 and scheduled first; `U3` (nested union patterns) remains deferred. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`.
+Status: `U4` approved 17 December 2026 and scheduled first. It was redesigned on 18 December 2026 so that every part makes programs faster, and layouts, hashes and encodings change freely. `U3` (nested union patterns) remains deferred. Or-patterns (`U2`) are built and documented under Unions and match in `docs/content/language/records.md` and in `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`.
 
 ## Wildcard field patterns and compact unions (`U4`)
 
-Matching cases whose fields are all ignored currently repeats `_` for every field (`v_world(_, _, _, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)`), and flat 60-case unions such as `machine_op` (`m_simd_*` with 25 cases, `m_raw_*` with 18 cases) force ~20 compiler passes to repeat the same long arm lists.
+Matching cases whose fields are all ignored repeats `_` for every field (`v_world(_, _, _, _, _) | v_binary(_, _, _, _, _) | v_compare(_, _, _, _)`). Flat unions such as `machine_op`, with 25 `m_simd_*` and 18 `m_raw_*` cases, make about 20 compiler passes repeat the same long arm lists.
+
+Grouping those cases the way unions are stored today would cost speed. Every case with fields is a heap block, so `m_float(op: float_op)` is a block that points to a second block, and making one allocates twice. A case that holds only a fieldless union, as `t_int(kind: int_kind)` does, allocates a block for one byte. An arm also compares the case number once for every case it names, so a dispatch on `machine_op` runs up to about 60 compares in a row.
 
 ### Design
 
-1. **`case(..)` pattern (Rust / Gleam syntax):** Writing `..` inside a case pattern's parentheses ignores all fields of that case regardless of arity (`v_world(..) | v_binary(..) | v_compare(..)`).
-   - **Exhaustiveness is 100% preserved.** Every case name is still listed explicitly, so adding a new case to a union still produces a compile error at every `match`.
-   - **No field-count churn.** Adding or removing a field on a case no longer breaks unrelated `match` arms that ignored all of its fields.
-   - **Rules:** `..` stands alone as the only item in `case(..)`; it is refused on fieldless cases (`nil(..)` → write `nil()`), and binds no names (so it combines freely with `|` arms that bind no names).
-2. **Compact flat compiler unions:** Group flat `machine_op` families into nested unions following the existing `m_float(op: float_op)` pattern (`m_simd(op: simd_op)`, `m_raw(op: raw_op)`, `m_vec(op: vec_op)`), shrinking 60-arm compiler matches to a handful of category arms while keeping full exhaustiveness within each category.
+1. **`case(..)` pattern (Rust / Gleam syntax).** Writing `..` inside a case pattern's parentheses ignores all fields of that case regardless of arity (`v_world(..) | v_binary(..) | v_compare(..)`).
+   - Every case name is still listed, so adding a case to a union still breaks every `match` on it.
+   - Adding or removing a field no longer breaks arms that ignored all of its fields.
+   - `..` stands alone as the only item in `case(..)`. It is refused on fieldless cases (`nil(..)` → write `nil()`), and binds no names, so it combines freely with `|` arms that bind no names.
+   - Run time: nothing changes, since an ignored field is already never loaded.
+2. **Cases packed into their number.** A case whose fields are all fieldless unions or `bool` holds no block. Its value is a number, the case's first number plus its fields packed in bits, each field taking the bits its count of values needs. `t_int(kind: int_kind)` and `fo_compare(by: float_comparison, kind: float_kind)` become numbers.
+   - Run time: making one is one `lea`, or a constant, where it allocated before. Reading a field is a `sub` for a lone field, or a shift and a mask. A region copies nothing for it, since it is below every address.
+   - Every number of a union, counted in declaration order across its whole space (see 3), stays below `lowest_address` (`0x10000`, the bound below which neither Linux, through `vm.mmap_min_addr`, nor Windows maps memory, and below the image and the heap). The first case that would pass it, and every case after, keeps a block.
+3. **Nested unions share one space of numbers.** A case with exactly one field whose type is a union, after its type arguments are put in, stores no block of its own. Its value is the inner union's value, and the inner union's numbers and block tags take a range of their own inside the outer's. A union and every union nested in it this way form one space, numbered together, and each case of the space keeps one number and one tag wherever it is used.
+   - Run time: making `m_simd(op)` costs nothing, reading `op` costs nothing, and matching `m_simd(op)` is one range check. `some(d)` of an `option[declared]` allocates nothing.
+   - A case is nested only when it is the only case of its union with one field of that type, and the inner union does not hold the outer one in a field, directly or through other unions. Every other case keeps its block. So `t_vec(elem: ty)` inside `ty` keeps its block, and so do the ten `m_vec_*(elem: ty)` cases and `m_opaque(of: ty)` of `machine_op`.
+   - The space decides block tags on all its block cases together, by today's rule: none when only one case has a block, a byte up to 256 such cases, a word beyond. An inner union used on its own keeps its space's numbers and tags.
+4. **Arms test in one step.** An arm whose numbers form one run is one range check (`sub`, `cmp`, `ja`). Otherwise, when every number it tests is below 64, it is one `bt` against a mask. A `match` with at least `jump_table_arms` arms, whose numbers all lie below 256, does one range check and jumps through a table of 32-bit distances indexed by the number. `jump_table_arms` has no reason recorded yet and is set by measuring in step 2 of the order of work.
+   - Run time: a dispatch on the grouped `machine_op` is a handful of range checks and one inner `match`, instead of up to about 60 compares.
+5. **Case numbers in `std`.** `std/hash`, `std/encoding/binary` and derived `equals` read the raw number through a new built-in, `case_number`, which costs nothing. `case_index` keeps meaning the declared position, so derived `order` sorts cases as they are written. For a union with packed or nested cases it is a short search over the ranges, which only `order` and reflection pay for. Hashes and encodings of unions change.
 
 ### Order of work (`U4`)
 
-1. **Parser and checker:** Accept `..` in case patterns (`compiler/parse/`, `compiler/source/ast.qdx`, `compiler/check/`), refuse `case(..)` on zero-field cases, and add `.case` tests and docs (`docs/content/language/records.md`, `docs/content/errors/records.md`).
-2. **Migrate compiler matches:** Replace multi-`_` ignored patterns with `case(..)` across `compiler/` and `std/`.
-3. **Group `machine_op`:** Split `m_simd_*`, `m_raw_*`, and `m_vec_*` into nested unions (`simd_op`, `raw_op`, `vec_op`) like `m_float(float_op)`, reseed, and verify `build/qdx2 == build/qdx3`.
+Every compiler step ends with `bootstrap/qdx run tasks -- check`, `bootstrap/qdx test --coverage`, `bootstrap/qdx bench benches/ --compare before --fail-on-regression` and a reseed (`bootstrap/qdx run tasks -- seed`).
+
+1. **Parser and checker.** Accept `..` in case patterns (`compiler/parse/`, `compiler/source/ast.qdx`, `compiler/check/`), refuse `case(..)` on fieldless cases, and add `.case` tests and docs (`docs/content/language/records.md`, `docs/content/errors/records.md`).
+2. **Arm tests.** Range checks, `bt` masks and jump tables in `compiler/codegen`. Measure `jump_table_arms` with `qdx bench` and with `command time compare` on the compiler building itself, and record the number and its reason here.
+3. **Packed cases.** The layout in `compiler/check/checked/layout.qdx`, making, matching and reading fields, `case_number`, and the search behind `case_index`. Extend the generated test that fills every shape of record and union and takes it through regions and `vec`s (`storage.md`).
+4. **Nested spaces.** Numbering a space, the same pieces as step 3, and the copy and scan routines of regions, with the same generated test.
+5. **Group `machine_op` and migrate.** Split `m_simd_*`, `m_raw_*` and `m_vec_*` into `m_simd(op: simd_op)`, `m_raw(op: raw_op)` and `m_vec(op: vec_op)`, replace multi-`_` patterns with `case(..)` across `compiler/` and `std/`, and verify `build/qdx2 == build/qdx3`.
+6. **Record the results.** Before and after numbers for each step here, and the new layout and arm tests in `docs/content/internals/generated-code.md`.
 
 ---
 
