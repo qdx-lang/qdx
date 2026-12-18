@@ -39,29 +39,59 @@ fn is_pure_vec_read(self: machine_op@compiler/check/builtins) -> bool {
 
 pub union field_owner {
   fo_all(excluded: list[i64]),
-  fo_slots(flags: list[bool])
+  fo_slots(flags: list[bool], inner: list[field_owner])
 }
 
-fn fo_none() -> field_owner { fo_slots(flags: []) }
+const most_nested_owners = 4
+
+fn fo_none() -> field_owner { fo_slots(flags: [], inner: []) }
+
+fn flat_slots(flags: list[bool]) -> field_owner { fo_slots(flags: flags, inner: flags.mapped(|_| fo_none())) }
+
+fn slot_fields(self: field_owner, slot: i64) -> field_owner {
+  match self {
+    fo_all(ex) => if ex.contains(slot) { fo_none() } else { fo_all(excluded: []) },
+    fo_slots(_, inner) => inner.fo_at(slot)
+  }
+}
+test slot_fields_gives_the_owned_fields_of_what_a_slot_holds {
+  let held = fo_slots(flags: [true, false], inner: [flat_slots([true]), fo_none()]);
+  held.slot_fields(0) == flat_slots([true]) and held.slot_fields(1) == fo_none()
+    and fo_all(excluded: [1]).slot_fields(0) == fo_all(excluded: []) and fo_all(excluded: [1]).slot_fields(1) == fo_none()
+}
+
+fn truncated(self: field_owner, depth: i64) -> field_owner {
+  if depth <= 0 { fo_none() } else {
+    match self {
+      fo_all(_) => self,
+      fo_slots(fl, inner) => fo_slots(flags: fl, inner: inner.mapped(|i| i.truncated(depth - 1)))
+    }
+  }
+}
+test truncated_forgets_owners_past_the_depth {
+  let deep = fo_slots(flags: [true], inner: [flat_slots([true])]);
+  deep.truncated(2) == deep and deep.truncated(1) == fo_slots(flags: [true], inner: [fo_none()])
+    and deep.truncated(0) == fo_none()
+}
 
 fn fo_is_none(self: field_owner) -> bool {
   match self {
     fo_all(_) => false,
-    fo_slots(fl) => not fl.any(|b| b)
+    fo_slots(fl, inner) => not fl.any(|b| b) and inner.all(|i| i.fo_is_none())
   }
 }
 
 fn slot_is_owned(self: field_owner, slot: i64) -> bool {
   match self {
     fo_all(ex) => not ex.contains(slot),
-    fo_slots(fl) => fl.bool_at(slot)
+    fo_slots(fl, _) => fl.bool_at(slot)
   }
 }
 
 fn consume_slot(self: field_owner, slot: i64) -> field_owner {
   match self {
     fo_all(ex) => if ex.contains(slot) { self } else { fo_all(excluded: cons(head: slot, tail: ex)) },
-    fo_slots(fl) => if fl.bool_at(slot) { fo_slots(flags: fl.with_bool_at(slot, false)) } else { self }
+    fo_slots(fl, inner) => fo_slots(flags: fl.with_bool_at(slot, false), inner: inner.with_fo_at(slot, fo_none()))
   }
 }
 
@@ -77,12 +107,43 @@ fn meet_fo(a: field_owner, b: field_owner) -> field_owner {
   match a {
     fo_all(ea) => match b {
       fo_all(eb) => fo_all(excluded: union_ints(ea, eb)),
-      fo_slots(fb) => fo_slots(flags: mask_excluded(fb, 0, ea))
+      fo_slots(_, _) => b.masked(ea)
     },
-    fo_slots(fa) => match b {
-      fo_all(eb) => fo_slots(flags: mask_excluded(fa, 0, eb)),
-      fo_slots(fb) => fo_slots(flags: and_bools(fa, fb))
+    fo_slots(fa, ia) => match b {
+      fo_all(eb) => a.masked(eb),
+      fo_slots(fb, ib) => fo_slots(flags: and_bools(fa, fb), inner: met_inner(ia, ib))
     }
+  }
+}
+test meet_fo_keeps_inner_owners_both_sides_have {
+  let a = fo_slots(flags: [true, true], inner: [flat_slots([true, true]), flat_slots([true])]);
+  let b = fo_slots(flags: [true, false], inner: [flat_slots([true, false]), fo_none()]);
+  meet_fo(a, b) == fo_slots(flags: [true, false], inner: [flat_slots([true, false]), fo_none()])
+    and meet_fo(fo_all(excluded: [0]), a) == fo_slots(flags: [false, true], inner: [fo_none(), flat_slots([true])])
+}
+
+fn met_inner(a: list[field_owner], b: list[field_owner]) -> list[field_owner] {
+  match a {
+    nil() => [],
+    cons(head, tail) => match b {
+      nil() => [],
+      cons(other, later) => cons(head: meet_fo(head, other), tail: met_inner(tail, later))
+    }
+  }
+}
+
+fn masked(self: field_owner, excluded: list[i64]) -> field_owner {
+  match self {
+    fo_all(ex) => fo_all(excluded: union_ints(ex, excluded)),
+    fo_slots(fl, inner) => fo_slots(flags: mask_excluded(fl, 0, excluded), inner: inner.inner_masked(0, excluded))
+  }
+}
+
+fn inner_masked(self: list[field_owner], slot: i64, excluded: list[i64]) -> list[field_owner] {
+  match self {
+    nil() => [],
+    cons(head, tail) =>
+      cons(head: if excluded.contains(slot) { fo_none() } else { head }, tail: tail.inner_masked(slot + 1, excluded))
   }
 }
 
@@ -98,11 +159,21 @@ fn fo_equal(a: field_owner, b: field_owner) -> bool {
   match a {
     fo_all(ea) => match b {
       fo_all(eb) => ea.len() == eb.len() and ea.all(|x| eb.contains(x)),
-      fo_slots(_) => false
+      fo_slots(_, _) => false
     },
-    fo_slots(fa) => match b {
+    fo_slots(fa, ia) => match b {
       fo_all(_) => false,
-      fo_slots(fb) => fa == fb
+      fo_slots(fb, ib) => fa == fb and ia.len() == ib.len() and inner_equal(ia, ib)
+    }
+  }
+}
+
+fn inner_equal(a: list[field_owner], b: list[field_owner]) -> bool {
+  match a {
+    nil() => true,
+    cons(head, tail) => match b {
+      nil() => false,
+      cons(other, later) => fo_equal(head, other) and inner_equal(tail, later)
     }
   }
 }
@@ -195,7 +266,7 @@ fn params_owned_fields(params: list[string], states: list[field_owner], allow_al
       cons(st, rest) => {
         let kept = match st {
           fo_all(_) => if allow_all { st } else { fo_none() },
-          fo_slots(_) => st
+          fo_slots(..) => st
         };
         params_owned_fields(tail, rest, allow_all,
           if kept.fo_is_none() { acc } else { acc.with_entry(head, kept) })
@@ -400,6 +471,61 @@ fn placed_fresh_list(all_fields: list[placed_atom@compiler/ir/tree], slot: i64, 
     cons(
       head: placed_slot_fresh(all_fields, slot, owned, after_steps, after_result, has_after, outer_read),
       tail: placed_fresh_list(all_fields, slot + 1, count, owned, after_steps, after_result, has_after, outer_read))
+  }
+}
+
+fn placed_slot_fields(all_fields: list[placed_atom@compiler/ir/tree], slot: i64,
+  owned_fields: ordered_map@std/collections/ordered_map[string, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[after_block]) -> field_owner {
+  match all_fields {
+    nil() => fo_none(),
+    cons(head, tail) =>
+      if head.slot != slot { placed_slot_fields(tail, slot, owned_fields, after_steps, after_result, has_after, outer_read) }
+      else {
+        match head.value.kind {
+          a_var(v) =>
+            if all_fields.count_var_in_placed(v) == 1 {
+              atom_fields_for(head.value, owned_fields, after_steps, after_result, has_after, outer_read)
+            } else { fo_none() },
+          a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => fo_none()
+        }
+      }
+  }
+}
+
+fn placed_inner_list(all_fields: list[placed_atom@compiler/ir/tree], slot: i64, count: i64,
+  owned_fields: ordered_map@std/collections/ordered_map[string, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[after_block]) -> list[field_owner] {
+  if slot >= count { [] } else {
+    cons(head: placed_slot_fields(all_fields, slot, owned_fields, after_steps, after_result, has_after, outer_read)
+        .truncated(most_nested_owners - 1),
+      tail: placed_inner_list(all_fields, slot + 1, count, owned_fields, after_steps, after_result, has_after, outer_read))
+  }
+}
+
+fn made_fields(all_fields: list[placed_atom@compiler/ir/tree], flags: list[bool],
+  owned_fields: ordered_map@std/collections/ordered_map[string, field_owner], after_steps: list[step@compiler/ir/tree],
+  after_result: value@compiler/ir/tree, has_after: bool, outer_read: list[after_block]) -> field_owner {
+  fo_slots(flags: flags,
+    inner: placed_inner_list(all_fields, 0, flags.len(), owned_fields, after_steps, after_result, has_after, outer_read))
+}
+
+fn read_fields(a: atom@compiler/ir/tree, slot: i64, owned_fields: ordered_map@std/collections/ordered_map[string, field_owner],
+  after_steps: list[step@compiler/ir/tree], after_result: value@compiler/ir/tree, has_after: bool,
+  outer_read: list[after_block]) -> field_owner {
+  match a.kind {
+    a_var(name) =>
+      if outer_read.read_later(name) or (has_after and after_steps.mentions_whole_or_slot(after_result, name, slot)) { fo_none() }
+      else { owned_fields.field_owner_of(name).slot_fields(slot) },
+    a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => fo_none()
+  }
+}
+
+fn bind_slot_fields(self: ordered_map@std/collections/ordered_map[string, field_owner], names: list[string], fo: field_owner, slot: i64)
+  -> ordered_map@std/collections/ordered_map[string, field_owner] {
+  match names {
+    nil() => self,
+    cons(head, tail) => self.with_field_owner(head, fo.slot_fields(slot)).bind_slot_fields(tail, fo, slot + 1)
   }
 }
 
