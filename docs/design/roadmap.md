@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 17 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 18 December 2026. This file tracks only open and deferred work across `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std` or `engine`.
 
@@ -10,10 +10,11 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | --- | --- | --- | --- | --- | --- |
 | `U4` | Open | Wildcard field patterns (`case(..)`) and compacting flat `machine_op` unions (`m_simd`, `m_raw`, `m_vec`) | `patterns.md` | none | Eliminates `(_, _, _, _, _)` noise and 60-arm compiler matches while keeping 100% exhaustiveness |
 | `G1` | Open | Unified codegen and IR register-class pipeline (remove GPR-only vs mixed YMM fork, fix float-in-region leak, unify calls/regalloc/rotate/unbox, fix `ambient.qdx` typed `let mut` joins) | `codegen.md` | none | Fixes float `region` leak, enables float tail calls/unboxing/rotation, clean base for `L4`, `N1` and `O1` |
-| `L4` | Open | Value-semantics field assignment (`p.x = v`, `p.a.b = v`) and `mut` parameters, removing record `with { ... }` | `records.md` | `G1` | Systems-language record updates with pure value semantics, cleaner `O1` without legacy record-`with` |
+| `L4` | Open | Value-semantics field assignment (`p.x = v`, `p.a.b = v`) and `&mut` parameters, removing record `with { ... }` | `records.md` | `G1` | Systems-language record updates with pure value semantics, cleaner `O1` without legacy record-`with` |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage | `storage.md` | none | Records side by side in memory |
 | `N1` | Partial | `f128`, float vectors and mathematical functions (`f16`, `bf16`, `f32` and `f64` are built, with their text and traits) | `floats.md` | none | `f32x8` and `f64x4` |
-| `O1` | Open | Ownership and deterministic freeing outside regions (`region` + whole-program `borrow`/`consume` inference + explicit `.clone()`, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `L4` | General-purpose long-lived programs without leaks, lets `world` move to `engine/` |
+| `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `L4` | General-purpose long-lived programs without leaks, lets `world` move to `engine/` |
+| `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
 | `M3` | Partial | Project manifest `qdx.json` with a `src/` root, workspaces, and a lockfile that pins the compiler (`std/encoding/json` is built) | `manifest.md` | none | One shape for every project, reproducible builds across machines |
 | `S4` | Open | Persistent hash trie for tables that branch or leave a region, small maps without buckets, dense tables and sets | `maps.md` | none | A faster compiler, cheap versions of a map for any program |
 | `S1` | Partial | Standard library layout (one `std`, with one prelude in `std/prelude`) and contiguous `list` / `linked_list` (the prelude table, `unique` through record fields, `std/hash`, the hash `map` and `ordered_map`, and the compiler's move to both are built) | `library.md` | none | Fast-by-default collections |
@@ -38,9 +39,9 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 1. **Wildcard field patterns and compact unions (`U4`).** Add `case(..)` (Rust/Gleam syntax) to ignore all fields of a case without losing exhaustiveness, migrate multi-`_` matches, and group flat `machine_op` families (`m_simd`, `m_raw`, `m_vec`) into nested unions like `m_float(float_op)`. Comes first to cut compiler-pass boilerplate ahead of `G1` and `L4`.
 2. **Unified codegen and IR register-class pipeline (`G1`).** Merge the forked GPR-only vs mixed (GPR+YMM) paths in `function.qdx`, `allocation.qdx`, `body.qdx`, `loops.qdx`, and `call.qdx`/`simd.qdx` (fixing the float-in-region memory leak and restoring mixed tail calls), fix `ambient.qdx` typed `let mut` joins, and lift YMM bailouts in `ir/rotate` and `ir/unbox`. Comes before `L4`, `N1`, and `O1` so they build on one clean pipeline.
-3. **Value-semantics field assignment and `mut` parameters (`L4`).** Add `mut` parameter modifiers and field-path assignment (`p.x = v`, `p.a.b = v`) on `let mut`, `ambient mut`, and `mut` parameters with dead-update diagnostics, migrate existing record `with { ... }` sites, and remove record `with { ... }`. Comes ahead of `O1` so ownership analysis builds directly on the final update syntax.
+3. **Value-semantics field assignment and `&mut` parameters (`L4`).** Add `&mut` parameters and field-path assignment (`p.x = v`, `p.a.b = v`) on `let mut`, `ambient mut`, and `&mut` parameters, migrate existing record `with { ... }` sites, and remove record `with { ... }`. Comes ahead of `O1` so ownership analysis builds directly on the final update syntax.
 4. **Floating-point types (`N1`).** `f128`, then the vectors and the mathematical functions.
-5. **Ownership and freeing outside regions (`O1`).** Plain verb names first (`push`, `sort`, `filter`, `map`, `clone`), then whole-program `borrow`/`consume` inference (no `take` keyword), explicit `.clone()`, size-class freelist + large-block freeing, deterministic `drop`, compile-time `$reg` specialisation, and opt-in `rc[T]`/`arc[T]`. Comes early so the rest of `std/` and long-lived programs build on the final memory model.
+5. **Ownership and memory (`O1`).** Plain verb names first (`push`, `sort`, `filter`, `map`, `clone`), then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `rc[T]`/`arc[T]`. Comes early so the rest of `std/` and long-lived programs build on the final memory model. Owned regions (`O2`) follow it directly, and task regions wait for `P11`.
 6. **Records inside a `vec` (`S3`),** if measuring supports it. Nothing waits for it.
 7. **The project manifest (`M3`).** `string` and `char` are built, and the library and the compiler use them, and `std/encoding/json` is built on them. Next is `qdx.json`, `src/`, workspaces and the pinned compiler.
 8. **Map families (`S4`).** The persistent hash trie on one table first, then the rest of the compiler's scope tables if it pays. Its small nodes are possible now that fields take their own size.
@@ -66,6 +67,10 @@ Before deciding, measure two things: (1) which world operations reflection canno
 ### Loops (`L3`)
 
 Tracked in `loops.md`. No code in the repository uses `let mut`, because nothing repeats inside a function for it to change across. The note compares loops in the language, `while` rewritten into tail recursion and library helpers, and starts with measuring how many turns an agent spends in each style.
+
+### Compile-time refusals read other directories' bodies
+
+`ownership.md` holds that what a program means is checked one directory at a time. `refuse` and the copies for `const` parameters are the exception. `compiler/check/refuse/refuse.qdx` follows calls into any function in the program, so a change to a body in another directory can make a call start or stop being refused with no signature changed. The evaluator also stops after `most_calls_followed` calls or at an unknown value, and a `refuse` it does not reach lets the call pass. Decide whether a refusal may follow calls only within its own directory, or through functions whose result the signature fixes.
 
 ### Fixed-size value arrays (`A1`)
 
