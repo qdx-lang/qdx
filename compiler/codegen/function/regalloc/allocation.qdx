@@ -256,14 +256,6 @@ pub fn unread_of(self: list[defined], ends: ordered_map@std/collections/ordered_
 
 pub const before_body = -1
 
-pub fn param_defs(self: list[string], index: i64, done: list[defined]) -> list[defined] {
-  match self {
-    nil() => done,
-    cons(head, tail) => if index >= register_count@compiler/codegen/places() { done }
-      else { tail.param_defs(index + 1, cons(head: defined(name: head, at: before_body, made: false), tail: done)) }
-  }
-}
-
 pub fn names_seen(self: list[string], seen: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
   match self {
     nil() => seen,
@@ -273,44 +265,26 @@ pub fn names_seen(self: list[string], seen: ordered_map@std/collections/ordered_
 
 pub fn allocation_of(self: term@compiler/ir/tree, shapes: shapes@compiler/check/checked, own: string, params: list[string],
   param_ymm: list[bool], ymm_vars: ordered_map@std/collections/ordered_map[string, bool], blocks_const_make: bool) -> allocation {
-  let has_ymm = not ymm_vars.is_empty() or param_ymm.any_ymm();
-  let start_defs = if has_ymm { mixed_param_defs(params, param_ymm, 0, 0, []) } else { params.param_defs(0, []) };
+  let start_defs = mixed_param_defs(params, param_ymm, 0, 0, []);
   let found_live = live(next: 0, defs: start_defs, ends: empty_ordered_map@std/collections/ordered_map(), reads: empty_ordered_map@std/collections/ordered_map(),
     clobbers: lost(all: [], partial: []), in_rax: "", arms: [], shapes: shapes, seen: params.names_seen(empty_ordered_map@std/collections/ordered_map()),
     twice: empty_ordered_map@std/collections/ordered_map(), blocks_const_make: blocks_const_make, read_anywhere: self.names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map())).live_term(self);
   let lost_in_order = lost(all: found_live.clobbers.all.reversed(), partial: found_live.clobbers.partial.reversed());
   let all_defs = found_live.defs.reversed();
-  if not has_ymm {
-    let fixed = params.param_hints(argument_registers@compiler/codegen/places(), empty_ordered_map@std/collections/ordered_map());
-    let follows = self.passed_params(own, params, empty_ordered_map@std/collections/ordered_map());
-    allocation(registers: all_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
-      [], value_registers@compiler/codegen/places(), placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), found_live.twice,
-      hinting(fixed: fixed, follows: follows, wanted: all_defs.wanted_points(fixed, follows, empty_ordered_map@std/collections/ordered_map()))),
-      ymm_registers: empty_ordered_map@std/collections/ordered_map(),
-      unread: found_live.defs.unread_of(found_live.ends, empty_ordered_map@std/collections/ordered_map()))
-  } else {
-    let gpr_defs = all_defs.filter_defs(ymm_vars, false);
-    let ymm_defs = all_defs.filter_defs(ymm_vars, true);
-    let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
-      [], value_registers@compiler/codegen/places(), placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), found_live.twice,
-      hinting(fixed: mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_ordered_map@std/collections/ordered_map()), follows: empty_ordered_map@std/collections/ordered_map(), wanted: empty_ordered_map@std/collections/ordered_map()));
-    let ymm_lost = lost(all: lost_in_order.all, partial: []);
-    let ymm_regs = ymm_defs.assigned(found_live.ends, found_live.reads, ymm_lost,
+  let gpr_defs = all_defs.filter_defs(ymm_vars, false);
+  let ymm_defs = all_defs.filter_defs(ymm_vars, true);
+  let fixed = mixed_param_hints(params, param_ymm, false, argument_registers@compiler/codegen/places(), empty_ordered_map@std/collections/ordered_map());
+  let follows = self.passed_params(own, params, empty_ordered_map@std/collections/ordered_map());
+  let gpr_regs = gpr_defs.assigned(found_live.ends, found_live.reads, lost_in_order,
+    [], value_registers@compiler/codegen/places(), placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), found_live.twice,
+    hinting(fixed: fixed, follows: follows, wanted: gpr_defs.wanted_points(fixed, follows, empty_ordered_map@std/collections/ordered_map())));
+  let ymm_regs = if ymm_defs == [] { empty_ordered_map@std/collections/ordered_map() } else {
+    ymm_defs.assigned(found_live.ends, found_live.reads, lost(all: lost_in_order.all, partial: []),
       [], ymm_value_registers(), placing(registers: empty_ordered_map@std/collections/ordered_map(), evicted: empty_ordered_map@std/collections/ordered_map()), found_live.twice,
-      hinting(fixed: mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_ordered_map@std/collections/ordered_map()), follows: empty_ordered_map@std/collections/ordered_map(), wanted: empty_ordered_map@std/collections/ordered_map()));
-    allocation(registers: gpr_regs, ymm_registers: ymm_regs,
-      unread: found_live.defs.unread_of(found_live.ends, empty_ordered_map@std/collections/ordered_map()))
-  }
-}
-
-pub fn param_hints(self: list[string], registers: list[i64], hints: ordered_map@std/collections/ordered_map[string, i64]) -> ordered_map@std/collections/ordered_map[string, i64] {
-  match self {
-    nil() => hints,
-    cons(head, tail) => match registers {
-      nil() => hints,
-      cons(number, later) => tail.param_hints(later, hints.with_entry(head, number))
-    }
-  }
+      hinting(fixed: mixed_param_hints(params, param_ymm, true, ymm_argument_registers@compiler/codegen/places(), empty_ordered_map@std/collections/ordered_map()), follows: empty_ordered_map@std/collections/ordered_map(), wanted: empty_ordered_map@std/collections/ordered_map()))
+  };
+  allocation(registers: gpr_regs, ymm_registers: ymm_regs,
+    unread: found_live.defs.unread_of(found_live.ends, empty_ordered_map@std/collections/ordered_map()))
 }
 
 pub fn followed(self: list[atom@compiler/ir/tree], params: list[string], follows: ordered_map@std/collections/ordered_map[string, string]) -> ordered_map@std/collections/ordered_map[string, string] {
