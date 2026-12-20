@@ -1150,14 +1150,45 @@ fn as_cases(self: shape_decl@compiler/check/context) -> list[case_decl@compiler/
   }
 }
 
-fn case_chain(self: swap, at: pos@compiler/source, cases: list[case_decl@compiler/source], index: i64, field_name: string, state: string,
+fn compared_at(at: pos@compiler/source, kind: comparison@compiler/source, left: expr@compiler/source, right: expr@compiler/source) -> expr@compiler/source {
+  node_at@compiler/check/context(at, e_binary(op: op_compare(kind: kind, by: compared_by_syntax@compiler/source()), left: left, right: right))
+}
+
+fn cases_after(self: list[case_decl@compiler/source], count: i64) -> list[case_decl@compiler/source] {
+  match self {
+    nil() => [],
+    cons(_, tail) => if count == 0 { self } else { tail.cases_after(count - 1) }
+  }
+}
+
+fn case_tree(self: swap, at: pos@compiler/source, cases: list[case_decl@compiler/source], first: i64, count: i64, field_name: string, state: string,
+  body: block@compiler/source) -> expr@compiler/source {
+  if count == 1 {
+    match cases {
+      nil() => panic("a case tree ran out of cases"),
+      cons(head, _) => (self with { refuse_at: head.at }).built_case(at, head.name, field_name, head.fields, [], state, body)
+    }
+  } else {
+    let half = count / 2;
+    let mark = var_node(at, case_mark);
+    node_at@compiler/check/context(at, e_if(
+      cond: compared_at(at, c_lt@compiler/source(), mark, node_at@compiler/check/context(at, ast_int@compiler/source(first + half))),
+      then_block: self.case_tree(at, cases, first, half, field_name, state, body).only_block(),
+      else_block: self.case_tree(at, cases.cases_after(half), first + half, count - half, field_name, state, body).only_block()))
+  }
+}
+
+fn case_chain(self: swap, at: pos@compiler/source, cases: list[case_decl@compiler/source], field_name: string, state: string,
   body: block@compiler/source, other: block@compiler/source) -> expr@compiler/source {
-  match cases {
-    nil() => node_at@compiler/check/context(at, e_block(body: self.expanded_block(other))),
-    cons(head, tail) => node_at@compiler/check/context(at, e_if(
-      cond: equals_at(at, var_node(at, case_mark), node_at@compiler/check/context(at, ast_int@compiler/source(index))),
-      then_block: (self with { refuse_at: head.at }).built_case(at, head.name, field_name, head.fields, [], state, body).only_block(),
-      else_block: self.case_chain(at, tail, index + 1, field_name, state, body, other).only_block()))
+  let count = cases.len();
+  let otherwise = node_at@compiler/check/context(at, e_block(body: self.expanded_block(other)));
+  if count == 0 { otherwise } else {
+    let mark = var_node(at, case_mark);
+    let in_range = node_at@compiler/check/context(at, e_binary(op: op_and@compiler/source(),
+      left: compared_at(at, c_ge@compiler/source(), mark, node_at@compiler/check/context(at, ast_int@compiler/source(0))),
+      right: compared_at(at, c_lt@compiler/source(), mark, node_at@compiler/check/context(at, ast_int@compiler/source(count)))));
+    node_at@compiler/check/context(at, e_if(cond: in_range, then_block: self.case_tree(at, cases, 0, count, field_name, state, body).only_block(),
+      else_block: otherwise.only_block()))
   }
 }
 
@@ -1179,7 +1210,7 @@ fn build_case_expanded(self: swap, at: pos@compiler/source, index: expr@compiler
   let start_bind = bind_at(at, state, start);
   match self.decl {
     sd_record(_) | sd_union(_) | sd_tuple(_) => block_at(at, [start_bind, bind_at(at, case_mark, self.expanded(index))],
-      self.case_chain(at, self.decl.as_cases(), 0, field_name, state, body, otherwise)),
+      self.case_chain(at, self.decl.as_cases(), field_name, state, body, otherwise)),
     sd_fn(_, own, cases) => block_at(at, [start_bind, bind_at(at, case_mark, self.expanded(index))],
       self.closures_built(at, own, cases, field_name, state, body, otherwise))
   }
