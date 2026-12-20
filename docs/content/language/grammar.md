@@ -95,7 +95,10 @@ if             = "if" expression block [ "else" ( if | block ) ] ;
 match          = "match" expression "{" arm { "," arm } "}" ;
 arm            = pattern { "|" pattern } "=>" expression
                | "others" "=>" "derived" expression ;
-pattern        = name "(" [ name { "," name } | ".." ] ")" ;
+pattern        = name "(" [ arg-pattern { "," arg-pattern } | ".." ] ")"
+               | "(" [ arg-pattern { "," arg-pattern } ] ")" ;
+arg-pattern    = sub-pattern { "|" sub-pattern } ;
+sub-pattern    = pattern | name | "_" ;
 region         = "region" block ;
 ```
 

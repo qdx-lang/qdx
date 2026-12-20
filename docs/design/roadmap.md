@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 20 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `patterns.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 20 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `codegen.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `performance.md`, `records.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std` or `engine`.
 
@@ -31,7 +31,6 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `F1` | Open | Canonical formatter (`qdx fmt`) with minimal token bridge in `compiler/fmt` and BLAKE3-cached `std/fmt` | `fmt.md` | none | Zero-config canonical formatting, CI/editor integration, and live-editable `std/fmt` without rebuilding `bootstrap/qdx` |
 | `I1` | Deferred | Parsing once for every OS, then checking each declaration once by a hash of its source, in memory and later on disk | `incremental.md` | none | Cheaper cross-OS checking, incremental rebuilds |
 | `I2` | Proposal | Numbers in place of text for names inside the compiler | `names.md` | `S4` | One-word keys in the compiler's hot tables |
-| `U3` | Deferred | Nested union patterns (`some(d_record(decl))`) compiled to decision trees | `patterns.md` | none | Collapses remaining nested `match` arms if counts justify a pattern compiler |
 | `R2` | Deferred | Reflection over declarations (finding functions by notes) | `reflection.md` | none | Library-driven discovery without special compiler lists |
 | `P15` | Open | Automatic `region` insertion for discarded expressions, flat-returning functions and non-escaping tail-loop iterations | `performance.md` | `O1` placement analysis | Reclaims temporary bump-heap allocations automatically without GC or manual `region` placement |
 
@@ -54,7 +53,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 15. **Engine & DST (`Worlds decision` -> `E1` -> `E2` & `T3`).** Settle whether `world` moves into `engine/` via reflection, then build engine primitives, world hashing/persistence and property/DST testing.
 16. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `std/sync`).** Per-worker stacks, deterministic fork-join `join(f, g)`, `ambient collect`/`reduce`, and `std/sync` (`channel`, `atomic`, `mutex[T]`) over `O1` + `arc[T]` for concurrent mutable state and future async/task runtimes.
 17. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-18. **Proposals & deferred (`L3`, `A1`, `I2`, `U3`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
+18. **Proposals & deferred (`L3`, `A1`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and floating-point SIMD is part of `N1`.
 
 ## Open proposals
 

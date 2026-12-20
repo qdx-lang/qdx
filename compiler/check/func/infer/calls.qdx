@@ -1098,7 +1098,8 @@ fn iunion_of(self: context@compiler/check/context, scrutinee: expr@compiler/sour
 fn pattern_names(self: list[pattern@compiler/source]) -> list[string] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: head.case_name, tail: tail.pattern_names())
+    cons(head, tail) => cons(head: if head.is_flat_pattern() { head.pat_case_name() } else { head.pat_shown() },
+      tail: tail.pattern_names())
   }
 }
 
@@ -1121,20 +1122,24 @@ fn finish_match(self: context@compiler/check/context, env: ordered_map@std/colle
         state: fv.state.queue_deferred(item))
     },
     iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => {
-      let m = self.iunion_of(scrutinee, st, rt);
-      match arms {
-        nil() => panic("a match has no arms"),
-        cons(head, tail) => {
-          let first = self.arm_typed(env, m, head, [], expected, st);
-          let later = self.typed_later_arms(env, m, tail, first.seen, first.type, expected, first.state);
-          let missing = m.cases.missing_icases(later.seen);
-          if missing.len() != 0 {
-            fail@compiler/report(e.at, "match on '" ++ m.name ++ "' is missing: " ++ missing.joined(", "))
-          } else {
-            let made = later.state.resolve(later.result);
-            typed@compiler/check/context(type: made,
-              value: e.p_rebuilt(pe_switch(scrutinee: s.value, arms: cons(head: first.value, tail: later.value), of: rt, made: made)),
-              state: later.state)
+      if not arms.is_flat_arms@compiler/source() {
+        self.finish_nested_match(env, e, scrutinee, s, rt, arms, expected, st)
+      } else {
+        let m = self.iunion_of(scrutinee, st, rt);
+        match arms {
+          nil() => panic("a match has no arms"),
+          cons(head, tail) => {
+            let first = self.arm_typed(env, m, head, [], expected, st);
+            let later = self.typed_later_arms(env, m, tail, first.seen, first.type, expected, first.state);
+            let missing = m.cases.missing_icases(later.seen);
+            if missing.len() != 0 {
+              fail@compiler/report(e.at, "match on '" ++ m.name ++ "' is missing: " ++ missing.joined(", "))
+            } else {
+              let made = later.state.resolve(later.result);
+              typed@compiler/check/context(type: made,
+                value: e.p_rebuilt(pe_switch(scrutinee: s.value, arms: cons(head: first.value, tail: later.value), of: rt, made: made)),
+                state: later.state)
+            }
           }
         }
       }
@@ -1145,8 +1150,20 @@ fn finish_match(self: context@compiler/check/context, env: ordered_map@std/colle
 fn typed_match(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   scrutinee: expr@compiler/source, arms: list[arm@compiler/source], expected: option[itype@compiler/check/context],
   st: solver@compiler/check/context) -> typed@compiler/check/context {
-  let s = self.typed_expr(env, scrutinee, none(), st);
-  self.finish_match(env, e, scrutinee, s, arms, expected, s.state)
+  if not arms.is_flat_arms@compiler/source() {
+    match scrutinee.kind {
+      e_tuple(items) => self.typed_tuple_match(env, e, scrutinee, items, arms, expected, st),
+      e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
+        | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_update(..) | e_field(..)
+        | e_match(..) | e_block(_) | e_region(_) | e_list(..) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) => {
+        let s = self.typed_expr(env, scrutinee, none(), st);
+        self.finish_match(env, e, scrutinee, s, arms, expected, s.state)
+      }
+    }
+  } else {
+    let s = self.typed_expr(env, scrutinee, none(), st);
+    self.finish_match(env, e, scrutinee, s, arms, expected, s.state)
+  }
 }
 
 fn typed_later_arms(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], m: imatched,
@@ -1244,18 +1261,20 @@ fn check_same_binders(at: pos@compiler/source, first_case: string, first: bound_
 }
 
 fn written_binders(p: pattern@compiler/source, found: found_icase) -> list[string] {
-  if not p.ignores_all { p.binders }
+  let name = p.pat_case_name();
+  if not p.pat_ignores_all() { p.pat_flat_binders() }
   else if found.fields == [] {
-    fail@compiler/report(p.at, "'" ++ p.case_name ++ "' has no fields, so write '" ++ p.case_name ++ "()' instead of '"
-      ++ p.case_name ++ "(..)'")
+    fail@compiler/report(p.at, "'" ++ name ++ "' has no fields, so write '" ++ name ++ "()' instead of '"
+      ++ name ++ "(..)'")
   } else {
     found.fields.mapped(|_| ignored_field@compiler/source)
   }
 }
 
 fn pattern_bindings(m: imatched, p: pattern@compiler/source, binders: list[string], found: found_icase) -> bound_pattern {
+  let name = p.pat_case_name();
   if binders.len() != found.fields.len() {
-    fail@compiler/report(p.at, "'" ++ p.case_name ++ "' has " ++ found.fields.len().to_text()
+    fail@compiler/report(p.at, "'" ++ name ++ "' has " ++ found.fields.len().to_text()
       ++ " field(s) but the pattern names " ++ binders.len().to_text())
   } else {
     p.bind_pattern_types(binders, found.fields, [], empty_ordered_map@std/collections/ordered_map())
@@ -1266,22 +1285,24 @@ fn checked_arm_patterns(m: imatched, patterns: list[pattern@compiler/source], se
   first_case: string, first_bindings: bound_pattern, is_first: bool, st: solver@compiler/check/context) -> checked_patterns {
   match patterns {
     nil() => checked_patterns(cases: [], seen: seen, first_case: first_case, bindings: first_bindings, state: st),
-    cons(head, tail) =>
-      if seen.contains(head.case_name) {
-        fail@compiler/report(head.at, "case '" ++ head.case_name ++ "' is matched more than once")
+    cons(head, tail) => {
+      let name = head.pat_case_name();
+      if seen.contains(name) {
+        fail@compiler/report(head.at, "case '" ++ name ++ "' is matched more than once")
       } else {
         let found = m.name.arm_icase(m.cases, head);
         let binders = written_binders(head, found);
         let bp = pattern_bindings(m, head, binders, found);
-        let head_case = if is_first { head.case_name } else { first_case };
+        let head_case = if is_first { name } else { first_case };
         let head_bp = if is_first { bp } else { first_bindings };
-        let next_st = if is_first { st } else { check_same_binders(head.at, first_case, first_bindings, head.case_name, bp, st) };
-        let rest = checked_arm_patterns(m, tail, cons(head: head.case_name, tail: seen),
+        let next_st = if is_first { st } else { check_same_binders(head.at, first_case, first_bindings, name, bp, st) };
+        let rest = checked_arm_patterns(m, tail, cons(head: name, tail: seen),
           head_case, head_bp, false, next_st);
         checked_patterns(
           cases: cons(head: case_match@compiler/check/checked(case_index: found.index, binders: binders), tail: rest.cases),
           seen: rest.seen, first_case: head_case, bindings: head_bp, state: rest.state)
       }
+    }
   }
 }
 
