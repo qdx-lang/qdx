@@ -1,4 +1,5 @@
 record union_made {
+  form: block_form@compiler/check/checked,
   case_index: i64,
   fields: list[placed_atom@compiler/ir/tree]
 }
@@ -8,19 +9,19 @@ record matched_case {
   body: term@compiler/ir/tree
 }
 
-fn find_case_in_list(cases: list[ir_case@compiler/ir/tree], target: i64) -> option[ir_case@compiler/ir/tree] {
+fn find_case_in_list(cases: list[ir_case@compiler/ir/tree], target: i64, form: block_form@compiler/check/checked) -> option[ir_case@compiler/ir/tree] {
   match cases {
     nil() => none(),
-    cons(head, tail) => if head.case_index == target { some(value: head) } else { find_case_in_list(tail, target) }
+    cons(head, tail) => if head.case_index == target and head.form == form { some(value: head) } else { find_case_in_list(tail, target, form) }
   }
 }
 
-fn find_arm_for_case(arms: list[ir_arm@compiler/ir/tree], target: i64) -> option[matched_case] {
+fn find_arm_for_case(arms: list[ir_arm@compiler/ir/tree], target: i64, form: block_form@compiler/check/checked) -> option[matched_case] {
   match arms {
     nil() => none(),
-    cons(head, tail) => match find_case_in_list(head.cases, target) {
+    cons(head, tail) => match find_case_in_list(head.cases, target, form) {
       some(c) => some(value: matched_case(case_info: c, body: head.body)),
-      none() => find_arm_for_case(tail, target)
+      none() => find_arm_for_case(tail, target, form)
     }
   }
 }
@@ -56,7 +57,7 @@ fn binders_collide_fields(binders: list[string], fields: list[placed_atom@compil
 }
 
 fn inline_matched_arm(arms: list[ir_arm@compiler/ir/tree], made: union_made, at: pos@compiler/source) -> option[term@compiler/ir/tree] {
-  let m = find_arm_for_case(arms, made.case_index)?;
+  let m = find_arm_for_case(arms, made.case_index, made.form)?;
   if binders_collide_fields(m.case_info.binders, made.fields) { none() }
   else {
     let binds = binder_steps_for(m.case_info.binders, made.fields, 0, at)?;
@@ -67,11 +68,11 @@ fn inline_matched_arm(arms: list[ir_arm@compiler/ir/tree], made: union_made, at:
 fn terminal_union_make(v: value@compiler/ir/tree) -> option[union_made] {
   match v.kind {
     v_make(form, case_index, fields) =>
-      if form.is_case() { some(value: union_made(case_index: case_index, fields: fields)) } else { none() },
+      if form.is_case() { some(value: union_made(form: form, case_index: case_index, fields: fields)) } else { none() },
     v_block(b) => if b.steps == [] { terminal_union_make(b.result) } else { none() },
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_get(_, _, _) | v_region(_, _, _) | v_switch(_, _) => none()
+    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
+      | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+      | v_world(..) | v_get(..) | v_region(..) | v_switch(..) => none()
   }
 }
 
@@ -201,9 +202,9 @@ fn unbox_unions_value(v: value@compiler/ir/tree, known: ordered_map@std/collecti
     v_short(op, l, r) => v with { kind: v_short@compiler/ir/tree(op: op, left: l, right: unbox_unions_term(r, known)) },
     v_block(b) => v with { kind: v_block@compiler/ir/tree(body: unbox_unions_term(b, known)) },
     v_region(b, kept, loose) => v with { kind: v_region@compiler/ir/tree(body: unbox_unions_term(b, known), kept: kept, loose: loose) },
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _)
-      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) => v
+    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..)
+      | v_compare(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+      | v_world(..) | v_make(..) | v_get(..) => v
   }
 }
 
@@ -224,9 +225,9 @@ fn fuse_value_switch(val: value@compiler/ir/tree, arms: list[ir_arm@compiler/ir/
         let inner = fuse_value_switch(b.result, arms, at)?;
         some(value: value@compiler/ir/tree(at: at, kind: v_block@compiler/ir/tree(body: term@compiler/ir/tree(steps: b.steps, result: inner))))
       },
-    v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-      | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-      | v_world(_, _, _, _, _) | v_make(_, _, _) | v_get(_, _, _) | v_region(_, _, _) | v_switch(_, _) => none()
+    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
+      | v_compare(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+      | v_world(..) | v_make(..) | v_get(..) | v_region(..) | v_switch(..) => none()
   }
 }
 
@@ -238,7 +239,7 @@ fn unbox_unions_steps(steps: list[step@compiler/ir/tree], result: value@compiler
         let val2 = unbox_unions_value(val, known);
         let killed = known.with_entry(name, none());
         match val2.kind {
-          v_if(_, _, _) | v_block(_) => match tail {
+          v_if(..) | v_block(_) => match tail {
             nil() => match result.kind {
               v_switch(scrut, arms) =>
                 if union_atom_uses(scrut, name) and not union_arms_use(arms, name) {
@@ -252,9 +253,9 @@ fn unbox_unions_steps(steps: list[step@compiler/ir/tree], result: value@compiler
                   term@compiler/ir/tree(steps: cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc).reversed(),
                     result: unbox_unions_value(result, killed))
                 },
-              v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-                | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-                | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _) =>
+              v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
+                | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+                | v_world(..) | v_make(..) | v_block(_) | v_get(..) | v_region(..) =>
                 term@compiler/ir/tree(steps: cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc).reversed(),
                   result: unbox_unions_value(result, killed))
             },
@@ -276,19 +277,19 @@ fn unbox_unions_steps(steps: list[step@compiler/ir/tree], result: value@compiler
                     unbox_unions_steps(tail, result, killed,
                       cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
                   },
-                v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-                  | v_compare(_, _, _, _) | v_if(_, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-                  | v_world(_, _, _, _, _) | v_make(_, _, _) | v_block(_) | v_get(_, _, _) | v_region(_, _, _) =>
+                v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
+                  | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+                  | v_world(..) | v_make(..) | v_block(_) | v_get(..) | v_region(..) =>
                   unbox_unions_steps(tail, result, killed,
                     cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
               },
-              st_run(_) | st_fields(_, _) =>
+              st_run(_) | st_fields(..) =>
                 unbox_unions_steps(tail, result, killed,
                   cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
             }
           },
           v_make(form, case_index, fields) => {
-            let next_known = if form.is_case() { known.with_entry(name, some(value: union_made(case_index: case_index, fields: fields))) } else { killed };
+            let next_known = if form.is_case() { known.with_entry(name, some(value: union_made(form: form, case_index: case_index, fields: fields))) } else { killed };
             let rest_term = unbox_unions_steps(tail, result, next_known, []);
             if form.is_case() and not union_term_uses(rest_term, name) {
               term@compiler/ir/tree(steps: acc.reversed() ++ rest_term.steps, result: rest_term.result)
@@ -297,9 +298,9 @@ fn unbox_unions_steps(steps: list[step@compiler/ir/tree], result: value@compiler
                 result: rest_term.result)
             }
           },
-          v_atom(_) | v_neg(_, _) | v_not(_) | v_binary(_, _, _, _, _) | v_cast(_, _, _) | v_short(_, _, _)
-            | v_compare(_, _, _, _) | v_call(_, _, _) | v_call_indirect(_, _, _) | v_builtin(_, _)
-            | v_world(_, _, _, _, _) | v_get(_, _, _) | v_region(_, _, _) | v_switch(_, _) =>
+          v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
+            | v_compare(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
+            | v_world(..) | v_get(..) | v_region(..) | v_switch(..) =>
             unbox_unions_steps(tail, result, killed,
               cons(head: st_let@compiler/ir/tree(name: name, made: made, value: val2), tail: acc))
         }
