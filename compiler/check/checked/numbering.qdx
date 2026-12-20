@@ -1,0 +1,213 @@
+pub const lowest_address = 0x10000
+
+const most_packed_bits = 16
+
+pub union case_kind { number_case(), packed_case(places: list[field_place]), block_case() }
+
+pub record numbered_case { first: i64, count: i64, kind: case_kind }
+
+record numbering { next: i64, full: bool, made: list[numbered_case] }
+
+fn is_fieldless_union(self: shapes, name: string) -> bool {
+  match self.unions.value_of(name) {
+    some(decl) => decl.cases.all(|c| c.fields == []),
+    none() => false
+  }
+}
+
+fn value_count(self: shapes, t: ty@compiler/source) -> option[i64] {
+  match t {
+    t_bool() => some(value: 2),
+    t_union(name, args) => if self.is_fieldless_union(name) { some(value: self.cases_of(name, args).len()) } else { none() },
+    t_int(_) | t_float(_) | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_param(_)
+      | t_fn(_, _) | t_poly_fn(_, _, _, _) | t_vec(_) | t_simd(_) | t_tuple(_) => none()
+  }
+}
+
+fn bits_for(count: i64) -> i64 { if count <= 1 { 0 } else { 1 + bits_for((count + 1) / 2) } }
+test bits_for_gives_the_bits_a_count_of_values_needs {
+  bits_for(1) == 0 and bits_for(2) == 1 and bits_for(3) == 2 and bits_for(4) == 2 and bits_for(5) == 3 and bits_for(256) == 8
+}
+
+fn field_widths(self: shapes, fields: list[param@compiler/source]) -> option[list[i64]] {
+  match fields {
+    nil() => some(value: []),
+    cons(head, tail) => match self.value_count(head.type) {
+      none() => none(),
+      some(count) => self.field_widths(tail).mapped(|later| cons(head: bits_for(count), tail: later))
+    }
+  }
+}
+
+fn bit_places(widths: list[i64], shift: i64) -> list[field_place] {
+  match widths {
+    nil() => [],
+    cons(head, tail) => cons(head: field_place(offset: shift, stored: as_bits(width: head)), tail: bit_places(tail, shift + head))
+  }
+}
+
+fn with_made(self: numbering, first: i64, count: i64, kind: case_kind) -> numbering {
+  self with { next: first + count, made: cons(head: numbered_case(first: first, count: count, kind: kind), tail: self.made) }
+}
+
+fn with_block(self: numbering) -> numbering { self.with_made(self.next, 1, block_case()) }
+
+fn with_packed(self: numbering, widths: list[i64]) -> numbering {
+  let bits = widths.folded(0, |all, w| all + w);
+  let count = 1 << bits;
+  let lone = widths.len() == 1;
+  let first = if lone { self.next } else { self.next.aligned_up(count) };
+  if bits > most_packed_bits or first + count > lowest_address { (self with { full: true }).with_block() }
+  else if lone { self.with_made(first, count, packed_case(places: [field_place(offset: 0, stored: as_lone_bits(first: first))])) }
+  else { self.with_made(first, count, packed_case(places: bit_places(widths, 0))) }
+}
+
+fn with_case(self: numbering, shapes: shapes, c: case_decl@compiler/source) -> numbering {
+  if self.full { self.with_block() }
+  else if c.fields == [] {
+    if self.next < lowest_address { self.with_made(self.next, 1, number_case()) } else { (self with { full: true }).with_block() }
+  } else {
+    match shapes.field_widths(c.fields) {
+      none() => self.with_block(),
+      some(widths) => self.with_packed(widths)
+    }
+  }
+}
+
+pub fn numbered_cases(self: shapes, cases: list[case_decl@compiler/source]) -> list[numbered_case] {
+  cases.folded(numbering(next: 0, full: false, made: []), |n, c| n.with_case(self, c)).made.reversed()
+}
+
+pub fn numbering_of(self: shapes, name: string, args: list[ty@compiler/source]) -> list[numbered_case] {
+  match self.numberings.value_of(name) {
+    some(numbered) => numbered,
+    none() => self.numbered_cases(self.cases_of(name, args))
+  }
+}
+test numbering_of_numbers_a_union_with_type_parameters_for_its_arguments {
+  let at = numbering_at();
+  let held = union_decl@compiler/source(at: at, name: "held", params: ["T"], cases: [case_of("none", []), case_of("one", [t_param@compiler/source(name: "T")])],
+    hidden: hiding@compiler/source(opaque: false, view: none()), notes: []);
+  let shapes = [].shapes_of([held, kind_test_union("plain", [case_of("a", []), case_of("b", [t_bool@compiler/source()])])], empty_map(), []);
+  shapes.numbering_of("held", [t_bool@compiler/source()]).mapped(|c| c.count) == [1, 2]
+    and shapes.numbering_of("held", [t_i64@compiler/source()]).mapped(|c| c.has_block()) == [false, true]
+    and shapes.numbering_of("plain", []).mapped(|c| c.count) == [1, 2]
+}
+
+pub fn numbered_case_at(self: list[numbered_case], index: i64) -> numbered_case {
+  match self {
+    nil() => panic("a union has no case with this number"),
+    cons(head, tail) => if index == 0 { head } else { tail.numbered_case_at(index - 1) }
+  }
+}
+
+pub fn has_block(self: numbered_case) -> bool {
+  match self.kind {
+    block_case() => true,
+    number_case() | packed_case(_) => false
+  }
+}
+
+pub fn form_of(self: list[numbered_case], index: i64) -> block_form {
+  let c = self.numbered_case_at(index);
+  match c.kind {
+    number_case() => number_form(),
+    packed_case(_) => packed_case_form(numbers: c.count),
+    block_case() => self.filtered(|each| each.has_block()).form_of_blocks()
+  }
+}
+
+fn form_of_blocks(self: list[numbered_case]) -> block_form {
+  if self.len() == 1 { lone_case_form() }
+  else if self.all(|each| each.first < byte_values@std/arch) { numbered_case_form() }
+  else { wide_case_form() }
+}
+
+pub fn past_numbers(self: list[numbered_case]) -> i64 {
+  self.folded(0, |past, c| if c.has_block() { past } else { c.first + c.count })
+}
+
+pub fn holds_no_block(self: list[numbered_case]) -> bool { self.all(|c| not c.has_block()) }
+
+pub fn number_read_of(self: list[numbered_case]) -> number_read@compiler/check/builtins {
+  let blocks = self.filtered(|each| each.has_block());
+  let past = self.past_numbers();
+  match blocks {
+    nil() => read_value@compiler/check/builtins(),
+    cons(only, _) => match blocks.form_of_blocks() {
+      lone_case_form() => read_lone@compiler/check/builtins(past: past, number: only.first),
+      numbered_case_form() => read_byte_tag@compiler/check/builtins(past: past),
+      wide_case_form() | record_form() | number_form() | packed_case_form(_) => read_word_tag@compiler/check/builtins(past: past)
+    }
+  }
+}
+test number_read_of_reads_a_block_only_for_a_value_past_the_numbers {
+  let shapes = kind_shapes(4);
+  let lone = [case_of("a", [kind_named("kind")]), case_of("b", [t_i64@compiler/source()])];
+  let tagged = [case_of("a", [t_i64@compiler/source()]), case_of("b", [kind_named("kind")]), case_of("c", [t_i64@compiler/source()])];
+  let wide = [case_of("a", [kind_named("kind"), kind_named("kind"), kind_named("kind"), kind_named("kind")]), case_of("b", [t_i64@compiler/source()]),
+    case_of("c", [t_i64@compiler/source()])];
+  shapes.numbered_cases([case_of("a", []), case_of("b", [t_bool@compiler/source()])]).number_read_of() == read_value@compiler/check/builtins()
+    and shapes.numbered_cases(lone).number_read_of() == read_lone@compiler/check/builtins(past: 4, number: 4)
+    and shapes.numbered_cases(tagged).number_read_of() == read_byte_tag@compiler/check/builtins(past: 5)
+    and shapes.numbered_cases(wide).number_read_of() == read_word_tag@compiler/check/builtins(past: 256)
+}
+
+fn kind_test_union(name: string, cases: list[case_decl@compiler/source]) -> union_decl@compiler/source {
+  union_decl@compiler/source(at: numbering_at(), name: name, params: [], cases: cases,
+    hidden: hiding@compiler/source(opaque: false, view: none()), notes: [])
+}
+
+fn numbering_at() -> pos@compiler/source { pos@compiler/source(file: "a.qdx", line: 1, col: 1) }
+
+fn case_of(name: string, types: list[ty@compiler/source]) -> case_decl@compiler/source {
+  case_decl@compiler/source(at: numbering_at(), name: name, fields: types.mapped(|t| plain_param@compiler/source("f", t)), notes: [])
+}
+
+fn fieldless_cases(count: i64) -> list[case_decl@compiler/source] {
+  if count == 0 { [] } else { fieldless_cases(count - 1) ++ [case_of("k" ++ count.to_text(), [])] }
+}
+
+fn kind_named(name: string) -> ty@compiler/source { t_union@compiler/source(name: name, args: []) }
+
+fn kind_shapes(count: i64) -> shapes { [].shapes_of([kind_test_union("kind", fieldless_cases(count))], empty_map(), []) }
+
+test numbered_cases_packs_a_case_of_fieldless_fields_into_a_run_of_numbers {
+  let cases = [case_of("a", []), case_of("b", [kind_named("kind")]), case_of("c", [])];
+  kind_shapes(5).numbered_cases(cases).mapped(|c| (c.first, c.count))
+    == [(0, 1), (1, 8), (9, 1)]
+}
+test numbered_cases_reads_a_lone_packed_field_by_its_distance_from_the_first_number {
+  let cases = [case_of("a", []), case_of("b", [t_bool@compiler/source()])];
+  kind_shapes(1).numbered_cases(cases).numbered_case_at(1).kind
+    == packed_case(places: [field_place(offset: 0, stored: as_lone_bits(first: 1))])
+}
+test numbered_cases_starts_a_case_of_several_fields_at_a_multiple_of_its_count {
+  let cases = [case_of("a", []), case_of("b", [t_bool@compiler/source(), kind_named("kind")])];
+  let b = kind_shapes(3).numbered_cases(cases).numbered_case_at(1);
+  b.first == 8 and b.count == 8
+    and b.kind == packed_case(places: [field_place(offset: 0, stored: as_bits(width: 1)), field_place(offset: 1, stored: as_bits(width: 2))])
+}
+test numbered_cases_keeps_a_block_for_a_case_with_a_field_that_is_not_fieldless {
+  let cases = [case_of("a", [t_i64@compiler/source()]), case_of("b", [t_bool@compiler/source()])];
+  let numbered = kind_shapes(1).numbered_cases(cases);
+  numbered.numbered_case_at(0).kind == block_case() and numbered.numbered_case_at(1).first == 1
+}
+test numbered_cases_gives_a_block_to_every_case_from_the_first_past_the_lowest_address {
+  let wide = [case_of("a", [kind_named("kind"), kind_named("kind")]), case_of("b", [t_bool@compiler/source()]), case_of("c", [])];
+  let numbered = kind_shapes(256).numbered_cases(wide);
+  numbered.numbered_case_at(0).count == lowest_address
+    and numbered.mapped(|c| c.has_block()) == [false, true, true]
+}
+test form_of_stores_the_number_of_a_block_in_a_word_when_a_block_number_passes_a_byte {
+  let blocks = [case_of("a", [t_i64@compiler/source()]), case_of("b", [kind_named("kind")]), case_of("c", [t_i64@compiler/source()])];
+  let small = kind_shapes(4).numbered_cases(blocks);
+  let large = kind_shapes(256).numbered_cases(blocks);
+  small.form_of(2) == numbered_case_form() and small.form_of(1) == packed_case_form(numbers: 4)
+    and large.form_of(2) == wide_case_form() and large.form_of(0) == wide_case_form()
+}
+test form_of_leaves_out_the_number_of_the_only_block {
+  let cases = [case_of("a", [t_bool@compiler/source()]), case_of("b", [t_i64@compiler/source()]), case_of("c", [])];
+  let numbered = kind_shapes(1).numbered_cases(cases);
+  numbered.form_of(1) == lone_case_form() and numbered.form_of(2) == number_form() and numbered.past_numbers() == 4
+}

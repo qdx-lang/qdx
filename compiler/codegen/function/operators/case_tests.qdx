@@ -4,71 +4,93 @@ pub record number_run { lowest: i64, highest: i64 }
 
 pub union arm_test { by_run(run: number_run), by_mask(mask: i64), by_each() }
 
-pub record case_numbers { read_first: bool, only_numbers: bool }
+pub record case_numbers { read_first: bool, only_numbers: bool, past: i64 }
 
-fn has_fields(self: ir_case@compiler/ir/tree) -> bool { self.places != [] }
+fn has_block(self: ir_case@compiler/ir/tree) -> bool { self.form.has_block() }
+
+pub fn last_number(self: ir_case@compiler/ir/tree) -> i64 { self.case_index + self.form.numbers() - 1 }
+
+pub fn numbers_in(self: ir_case@compiler/ir/tree) -> number_run { number_run(lowest: self.case_index, highest: self.last_number()) }
 
 pub fn case_numbers_of(self: list[ir_case@compiler/ir/tree]) -> case_numbers {
-  let blocks = self.filtered(|c| c.has_fields()).len();
-  case_numbers(read_first: blocks > 1, only_numbers: blocks != 1)
+  let blocks = self.filtered(|c| c.has_block()).len();
+  case_numbers(read_first: blocks > 1, only_numbers: blocks != 1, past: self.past_every_number())
+}
+test case_numbers_of_counts_past_the_last_number_of_a_packed_case {
+  [number_run(lowest: 1, highest: 2), number_run(lowest: 60, highest: 64)].packed_cases().case_numbers_of().past == 65
 }
 
-fn compares_for(self: number_run) -> i64 { if self.lowest == 0 { 1 } else { 2 } }
+pub fn compares_for(self: number_run) -> i64 { if self.lowest == 0 or self.lowest == self.highest { 1 } else { 2 } }
 
 fn run_of(self: list[ir_case@compiler/ir/tree]) -> option[number_run] {
   match self {
     nil() => none(),
     cons(head, tail) => {
-      let run = tail.folded(number_run(lowest: head.case_index, highest: head.case_index), |r, c|
+      let run = tail.folded(head.numbers_in(), |r, c|
         number_run(lowest: if c.case_index < r.lowest { c.case_index } else { r.lowest },
-          highest: if c.case_index > r.highest { c.case_index } else { r.highest }));
-      if run.highest - run.lowest + 1 == self.len() and run.compares_for() < self.len() { some(value: run) } else { none() }
+          highest: if c.last_number() > r.highest { c.last_number() } else { r.highest }));
+      let covered = self.folded(0, |all, c| all + c.form.numbers());
+      let each = self.folded(0, |all, c| all + c.numbers_in().compares_for());
+      if run.highest - run.lowest + 1 == covered and run.compares_for() < each { some(value: run) } else { none() }
     }
   }
 }
 
-fn mask_of(self: list[ir_case@compiler/ir/tree]) -> i64 { self.folded(0, |mask, c| mask | (1 << c.case_index)) }
+fn bits_from(lowest: i64, highest: i64) -> i64 { if lowest > highest { 0 } else { (1 << lowest) | bits_from(lowest + 1, highest) } }
+
+fn mask_of(self: list[ir_case@compiler/ir/tree]) -> i64 { self.folded(0, |mask, c| mask | bits_from(c.case_index, c.last_number())) }
 
 pub fn arm_test_of(self: list[ir_case@compiler/ir/tree], numbers: case_numbers, may_mask: bool) -> arm_test {
-  let by_number = self.all(|c| not c.has_fields() or numbers.read_first);
+  let by_number = self.all(|c| not c.has_block() or numbers.read_first);
   if self.len() < 2 or not by_number { by_each() } else {
     match self.run_of() {
       some(run) => by_run(run: run),
       none() =>
-        if may_mask and numbers.only_numbers and self.all(|c| c.case_index < bits_in_a_mask) { by_mask(mask: self.mask_of()) }
+        if may_mask and numbers.only_numbers and numbers.past <= bits_in_a_mask { by_mask(mask: self.mask_of()) }
         else { by_each() }
     }
   }
 }
 
 fn numbered_cases(self: list[i64]) -> list[ir_case@compiler/ir/tree] {
-  self.mapped(|n| ir_case@compiler/ir/tree(case_index: n, form: record_form@compiler/check/checked(), binders: [], places: []))
+  self.mapped(|n| ir_case@compiler/ir/tree(case_index: n, form: number_form@compiler/check/checked(), binders: [], places: []))
 }
+
 test arm_test_of_takes_a_run_only_when_it_saves_a_compare {
-  let numbers = case_numbers(read_first: true, only_numbers: true);
+  let numbers = case_numbers(read_first: true, only_numbers: true, past: bits_in_a_mask);
   [0, 1].numbered_cases().arm_test_of(numbers, true) == by_run(run: number_run(lowest: 0, highest: 1))
     and [5, 3, 4].numbered_cases().arm_test_of(numbers, true) == by_run(run: number_run(lowest: 3, highest: 5))
     and [4, 3].numbered_cases().arm_test_of(numbers, true) == by_mask(mask: 24)
 }
-test arm_test_of_masks_only_numbers_below_64 {
-  let numbers = case_numbers(read_first: true, only_numbers: true);
+test arm_test_of_masks_only_a_match_whose_every_number_is_below_64 {
+  let numbers = case_numbers(read_first: true, only_numbers: true, past: bits_in_a_mask);
   [2, 3, 5].numbered_cases().arm_test_of(numbers, true) == by_mask(mask: 44)
-    and [2, 70].numbered_cases().arm_test_of(numbers, true) == by_each()
+    and [2, 5].numbered_cases().arm_test_of(numbers with { past: bits_in_a_mask + 1 }, true) == by_each()
     and [2, 5].numbered_cases().arm_test_of(numbers, false) == by_each()
-    and [2, 5].numbered_cases().arm_test_of(case_numbers(read_first: false, only_numbers: false), true) == by_each()
+    and [2, 5].numbered_cases().arm_test_of(case_numbers(read_first: false, only_numbers: false, past: bits_in_a_mask), true) == by_each()
+}
+
+fn packed_cases(self: list[number_run]) -> list[ir_case@compiler/ir/tree] {
+  self.mapped(|r| ir_case@compiler/ir/tree(case_index: r.lowest, form: packed_case_form@compiler/check/checked(numbers: r.highest - r.lowest + 1),
+    binders: [], places: []))
+}
+test arm_test_of_joins_the_runs_of_packed_cases {
+  let numbers = case_numbers(read_first: true, only_numbers: true, past: bits_in_a_mask);
+  [number_run(lowest: 3, highest: 6), number_run(lowest: 7, highest: 7), number_run(lowest: 8, highest: 11)].packed_cases().arm_test_of(numbers, true)
+      == by_run(run: number_run(lowest: 3, highest: 11))
+    and [number_run(lowest: 1, highest: 2), number_run(lowest: 5, highest: 6)].packed_cases().arm_test_of(numbers, true) == by_mask(mask: 102)
 }
 
 const jump_table_arms = 4
 
 const most_table_numbers = 256
 
-fn past_every_number(self: list[ir_case@compiler/ir/tree]) -> i64 {
-  self.folded(0, |past, c| if c.case_index >= past { c.case_index + 1 } else { past })
+pub fn past_every_number(self: list[ir_case@compiler/ir/tree]) -> i64 {
+  self.folded(0, |past, c| if c.last_number() >= past { c.last_number() + 1 } else { past })
 }
 
 pub fn takes_table(self: list[ir_arm@compiler/ir/tree], numbers: case_numbers, may_mask: bool) -> bool {
-  may_mask and numbers.only_numbers and self.len() >= jump_table_arms
-    and self.folded([], |cases, arm| arm.cases ++ cases).past_every_number() <= most_table_numbers
+  may_mask and self.len() >= jump_table_arms and numbers.past <= most_table_numbers
 }
 fn numbered_arms(count: i64) -> list[ir_arm@compiler/ir/tree] {
   if count == 0 { [] } else {
@@ -77,11 +99,12 @@ fn numbered_arms(count: i64) -> list[ir_arm@compiler/ir/tree] {
     numbered_arms(count - 1) ++ [ir_arm@compiler/ir/tree(cases: [count - 1].numbered_cases(), body: term@compiler/ir/tree(steps: [], result: zero))]
   }
 }
-test takes_table_needs_enough_arms_of_numbers {
-  let numbers = case_numbers(read_first: true, only_numbers: true);
+test takes_table_needs_enough_arms_numbers_that_fit_and_a_free_rcx {
+  let numbers = case_numbers(read_first: true, only_numbers: true, past: jump_table_arms);
   numbered_arms(jump_table_arms).takes_table(numbers, true) and not numbered_arms(jump_table_arms - 1).takes_table(numbers, true)
     and not numbered_arms(jump_table_arms).takes_table(numbers, false)
-    and not numbered_arms(jump_table_arms).takes_table(case_numbers(read_first: false, only_numbers: false), true)
+    and not numbered_arms(jump_table_arms).takes_table(numbers with { past: most_table_numbers + 1 }, true)
+    and numbered_arms(jump_table_arms).takes_table(case_numbers(read_first: false, only_numbers: false, past: jump_table_arms), true)
 }
 
 pub fn match_takes_rcx(self: list[ir_arm@compiler/ir/tree]) -> bool {

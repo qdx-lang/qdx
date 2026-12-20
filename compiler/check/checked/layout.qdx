@@ -6,7 +6,7 @@ pub const vec_cap_offset = word_size@std/arch
 
 pub fn number_stored(self: block_form) -> option[stored_as] {
   match self {
-    record_form() | lone_case_form() => none(),
+    record_form() | lone_case_form() | number_form() | packed_case_form(_) => none(),
     numbered_case_form() => some(value: as_u8()),
     wide_case_form() => some(value: as_word())
   }
@@ -96,8 +96,8 @@ test item_size_is_the_size_of_the_type {
 
 pub fn is_case_number(self: shapes, t: ty@compiler/source) -> bool {
   match t {
-    t_union(name, _) => match self.unions.value_of(name) {
-      some(decl) => decl.cases.all(|c| c.fields == []),
+    t_union(name, args) => match self.unions.value_of(name) {
+      some(_) => self.numbering_of(name, args).holds_no_block(),
       none() => false
     },
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_param(_)
@@ -108,7 +108,7 @@ pub fn is_case_number(self: shapes, t: ty@compiler/source) -> bool {
 pub fn stored_type(self: shapes, t: ty@compiler/source) -> ty@compiler/source {
   match t {
     t_union(name, args) =>
-      if self.is_case_number(t) and self.cases_of(name, args).len() <= byte_values@std/arch {
+      if self.is_case_number(t) and self.numbering_of(name, args).past_numbers() <= byte_values@std/arch {
         t_int@compiler/source(kind: ik_u8@compiler/source())
       } else { t },
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _) | t_param(_)
@@ -162,19 +162,38 @@ test case_block_layout_places_fields_after_the_number_if_there_is_one {
     and no_shapes().case_block_layout(lone_case_form(), fields).places().mapped(|p| p.offset) == [0, 8]
 }
 
-pub record made_block { form: block_form, layout: block_layout }
+pub record made_block { form: block_form, number: i64, layout: block_layout }
 
-pub fn case_block(self: shapes, cases: list[case_decl@compiler/source], case_index: i64) -> made_block {
-  let form = cases.form_of_case(case_index);
-  made_block(form: form, layout: self.case_block_layout(form, cases.fields_of_case(case_index)))
+pub fn case_block(self: shapes, cases: list[case_decl@compiler/source], numbered: list[numbered_case], case_index: i64) -> made_block {
+  let c = numbered.numbered_case_at(case_index);
+  let form = numbered.form_of(case_index);
+  let fields = cases.fields_of_case(case_index);
+  match c.kind {
+    packed_case(places) => made_block(form: form, number: c.first,
+      layout: block_layout(size: 0, fields: fields.param_types@compiler/source().with_places(places))),
+    number_case() => made_block(form: form, number: c.first, layout: block_layout(size: 0, fields: [])),
+    block_case() => made_block(form: form, number: c.first, layout: self.case_block_layout(form, fields))
+  }
+}
+test case_block_gives_a_packed_case_its_number_and_no_block {
+  let shapes = kind_shapes(3);
+  let cases = [case_of("a", [t_i64@compiler/source()]), case_of("b", [kind_named("kind")]), case_of("c", [])];
+  let numbered = shapes.numbered_cases(cases);
+  let packed = shapes.case_block(cases, numbered, 1);
+  let after = shapes.case_block(cases, numbered, 2);
+  let first = shapes.case_block(cases, numbered, 0);
+  packed.number == 1 and packed.layout.size == 0 and not packed.form.has_block()
+    and packed.layout.places() == [field_place(offset: 0, stored: as_lone_bits(first: 1))]
+    and after.number == 5 and after.form == number_form()
+    and first.number == 0 and first.form == lone_case_form()
 }
 
 pub fn made_block_of(self: shapes, of: ty@compiler/source, case_index: i64) -> made_block {
   match of {
-    t_record(name, args) => made_block(form: record_form(), layout: self.record_block_layout(name, args)),
-    t_tuple(items) => made_block(form: record_form(), layout: self.tuple_block_layout(items)),
-    t_union(name, args) => self.case_block(self.cases_of(name, args), case_index),
-    t_fn(captures, _) | t_poly_fn(_, _, captures, _) => made_block(form: record_form(), layout: self.closure_block_layout(captures)),
+    t_record(name, args) => made_block(form: record_form(), number: 0, layout: self.record_block_layout(name, args)),
+    t_tuple(items) => made_block(form: record_form(), number: 0, layout: self.tuple_block_layout(items)),
+    t_union(name, args) => self.case_block(self.cases_of(name, args), self.numbering_of(name, args), case_index),
+    t_fn(captures, _) | t_poly_fn(_, _, captures, _) => made_block(form: record_form(), number: 0, layout: self.closure_block_layout(captures)),
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_param(_) | t_vec(_)
       | t_simd(_) => panic("only a record, a tuple, a union case or a closure has fields")
   }

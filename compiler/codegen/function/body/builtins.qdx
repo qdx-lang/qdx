@@ -37,6 +37,7 @@ fn emitted_builtin(self: ordered_map@std/collections/ordered_map[string, place@c
       },
       m_function_hash() => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(fn_hash_from_rax@compiler/codegen/function/body/inline()),
       m_fn_case_index() => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(fn_case_index_from_rax@compiler/codegen/function/body/inline()),
+      m_case_number(read) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(case_number_from_rax@compiler/codegen/function/body/inline(read)),
       m_function_at(table, entries) => self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(function_at_from_rax@compiler/codegen/function/body/inline(at, table, entries)),
       m_function_hash_at(table, entries) =>
         self.load_rax@compiler/codegen/places(args.atom_at@compiler/codegen/function/operators(0)).seq(function_hash_at_from_rax@compiler/codegen/function/body/inline(at, table, entries)),
@@ -150,7 +151,7 @@ fn builtin_into(self: ordered_map@std/collections/ordered_map[string, place@comp
     },
     m_vec_at(_) | m_vec_with_at_in_place(_) | m_vec_truncated_in_place(_) | m_byte_at()
       | m_load_le(_) | m_swap_bytes(_) | m_overflows(_, _) | m_rotate_right(_) | m_rotate_left(_) | m_function_hash()
-      | m_fn_case_index() | m_function_at(_, _) | m_function_hash_at(_, _)
+      | m_fn_case_index() | m_case_number(_) | m_function_at(_, _) | m_function_hash_at(_, _)
       | m_simd_splat(_) | m_simd_load_le(_) | m_simd_lane(_) | m_simd_bitcast()
       | m_simd_add(_) | m_simd_sub(_) | m_simd_mul(_) | m_simd_and() | m_simd_or() | m_simd_xor()
       | m_simd_andn() | m_simd_not() | m_simd_shl(_) | m_simd_shr(_) | m_simd_shr_zero(_)
@@ -214,13 +215,52 @@ fn stored_placed(last_first: list[placed_atom@compiler/ir/tree]) -> code@compile
 
 fn emitted_make(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], form: block_form@compiler/check/checked, case_index: i64, fields: list[placed_atom@compiler/ir/tree],
   allow_const: bool) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  if fields == [] { mov_eax_imm32@compiler/codegen/x86(if form.is_case() { case_index } else { 0 }) }
+  if not form.has_block() { self.number_made(form, case_index, fields) }
+  else if fields == [] and not form.is_case() { mov_eax_imm32@compiler/codegen/x86(0) }
   else if allow_const {
     match const_make_bytes@compiler/codegen/places(form, case_index, fields) {
       some(data) => lea_reg_to@compiler/codegen/x86(register_rax@compiler/codegen/x86, to_const(data: data)),
       none() => self.emitted_heap_make(form, case_index, fields)
     }
   } else { self.emitted_heap_make(form, case_index, fields) }
+}
+
+fn is_in_rax(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], a: atom@compiler/ir/tree) -> bool {
+  match a.atom_name@compiler/codegen/places() {
+    some(name) => self.place_of@compiler/codegen/places(name) == in_rax@compiler/codegen/places(),
+    none() => false
+  }
+}
+
+fn field_shifted_into(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], target: i64, field: placed_atom@compiler/ir/tree)
+  -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let loaded = self.loaded_into@compiler/codegen/places(target, field.value);
+  if field.place.offset == 0 { loaded } else { loaded.seq(shifted_into@compiler/codegen/x86(target, shift_left_kind@compiler/codegen/x86, field.place.offset)) }
+}
+
+fn number_made(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], form: block_form@compiler/check/checked, number: i64,
+  fields: list[placed_atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
+  let rax = register_rax@compiler/codegen/x86;
+  let rcx = register_rcx@compiler/codegen/x86;
+  match const_case_number@compiler/codegen/places(form, number, fields) {
+    some(value) => mov_register_number@compiler/codegen/x86(rax, value),
+    none() => {
+      let known = fields.filtered(|f| f.is_known_number@compiler/codegen/places());
+      let base = match const_case_number@compiler/codegen/places(form, number, known) {
+        some(value) => value,
+        none() => panic("a packed case's known fields did not make a number")
+      };
+      let varying = fields.filtered(|f| not f.is_known_number@compiler/codegen/places()).sorted_by(|f| if self.is_in_rax(f.value) { 0 } else { 1 });
+      match varying {
+        nil() => panic("a packed case with no varying field was not made as a constant"),
+        cons(head, tail) => {
+          let others = tail.folded(c_empty@compiler/codegen/x86(), |done, f| done.seq(self.field_shifted_into(rcx, f)).seq(plus@compiler/codegen/x86(rax, rcx)));
+          let added = if base == 0 { c_empty@compiler/codegen/x86() } else { adding@compiler/codegen/x86().immediate_applied(rax, base) };
+          self.field_shifted_into(rax, head).seq3(others, added)
+        }
+      }
+    }
+  }
 }
 
 fn emitted_heap_make(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], form: block_form@compiler/check/checked, case_index: i64, fields: list[placed_atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
