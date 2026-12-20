@@ -206,6 +206,28 @@ fn main() -> i64 {
 case 'red' is matched more than once
 ```
 
+## pattern ... is already covered
+
+```qdx
+union stmt { st_let(x: i64), st_nop() }
+
+fn pick(xs: list[stmt]) -> i64 {
+  match xs {
+    nil() => 0,
+    cons(_, _) => 1,
+    cons(st_let(x), _) => x
+  }
+}
+
+fn main() -> i64 { pick([]) }
+```
+
+```error
+pattern 'cons(st_let(x), _)' is already covered
+```
+
+In a nested `match`, arms are checked top to bottom. Put more specific patterns before broader ones that use `_` or a variable in the same position.
+
 ## match on ... is missing
 
 ```qdx
@@ -223,7 +245,7 @@ fn main() -> i64 {
 match on 'light' is missing: blue
 ```
 
-Add an arm for every case listed. This is the error you get at each `match` after adding a case to a union.
+Add an arm for every case listed. In a nested or tuple `match`, the message shows a concrete missing combination such as `some(d_test())`. This is the error you get at each `match` after adding a case to a union.
 
 ## has ... field(s) but the pattern names ...
 
