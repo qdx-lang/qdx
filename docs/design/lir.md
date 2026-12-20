@@ -1,0 +1,79 @@
+# Target-independent SSA LIR (`B2`)
+
+Status: approved, 20 December 2026. Scheduled after `O1` (so `ir → lir` lowers directly from the final ownership and memory model) and `B1` (`backend.md`), ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
+
+## Problem
+
+Today `compiler/codegen/function/` (~6,000 lines) translates high-level A-normal form (`compiler/ir/tree`) directly into raw x86-64 bytes (`c_raw`) in one monolithic pass. That creates four compounding problems:
+
+1. **Low-level optimisations are interleaved with x86 emission.** Constant/copy cleanup, 32-bit mask narrowing, `andn` / `lea` fusion, compare-and-branch fusion, `vec.at` memory-operand fusion, jump-table / bitmask dispatch, loop-region analysis, liveness, register allocation, and raw byte encoding all live together in `codegen/function/`.
+2. **ANF shadowing limits low-level passes.** Because ANF keeps source variable names and nested scopes, any name rebound in a different scope falls back to a frame slot (`docs/content/internals/generated-code.md`), and `compiler/ir/copies/` must bail out on rebound names.
+3. **No target-independent low-level IR.** Classic SSA optimisations (SCCP, GVN/CSE, LICM, DCE, loop strength reduction, `P14` auto-vectorisation) have no clean home: `compiler/ir/` is too high-level (records, unions, nested expressions, regions), while `compiler/codegen/` is already tied to x86 registers and raw bytes.
+4. **IPRA (`P12`) would otherwise need an x86 byte decoder.** Without structured machine instructions below a clean SSA layer, `abi.md` had to plan decoding emitted `c_raw` bytes back to recover clobber sets.
+
+## Goal
+
+Introduce **`compiler/lir/`** as a **pure, target-independent, LLVM-style typed SSA IR** between `compiler/ir/` (high-level ANF) and `compiler/codegen/` (target ISel + regalloc + encoding):
+
+```text
+compiler/ir/       High-level ANF (inline, unbox, trmc, unions, unique, known, unroll, rotate)
+    │
+    ▼  (ir → lir lowering: records/unions/vecs/regions → load/store + ptr + runtime calls)
+compiler/lir/      Pure LLVM-style typed SSA (flat CFG + phi + low-level SSA passes)
+    │
+    ▼  (ISel + critical-edge split + SSA destruction + unified linear-scan regalloc + IPRA)
+compiler/codegen/  Target machine code (structured x86_inst → bytes)
+```
+
+## Design
+
+### Split of responsibilities: `compiler/ir/` vs `compiler/lir/`
+
+- **`compiler/ir/` stays high-level and semantic.** It keeps passes that rely on qdx types, records, unions, closures, and static uniqueness: `reach`, `known`, `trmc`, `inline`, `unroll`, `unbox`, `unions`, `unique`, `rotate`.
+- **`compiler/lir/` takes over classic low-level optimisations.** Passes that operate on values, control flow, and memory move into `compiler/lir/`: constant propagation / SCCP (replacing `ir/constants`), copy propagation (replacing late `ir/copies`), CSE / GVN (replacing `ir/common`), LICM / redundant check elimination (replacing `ir/checks`), DCE, CFG simplification, and `cold` block placement (replacing `ir/cold`), plus future `P14` loop auto-vectorisation.
+
+### Representation (Pure LLVM-style SSA in immutable qdx)
+
+`compiler/lir/` knows nothing about x86 registers, calling conventions, or qdx's high-level `record`, `union`, `vec`, or `region` types.
+
+- **Dense integer IDs:** Because qdx is pure and immutable, functions are represented as flat indexed vectors (`vec[lir_block]`, `vec[lir_inst]`) addressed by `val_id: i64` and `block_id: i64` rather than pointer-linked mutable graphs. Each pass runs inside a `region` and returns the next `lir_program`.
+- **Types (`lir_type`):** `void`, `bool`, `i8`, `i16`, `i32`, `i64`, `f16`, `bf16`, `f32`, `f64`, `ptr`, `v256`, plus flat multi-value tuples (`tuple(list[lir_type])`) for unboxed multi-word returns (up to 11 words, matching LLVM first-class aggregate returns).
+- **Instructions (`lir_inst`):**
+  - **SSA merges:** `phi(ty, incoming: list[(val_id, block_id)])` at the top of a block.
+  - **Constants & globals:** `const_int`, `const_float`, `const_vec`, `global_addr(sym)`, `fn_addr(sym)`.
+  - **Arithmetic, bitwise, float, SIMD:** typed `add`, `sub`, `mul`, `sdiv`, `udiv`, `srem`, `urem`, `and`, `or`, `xor`, `not`, `shl`, `lshr`, `ashr`, `rotl`, `rotr`, `icmp`, `fcmp`, `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt`, `sext`/`zext`/`trunc`/`bitcast`/`itof`/`ftoi`, `simd_*`.
+  - **Memory:** `load(ty, ptr, align)`, `store(ty, ptr, val, align)`, `gep(ptr, offset)` (byte/scaled pointer arithmetic), `memcpy`.
+  - **Calls & multi-values:** `call(target, args)`, `call_indirect(fn_ptr, args)`, `extract(val, index)`, `pack(vals)`.
+  - **Heap / stack / traps:** `heap_ptr()`, `set_heap_ptr(ptr)` (lowered directly to/from `r15` on x86), `trap(stop_label)`, and `may_trap` + stop-label metadata on trapping ops (`div`, overflow checks, `watched` float ops) so no SSA pass can reorder or eliminate a trap (`performance.md` Requirement 2).
+- **Terminators (`lir_term`):** `br(target)`, `cond_br(cond, then_bb, else_bb)`, `switch(val, default_bb, cases)`, `ret(vals)`, `tail_call(target, args)`, `tail_call_indirect(fn_ptr, args)`, `unreachable`.
+
+### Pure lowering (`compiler/lir/lower/`)
+
+Everything high-level is eliminated once at the `ir → lir` boundary using `compiler/check/checked/{layout,packing}.qdx`:
+
+- **Records & unions:** Allocation becomes `call @qdx_alloc(size)` + explicit `store` at packed field byte offsets; field reads become `load` at offset; `match` becomes `switch` on tag/range with explicit field loads. Packed and nested union representations lower to shifts, masks, and range checks here.
+- **`vec[T]`:** `len`, `at`, `with_at`, `pushed`, `truncated` lower to explicit `[ptr + 0]` (`len`), `[ptr + 8]` (`cap`), `[ptr + 16 + idx * item_size]` loads/stores, bounds traps, and `@qdx_vec_grow` calls.
+- **`region` and `loop_regions`:** A flat-result region lowers to `m = heap_ptr(); ...; set_heap_ptr(m)`. A pointer-result region lowers to `m = heap_ptr(); ...; res = call @qdx_evacuate(m, val, @copy_T)`. Loop-region marks are hoisted to the function entry block before the loop header during `ir → lir` lowering.
+- **Closures & function values:** Descriptor loads, closure block allocations, and indirect calls lower to explicit `load` + `call_indirect`.
+- **Direct SSA construction without dominance frontiers:** Because `compiler/ir/` is structured ANF with no arbitrary `goto`, `ir → lir` emits `phi` nodes directly at `if`/`match` join blocks and self-tail-call loop headers in a single pass. A lightweight dominator tree (Cooper–Harvey–Kennedy) is computed on demand only by passes that need it (GVN, LICM).
+
+### Verifier and text printer (`compiler/lir/verify/`, `compiler/lir/print/`)
+
+- **Verifier:** Checks SSA dominance (every use dominated by its def), `phi` predecessor completeness, type consistency, and terminator placement. Runs in tests after every pass.
+- **Text printer:** Emits readable LLVM-style text (`%2 = add i64 %0, %1`, `%x = phi i64 [ %0, %bb0 ], [ %3, %bb2 ]`), directly serving the optimizer inspection and miscompile-bisect tool in `roadmap.md`.
+
+### Target codegen on `lir` (`compiler/codegen/`)
+
+With `lir/` handling all target-independent low-level optimisations, `compiler/codegen/` becomes a clean, focused backend:
+
+1. **Instruction selection (ISel):** Pattern-matches `lir` into structured target instructions (`x86_inst`, replacing opaque `c_raw` byte emission): `~a & b` → `andn`, `base + idx * scale + disp` → `lea`, `x & 0xffffffff` → 32-bit ops, `icmp + cond_br` → `cmp + jcc`, dense `switch` → jump table / `bt` bitmask, `small_floats` lowering.
+2. **SSA destruction & unified register allocation:** Split critical edges, run one unified Wimmer–Franz linear scan over `GPR` and `YMM` virtual registers, lower `phi` edge copies via the existing parallel-move solver, and legalise x86 2-address operands.
+3. **IPRA (`P12`) without a byte decoder:** Because `codegen/` emits structured `x86_inst` before final byte encoding, exact clobber sets, custom argument/result registers, leaf-frame elimination, and `--count-instructions` read instruction operands directly instead of decoding raw bytes.
+
+## Order of work
+
+1. **Core `compiler/lir/tree/`, `verify/`, and `print/`:** Define `lir_type`, `lir_inst`, `lir_term`, `lir_block`, `lir_func`, `lir_program`, SSA verifier, and readable text printer.
+2. **`compiler/lir/lower/` (`ir → lir`):** Lower `ir_program` (post-`O1` memory model) to verified SSA `lir_program` with pure `load`/`store`/runtime calls.
+3. **Initial `codegen/` backend consuming `lir`:** Structured `x86_inst` ISel, critical-edge splitting, unified `GPR`+`YMM` linear-scan regalloc, parallel-move SSA destruction, and byte encoding. Gate: full test suite green and `build/qdx2 == build/qdx3`.
+4. **Migrate low-level passes into `compiler/lir/`:** Move `constants` (SCCP), `copies`, `common` (GVN/CSE), `checks` (LICM), DCE, CFG simplify, and `cold` into `compiler/lir/` passes; measure every pass against `qdx bench --compare` (`performance.md`).
+5. **Retire legacy ANF-to-x86 `codegen/function/` path:** Delete the old direct ANF emitter once `lir → codegen` matches or beats every benchmark, then build `P10g`–`P10i`, `P12` (IPRA), and `P14` directly on `compiler/lir/`.

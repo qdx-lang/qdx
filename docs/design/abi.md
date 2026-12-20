@@ -18,7 +18,7 @@ Runtime speed. Nothing outside the program calls a qdx function through this con
 
 Each function records the registers it writes, its clobber set. A direct call loses only the callee's set, plus the argument registers the caller fills and the registers results come back in. Every other register keeps its value across the call, so a caller holds a value in a register the callee does not touch instead of a frame slot.
 
-- **Taken from the emitted code.** A decoder reads each instruction the emitter writes and knows its destination. Anything it does not know, any call through a value, any indirect jump and any `rep` instruction counts as writing every register. A gap in the decoder can then only lose the gain and never corrupt a value.
+- **Taken from structured machine instructions (`B2`).** Once `B2` (`lir.md`) lands, `codegen/` emits structured `x86_inst` instructions before final byte encoding, so each instruction's destination and clobber set are read directly from the IR rather than decoding raw `c_raw` bytes. Any indirect call, indirect jump, or `rep` instruction still counts as writing every register, preserving the conservative safety guarantee.
 - **Calls and tail calls.** A function's set includes the sets of every function it calls or jumps to, so a tail call restores nothing and a loop costs nothing extra.
 - **Order.** Functions are generated callees first, in post-order over the call graph, so each callee's set is known when its callers are allocated. The allocator already loses a set of registers at a point (`partly_lost_at`), so a call loses the callee's set through the same path.
 
