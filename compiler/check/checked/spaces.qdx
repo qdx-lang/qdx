@@ -1,0 +1,106 @@
+fn types_seen(self, shapes: shapes, seen: map[string, ty@compiler/source]) -> map[string, ty@compiler/source] derived {
+  self.fold_fields(seen, |found, field| if type_holds[field.type, ty@compiler/source]() { field.value.types_seen(shapes, found) } else { found })
+}
+
+fn types_seen(self: ty@compiler/source, shapes: shapes, seen: map[string, ty@compiler/source]) -> map[string, ty@compiler/source] {
+  match self {
+    t_union(name, _) | t_record(name, _) => {
+      let key = self.type_name();
+      if self.mentions_param() or seen.contains(key) or not (shapes.unions.contains(name) or shapes.records.contains(name)) { seen }
+      else { shapes.field_types_of(self).folded(seen.with_entry(key, self), |found, t| t.types_seen(shapes, found)) }
+    },
+    others => derived self.types_seen(shapes, seen)
+  }
+}
+
+fn is_union_instance(self: ty@compiler/source) -> bool {
+  match self {
+    t_union(_, _) => true,
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _)
+      | t_param(_) | t_fn(_, _) | t_poly_fn(_, _, _, _) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+  }
+}
+
+fn lone_field_type(self: case_decl@compiler/source) -> option[ty@compiler/source] {
+  match self.fields {
+    cons(only, rest) => if rest == [] { some(value: only.type) } else { none() },
+    nil() => none()
+  }
+}
+
+record claim { at: string, inner: ty@compiler/source }
+
+fn union_name(self: ty@compiler/source) -> string {
+  match self {
+    t_union(name, _) => name,
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer() | t_world(_) | t_record(_, _)
+      | t_param(_) | t_fn(_, _) | t_poly_fn(_, _, _, _) | t_vec(_) | t_simd(_) | t_tuple(_) => ""
+  }
+}
+
+fn read_by_the_runtime(self: shapes, t: ty@compiler/source) -> bool {
+  self.worlds.entries().any(|w| w.value.unions_read_by_the_runtime@compiler/check/builtins().contains(t.union_name()))
+}
+
+fn can_nest(self: shapes, outer: ty@compiler/source, inner: ty@compiler/source, cases: list[case_decl@compiler/source]) -> bool {
+  let key = inner.type_name();
+  inner.is_union_instance() and key != outer.type_name()
+    and not self.read_by_the_runtime(outer) and not self.read_by_the_runtime(inner)
+    and cases.filtered(|c| c.lone_field_type().mapped(|t| t.type_name()) == some(value: key)).len() == 1
+    and self.union_cases_of(inner).any(|c| c.fields != [])
+    and not self.type_holds(inner, outer)
+}
+
+fn claims_from(self: shapes, outer: ty@compiler/source, cases: list[case_decl@compiler/source], left: list[case_decl@compiler/source], index: i64,
+  made: list[claim]) -> list[claim] {
+  match left {
+    nil() => made,
+    cons(head, tail) => {
+      let now = match head.lone_field_type() {
+        some(inner) => if self.can_nest(outer, inner, cases) {
+          cons(head: claim(at: claim_key(outer.type_name(), index), inner: inner), tail: made)
+        } else { made },
+        none() => made
+      };
+      self.claims_from(outer, cases, tail, index + 1, now)
+    }
+  }
+}
+
+fn claims_of(self: shapes, unions: list[ty@compiler/source]) -> list[claim] {
+  unions.folded([], |made, u| { let cases = self.union_cases_of(u); self.claims_from(u, cases, cases, 0, made) })
+}
+
+fn nests_of(self: list[claim]) -> map[string, ty@compiler/source] {
+  let counts = self.folded(empty_map[string, i64](), |all, c| { let key = c.inner.type_name(); all.with_entry(key, all.value_of(key).unwrap_or(0) + 1) });
+  self.folded(empty_map(), |all, c| if counts.value_of(c.inner.type_name()) == some(value: 1) { all.with_entry(c.at, c.inner) } else { all })
+}
+
+pub fn with_spaces(self: shapes, funcs: list[func]) -> shapes {
+  let seen = funcs.folded(empty_map(), |found, f| f.body.types_seen(self, f.ret.types_seen(self, f.param_types.types_seen(self, found))));
+  let unions = seen.entries().mapped(|e| e.value).filtered(|t| t.is_union_instance());
+  let nests = self.claims_of(unions).nests_of();
+  let inners = nests.entries().mapped(|e| e.value.type_name());
+  let roots = unions.filtered(|u| not inners.contains(u.type_name()));
+  self with { numberings: roots.folded(self.numberings, |all, root| self.spaced_numberings(root, nests, all)) }
+}
+test with_spaces_nests_an_inner_union_claimed_once_and_leaves_one_claimed_twice {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let union_named: fn(string) -> ty@compiler/source = |name| t_union@compiler/source(name: name, args: []);
+  let case_with: fn(string, list[ty@compiler/source]) -> case_decl@compiler/source = |name, types|
+    case_decl@compiler/source(at: at, name: name, fields: types.mapped(|t| plain_param@compiler/source("f", t)), notes: []);
+  let decl: fn(string, list[case_decl@compiler/source]) -> union_decl@compiler/source = |name, cases|
+    union_decl@compiler/source(at: at, name: name, params: [], cases: cases, hidden: hiding@compiler/source(opaque: false, view: none()), notes: []);
+  let once = decl("once", [case_with("o0", []), case_with("o1", [t_i64@compiler/source()])]);
+  let twice = decl("twice", [case_with("t0", []), case_with("t1", [t_i64@compiler/source()])]);
+  let left = decl("left", [case_with("l0", [union_named("once")]), case_with("l1", [union_named("twice")])]);
+  let right = decl("right", [case_with("r0", [union_named("twice")]), case_with("r1", [t_string@compiler/source()])]);
+  let shapes = [].shapes_of([once, twice, left, right], empty_map(), []);
+  let body = block(stmts: [], result: expr(at: at, kind: k_int(value: 0)));
+  let f = func(name: "f", params: ["a", "b"], param_types: [union_named("left"), union_named("right")], ret: t_i64@compiler/source(), bindings: empty_map(), body: body);
+  let spaced = shapes.with_spaces([f]);
+  spaced.numbering_of("left", []).form_of(0) == nested_case_form(numbers: 2, read: some(value: read_byte_tag@compiler/check/builtins(past: 1)))
+    and spaced.numbering_of("left", []).form_of(1) == numbered_case_form()
+    and spaced.numbering_of("once", []).cases.mapped(|c| c.first) == [0, 1]
+    and spaced.numbering_of("right", []).cases.mapped(|c| c.has_block()) == [true, true]
+}
