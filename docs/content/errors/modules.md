@@ -125,7 +125,7 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-expected 'fn', 'record', 'union', 'component', 'world', 'const' or 'trait' after 'pub' but found keyword 'let'
+expected 'fn', 'record', 'union', 'const' or 'trait' after 'pub' but found keyword 'let'
 ```
 
 `pub` goes only before a top-level declaration.

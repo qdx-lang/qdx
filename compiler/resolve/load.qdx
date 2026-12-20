@@ -92,7 +92,6 @@ fn with_type(self: dep_walk, t: ty@compiler/source, at: pos@compiler/source) -> 
   match t {
     t_record(raw, args) => self.with_type_ref(raw, at).with_types(args, at),
     t_union(raw, args) => self.with_type_ref(raw, at).with_types(args, at),
-    t_world(raw) => self.with_type_ref(raw, at),
     t_vec(elem) => self.with_mod("std/collections/vec", at).with_type(elem, at),
     t_simd(_) => self.with_mod("std/arch/simd", at),
     t_float(_) => self.with_mod("std/math", at).with_mod("std/fmt/float", at),
@@ -103,7 +102,7 @@ fn with_type(self: dep_walk, t: ty@compiler/source, at: pos@compiler/source) -> 
     t_fn(params, ret) => self.with_types(params, at).with_type(ret, at),
     t_poly_fn(_, cs, params, ret) => self.with_constraints(cs, at).with_types(params, at).with_type(ret, at),
     t_tuple(items) => self.with_types(items, at),
-    t_int(_) | t_bool() | t_never() | t_entity() | t_param(_) => self
+    t_int(_) | t_bool() | t_never() | t_param(_) => self
   }
 }
 
@@ -243,20 +242,6 @@ fn deps_in_unions(self: list[union_decl@compiler/source], w: dep_walk) -> dep_wa
   }
 }
 
-fn deps_in_worlds(self: list[world_decl@compiler/source], w: dep_walk) -> dep_walk {
-  match self {
-    nil() => w,
-    cons(head, tail) => tail.deps_in_worlds(
-      w.with_mod("std/collections/list", head.at)
-        .with_mod("std/cmp", head.at)
-        .with_mod("std/fmt", head.at)
-        .with_mod("std/test/report", head.at)
-        .with_names(["equals", "equatable", "show", "shown", "to_text", "appended", "reported",
-          "is_simple", "is_flat", "outline", "shallow", "report_text", "first_difference", "difference", "same", "differs"])
-        .with_type_refs(head.components, head.at))
-  }
-}
-
 fn deps_in_ambients(self: list[ambient_decl@compiler/source], w: dep_walk) -> dep_walk {
   match self {
     nil() => w,
@@ -313,8 +298,8 @@ fn is_result_type(self: ty@compiler/source) -> bool {
   match self {
     t_record(raw, _) | t_union(raw, _) =>
       raw.unpack_site@compiler/source(pos@compiler/source(file: "", line: 0, col: 0)).name.bare_name@compiler/source() == "result",
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer()
-      | t_world(_) | t_param(_) | t_fn(..) | t_poly_fn(..) | t_vec(_) | t_simd(_) | t_tuple(_) => false
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer()
+      | t_param(_) | t_fn(..) | t_poly_fn(..) | t_vec(_) | t_simd(_) | t_tuple(_) => false
   }
 }
 
@@ -354,10 +339,9 @@ fn module_type_deps(self: program@compiler/source, prelude: map[string, string],
   let w1 = if self.externs.len() > 0 { w0.with_mod("std/os/sys", pos@compiler/source(file: "", line: 0, col: 0)) } else { w0 };
   let w2 = self.records.deps_in_records(w1);
   let w3 = self.unions.deps_in_unions(w2);
-  let w4 = self.worlds.deps_in_worlds(w3);
-  let w5 = self.ambients.deps_in_ambients(w4);
-  let w6 = self.traits.deps_in_traits(include_derived, w5);
-  w6.with_notes(self.main_notes)
+  let w4 = self.ambients.deps_in_ambients(w3);
+  let w5 = self.traits.deps_in_traits(include_derived, w4);
+  w5.with_notes(self.main_notes)
 }
 
 fn module_deps(self: program@compiler/source, prelude: map[string, string],
@@ -479,15 +463,13 @@ fn prepend_all[T](self: list[T], onto: list[T]) -> list[T] {
 
 fn merge_non_body_programs(self: list[program@compiler/source]) -> program@compiler/source {
   let acc = self.folded(
-    program@compiler/source(records: [], unions: [], funcs: [], components: [], worlds: [], consts: [],
+    program@compiler/source(records: [], unions: [], funcs: [], consts: [],
       ambients: [], traits: [], impls: [], public: empty_map(), main_notes: [], elsewhere: empty_map(),
       externs: [], library_funcs: []),
     |done, p| program@compiler/source(
       records: p.records.prepend_all(done.records),
       unions: p.unions.prepend_all(done.unions),
       funcs: [],
-      components: p.components.prepend_all(done.components),
-      worlds: p.worlds.prepend_all(done.worlds),
       consts: [],
       ambients: p.ambients.prepend_all(done.ambients),
       traits: p.traits.prepend_all(done.traits),
@@ -500,8 +482,6 @@ fn merge_non_body_programs(self: list[program@compiler/source]) -> program@compi
   acc with {
     records: acc.records.reversed(),
     unions: acc.unions.reversed(),
-    components: acc.components.reversed(),
-    worlds: acc.worlds.reversed(),
     ambients: acc.ambients.reversed(),
     traits: acc.traits.reversed(),
     main_notes: acc.main_notes.reversed(),
@@ -525,7 +505,6 @@ record load_state {
   free_triggers: map[string, list[string]],
   method_triggers: map[string, list[string]],
   loaded: map[string, bool],
-  world_runtime_loaded: bool,
   programs: list[program@compiler/source],
   dirs: list[string],
   file_paths: list[string],
@@ -555,23 +534,6 @@ fn enqueue_names_loop(names: list[string], wanted: map[string, bool], queue: lis
 fn enqueue_names(self: load_state, names: list[string], queue: list[string]) -> (load_state, list[string]) {
   let (wanted, nq) = enqueue_names_loop(names, self.wanted_names, queue);
   (self with { wanted_names: wanted }, nq)
-}
-
-fn with_world_runtime_if_needed(self: load_state, added: program@compiler/source,
-  mod_q: list[mod_request], name_q: list[string]) -> (load_state, list[mod_request], list[string]) {
-  if self.world_runtime_loaded or added.worlds.len() == 0 { (self, mod_q, name_q) }
-  else {
-    let rt = parse_world_runtime@compiler/parse(self.program_module, self.os);
-    let w = rt.module_deps(self.prelude, self.free_triggers, self.method_triggers, false);
-    let (s1, nq1) = (self with {
-      world_runtime_loaded: true,
-      programs: self.programs ++ [rt],
-      kept_funcs: rt.funcs.prepend_all(self.kept_funcs),
-      kept_consts: rt.consts.prepend_all(self.kept_consts),
-      kept_impls: rt.impls.prepend_all(self.kept_impls)
-    }).enqueue_names(w.names, name_q);
-    (s1, w.reqs.reversed() ++ mod_q, nq1)
-  }
 }
 
 fn activate_funcs(self: load_state, funcs: list[func@compiler/source],
@@ -713,8 +675,7 @@ fn reach_loop(self: load_state, mod_q: list[mod_request], name_q: list[string])
             kept_impls: m.program.impls.prepend_all(self.kept_impls)
           };
           let (s1, nq1) = s0.enqueue_names(w.names, name_q);
-          let (s2, mq2, nq2) = s1.with_world_runtime_if_needed(m.program, w.reqs.reversed() ++ tail, nq1);
-          s2.reach_loop(mq2, nq2)
+          s1.reach_loop(w.reqs.reversed() ++ tail, nq1)
         } else {
           let tw = m.program.module_type_deps(self.prelude, self.free_triggers, self.method_triggers, false);
           let ready = m.program.newly_ready_names(self.wanted_names);
@@ -729,8 +690,7 @@ fn reach_loop(self: load_state, mod_q: list[mod_request], name_q: list[string])
             pending_impls: m.program.impls.index_impls(self.pending_impls)
           };
           let (s1, nq1) = s0.enqueue_names(tw.names, ready ++ name_q);
-          let (s2, mq2, nq2) = s1.with_world_runtime_if_needed(m.program, tw.reqs.reversed() ++ tail, nq1);
-          s2.reach_loop(mq2, nq2)
+          s1.reach_loop(tw.reqs.reversed() ++ tail, nq1)
         }
       },
     nil() => match name_q {
@@ -770,7 +730,6 @@ pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> re
       free_triggers: free_triggers,
       method_triggers: method_triggers,
       loaded: empty_map().with_entry(entry.module, true),
-      world_runtime_loaded: false,
       programs: [entry.program],
       dirs: entry.dirs.reversed(),
       file_paths: entry.file_paths.reversed(),
@@ -786,9 +745,7 @@ pub fn load_and_resolve_at(program_path: string, root: string, os: string) -> re
       kept_consts: entry.program.consts.reversed(),
       kept_impls: entry.program.impls.reversed());
     let (init1, nq1) = init0.enqueue_names(root_names ++ entry_walk.names, []);
-    let (init2, mq2, nq2) = init1.with_world_runtime_if_needed(entry.program,
-      root_reqs ++ entry_walk.reqs.reversed(), nq1);
-    let final = init2.reach_loop(mq2, nq2);
+    let final = init1.reach_loop(root_reqs ++ entry_walk.reqs.reversed(), nq1);
     let base = final.programs.reversed().merge_non_body_programs();
     (base with {
       funcs: final.kept_funcs.reversed(),

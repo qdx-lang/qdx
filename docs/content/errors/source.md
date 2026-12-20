@@ -237,7 +237,7 @@ Common forms and their causes:
 | `expected '->' but found '{'` | A function without a result type. |
 | `expected '}' but found ...` | Two expressions in a block with no semicolon between them. |
 | `a statement that starts with 'if' ends at its block, so put it in parentheses to use its value with an operator, ...` | An `if`, `match`, `with`, `region` or block at the start of a line followed by an operator. |
-| `expected 'fn', 'record', 'union', 'component', 'world', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file or in a branch of a `target os` block. |
+| `expected 'fn', 'record', 'union', 'const', 'trait' or 'impl' but found ...` | Something other than a declaration at the top level of a file or in a branch of a `target os` block. |
 | `expected 'os' after 'target' but found ...` | `target` at the start of an item without `os` after it, as in `target arch`. |
 
 ## a statement ending in a block must be ()
@@ -322,10 +322,10 @@ fn main() -> decimal { 1 }
 ```
 
 ```error
-unknown type 'decimal'. Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds
+unknown type 'decimal'. Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records and unions
 ```
 
-Use one of the built-in types or declare a record, union, component or world with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.
+Use one of the built-in types or declare a record or union with that name. A function that succeeds with nothing to return gives `result[(), E]`, since `()` is the type with nothing in it. When exactly one directory the program already uses has a `pub` type with that name, the message names it instead of listing the known types, as in `unknown type 'point'. Did you mean point@shapes?`.
 
 ## int is written i64
 

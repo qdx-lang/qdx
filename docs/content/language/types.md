@@ -14,7 +14,6 @@ weight: 2
 | `string` | [Text]({{< relref "/language/types#text" >}}), always as valid UTF-8. |
 | `char` | One character, which is any Unicode code point but a surrogate. |
 | `never` | No values. The type of an expression that does not finish. |
-| `entity` | A handle to one entity of a world. It can be compared with `==` and `!=`, and has no arithmetic. |
 | a record | One value for each declared field. |
 | `(A, B, ...)` | A [tuple]({{< relref "/language/types#tuples" >}}) holding values by position (`()` for zero elements, `(T,)` for one). |
 | a union | One of its declared cases, with that case's fields. |
@@ -22,7 +21,6 @@ weight: 2
 | `list[T]` | A [list]({{< relref "/language/lists#lists" >}}) of values of type `T`. |
 | `vec[T]` | A [vector]({{< relref "/language/lists#vectors" >}}) (contiguous growable array) of values of type `T`. |
 | `fn(A, B) -> R` | A [function value]({{< relref "/language/functions#function-values" >}}) taking an `A` and a `B` and giving an `R`. |
-| a world | One version of that world. See [the engine]({{< relref "/guides/engine#worlds" >}}). |
 
 Nothing is converted automatically from one type to another. The one exception is `never`, which is accepted wherever any type is expected.
 

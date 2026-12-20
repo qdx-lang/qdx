@@ -53,7 +53,6 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 1. Whether code inside `ntdll.dll` can raise an exception with qdx's setting on, in which case the setting is put back around calls into Windows. Programs that print and grow the heap with it on have not raised one.
 2. A later processor family may not be able to raise these exceptions. Such a target would need a test after each operation, which cost nothing measurable in an experiment.
-3. Where the game engine's `fixed` stands now that floats are deterministic. Components of a world refuse floats, because worlds compare their fields word by word and would tell `0.0` from `-0.0`.
 
 ## Order of work
 

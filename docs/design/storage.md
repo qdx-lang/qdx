@@ -37,4 +37,3 @@ A mistake here corrupts memory instead of failing a check. The step therefore ex
 ## Open questions
 
 1. Whether `vec[bool]` should use one bit an item. It would be 8 times smaller again, but changing an item means reading its neighbours, so an item takes a byte today.
-2. Whether worlds should store components packed, which belongs with the question of moving worlds into `engine/`.

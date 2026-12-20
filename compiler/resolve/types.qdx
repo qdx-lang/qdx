@@ -1,4 +1,4 @@
-union type_kind { k_world(), k_record(), k_union(), k_trait() }
+union type_kind { k_record(), k_union(), k_trait() }
 
 record type_entry { kind: type_kind, public: bool, module: string }
 
@@ -32,23 +32,6 @@ fn add_union_types(self: program@compiler/source, unions: list[union_decl@compil
   }
 }
 
-fn add_world_types(self: program@compiler/source, worlds: list[world_decl@compiler/source],
-  kinds: map[string, type_entry]) -> map[string, type_entry] {
-  match worlds {
-    nil() => kinds,
-    cons(head, tail) => {
-      let public = self.is_public(head.name);
-      let module = head.at.file.module_of@compiler/source();
-      let union_entry = type_entry(kind: k_union(), public: public, module: module);
-      self.add_world_types(tail,
-        kinds
-          .with_first_entry(head.name, type_entry(kind: k_world(), public: public, module: module))
-          .with_first_entry(head.name.with_suffix@compiler/source("change"), union_entry)
-          .with_first_entry(head.name.with_suffix@compiler/source("part"), union_entry))
-    }
-  }
-}
-
 fn add_trait_types(self: program@compiler/source, traits: list[trait_decl@compiler/source],
   kinds: map[string, type_entry]) -> map[string, type_entry] {
   match traits {
@@ -61,9 +44,8 @@ fn add_trait_types(self: program@compiler/source, traits: list[trait_decl@compil
 
 fn program_type_entries(self: program@compiler/source) -> map[string, type_entry] {
   self.add_trait_types(self.traits,
-    self.add_world_types(self.worlds,
-      self.add_union_types(self.unions,
-        self.add_record_types(self.records, empty_map()))))
+    self.add_union_types(self.unions,
+      self.add_record_types(self.records, empty_map())))
 }
 
 fn type_in(self: type_resolver, identity: string, module: string) -> option[type_found] {
@@ -137,7 +119,7 @@ fn resolve_trait(self: type_resolver, at: pos@compiler/source, raw: string) -> t
     none() => fail@compiler/report(s.at, not_a_trait),
     some(value) => match value.kind {
       k_trait() => value,
-      k_world() | k_record() | k_union() => fail@compiler/report(s.at, not_a_trait)
+      k_record() | k_union() => fail@compiler/report(s.at, not_a_trait)
     }
   }
 }
@@ -167,12 +149,9 @@ fn resolve_type(self: type_resolver, at: pos@compiler/source, t: ty@compiler/sou
         none() => {
           let suggestion = self.type_suggestion(s.name);
           fail@compiler/report(s.at, "unknown type '" ++ s.name ++ "'" ++ (if suggestion.len() > 0 { suggestion }
-            else { ". Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, entity, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records, unions and worlds" }))
+            else { ". Known types include integers (u8 to i64), floats (f16, bf16, f32 and f64), bool, string, char, bytes, never, pointer, vec[T], SIMD vectors (such as u32x8), tuples, function types (fn(A) -> B), and declared records and unions" }))
         },
         some(named) => match named.kind {
-          k_world() =>
-            if args.len() > 0 { fail@compiler/report(s.at, "'" ++ s.name ++ "' is a world and takes no type arguments") }
-            else { t_world(name: named.identity) },
           k_record() => t_record(name: named.identity, args: self.resolve_types(at, args)),
           k_union() => t_union(name: named.identity, args: self.resolve_types(at, args)),
           k_trait() => fail@compiler/report(s.at, "'" ++ s.name ++ "' is a trait, not a type. Use it as a constraint like [T: "
@@ -187,8 +166,8 @@ fn resolve_type(self: type_resolver, at: pos@compiler/source, t: ty@compiler/sou
         params: self.resolve_types(at, params), ret: self.resolve_type(at, ret)),
     t_vec(elem) => t_vec(elem: self.resolve_type(at, elem)),
     t_tuple(items) => t_tuple(items: self.resolve_types(at, items)),
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_entity() | t_pointer()
-      | t_world(_) | t_param(_) | t_simd(_) => t
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer()
+      | t_param(_) | t_simd(_) => t
   }
 }
 
@@ -241,34 +220,6 @@ fn resolve_unions_types(self: type_resolver, unions: list[union_decl@compiler/so
     cons(head, tail) => {
       let here = self.in_type_module(head.at.file.module_of@compiler/source());
       cons(head: head with { cases: here.resolve_cases_types(head.cases) }, tail: self.resolve_unions_types(tail))
-    }
-  }
-}
-
-fn component_identity(self: type_resolver, at: pos@compiler/source, name: string) -> string {
-  match self.resolved_type(at, name) {
-    none() => name,
-    some(value) => value.identity
-  }
-}
-
-fn component_identities(self: type_resolver, at: pos@compiler/source, names: list[string]) -> list[string] {
-  match names {
-    nil() => [],
-    cons(head, tail) => cons(head: self.component_identity(at, head), tail: self.component_identities(at, tail))
-  }
-}
-
-fn resolve_worlds_types(self: type_resolver, worlds: list[world_decl@compiler/source])
-  -> list[world_decl@compiler/source] {
-  match worlds {
-    nil() => [],
-    cons(head, tail) => {
-      let here = self.in_type_module(head.at.file.module_of@compiler/source());
-      cons(head: head with {
-        components: here.component_identities(head.at, head.components),
-        list_type: here.component_identity(head.at, head.list_type)
-      }, tail: self.resolve_worlds_types(tail))
     }
   }
 }
@@ -483,12 +434,11 @@ fn with_types_resolved(self: program@compiler/source, tr: type_resolver) -> prog
   let typed = self with {
     records: tr.resolve_records_types(self.records),
     unions: tr.resolve_unions_types(self.unions),
-    worlds: tr.resolve_worlds_types(self.worlds),
     ambients: tr.resolve_ambients_types(self.ambients),
     traits: tr.resolve_traits_types(self.traits),
     impls: impls_res.impls,
     funcs: funcs_res.funcs,
     public: funcs_res.public
   };
-  typed.with_derived_families().with_all_world_impls(tr, typed.worlds)
+  typed.with_derived_families()
 }

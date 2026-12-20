@@ -24,7 +24,6 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `b.u16_le_at(index: i64)`, `b.u32_le_at(index: i64)`, `b.u64_le_at(index: i64)` | `u16`, `u32`, `u64` | The number in the 2, 4 or 8 bytes of `b` from `index`, lowest byte first. Stops the program if any of them is outside `b`. | One load and one bounds check. |
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes of `b` from `start` up to, not including, `end`. Stops the program if the range is outside `b`. | Copies the range. |
 | `s.to_bytes()` | `bytes` | The bytes of the `string` `s`. | None. |
-| `no_entity()` | `entity` | A handle that matches no entity in any world. See [worlds]({{< relref "/guides/engine#worlds" >}}). | |
 | `x.rotate_right(count: i64)` | the type of `x` | The bits of `x` rotated right by `count` modulo the width of its type, so a `u32` rotates 32 bits and a `u64` 64. | One instruction, or two for a signed type narrower than 64 bits. |
 | `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated left by `count` modulo the width of its type. | As `rotate_right`. |
 | `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether `a + b`, `a - b` or `a * b` would wrap in the type of `a` and `b`, which must be the same integer type. | The operation in that width and a read of the processor's flag. |

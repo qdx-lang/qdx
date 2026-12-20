@@ -4,7 +4,7 @@ Proposed 6 December 2026, not decided. This note compares three ways to give qdx
 
 Today a function repeats by calling itself, and whatever changes between rounds becomes a parameter. A call in last position reuses the frame, so this costs what a loop would. The docs describe qdx this way, and `docs/content/internals/reasons.md` gives the reason as "a loop is only useful with something that changes".
 
-That reason no longer holds on its own, because `let mut` now lets a name change inside one function. Yet no function in `compiler/`, `std/`, `engine/` or `tasks/` uses `let mut`, since nothing repeats inside a function for it to change across. About 1,700 of the 4,300 top-level functions there call themselves. That count also takes in recursion over trees and lists, which a loop would not replace, so it overstates the loops there would be, but it shows that recursion is how nearly all repetition is written.
+That reason no longer holds on its own, because `let mut` now lets a name change inside one function. Yet no function in `compiler/`, `std/` or `tasks/` uses `let mut`, since nothing repeats inside a function for it to change across. About 1,700 of the 4,300 top-level functions there call themselves. That count also takes in recursion over trees and lists, which a loop would not replace, so it overstates the loops there would be, but it shows that recursion is how nearly all repetition is written.
 
 ## The question
 

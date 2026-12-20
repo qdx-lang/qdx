@@ -3,7 +3,7 @@ title: When to add a test
 weight: 4
 ---
 
-A test exists to protect one rule of the language, the library or the engine, and its name states the rule: `subtraction_groups_left_to_right`, `match_must_cover_every_case`.
+A test exists to protect one rule of the language or the library, and its name states the rule: `subtraction_groups_left_to_right`, `match_must_cover_every_case`.
 
 Before adding one, name the change to the project's own code that would make it fail. If there is no such change, the test is checking the processor or the kernel and does not belong.
 

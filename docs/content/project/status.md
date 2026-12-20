@@ -5,7 +5,7 @@ weight: 1
 
 What exists and what does not. These pages describe the `main` branch as of 14 December 2026. The language has no version numbers yet and can change on any day, so the git history is the record of what has changed.
 
-If something is not listed under "Works today", assume it does not exist, even if another language has it.
+If something is not listed under "Works today", assume it does not exist, even if another language has it. The engine is a separate library, [qdx-lang/engine](https://github.com/qdx-lang/engine), with its own status.
 
 ## Works today
 
@@ -17,20 +17,19 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
 - Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
 - Derived functions and general reflection methods (`fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case`) over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
-- The types `bool`, `bytes` for raw data, `never` and `entity`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
+- The types `bool`, `bytes` for raw data and `never`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - The types `string`, which is always valid UTF-8, and `char`, with literals typed by how they are used and checked when compiling, `\u{...}`, `++`, comparisons, and conversions to `bytes` and `u32`.
 - Floating-point types `f16`, `bf16`, `f32` and `f64`, with literals, `+`, `-`, `*`, `/`, negation, comparisons and conversions, the same bits on every machine, and no NaN or infinity, because a calculation that would give one stops the program.
 - Closed traits, such as `integer`, whose functions are checked once for every listed type.
 - Records, record updates (`value with { field: expr }`), arbitrary-arity tuples (`()`, `(T,)`, `(A, B, ...)`, `t.0`, `let (a, b) = ...`), unions, and `match` with or-patterns (`a() | b() => ...`) that must cover every case.
 - Results (`result[T, E]`, with `result[(), E]` for success with nothing to return), `?` with automatic single-case error-union wrapping, and `main` returning `result[i64, E]`.
-- `==` and `<` on records, unions and lists, and `==` on world versions, by their contents.
+- `==` and `<` on records, unions and lists, by their contents.
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
 - Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with O(1) indexing, `pushed`, `with_at`, `truncated`, `pop` (`vec_pop[T]`) and `++`.
 - Function values, `fn(A) -> B`, and closures (`|a, b| ...`) that capture values, known by the BLAKE3 hash of their code, so equal code and captures are an equal value, and compared, ordered, hashed, shown, encoded, decoded and reported like any other value.
 - Bit operators on every integer type, rotations, and hexadecimal literals.
-- Components and worlds, declared in the language.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
 - `target os` blocks, which declare what differs per operating system with a branch for every OS the compiler builds for.
 - Errors reported with file, line and column, reporting multiple independent type and signature errors together.
@@ -62,13 +61,6 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
 - Files, directories, standard input (`read_stdin`, `read_stdin_line`), command-line arguments, and running other programs, returning `io_error`.
 
-**The engine**
-
-- Fixed-point arithmetic.
-- Worlds of entities and components, with handles that detect stale references.
-- Versions of a world that never change, share memory, and can be restored.
-- A step that applies a list of changes in order and counts the ones it skipped.
-
 ## Not there yet
 
 These are intended, and nothing below works today.
@@ -91,24 +83,9 @@ These are intended, and nothing below works today.
 
 - Mathematical functions such as `sin`, `exp` and `log`.
 
-**The engine**
-
-- The game language, a declarative layer for writing a game's rules that produces the changes a step applies. Today the caller writes that part in qdx.
-- Going through the entities that have a given component.
-- The reason each skipped change was skipped. A step gives only a count.
-- Text values in components.
-- Seeded random numbers.
-- A loop paced against a real clock.
-- Drawing, input and sound.
-- Saving and loading a world.
-- A hash of a world, to compare versions made on different machines. `==` compares versions within one program.
-
 ## Undecided
 
 - **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.
-- **A distinct type for fixed-point numbers.** Today they are plain `i64`, so the compiler cannot catch one used as the other.
-- **How many fraction bits fixed-point numbers have.** It is 16 today.
-- **Freeing a world's storage.** Today it lives until the program ends, which suits a few long-lived worlds but not one made per replay.
 
 ## Known problems
 

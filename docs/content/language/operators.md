@@ -83,18 +83,16 @@ fn main() -> i64 {
 | an integer type | Same number | By value (unsigned for `u8` to `u64`) |
 | a float type | Same number, with `0.0` and `-0.0` the same | By value |
 | `bool` | Same value | None |
-| `entity` | Same entity | None |
 | `string`, `bytes` | Same bytes | Byte by byte, each a value from 0 to 255. A shorter run that starts the longer one comes first, so `"ab" < "abc"` and `"ab" < "b"`. |
 | a record or tuple | Every field or element is the same | Field by field, in declared order |
 | a union, list or `vec` | Same case and every field is the same | By case, in declared order, then field by field. For a list or `vec`, item by item, with a shorter one that starts the longer one first. |
 | a SIMD vector | Every lane is the same | None |
 | a function value | Same code hash (and same captured values for a closure) | By code hash, then captured values |
 | an [opaque type]({{< relref "/language/modules#opaque-types" >}}) | Through its view, if it gives one | Through its view, if it gives `ordered as` |
-| a world | Same contents: see [comparing worlds]({{< relref "/guides/engine#comparing-worlds" >}}) | None |
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by its address in memory, so two records made apart with the same fields are equal. Comparing two values takes time that grows with the part they share.
 
-Integer and float types, `bool`, `string`, `char`, `bytes`, `entity` and worlds are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
+Integer and float types, `bool`, `string`, `char` and `bytes` are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
 
 ```qdx
 record point { x: i64, y: i64 }

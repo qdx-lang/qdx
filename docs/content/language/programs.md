@@ -4,7 +4,7 @@ weight: 1
 ---
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the [prelude]({{< relref "/language/modules#modules" >}})'s modules, and every other directory its code [addresses]({{< relref "/language/modules#modules" >}}).
-- A file contains declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, components, worlds, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
+- A file contains declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
 - Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> result[i64, E]` where `E` has `shown` (or is `never`). When `main` returns `i64` or `ok(value: status)`, that number is the exit status. When it returns `err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -34,7 +34,7 @@ fn main() -> i64 {
 3
 ```
 
-**Values.** Every scalar value is one 64-bit word, except that an integer, a float, a `bool` or a union without fields takes only the bytes it needs in a `vec`, a record, a tuple or a union case. A block is rounded up to a multiple of 8 bytes, so a record of four `u8` takes 8. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. A union case without fields is its number, counted from 0. An `entity` and a world version are numbers looked up in the world's storage, which lives outside the heap. Bytes, records, union values with fields, `vec`s and closures are the address of a block of memory, so passing one to a function copies nothing. The eight SIMD vector types are 256-bit (32-byte) values kept in `ymm` registers and stored inline in records, unions and `vec`s. Floats are kept in the same registers and take 4 or 8 bytes in memory.
+**Values.** Every scalar value is one 64-bit word, except that an integer, a float, a `bool` or a union without fields takes only the bytes it needs in a `vec`, a record, a tuple or a union case. A block is rounded up to a multiple of 8 bytes, so a record of four `u8` takes 8. An integer is the number (extended to 64 bits) and a `bool` is 0 or 1. A union case without fields is its number, counted from 0. Bytes, records, union values with fields, `vec`s and closures are the address of a block of memory, so passing one to a function copies nothing. The eight SIMD vector types are 256-bit (32-byte) values kept in `ymm` registers and stored inline in records, unions and `vec`s. Floats are kept in the same registers and take 4 or 8 bytes in memory.
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region]({{< relref "/language/regions" >}}) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 

@@ -68,5 +68,5 @@ Where a record needs every field set at once, construct it by name (`point(x: 1,
 1. **Parser and AST:** Accept `&mut T` on function parameters (including `self`) and in function types, and field-path assignment statements (`name.f1...fn = expr`).
 2. **Checker:** Verify the `mut` or `&mut` root requirement, record field types, opaque-record directory visibility, and that a call passing `&mut v` passes `v` nowhere else.
 3. **IR lowering:** Lower field-path assignments to record construction and `let mut` / `ambient mut` rebinding, verifying that `compiler/ir/unique` keeps in-place updates intact.
-4. **Migrate existing code:** Convert the ~568 record `with { ... }` sites across `compiler/`, `std/`, `engine/`, `examples/`, and `tasks/cases/`.
+4. **Migrate existing code:** Convert the ~568 record `with { ... }` sites across `compiler/`, `std/`, `examples/`, and `tasks/cases/`.
 5. **Remove record `with { ... }`:** Drop record-`with` parsing, checking, and lowering; update `docs/content/language/records.md`, `docs/content/learn/records.md`, `docs/content/errors/records.md`, and `docs/content/guides/differences.md`; reseed and verify `build/qdx2 == build/qdx3`.

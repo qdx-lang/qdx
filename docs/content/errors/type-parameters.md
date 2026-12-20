@@ -595,17 +595,3 @@ an 'others' arm calls the derived version of its function, but only a function i
 ```
 
 The same message, with its own reason, comes when the arm is written without `derived` and a call of the same function, when the type cannot have the derived version, for example because a field type lacks the trait, or when the `match` is on neither `self` nor a field of `self` whose type is a union.
-
-## component ... cannot take type parameters
-
-```qdx
-component box[T] { value: T }
-
-fn main() -> i64 { 0 }
-```
-
-```error
-component 'box' cannot take type parameters
-```
-
-A world stores each component's fields as words of known kinds, so a component's field types are fixed.

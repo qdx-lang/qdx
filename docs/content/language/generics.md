@@ -113,7 +113,7 @@ fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it. A world declaration gives its world `equatable`, `shown` and `reported` itself, comparing versions by contents.
+`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 

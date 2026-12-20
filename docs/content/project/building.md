@@ -48,7 +48,7 @@ Use `--save <name>` and `--compare <name>` (with `--fail-on-regression` for exac
 
 The build runs two kinds of test, and keeps the documentation's checks apart from both.
 
-- **Tests of code** are the [`test` declarations]({{< relref "/language/tests" >}}) next to the functions across the workspace (`std`, `engine`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
+- **Tests of code** are the [`test` declarations]({{< relref "/language/tests" >}}) next to the functions across the workspace (`std`, `compiler`, `tasks`). The build runs `qdx test` with no program, which counts as one check that passes only when every test in the workspace does.
 - **Tests of the language** are the compiler suite's cases, in `tasks/cases/`. Each holds a program and what the compiler must do with it.
 
 To add a test, first decide which it is. A rule about what a library function returns is a `test` declaration under that function. A rule about what the compiler accepts, rejects or makes a program do is a case.

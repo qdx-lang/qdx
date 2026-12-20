@@ -107,7 +107,7 @@ game/score.qdx:9:1 checked_score negative_scores_stop stops "negative score"
 Run with a test's name, it runs that test alone:
 
 - **A value test that holds** exits with 0 and prints nothing.
-- **A value test that fails** exits with 1 and prints a report. The report names the test and quotes the claim from the source, with each line break or run of spaces made one space, then gives the part that failed when the claim has several, and what the failing comparison found. Values are written in qdx syntax, so an expected value can be copied from them. An opaque type shows through its view, and a world version as its tick and entity count.
+- **A value test that fails** exits with 1 and prints a report. The report names the test and quotes the claim from the source, with each line break or run of spaces made one space, then gives the part that failed when the claim has several, and what the failing comparison found. Values are written in qdx syntax, so an expected value can be copied from them. An opaque type shows through its view.
 - **A failing call**, with or without `not`, reports what it `returned`.
 - **A `stops` test** runs its body. If the body stops the program, the stop's own message goes to standard error with status 1, for the runner to compare. If the body returns, it prints `expected stop:` and `returned:` with the value, and exits with 1.
 
@@ -115,7 +115,7 @@ Run with a test's name, it runs that test alone:
 
 A report's size depends on what differs, not on how large the values are. The shape of the values decides how they are formatted rather than a fixed length limit.
 
-- **Flat values** are a number, a truth value, a world version, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
+- **Flat values** are a number, a truth value, one line of text, or a record or union case whose fields are all of those. Both sides are printed in full, as `left:` and `right:`.
 
   ```text
   FAIL game/score.qdx:6:1 round_score a_double_scores_twice_the_sum
@@ -135,7 +135,7 @@ A report's size depends on what differs, not on how large the values are. The sh
   - **Paths** use `.name` for a field, `[2]` for an item of a list, and `line 3` for the line of a text where it first differs. A difference at the value itself prints `differs:` with no path.
   - **Values at that point** are shown one level deep, with deeper parts as `name(...)`, `[...]` and `"..."`. A list that has run out shows as `has no item`. Text shows the whole line holding the first difference, with its line end.
   - **Files** hold both full values, written to the directory the test runs in as `left.txt` and `right.txt`, so nothing needs a re-run to see them. A value that is text is written as it is, so the two files can be compared line by line. For a `stops` test that returned such a value, `returned:` shows it one level deep and the full value goes to `returned.txt`.
-  - **Values that show the same** but are not equal, such as two worlds with the same tick and entity count but different contents, print `differs only in parts a report cannot show`, and no files.
+  - **Values that show the same** but are not equal print `differs only in parts a report cannot show`, and no files.
 - **An unknown name** stops with `no test named` and the name.
 
 The runner below builds this executable itself. It is shown here because its reports are what the runner prints.

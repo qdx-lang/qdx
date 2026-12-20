@@ -5,7 +5,7 @@ weight: 3
 
 ## Comparison
 
-In `std/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes`, `string`, `char` and `entity` have `impl`s built on the machine comparisons.
+In `std/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes`, `string` and `char` have `impl`s built on the machine comparisons.
 
 ```text
 pub trait equatable {
@@ -32,7 +32,7 @@ pub trait hashed {
 }
 ```
 
-Every integer and float type, `bool`, `bytes`, `string` and `char` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal. `entity` has no `impl`, because a handle only means something inside its world.
+Every integer and float type, `bool`, `bytes`, `string` and `char` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal.
 
 In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
 

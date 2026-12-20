@@ -21,7 +21,7 @@ The language is at an early stage. [Status]({{< relref "/project/status" >}}) sa
 | Find a function | [Library]({{< relref "/library" >}}) |
 | Understand a message from the compiler | [Errors]({{< relref "/errors" >}}) |
 | Compile, run and test a program | [The qdx command]({{< relref "/tools/commands" >}}) |
-| Use the engine | [Engine]({{< relref "/guides/engine" >}}) |
+| Use the engine | [qdx-lang/engine](https://github.com/qdx-lang/engine) |
 | Work on the compiler itself | [Internals]({{< relref "/internals" >}}) |
 | Build qdx, run its tests or add one | [Building and testing qdx]({{< relref "/project/building" >}}) |
 

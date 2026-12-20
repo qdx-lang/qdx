@@ -4,7 +4,7 @@ Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime sp
 
 ## Problem
 
-Today qdx reclaims memory in only two places. A `region` drops everything made in its block except its value, and replaces the previous round's state in a qualifying tail-recursive loop. A `world` frees its own stores, and it was designed for game components and is slated to move into `engine/`.
+Today qdx reclaims memory in one place. A `region` drops everything made in its block except its value, and replaces the previous round's state in a qualifying tail-recursive loop.
 
 Any value kept outside a `region` stays on the heap for the rest of the run. That works for short-lived tools and for the compiler, where each pass can sit in a `region`. It stops long-lived programs such as servers, editors, caches and databases from reclaiming memory as their state changes.
 
@@ -23,7 +23,7 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 
 A value is either copied or owned.
 
-- **Copied values** are copied implicitly, like integers today. Integers, floats, `bool`, `char`, `entity` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory or is too large to be inline. Adding a field never changes whether a type is copied, because only the `impl` decides, and a field that makes it too large is refused at the `impl`.
+- **Copied values** are copied implicitly, like integers today. Integers, floats, `bool`, `char` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory or is too large to be inline. Adding a field never changes whether a type is copied, because only the `impl` decides, and a field that makes it too large is refused at the `impl`.
 - **Owned values** have exactly one owner. `bytes`, `string`, `vec[T]`, `map[K, V]` and every type without an `impl copy` are owned.
 
 ### Representation
@@ -143,7 +143,7 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 
 - **`compiler/ir/unique`.** A `&mut` and a consumed value are unique by construction, so updates through them run in place without the analysis. The analysis still serves code it can prove more about, and its liveness places every drop.
 - **`P11` parallelism.** Values are immutable and carry no count, so workers read the same value through `&T` with no atomic operation.
-- **Worlds (`E1`).** Once long-lived data is freed outside regions, `world` no longer needs to be a compiler primitive for memory and can move into `engine/`.
+- **Worlds (`E1`).** The world store moved out of the compiler into the engine library, `qdx-lang/engine`. Its API is written on `O1`, once long-lived data is freed outside regions.
 - **Shared ownership.** `rc[T]` (not atomic) and `arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `vec`. Persistent structures (`S4`) share their nodes through `rc[T]`.
 - **`std/sync`.** A task spawned without a scope accepts only owned values and `arc[T]`, since a borrow's lifetime cannot be shown to outlive it. `channel`, `atomic` and `mutex[T]` build on `O1` and `arc[T]`. A `mutex[T]` guard has an `impl drop`, so it is released at the end of its scope.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
@@ -172,5 +172,5 @@ Automatic regions (`P15`, `performance.md`) come right after `O1` as well. They 
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
 9. **Shared ownership.** Add `rc[T]` and `arc[T]`.
-10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, set `large_cache_bytes`, and measure whether `world` can move to `engine/`.
+10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, and set `large_cache_bytes`.
 11. **Concurrency (`std/sync`, with `P11`).** Add `channel`, `atomic` and `mutex[T]` over `O1` and `arc[T]`.

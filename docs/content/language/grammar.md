@@ -21,7 +21,7 @@ character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex | number-escape ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
 program     = { declaration | target-os | extern } ;
-declaration = notes [ "pub" ] ( function | constant | ambient | record | union | component | world | trait )
+declaration = notes [ "pub" ] ( function | constant | ambient | record | union | trait )
             | notes "pub" "opaque" ( record | union ) | impl ;
 target-os   = "target" "os" "{" [ os-branch { "," os-branch } ] "}" ;
 os-branch   = name "=>" "{" { declaration | extern } "}" ;
@@ -50,15 +50,13 @@ fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
 fn-type-param  = [ "explicit" ] name [ ":" reference { "+" reference } ] ;
 type-args   = "[" type { "," type } "]" ;
 case        = notes name "(" [ noted-fields ] ")" ;
-component   = "component" name "{" [ typed-names ] "}" ;
-world       = "world" name "keeps" integer "{" reference { "," reference } "}" ;
 typed-names = name ":" type { "," name ":" type } ;
 params      = param { "," param } ;
 param       = [ "const" | "template" | ".." ] name ":" type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"
-            | "bool" | "bytes" | "string" | "char" | "never" | "entity" | "pointer" | "vec" "[" type "]" | tuple-type | fn-type | name "." "type" | reference [ type-args ] ;
+            | "bool" | "bytes" | "string" | "char" | "never" | "pointer" | "vec" "[" type "]" | tuple-type | fn-type | name "." "type" | reference [ type-args ] ;
 tuple-type  = "(" [ type "," [ type { "," type } ] ] ")" ;
 fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
 
