@@ -1,8 +1,10 @@
+const shadowing_mark = "%m"
+
 pub record typed_block { type: itype@compiler/check/context, value: p_block@compiler/check/context, state: solver@compiler/check/context }
 
-pub record typed_stmt { env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], mut_locals: map[string, bool], value: p_stmt@compiler/check/context, state: solver@compiler/check/context }
+pub record typed_stmt { env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], mut_locals: map[string, local_kind@compiler/check/context], value: p_stmt@compiler/check/context, state: solver@compiler/check/context }
 
-pub record typed_stmts { env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], mut_locals: map[string, bool], value: list[p_stmt@compiler/check/context], state: solver@compiler/check/context }
+pub record typed_stmts { env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], mut_locals: map[string, local_kind@compiler/check/context], value: list[p_stmt@compiler/check/context], state: solver@compiler/check/context }
 
 pub record typed_arm { type: itype@compiler/check/context, seen: list[string], value: p_arm@compiler/check/context, state: solver@compiler/check/context }
 
@@ -190,7 +192,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
       typed@compiler/check/context(type: got.type, value: e.p_rebuilt(pe_char(value: value, written: written, of: got.type)), state: got.state)
     },
     e_var(name) => match env.value_of(name) {
-      some(value) => typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: name)), state: st),
+      some(value) => typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: self.written_local(name))), state: st),
       none() => match self.ambient_named(name) {
         some(decl) => typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
         none() => self.typed_fn_value(e, name, [], expected, st)
@@ -314,13 +316,14 @@ fn typed_assign(self: context@compiler/check/context, env: ordered_map@std/colle
   value: expr@compiler/source, st: solver@compiler/check/context) -> typed@compiler/check/context {
   match env.value_of(name) {
     some(local_ty) =>
-      if self.mut_locals.value_of(name) == some(value: true) {
+      if self.is_mutable_local(name) {
         let target_ty = st.resolve(local_ty);
+        let written = self.written_local(name);
         let v = self.typed_expr(env, value, some(value: target_ty), st);
         let next = v.state.unify_assign@compiler/check/func/unify(value.at, "assigned value for '" ++ name ++ "'", target_ty, v.type);
         typed@compiler/check/context(type: iv_tuple(items: []),
-          value: e.p_rebuilt(pe_set(name: name, is_ambient: false, value: v.value)),
-          state: next with { assigned: cons(head: assigned_local@compiler/check/context(name: name, type: target_ty), tail: next.assigned) })
+          value: e.p_rebuilt(pe_set(name: written, is_ambient: false, value: v.value)),
+          state: next with { assigned: cons(head: assigned_local@compiler/check/context(name: written, type: target_ty), tail: next.assigned) })
       } else {
         st.error_typed(e.at, "cannot assign to immutable binding '" ++ name.bare_name@compiler/source()
           ++ "'. Declare it with 'let mut'")
@@ -1015,7 +1018,7 @@ fn bind_let_pattern(self: context@compiler/check/context, at: pos@compiler/sourc
         typed_stmts(env: env, mut_locals: self.mut_locals, value: [ps_run(value: value)], state: st)
       } else {
         typed_stmts(env: env.with_entry(name, st.resolve(pat_ty)),
-          mut_locals: self.mut_locals.with_entry(name, false),
+          mut_locals: self.mut_locals.with_entry(name, immutable_local@compiler/check/context()),
           value: [ps_bind(name: name, value: value)], state: st)
       },
     lp_tuple(items) => match items {
@@ -1091,7 +1094,7 @@ fn typed_stmt_of(self: context@compiler/check/context, env: ordered_map@std/coll
         some(t) => t,
         none() => next.resolve(v.type)
       };
-      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, false),
+      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, immutable_local@compiler/check/context()),
         value: ps_bind(name: name, value: v.value), state: next)
     },
     s_let_mut(at, name, annotation, value) => {
@@ -1104,8 +1107,15 @@ fn typed_stmt_of(self: context@compiler/check/context, env: ordered_map@std/coll
         some(t) => t,
         none() => next.resolve(v.type)
       };
-      typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, true),
-        value: ps_bind(name: name, value: v.value), state: next)
+      if env.contains(name) {
+        let numbered = next.reserve_hole();
+        let written = name ++ shadowing_mark ++ numbered.hole.to_text();
+        typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, mutable_local@compiler/check/context(written: written)),
+          value: ps_bind(name: written, value: v.value), state: numbered.state)
+      } else {
+        typed_stmt(env: env.with_entry(name, bound), mut_locals: self.mut_locals.with_entry(name, mutable_local@compiler/check/context(written: name)),
+          value: ps_bind(name: name, value: v.value), state: next)
+      }
     },
     s_let_tuple(..) => panic("s_let_tuple reached typed_stmt_of"),
     s_expr(value) => {

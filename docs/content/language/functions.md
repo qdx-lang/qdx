@@ -235,6 +235,7 @@ fn main() -> i64 {
 ```
 
 - **Type.** The name keeps the type it was declared with, so every value assigned to it must have that type.
+- **Shadowing.** A later `let` or `let mut` of the same name hides it as it hides any name, and may give it another type. A `match` arm that binds the name hides it too, so assigning to it inside that arm is refused.
 - **Updating.** There is no `+=`, `-=` or `++`, so an update is written out in full, as in `total = total + 1`.
 - **Calls.** Passing the name to a function passes its value at that moment. No function can assign a name its caller declared, so a change stays inside the function that declared it.
 - **Closures.** A closure cannot capture a `let mut` name, because a closure keeps the values it captures and this one may still change.
