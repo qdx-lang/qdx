@@ -106,93 +106,11 @@ fn has_other(self: list[leaf_kind]) -> bool {
 
 record candidate { func: ir_func@compiler/ir/tree, leaves: list[leaf_kind], params: list[string] }
 
-fn ret_ymm_set(self: list[ir_func@compiler/ir/tree], acc: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.ret_ymm_set(if head.ret_ymm { acc.with_entry(head.name, true) } else { acc })
-  }
-}
-
-fn param_ymm_vars(params: list[string], flags: list[bool], acc: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  match params {
-    nil() => acc,
-    cons(p, pt) => match flags {
-      nil() => acc,
-      cons(f, ft) => param_ymm_vars(pt, ft, if f { acc.with_entry(p, true) } else { acc })
-    }
-  }
-}
-
-fn case_ymm_vars(binders: list[string], places: list[field_place@compiler/check/checked], acc: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  match binders {
-    nil() => acc,
-    cons(b, bt) => match places {
-      nil() => acc,
-      cons(p, pt) => case_ymm_vars(bt, pt, if p.stored.is_vector() and b != ignored_field@compiler/source { acc.with_entry(b, true) } else { acc })
-    }
-  }
-}
-
-fn cases_ymm_vars(self: list[ir_case@compiler/ir/tree], acc: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  match self {
-    nil() => acc,
-    cons(head, tail) => tail.cases_ymm_vars(case_ymm_vars(head.binders, head.places, acc))
-  }
-}
-
-fn value_is_ymm_ir(self: value@compiler/ir/tree, ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> bool {
-  match self.kind {
-    v_atom(a) => match a.kind {
-      a_var(name) => vars.contains(name),
-      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
-    },
-    v_builtin(which, _) => which.returns_ymm@compiler/check/checked(),
-    v_call(name, type_args, _) => ret_ymm.contains(name.call_label@compiler/ir/tree(type_args)),
-    v_get(_, _, place) => place.stored.is_vector(),
-    v_if(_, then_t, else_t) => then_t.term_is_ymm_ir(ret_ymm, vars) or else_t.term_is_ymm_ir(ret_ymm, vars),
-    v_block(body) | v_region(body, _, _) => body.term_is_ymm_ir(ret_ymm, vars),
-    v_switch(_, arms) => arms.arms_are_ymm_ir(ret_ymm, vars),
-    v_call_indirect(_, _, ret_ymm) => ret_ymm,
-    v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
-      | v_compare(..)
-      | v_make(..) => false
-  }
-}
-
-fn arms_are_ymm_ir(self: list[ir_arm@compiler/ir/tree], ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => head.body.term_is_ymm_ir(ret_ymm, head.cases.cases_ymm_vars(vars)) or tail.arms_are_ymm_ir(ret_ymm, vars)
-  }
-}
-
-fn term_is_ymm_ir(self: term@compiler/ir/tree, ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> bool {
-  self.result.value_is_ymm_ir(ret_ymm, self.steps.ymm_vars(ret_ymm, vars))
-}
-
-fn ymm_vars(self, ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] derived {
-  self.fold_fields(vars, |s, field| { if type_holds[field.type, step@compiler/ir/tree]() { field.value.ymm_vars(ret_ymm, s) } else { s } })
-}
-
-fn ymm_vars(self: step@compiler/ir/tree, ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  match self {
-    st_let(name, _, v) => {
-      let v_vars = v.ymm_vars(ret_ymm, vars);
-      if v.value_is_ymm_ir(ret_ymm, v_vars) { v_vars.with_entry(name, true) } else { v_vars }
-    },
-    others => derived self.ymm_vars(ret_ymm, vars)
-  }
-}
-
-fn ymm_vars(self: ir_arm@compiler/ir/tree, ret_ymm: ordered_map@std/collections/ordered_map[string, bool], vars: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] {
-  self.body.ymm_vars(ret_ymm, self.cases.cases_ymm_vars(vars))
-}
-
 fn candidates(self: list[ir_func@compiler/ir/tree], fixed: ordered_map@std/collections/ordered_map[string, bool], ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[candidate] {
   match self {
     nil() => [],
     cons(head, tail) => if fixed.contains(head.name) or head.ret_ymm { tail.candidates(fixed, ret_ymm) } else {
-      let ymm_vars = head.body.ymm_vars(ret_ymm, param_ymm_vars(head.params, head.param_ymm, empty_ordered_map@std/collections/ordered_map()));
+      let ymm_vars = head.vector_names(ret_ymm);
       let leaves = head.body.leaves(head.params, ymm_vars, []);
       if leaves.has_other() { tail.candidates(fixed, ret_ymm) }
       else { cons(head: candidate(func: head, leaves: leaves, params: leaves.leaf_params([])), tail: tail.candidates(fixed, ret_ymm)) }
@@ -362,7 +280,7 @@ fn param_counts(self: list[ir_func@compiler/ir/tree], wanted: ordered_map@std/co
   match self {
     nil() => counts,
     cons(head, tail) => {
-      let ymm_vars = head.body.ymm_vars(ret_ymm, param_ymm_vars(head.params, head.param_ymm, empty_ordered_map@std/collections/ordered_map()));
+      let ymm_vars = head.vector_names(ret_ymm);
       tail.param_counts(wanted, ret_ymm, head.body.counted(wanted, ymm_vars, empty_ordered_map@std/collections/ordered_map(), counts))
     }
   }
@@ -504,7 +422,7 @@ fn forced_params(self: list[candidate], counts: ordered_map@std/collections/orde
 }
 
 pub fn field_plan_of(self: list[ir_func@compiler/ir/tree], fixed: ordered_map@std/collections/ordered_map[string, bool]) -> field_plan {
-  let ret_ymm = self.ret_ymm_set(empty_ordered_map@std/collections/ordered_map());
+  let ret_ymm = self.vector_returns@compiler/ir/tree();
   let found_candidates = self.candidates(fixed, ret_ymm);
   let wanted = found_candidates.returning_params(empty_ordered_map@std/collections/ordered_map());
   let param_counted: ordered_map@std/collections/ordered_map[string, i64] = if wanted.size() == 0 { empty_ordered_map@std/collections/ordered_map() } else { self.param_counts(wanted, ret_ymm, empty_ordered_map@std/collections/ordered_map()) };
