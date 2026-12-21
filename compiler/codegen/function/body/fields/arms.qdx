@@ -344,25 +344,62 @@ pub fn general_stubs(self: fn_info@compiler/codegen/function/state, word: case_w
 
 pub record bound_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], pushed: i64 }
 
-pub record taken_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], pushed: i64, moves: list[reg_move@compiler/codegen/places] }
+pub record taken_fields { code: code@compiler/codegen/x86[destination@compiler/codegen/destination], env: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], pushed: i64, moves: list[reg_move@compiler/codegen/places],
+  ymm_moves: list[reg_move@compiler/codegen/places] }
 
-pub fn fields_taken(self: fn_info@compiler/codegen/function/state, names: list[string], sources: list[i64], depth: i64, done: taken_fields) -> taken_fields {
+pub record field_sources { gpr: list[i64], ymm: list[i64] }
+
+pub fn field_sources_from_return() -> field_sources {
+  field_sources(gpr: return_registers@compiler/codegen/places(), ymm: ymm_return_registers@compiler/codegen/places())
+}
+
+fn next_source(self: list[i64]) -> (i64, list[i64]) {
+  match self {
+    nil() => panic("a function returned more fields than there are registers"),
+    cons(head, tail) => (head, tail)
+  }
+}
+
+pub fn fields_taken(self: fn_info@compiler/codegen/function/state, names: list[string], vectors: list[bool], sources: field_sources, depth: i64, done: taken_fields) -> taken_fields {
   match names {
     nil() => done,
-    cons(head, tail) => match sources {
-      nil() => panic("a function returned more fields than there are registers"),
-      cons(source, later) => self.fields_taken(tail, later, depth, if self.unread.contains(head) { done } else {
-        match self.registers.value_of(head) {
-        some(number) => done with {
-          env: done.env.with_entry(head, in_register(number: number)),
-          moves: if number == source { done.moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: source), tail: done.moves) }
-        },
-        none() => done with {
-          code: done.code.seq(slot_stored@compiler/codegen/function/calls(depth + done.pushed, source)),
-          env: done.env.with_entry(head, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))),
-          pushed: done.pushed + 1
-        }
-      } })
+    cons(head, tail) => match vectors {
+      nil() => panic("a returned field has no register class"),
+      cons(is_vector, later) => if is_vector {
+        let (source, rest) = sources.ymm.next_source();
+        self.fields_taken(tail, later, sources with { ymm: rest }, depth, if self.unread.contains(head) { done } else { self.vector_taken(head, source, depth, done) })
+      } else {
+        let (source, rest) = sources.gpr.next_source();
+        self.fields_taken(tail, later, sources with { gpr: rest }, depth, if self.unread.contains(head) { done } else { self.word_taken(head, source, depth, done) })
+      }
+    }
+  }
+}
+
+fn word_taken(self: fn_info@compiler/codegen/function/state, name: string, source: i64, depth: i64, done: taken_fields) -> taken_fields {
+  match self.registers.value_of(name) {
+    some(number) => done with {
+      env: done.env.with_entry(name, in_register(number: number)),
+      moves: if number == source { done.moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: source), tail: done.moves) }
+    },
+    none() => done with {
+      code: done.code.seq(slot_stored@compiler/codegen/function/calls(depth + done.pushed, source)),
+      env: done.env.with_entry(name, in_frame(disp: local_disp@compiler/codegen/places(depth + done.pushed))),
+      pushed: done.pushed + 1
+    }
+  }
+}
+
+fn vector_taken(self: fn_info@compiler/codegen/function/state, name: string, source: i64, depth: i64, done: taken_fields) -> taken_fields {
+  match self.ymm_registers.value_of(name) {
+    some(number) => done with {
+      env: done.env.with_entry(name, in_ymm(number: number)),
+      ymm_moves: if number == source { done.ymm_moves } else { cons(head: reg_move@compiler/codegen/places(target: number, source: source), tail: done.ymm_moves) }
+    },
+    none() => done with {
+      code: done.code.seq(ymm_slot_stored@compiler/codegen/places(depth + done.pushed, source)),
+      env: done.env.with_entry(name, in_ymm_frame(disp: ymm_local_disp@compiler/codegen/places(depth + done.pushed))),
+      pushed: done.pushed + simd_words@compiler/codegen/places
     }
   }
 }
@@ -391,19 +428,12 @@ fn arranged_into(self: ordered_map@std/collections/ordered_map[string, place@com
   }
 }
 
-fn slot_atom(self: list[placed_atom@compiler/ir/tree], slot: i64) -> atom@compiler/ir/tree {
-  match self {
-    nil() => panic("a record reached a return without one of its fields"),
-    cons(head, tail) => if head.slot == slot { head.value } else { tail.slot_atom(slot) }
-  }
-}
-
-fn in_slot_order(self: list[placed_atom@compiler/ir/tree], slot: i64) -> list[atom@compiler/ir/tree] {
-  if slot == self.len() { [] } else { cons(head: self.slot_atom(slot), tail: self.in_slot_order(slot + 1)) }
+pub fn returned_atoms(self: list[placed_atom@compiler/ir/tree], vectors: bool) -> list[atom@compiler/ir/tree] {
+  self.sorted_by(|f| f.slot).filtered(|f| f.place.stored.is_vector() == vectors).mapped(|f| f.value)
 }
 
 pub fn fields_returned(self: ordered_map@std/collections/ordered_map[string, place@compiler/codegen/places], fields: list[placed_atom@compiler/ir/tree]) -> code@compiler/codegen/x86[destination@compiler/codegen/destination] {
-  let placed = self.arranged_into(fields.in_slot_order(0), return_registers@compiler/codegen/places(), arranged@compiler/codegen/places(moves: [], loads: []));
+  let placed = self.arranged_into(fields.returned_atoms(false), return_registers@compiler/codegen/places(), arranged@compiler/codegen/places(moves: [], loads: []));
   placed.moves.sequenced@compiler/codegen/places().seq(self.performed@compiler/codegen/places(placed.loads))
 }
 

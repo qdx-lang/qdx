@@ -19,20 +19,12 @@ fn every_slot(self: list[placed_atom@compiler/ir/tree], slot: i64) -> bool {
   slot == self.len() or (self.slot_count(slot) and self.every_slot(slot + 1))
 }
 
-fn any_ymm_field(self: list[placed_atom@compiler/ir/tree], ymm_vars: ordered_map@std/collections/ordered_map[string, bool]) -> bool {
-  match self {
-    nil() => false,
-    cons(head, tail) => match head.value.kind {
-      a_var(name) => ymm_vars.contains(name) or tail.any_ymm_field(ymm_vars),
-      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => tail.any_ymm_field(ymm_vars)
-    }
-  }
-}
+fn vector_flags(self: list[field_place@compiler/check/checked]) -> list[bool] { self.mapped(|p| p.stored.is_vector()) }
 
-fn complete_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections/ordered_map[string, bool]) -> option[i64] {
+fn complete_make(self: value@compiler/ir/tree) -> option[i64] {
   match self.kind {
     v_make(form, _, fields) =>
-      if not form.is_case() and fields.len() > 0 and fields.every_slot(0) and not fields.any_ymm_field(ymm_vars) {
+      if not form.is_case() and fields.len() > 0 and fields.every_slot(0) {
         some(value: fields.len())
       } else { none() },
     v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
@@ -42,10 +34,10 @@ fn complete_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collect
   }
 }
 
-fn case_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections/ordered_map[string, bool]) -> option[case_shape] {
+fn case_make(self: value@compiler/ir/tree) -> option[case_shape] {
   match self.kind {
     v_make(form, case_index, fields) =>
-      if (form.has_block() or form == number_form@compiler/check/checked()) and form.is_case() and fields.every_slot(0) and not fields.any_ymm_field(ymm_vars) {
+      if (form.has_block() or form == number_form@compiler/check/checked()) and form.is_case() and fields.every_slot(0) {
         some(value: case_shape(form: form, case_index: case_index, places: fields.sorted_by(|f| f.slot).mapped(|f| f.place)))
       } else { none() },
     v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
@@ -55,10 +47,10 @@ fn case_make(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections
   }
 }
 
-fn make_leaf(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections/ordered_map[string, bool]) -> leaf_kind {
-  match self.complete_make(ymm_vars) {
+fn make_leaf(self: value@compiler/ir/tree) -> leaf_kind {
+  match self.complete_make() {
     some(count) => l_make(count: count),
-    none() => match self.case_make(ymm_vars) {
+    none() => match self.case_make() {
       some(shape) => l_case(shape: shape),
       none() => l_other()
     }
@@ -68,7 +60,8 @@ fn make_leaf(self: value@compiler/ir/tree, ymm_vars: ordered_map@std/collections
 fn shifted(self: list[placed_atom@compiler/ir/tree], by: i64) -> list[placed_atom@compiler/ir/tree] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: placed_atom@compiler/ir/tree(slot: head.slot + by, place: word_place@compiler/check/checked(head.slot + by),
+    cons(head, tail) => cons(head: placed_atom@compiler/ir/tree(slot: head.slot + by,
+      place: if head.place.stored.is_vector() { head.place } else { word_place@compiler/check/checked(head.slot + by) },
       value: head.value), tail: tail.shifted(by))
   }
 }
@@ -87,18 +80,18 @@ fn as_returned(self: value@compiler/ir/tree) -> value@compiler/ir/tree {
   }
 }
 
-fn make_bound_last(self: list[step@compiler/ir/tree], name: string, ymm_vars: ordered_map@std/collections/ordered_map[string, bool], found_make: option[value@compiler/ir/tree]) -> option[value@compiler/ir/tree] {
+fn make_bound_last(self: list[step@compiler/ir/tree], name: string, found_make: option[value@compiler/ir/tree]) -> option[value@compiler/ir/tree] {
   match self {
     nil() => found_make,
-    cons(head, tail) => tail.make_bound_last(name, ymm_vars, match head {
+    cons(head, tail) => tail.make_bound_last(name, match head {
       st_let(bound_name, _, bound) => if bound_name == name {
-        match bound.make_leaf(ymm_vars) {
+        match bound.make_leaf() {
           l_make(_) | l_case(_) => some(value: bound),
           l_param(_) | l_call(_) | l_other() => none()
         }
       } else { found_make },
       st_run(_) => found_make,
-      st_fields(names, _) => if names.contains(name) { none() } else { found_make }
+      st_fields(names, _, _) => if names.contains(name) { none() } else { found_make }
     })
   }
 }
@@ -109,7 +102,7 @@ fn binds(self: list[step@compiler/ir/tree], name: string) -> bool {
     cons(head, tail) => match head {
       st_let(bound_name, _, _) => bound_name == name or tail.binds(name),
       st_run(_) => tail.binds(name),
-      st_fields(names, _) => names.contains(name) or tail.binds(name)
+      st_fields(names, _, _) => names.contains(name) or tail.binds(name)
     }
   }
 }
@@ -143,7 +136,7 @@ fn returned_as_fields(self: term@compiler/ir/tree, params: list[string], places:
     v_block(body) => term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at,
       kind: v_block@compiler/ir/tree(body: body.returned_as_fields(params, places)))),
     v_atom(a) => match a.kind {
-      a_var(name) => match self.steps.make_bound_last(name, empty_ordered_map@std/collections/ordered_map(), none()) {
+      a_var(name) => match self.steps.make_bound_last(name, none()) {
         some(made) => term@compiler/ir/tree(steps: self.steps, result: made.as_returned()),
         none() => if params.contains(name) and not self.steps.binds(name) {
           term@compiler/ir/tree(steps: self.steps, result: value@compiler/ir/tree(at: self.result.at, kind: v_block@compiler/ir/tree(body: term@compiler/ir/tree(
@@ -223,7 +216,7 @@ fn whole_use_before(self: list[step@compiler/ir/tree], names: list[string], resu
         else if names.contains(name) { true }
         else { bound.whole_use(names) or tail.whole_use_before(names, result) },
       st_run(ran) => ran.whole_use(names) or tail.whole_use_before(names, result),
-      st_fields(bound_names, bound) => bound.whole_use(names) or tail.whole_use_before(names.without_names(bound_names), result)
+      st_fields(bound_names, _, bound) => bound.whole_use(names) or tail.whole_use_before(names.without_names(bound_names), result)
     }
   }
 }

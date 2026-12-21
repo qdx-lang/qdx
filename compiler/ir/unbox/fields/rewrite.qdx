@@ -43,6 +43,16 @@ fn rebuilt_record(self: taking, label: string, name: string, at: pos@compiler/so
 
 fn places_of(self: taking, label: string) -> list[field_place@compiler/check/checked] { self.places.value_of(label).unwrap_or([]) }
 
+fn result_vectors(self: taking, label: string) -> list[bool] {
+  if not self.cased.contains(label) { self.places_of(label).vector_flags() }
+  else {
+    match self.cased.shapes_of(label).shape_vectors([]) {
+      some(flags) => cons(head: false, tail: flags),
+      none() => panic("the cases of a split union result disagree on where a field is")
+    }
+  }
+}
+
 ambient mut fields_next: i64
 
 fn fresh_field_id() -> i64 {
@@ -81,7 +91,8 @@ fn taken_steps(self: taking, steps: list[step@compiler/ir/tree], bound: ordered_
       st_let(name, made, v) => match v.kind {
         v_call(callee, type_args, _) => match self.counts.value_of(callee.call_label@compiler/ir/tree(type_args)) {
           some(count) => {
-            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, count), value: v);
+            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, count),
+              vectors: self.result_vectors(callee.call_label@compiler/ir/tree(type_args)), value: v);
             let label = callee.call_label@compiler/ir/tree(type_args);
             if self.cased.contains(label) {
               let needed_whole = term@compiler/ir/tree(steps: tail, result: result).whole_use([name]);
@@ -121,7 +132,7 @@ fn taken_steps(self: taking, steps: list[step@compiler/ir/tree], bound: ordered_
           if loose != [] and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
             let b = self.taken_term(body, bound, true);
             let u = self.unpacked_loose(b, loose);
-            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()),
+            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()), vectors: loose.vector_flags(),
               value: value@compiler/ir/tree(at: v.at, kind: v_region@compiler/ir/tree(body: u, kept: kept, loose: loose)));
             let taken = self with {
               whole: self.whole.without_whole(name), cased_names: self.cased_names.without_whole(name) };
@@ -135,7 +146,7 @@ fn taken_steps(self: taking, steps: list[step@compiler/ir/tree], bound: ordered_
           if loose != [] and not term@compiler/ir/tree(steps: tail, result: result).whole_use([name]) {
             let r = self.taken_result(v, bound, true);
             let u = self.unpacked_loose(r, loose);
-            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()), value: u.as_value(v.at));
+            let fields = st_fields@compiler/ir/tree(names: name.result_names(0, loose.len()), vectors: loose.vector_flags(), value: u.as_value(v.at));
             let taken = self with {
               whole: self.whole.without_whole(name), cased_names: self.cased_names.without_whole(name) };
             taken.taken_steps(tail, bound.with_entry(name, loose.len()), cons(head: fields, tail: done), result, tail_of_fields)
@@ -347,10 +358,12 @@ fn taken_result(self: taking, v: value@compiler/ir/tree, bound: ordered_map@std/
         else if self.cased.contains(callee.call_label@compiler/ir/tree(type_args)) {
           let name = rebuilt_mark ++ fresh_field_id().to_text();
           let rebuilt = self.rebuilt_union(name, v.at, self.cased.shapes_of(callee.call_label@compiler/ir/tree(type_args)));
-          term@compiler/ir/tree(steps: [st_fields@compiler/ir/tree(names: name.result_names(0, count), value: v)], result: rebuilt)
+          term@compiler/ir/tree(steps: [st_fields@compiler/ir/tree(names: name.result_names(0, count),
+            vectors: self.result_vectors(callee.call_label@compiler/ir/tree(type_args)), value: v)], result: rebuilt)
         } else {
           let name = rebuilt_mark ++ fresh_field_id().to_text();
-          term@compiler/ir/tree(steps: [st_fields@compiler/ir/tree(names: name.result_names(0, count), value: v)],
+          term@compiler/ir/tree(steps: [st_fields@compiler/ir/tree(names: name.result_names(0, count),
+            vectors: self.result_vectors(callee.call_label@compiler/ir/tree(type_args)), value: v)],
             result: self.rebuilt_record(callee.call_label@compiler/ir/tree(type_args), name, v.at))
         },
       none() => term@compiler/ir/tree(steps: [], result: v)
@@ -418,7 +431,7 @@ fn split_bound_make(self: list[step@compiler/ir/tree], target: string, prefix: l
           match bound.kind {
             v_make(form, _, fields) =>
               if not form.is_case() and fields.len() > 0 and fields.len() <= return_registers_count
-                and fields.every_slot(0) and not fields.any(|f| f.place.stored.is_vector())
+                and fields.every_slot(0)
                 and not tail.steps_read_name(target)
                 and not fields.placed_var_names().any(|v| tail.binds(v)) {
                 some(value: (prefix.reversed() ++ tail, bound))
@@ -524,7 +537,7 @@ fn loose_branch_value(self: taking, v: value@compiler/ir/tree) -> list[field_pla
     v_block(body) => self.loose_branch_term(body),
     v_make(form, _, fields) =>
       if not form.is_case() and fields.len() > 0 and fields.len() <= return_registers_count
-        and fields.every_slot(0) and not fields.any(|f| f.place.stored.is_vector()) {
+        and fields.every_slot(0) {
         fields.sorted_by(|f| f.slot).mapped(|f| f.place)
       } else { [] },
     v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
@@ -547,7 +560,7 @@ fn has_loose_make_term(self: term@compiler/ir/tree) -> bool {
   match self.result.kind {
     v_make(form, _, fields) =>
       not form.is_case() and fields.len() > 0 and fields.len() <= return_registers_count
-        and fields.every_slot(0) and not fields.any(|f| f.place.stored.is_vector()),
+        and fields.every_slot(0),
     v_atom(a) => match a.kind {
       a_var(name) => self.steps.split_bound_make(name, []) != none(),
       a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => false
