@@ -5,16 +5,16 @@
 
 ## Deterministic (machine-independent)
 
-Recorded at `9d80a4c`. Re-run `qdx bench` to refresh.
+Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
 
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `floats/f64_dot/10000` | 170,021 | 17.0/op | 10,002 | 30,004 | 0 | 0 B |
-| `floats/f32_dot/10000` | 170,021 | 17.0/op | 10,002 | 30,004 | 0 | 0 B |
-| `floats/f64_poly/10000` | 260,012 | 26.0/op | 0 | 20,003 | 0 | 0 B |
-| `floats/f64_dot/100000` | 1,700,021 | 17.0/op | 100,002 | 300,004 | 0 | 0 B |
-| `floats/f32_dot/100000` | 1,700,021 | 17.0/op | 100,002 | 300,004 | 0 | 0 B |
-| `floats/f64_poly/100000` | 2,600,012 | 26.0/op | 0 | 200,003 | 0 | 0 B |
+| `floats/f64_dot/10000` | 160,025 | 16.0/op | 10,002 | 30,004 | 0 | 0 B |
+| `floats/f32_dot/10000` | 160,025 | 16.0/op | 10,002 | 30,004 | 0 | 0 B |
+| `floats/f64_poly/10000` | 250,016 | 25.0/op | 0 | 20,003 | 0 | 0 B |
+| `floats/f64_dot/100000` | 1,600,025 | 16.0/op | 100,002 | 300,004 | 0 | 0 B |
+| `floats/f32_dot/100000` | 1,600,025 | 16.0/op | 100,002 | 300,004 | 0 | 0 B |
+| `floats/f64_poly/100000` | 2,500,016 | 25.0/op | 0 | 200,003 | 0 | 0 B |
 
 ## Wall-clock (`--time`, per machine)
 

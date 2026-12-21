@@ -1,6 +1,6 @@
 # Backend module separation (`B1`)
 
-Status: approved, 20 December 2026. Scheduled right after `G1` as a behaviour-preserving structural refactor, ahead of `B2` (`lir.md`).
+Status: approved, 20 December 2026. Scheduled next as a behaviour-preserving structural refactor, ahead of `B2` (`lir.md`).
 
 ## Problem
 
