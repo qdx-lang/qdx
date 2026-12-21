@@ -455,7 +455,14 @@ fn amb_keys_of(ambs: list[string], acc: list[string]) -> list[string] {
 
 pub record amb_lower_ctx {
   info: amb_info, types: map[string, ty@compiler/source], rets: map[string, ty@compiler/source],
-  tracked: list[string], local_muts: map[string, bool]
+  tracked: list[string], local_muts: map[string, bool], locals: map[string, ty@compiler/source]
+}
+
+fn ambient_type(self: map[string, ty@compiler/source], name: string) -> ty@compiler/source {
+  match self.value_of(name) {
+    some(t) => t,
+    none() => panic("ambient '{}' reached lowering without a type", name)
+  }
 }
 
 pub record amb_rw_expr { stmts: list[stmt@compiler/check/checked], expr: expr@compiler/check/checked, env: map[string, string], next: i64 }
@@ -495,7 +502,7 @@ fn extra_amb_captures(self: amb_lower_ctx, ambs: list[string], at: pos@compiler/
     nil() => [],
     cons(head, tail) => {
       let var_name = env.value_of(amb_key(head)).unwrap_or(amb_param_prefix ++ head);
-      let t = self.types.value_of(head).unwrap_or(t_i64@compiler/source());
+      let t = self.types.ambient_type(head);
       cons(head: captured@compiler/check/checked(name: amb_param_prefix ++ head, type: t,
         value: expr@compiler/check/checked(at: at, kind: k_var(name: var_name))),
         tail: self.extra_amb_captures(tail, at, env))
@@ -503,17 +510,18 @@ fn extra_amb_captures(self: amb_lower_ctx, ambs: list[string], at: pos@compiler/
   }
 }
 
-fn key_type_of(key: string, types: map[string, ty@compiler/source]) -> ty@compiler/source {
-  if key.starts_at(amb_key_prefix, 0) {
-    types.value_of(key.slice(amb_key_prefix.len(), key.len())).unwrap_or(t_i64@compiler/source())
-  } else { t_i64@compiler/source() }
+fn key_type_of(self: amb_lower_ctx, key: string) -> ty@compiler/source {
+  if key.starts_at(amb_key_prefix, 0) { self.types.ambient_type(key.slice(amb_key_prefix.len(), key.len())) }
+  else {
+    match self.locals.value_of(key) {
+      some(t) => t,
+      none() => panic("'{}' changes across a join but has no recorded type", key)
+    }
+  }
 }
 
-fn key_types(keys: list[string], types: map[string, ty@compiler/source]) -> list[ty@compiler/source] {
-  match keys {
-    nil() => [],
-    cons(head, tail) => cons(head: key_type_of(head, types), tail: key_types(tail, types))
-  }
+fn key_types(self: amb_lower_ctx, keys: list[string]) -> list[ty@compiler/source] {
+  keys.mapped(|key| self.key_type_of(key))
 }
 
 fn any_env_differs(key: string, base: map[string, string], envs: list[map[string, string]]) -> bool {
@@ -637,9 +645,12 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
         nil() => amb_rw_expr(stmts: a.stmts, expr: call_e, env: a.env, next: a.next),
         cons(..) => {
           let tmp_c = amb_call_prefix ++ a.next.to_text();
-          let ret_t = self.rets.value_of(label).unwrap_or(t_i64@compiler/source());
+          let ret_t = match self.rets.value_of(label) {
+            some(t) => t,
+            none() => panic("'{}' changes ambients but its result type was not recorded", label)
+          };
           let keys = amb_keys_of(ms, []);
-          let tup_ty = t_tuple@compiler/source(items: cons(head: ret_t, tail: key_types(keys, self.types)));
+          let tup_ty = t_tuple@compiler/source(items: cons(head: ret_t, tail: self.key_types(keys)));
           let ext = extract_keys(keys, e.at, tmp_c, tup_ty, 1, a.env, a.next + 1);
           let res = expr@compiler/check/checked(at: e.at, kind: k_get(
             target: expr@compiler/check/checked(at: e.at, kind: k_var(name: tmp_c)), index: 0, of: tup_ty));
@@ -710,7 +721,7 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
         nil() => amb_rw_expr(stmts: c.stmts, expr: expr@compiler/check/checked(at: e.at,
           kind: k_if(cond: c.expr, then_block: t.body, else_block: el.body, made: made)), env: c.env, next: el.next),
         cons(..) => {
-          let tup_ty = t_tuple@compiler/source(items: cons(head: made, tail: key_types(changed, self.types)));
+          let tup_ty = t_tuple@compiler/source(items: cons(head: made, tail: self.key_types(changed)));
           let packed_t = block@compiler/check/checked(stmts: t.body.stmts, result: pack_result_with_keys(t.body.result, tup_ty, changed, t.env));
           let packed_e = block@compiler/check/checked(stmts: el.body.stmts, result: pack_result_with_keys(el.body.result, tup_ty, changed, el.env));
           let if_e = expr@compiler/check/checked(at: e.at, kind: k_if(cond: c.expr, then_block: packed_t, else_block: packed_e, made: tup_ty));
@@ -761,7 +772,7 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
         nil() => amb_rw_expr(stmts: [], expr: expr@compiler/check/checked(at: e.at,
           kind: k_region(body: b.body, kept: kept)), env: env, next: b.next),
         cons(..) => {
-          let tup_ty = t_tuple@compiler/source(items: cons(head: kept, tail: key_types(changed, self.types)));
+          let tup_ty = t_tuple@compiler/source(items: cons(head: kept, tail: self.key_types(changed)));
           let packed = block@compiler/check/checked(stmts: b.body.stmts, result: pack_result_with_keys(b.body.result, tup_ty, changed, b.env));
           let reg_e = expr@compiler/check/checked(at: e.at, kind: k_region(body: packed, kept: tup_ty));
           let tmp_r = amb_join_prefix ++ b.next.to_text();
@@ -781,7 +792,7 @@ fn lower_amb_expr(self: amb_lower_ctx, e: expr@compiler/check/checked, env: map[
         nil() => amb_rw_expr(stmts: s.stmts, expr: expr@compiler/check/checked(at: e.at,
           kind: k_switch(scrutinee: s.expr, arms: unwrap_arms(a.arms), of: of, made: made)), env: s.env, next: a.next),
         cons(..) => {
-          let tup_ty = t_tuple@compiler/source(items: cons(head: made, tail: key_types(changed, self.types)));
+          let tup_ty = t_tuple@compiler/source(items: cons(head: made, tail: self.key_types(changed)));
           let packed_arms = pack_arms(a.arms, tup_ty, changed);
           let sw_e = expr@compiler/check/checked(at: e.at, kind: k_switch(scrutinee: s.expr, arms: packed_arms, of: of, made: tup_ty));
           let tmp_j = amb_join_prefix ++ a.next.to_text();
@@ -967,8 +978,7 @@ fn amb_param_names(ambs: list[string]) -> list[string] {
 fn amb_param_types(ambs: list[string], types: map[string, ty@compiler/source]) -> list[ty@compiler/source] {
   match ambs {
     nil() => [],
-    cons(head, tail) => cons(head: types.value_of(head).unwrap_or(t_i64@compiler/source()),
-      tail: amb_param_types(tail, types))
+    cons(head, tail) => cons(head: types.ambient_type(head), tail: amb_param_types(tail, types))
   }
 }
 
@@ -988,8 +998,10 @@ fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/check/checked]
       let rs = runtime_ambs(self.info.reads.value_of(head.name).unwrap_or([]), self.types);
       let ms = runtime_ambs(self.info.muts.value_of(head.name).unwrap_or([]), self.types);
       let tracked = amb_keys_of(ms, head.body.mut_keys(self.info, []));
-      let fn_ctx = self with { tracked: tracked, local_muts: local_muts_set(tracked, empty_map()) };
-      let env0 = initial_amb_bound(rs, empty_map());
+      let local_muts = local_muts_set(tracked, empty_map());
+      let fn_ctx = self with { tracked: tracked, local_muts: local_muts,
+        locals: local_muts.entries().folded(empty_map(), |types, e| types.with_entry(e.key, head.concrete_assigned_type(e.key))) };
+      let env0 = head.params.filtered(|p| local_muts.contains(p)).folded(initial_amb_bound(rs, empty_map()), |env, p| env.with_entry(p, p));
       let rw = fn_ctx.lower_amb_block(head.body, env0, 0);
       let updated = match ms {
         nil() => head with {
@@ -999,7 +1011,7 @@ fn lower_amb_funcs(self: amb_lower_ctx, funcs: list[func@compiler/check/checked]
         },
         cons(..) => {
           let m_keys = amb_keys_of(ms, []);
-          let tup_ty = t_tuple@compiler/source(items: cons(head: head.concrete_ret(), tail: key_types(m_keys, self.types)));
+          let tup_ty = t_tuple@compiler/source(items: cons(head: head.concrete_ret(), tail: fn_ctx.key_types(m_keys)));
           let packed = block@compiler/check/checked(stmts: rw.body.stmts,
             result: pack_result_with_keys(rw.body.result, tup_ty, m_keys, rw.env));
           head with {
@@ -1050,7 +1062,7 @@ pub fn with_ambients_lowered(self: context@compiler/check/context, prog: program
     verify_no_unused_using(prog.funcs, prog, used_by_orig, reached);
     if not info.has_syntax { funcs } else {
       let lctx = amb_lower_ctx(info: info, types: types,
-        rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map());
+        rets: func_ret_table(funcs, empty_map()), tracked: [], local_muts: empty_map(), locals: empty_map());
       lctx.lower_amb_funcs(funcs)
     }
   }
