@@ -1,6 +1,6 @@
 # Target-independent SSA LIR (`B2`)
 
-Status: approved, 20 December 2026. Scheduled after `O1` (so `ir → lir` lowers directly from the final ownership and memory model) and `B1` (`backend.md`), ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
+Status: approved, 20 December 2026. Scheduled after `O1` (so `ir → lir` lowers directly from the final ownership and memory model), ahead of the remaining Stage 1 (`P10g`–`P10i`) and Stage 2 (`P12`–`P14`) performance passes.
 
 ## Problem
 
