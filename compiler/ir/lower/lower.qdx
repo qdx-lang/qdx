@@ -1,6 +1,7 @@
 union raw_step {
   rs_step(s: step@compiler/ir/tree),
-  rs_try(at: pos@compiler/source, scrutinee: atom@compiler/ir/tree, ok_name: string, shape: try_shape@compiler/check/checked)
+  rs_try(at: pos@compiler/source, scrutinee: atom@compiler/ir/tree, ok_name: string, shape: try_shape@compiler/check/checked,
+    kept: list[atom@compiler/ir/tree])
 }
 
 record lower_env { hashes: function_hashes@compiler/check/hash, shapes: shapes@compiler/check/checked }
@@ -318,12 +319,17 @@ fn ok_bool_term(self: shapes@compiler/check/checked, at: pos@compiler/source, fl
     result: self.case_made(sh.made_type, sh.ok_index, atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: bool_name))))
 }
 
-fn wrap_compound(self: expr@compiler/check/checked, compound: value@compiler/ir/tree, sh: try_shape@compiler/check/checked) -> value@compiler/ir/tree {
+fn wrap_compound(self: expr@compiler/check/checked, compound: value@compiler/ir/tree, sh: try_shape@compiler/check/checked,
+  env: lower_env) -> value@compiler/ir/tree {
+  if sh.kept != [] {
+    fail@compiler/report(self.at, "this function changes a value its caller sees, so a '?' inside a value used later cannot take the change back "
+      ++ "with its error, and the '?' goes on the whole value instead")
+  };
   let res_name = fresh_lower_name();
   let ok_name = fresh_lower_name();
   emit_raw(rs_step(s: st_let@compiler/ir/tree(name: res_name, made: true, value: compound)));
   emit_raw(rs_try(at: self.at, scrutinee: atom@compiler/ir/tree(at: self.at, kind: a_var@compiler/ir/tree(name: res_name)),
-    ok_name: ok_name, shape: sh.unwrapped() with { operand_type: sh.made_type, made_type: sh.returned_type }));
+    ok_name: ok_name, shape: sh.unwrapped() with { operand_type: sh.made_type, made_type: sh.returned_type }, kept: sh.kept.lower_atoms(env)));
   self.valued(v_atom@compiler/ir/tree(a: atom@compiler/ir/tree(at: self.at, kind: a_var@compiler/ir/tree(name: ok_name))))
 }
 
@@ -382,7 +388,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
             } else {
               value@compiler/ir/tree(at: self.at, kind: v_if@compiler/ir/tree(cond: l, then_term: env.shapes.ok_bool_term(self.at, true, clean), else_term: r))
             };
-            if in_tail { branch } else { self.wrap_compound(branch, clean) }
+            if in_tail { branch } else { self.wrap_compound(branch, clean, env) }
           }
         }
       } else {
@@ -417,7 +423,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
       if in_tail { made } else {
         match clean_sh {
           none() => made,
-          some(sh) => self.wrap_compound(made, sh)
+          some(sh) => self.wrap_compound(made, sh, env)
         }
       }
     },
@@ -479,7 +485,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
       if in_tail { made } else {
         match body_sh {
           none() => made,
-          some(sh) => self.wrap_compound(made, sh)
+          some(sh) => self.wrap_compound(made, sh, env)
         }
       }
     },
@@ -501,7 +507,7 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
       if in_tail { made } else {
         match body_sh {
           none() => made,
-          some(sh) => self.wrap_compound(made, sh)
+          some(sh) => self.wrap_compound(made, sh, env)
         }
       }
     },
@@ -515,14 +521,14 @@ fn lower_value(self: expr@compiler/check/checked, env: lower_env, in_tail: bool,
       if in_tail { made } else {
         match arm_sh {
           none() => made,
-          some(sh) => self.wrap_compound(made, sh)
+          some(sh) => self.wrap_compound(made, sh, env)
         }
       }
     },
     k_try(operand, shape) => {
       let a = operand.lower_atom(env);
       let ok_name = fresh_lower_name();
-      emit_raw(rs_try(at: self.at, scrutinee: a, ok_name: ok_name, shape: shape));
+      emit_raw(rs_try(at: self.at, scrutinee: a, ok_name: ok_name, shape: shape, kept: shape.kept.lower_atoms(env)));
       self.valued(v_atom@compiler/ir/tree(a: atom@compiler/ir/tree(at: self.at, kind: a_var@compiler/ir/tree(name: ok_name))))
     },
     k_shape(..) => panic("a shape call reached lowering"),
@@ -578,6 +584,29 @@ fn try_err_term(self: shapes@compiler/check/checked, at: pos@compiler/source, sh
   }
 }
 
+fn placed_atoms(self: list[atom@compiler/ir/tree], layout: block_layout@compiler/check/checked, slot: i64) -> list[placed_atom@compiler/ir/tree] {
+  match self {
+    nil() => [],
+    cons(head, tail) => cons(head: placed_atom@compiler/ir/tree(slot: slot, place: layout.field_at(slot), value: head),
+      tail: tail.placed_atoms(layout, slot + 1))
+  }
+}
+
+fn with_kept(self: term@compiler/ir/tree, shapes: shapes@compiler/check/checked, shape: try_shape@compiler/check/checked,
+  kept: list[atom@compiler/ir/tree]) -> term@compiler/ir/tree {
+  match kept {
+    nil() => self,
+    cons(..) => {
+      let err_name = fresh_lower_name();
+      let held = atom@compiler/ir/tree(at: self.result.at, kind: a_var@compiler/ir/tree(name: err_name));
+      let block = shapes.made_block_of(t_tuple@compiler/source(items: cons(head: shape.made_type, tail: shape.kept_types)), 0);
+      term@compiler/ir/tree(steps: self.steps ++ [st_let@compiler/ir/tree(name: err_name, made: true, value: self.result)],
+        result: value@compiler/ir/tree(at: self.result.at, kind: v_make@compiler/ir/tree(form: block.form, case_index: block.number,
+          fields: cons(head: held, tail: kept).placed_atoms(block.layout, 0))))
+    }
+  }
+}
+
 fn finish_term(self: shapes@compiler/check/checked, raw: list[raw_step], result: value@compiler/ir/tree, wrap_ok: option[try_shape@compiler/check/checked]) -> term@compiler/ir/tree {
   match raw {
     nil() => self.finish_wrapped(result, wrap_ok),
@@ -586,14 +615,17 @@ fn finish_term(self: shapes@compiler/check/checked, raw: list[raw_step], result:
         let rest = self.finish_term(tail, result, wrap_ok);
         term@compiler/ir/tree(steps: cons(head: s, tail: rest.steps), result: rest.result)
       },
-      rs_try(at, scrutinee, ok_name, shape) => {
+      rs_try(at, scrutinee, ok_name, shape, kept) => {
         let returned = match wrap_ok {
           none() => shape,
           some(outer) => shape with { made_type: outer.made_type }
         };
         let ok_res = self.finish_term(tail, result, wrap_ok);
         let err_name = if shape.has_error { fresh_lower_name() } else { "" };
-        let err_res = self.try_err_term(at, returned, err_name);
+        let err_res = match wrap_ok {
+          none() => self.try_err_term(at, returned, err_name).with_kept(self, returned, kept),
+          some(_) => self.try_err_term(at, returned, err_name)
+        };
         let err_binders: list[string] = if shape.has_error { [err_name] } else { [] };
         let cases = [case_match@compiler/check/checked(case_index: shape.ok_index, binders: [ok_name]),
           case_match@compiler/check/checked(case_index: shape.err_index, binders: err_binders)].lower_cases(self, self.declared_cases(shape.operand_type));
