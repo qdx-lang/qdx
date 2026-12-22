@@ -151,6 +151,7 @@ fn main() -> i64 { twice(pair(x: 1, y: 2)).scale(pair(x: 1, y: 1)) }
 - **Inputs have a shape.** An `impl` is chosen by the type of each input, so an input written as one of the `impl`'s own type parameters, which could be any type, is refused.
 - **Constraints.** `T: scaled[i64]` lets the body call `scale` on a `T` with an `i64` and gives the result the type `T`, its default. Each call to the generic function needs that `impl` for the type it is given.
 - **Placement.** When the `self` type is built in, the `impl` lives beside the trait or in the directory that declares the first of the trait's arguments that is not built in.
+- **Derived functions.** A trait with type parameters can have [derived functions]({{< relref "/language/generics#derived-functions" >}}) when every parameter has a default. The body is checked with each parameter at its default, so `other: R` with `R = self` has the type being derived, and a `needs` entry takes the defaults for each field's type. A record or union without its own `impl` gets the derived one for the default arguments only, beside any `impl`s written for other inputs, and an `others` arm can hand cases to it only from an `impl` with the default arguments.
 
 ### Closed traits
 
