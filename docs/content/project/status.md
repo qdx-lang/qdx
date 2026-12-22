@@ -27,7 +27,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - `test` declarations after a function, checked on every compile, and `qdx test`, which runs each test in its own process and directory, with reports that show the values a failing claim compared.
 - Opaque types, which hide their cases and fields from other directories and are compared through a function they name.
 - Type parameters on records, unions and functions, with type arguments worked out at each use.
-- Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with O(1) indexing, `pushed`, `with_at`, `truncated`, `pop` (`vec_pop[T]`) and `++`.
+- Lists of any type, with literals and `++`, and dynamic contiguous arrays `vec[T]` with O(1) indexing, `push`, `with_at`, `truncate`, `pop` (`vec_pop[T]`) and `++`.
 - Function values, `fn(A) -> B`, and closures (`|a, b| ...`) that capture values, known by the BLAKE3 hash of their code, so equal code and captures are an equal value, and compared, ordered, hashed, shown, encoded, decoded and reported like any other value.
 - Bit operators on every integer type, rotations, and hexadecimal literals.
 - Modules, where each directory is a module whose names stay private unless marked `pub`, and another directory's name is written with its address, as in `step@engine/physics`. There are no imports, and no two directories may depend on each other.
@@ -55,8 +55,8 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `displayed` and `formatted`.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/test` runner.
-- Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reversed`, `sorted`, `sorted_by`, `mapped`, `filtered`, `folded`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`joined`).
-- Optional values (`option[T]` with `mapped`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `mapped`, `mapped_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), hash maps (`map[K, V]`) and balanced ordered maps (`ordered_map[K, V]` in `std/collections/ordered_map`).
+- Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reverse`, `sort`, `sort_by`, `map`, `filter`, `fold`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`join`).
+- Optional values (`option[T]` with `map`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `map`, `map_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), hash maps (`map[K, V]`) and balanced ordered maps (`ordered_map[K, V]` in `std/collections/ordered_map`).
 - JSON (`std/encoding/json`), read strictly by RFC 8259 into a program's own records and unions, with errors that name the place in the document, and written on one line or indented.
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
 - Files, directories, standard input (`read_stdin`, `read_stdin_line`), command-line arguments, and running other programs, returning `io_error`.

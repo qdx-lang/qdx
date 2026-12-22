@@ -16,5 +16,5 @@ Recorded at `1051c5b8`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- Measures higher-order closure calls (`apply_all` over `vec[i64]`) and `mapped` -> `filtered` -> `folded` pipelines inside a `region`.
+- Measures higher-order closure calls (`apply_all` over `vec[i64]`) and `map` -> `filter` -> `fold` pipelines inside a `region`.
 - `ir/known` specialises the known closure in `indirect_call` down to `0` calls (`8.0 insns/op`).

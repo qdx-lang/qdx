@@ -36,13 +36,13 @@ fn main() -> i64 {
 
 `xs.len()` is the number of items in a list, as it is the number of bytes in a `string` or in `bytes`.
 
-The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is a `string` or `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sorted` changes `sorted`.
+The brackets and `++` stand for ordinary names, looked up from the file where they are written as any bare name is. `[a, b]` is `cons(head: a, tail: cons(head: b, tail: nil()))` and `[]` is `nil()`, and `a ++ b` is `a.appended(b)` unless `a` is a `string` or `bytes`. Nothing reserves `list`, `nil`, `cons` or `appended`, so a directory that declares its own `nil` changes what `[]` means in its own code, as declaring its own `sort` changes `sort`.
 
 ## Vectors
 
-`vec[T]` is an immutable contiguous array of values of type `T` with O(1) indexing. Like every other value in qdx, updating a vector produces a new vector and leaves any earlier binding unchanged. When the compiler proves a vector is not read again after `pushed`, `with_at` or `truncated`, it performs the update in place with no runtime reference counting.
+`vec[T]` is an immutable contiguous array of values of type `T` with O(1) indexing. Like every other value in qdx, updating a vector produces a new vector and leaves any earlier binding unchanged. When the compiler proves a vector is not read again after `push`, `with_at` or `truncate`, it performs the update in place with no runtime reference counting.
 
-A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `std/collections/vec/` provides `at`, `with_at`, `pushed`, `truncated`, `pop` (returning `vec_pop[T]` with `vec_empty()` and `vec_item(value, rest)`), `++` (via `appended`), `sorted_by` and the rest on [the library page]({{< relref "/library/builtin#dynamic-arrays" >}}). `v.len()` gives the number of items, and `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` over its items when `T` does.
+A vector starts from `empty_vec()`, `vec_with_capacity(n)` or `list.to_vec()`, and `std/collections/vec/` provides `at`, `with_at`, `push`, `truncate`, `pop` (returning `vec_pop[T]` with `vec_empty()` and `vec_item(value, rest)`), `++` (via `appended`), `sort_by` and the rest on [the library page]({{< relref "/library/builtin#dynamic-arrays" >}}). `v.len()` gives the number of items, and `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` over its items when `T` does.
 
 ## SIMD vectors
 

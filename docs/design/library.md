@@ -115,7 +115,7 @@ Every bare collection name in the prelude is the **90%-case, cache-friendly defa
 | **`set[K]`** *(future)* — hash set | **`ordered_set[K]`** *(future)* — persistent AVL tree set |
 
 #### Sequences: `list[T]` (contiguous) vs `linked_list[T]` (cons-list)
-- **Target model:** promote `vec[T]` to `list[T]` (with `[1, 2, 3]` literals building it directly and `unique` optimizing in-place `.pushed()` / `.with_at()`), remove the redundant `vec` name, and move the algebraic `nil()`/`cons(...)` union to `linked_list@std/collections/linked_list`.
+- **Target model:** promote `vec[T]` to `list[T]` (with `[1, 2, 3]` literals building it directly and `unique` optimizing in-place `.push()` / `.with_at()`), remove the redundant `vec` name, and move the algebraic `nil()`/`cons(...)` union to `linked_list@std/collections/linked_list`.
 - **Sequencing:** unlike `map` (which is already `opaque`), `compiler/` currently has hundreds of `match xs { nil() => ..., cons(h, t) => ... }` sites on `list[T]`. Promoting `vec` → `list` is therefore sequenced as **Track 2** (paired with clean iteration over contiguous `list`, see `docs/design/loops.md`) so it does not block the immediate prelude + `unique` + hash `map` wins in Track 1.
 
 #### Maps (two-model strategy)
@@ -142,7 +142,7 @@ Checking `compiler/ir/unique/solve.qdx` revealed a critical prerequisite before 
 - `v_make` only tracks per-slot freshness when `tagged == true` (unions), not records (`tagged == false`).
 - `st_fields` only propagates `fresh_fields` from a direct `v_call`, not from an owned record parameter.
 
-Without extending `unique` to track uniqueness through record fields (`v_make` with `tagged == false`, `v_get` on owned records, and unique record parameters), `self.entries.pushed(...)` and `self.slots.with_at(...)` inside `map.with_entry` would copy both `vec`s on every insert ($O(n^2)$). Extending `unique` fixes this generally for *every* QDX record wrapping a `vec`.
+Without extending `unique` to track uniqueness through record fields (`v_make` with `tagged == false`, `v_get` on owned records, and unique record parameters), `self.entries.push(...)` and `self.slots.with_at(...)` inside `map.with_entry` would copy both `vec`s on every insert ($O(n^2)$). Extending `unique` fixes this generally for *every* QDX record wrapping a `vec`.
 
 #### Ordered map (renamed from current `map`): `ordered_map[K, V]`
 - The existing balanced AVL tree (`K: ordered`) is renamed to `ordered_map[K, V]` (`empty_ordered_map()`) under `std/collections/ordered_map`.

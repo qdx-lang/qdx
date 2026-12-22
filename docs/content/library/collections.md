@@ -11,27 +11,27 @@ In `std/collections/list/`. Declares the type `list[T]`, with its cases `nil` an
 | --- | --- | --- | --- |
 | `items.len()` | `i64` | The number of items. | Grows with the length. |
 | `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
-| `items.reversed()` | `list[T]` | The items in opposite order, for any item type `T`. | |
-| `items.sorted()` | `list[T]` | The items stably ordered by `<`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows as $n \log n$. |
-| `items.sorted_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
-| `items.mapped(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
-| `items.filtered(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack, grows with the length. |
-| `items.folded(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
+| `items.reverse()` | `list[T]` | The items in opposite order, for any item type `T`. | |
+| `items.sort()` | `list[T]` | The items stably ordered by `<`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows as $n \log n$. |
+| `items.sort_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
+| `items.map(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
+| `items.filter(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack, grows with the length. |
+| `items.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
 | `items.any(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for some item. Stops at the first match. | Grows with the length. |
 | `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
 | `items.first_where(holds: fn(T) -> bool)` | `option[T]` | `some` with the first item for which `holds` is true, or `none()`. | Grows with the length. |
-| `items.joined(separator)` | `string` or `bytes` | The items of a `list[string]` or a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
+| `items.join(separator)` | `string` or `bytes` | The items of a `list[string]` or a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
 | `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows with the length. |
 | `text.lines()` | `list[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
 fn main() -> i64 {
   let fruit = ["pear", "apple", "fig"];
-  print("joined: {}", fruit.joined(", "));
-  print("sorted: {}", fruit.sorted().joined(", "));
-  print("reversed: {}", fruit.reversed().joined(", "));
+  print("joined: {}", fruit.join(", "));
+  print("sorted: {}", fruit.sort().join(", "));
+  print("reversed: {}", fruit.reverse().join(", "));
   print("contains: {}", bool_text(fruit.contains("fig")));
-  print("lines: {}", "one\ntwo\n".lines().joined(" | "))
+  print("lines: {}", "one\ntwo\n".lines().join(" | "))
 }
 
 fn bool_text(holds: bool) -> string { if holds { "true" } else { "false" } }
@@ -59,8 +59,8 @@ union result[T, E] { ok(value: T), err(error: E) }
 | `r.is_err()` | `bool` | Whether `r` holds `err`. |
 | `r.unwrap()` | `T` | The value of `ok`, or stops the program showing `E` (`E: shown`). |
 | `r.unwrap_or(fallback: T)` | `T` | The value of `ok`, or `fallback` when `r` holds `err`. |
-| `r.mapped(f: fn(T) -> U)` | `result[U, E]` | `ok` with `f(value)`, or the `err` unchanged. |
-| `r.mapped_err(f: fn(E) -> F)` | `result[T, F]` | `err` with `f(error)`, or the `ok` unchanged. |
+| `r.map(f: fn(T) -> U)` | `result[U, E]` | `ok` with `f(value)`, or the `err` unchanged. |
+| `r.map_err(f: fn(E) -> F)` | `result[T, F]` | `err` with `f(error)`, or the `ok` unchanged. |
 
 ## Option
 
@@ -75,7 +75,7 @@ union option[T] { none(), some(value: T) }
 | `m.unwrap()` | `T` | The value of `some`, or stops the program if `m` is `none`. |
 | `m.unwrap_or(fallback: T)` | `T` | The value of `some`, or `fallback` when `m` is `none`. |
 | `m.ok_or(error: E)` | `result[T, E]` | `ok` with the value of `m`, or `err` with `error` when `m` is `none`. |
-| `m.mapped(f: fn(T) -> U)` | `option[U]` | `some` with `f(value)`, or `none()`. |
+| `m.map(f: fn(T) -> U)` | `option[U]` | `some` with `f(value)`, or `none()`. |
 
 ## Cases and notes
 

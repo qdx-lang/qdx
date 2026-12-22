@@ -70,7 +70,7 @@ Positions count bytes, as in Go and Rust, so `len` and `slice` need no walk thro
 
 ### Working with text
 
-`starts_at`, `ends_with`, `contains`, `lines`, `quoted` and `parse` move to `string`, and `joined` serves a list of either type. These are new:
+`starts_at`, `ends_with`, `contains`, `lines`, `quoted` and `parse` move to `string`, and `join` serves a list of either type. These are new:
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -99,9 +99,9 @@ A match of one valid string inside another always starts and ends between charac
 
 ### What `bytes` keeps
 
-`len`, `byte_at`, `slice`, `++`, `index_of_byte`, `starts_at`, the readers such as `u32_le_at`, `hex_of`, which gives a `string`, and `joined`. Functions that only make sense for text leave it.
+`len`, `byte_at`, `slice`, `++`, `index_of_byte`, `starts_at`, the readers such as `u32_le_at`, `hex_of`, which gives a `string`, and `join`. Functions that only make sense for text leave it.
 
-`joined` stays because the writers of executables, the hash of a function, `encoded` and whatever reads a pipe all collect pieces of raw data, and joining them with `++` in a recursion takes time that grows with the square of the length. It is one function over the closed trait `string | bytes`, so the two types never mix in a list.
+`join` stays because the writers of executables, the hash of a function, `encoded` and whatever reads a pipe all collect pieces of raw data, and joining them with `++` in a recursion takes time that grows with the square of the length. It is one function over the closed trait `string | bytes`, so the two types never mix in a list.
 
 ## The library
 
@@ -134,14 +134,14 @@ A match of one valid string inside another always starts and ends between charac
 
 Names, messages, paths and source text are `string`. Machine code, executables, hashes and the content of a literal, which can be either type, are `bytes`. A source file that is not valid UTF-8 is refused with the position of the first wrong byte.
 
-`show`, `to_text`, `joined` and `panic` are shared by `std` and the compiler, so all of it moved together. Having two versions of each for a while would have meant changing every caller twice.
+`show`, `to_text`, `join` and `panic` are shared by `std` and the compiler, so all of it moved together. Having two versions of each for a while would have meant changing every caller twice.
 
 ## Left out
 
 - **Upper and lower case beyond ASCII, normal forms, and what a reader sees as one character.** These need Unicode tables, and belong in a `std/unicode` when a program needs them. Two strings that look alike can therefore be unequal, as in Rust and Go.
-- **A function called `char_count` or `reversed`.** Both have several meanings for text. `s.chars().len()` says which one it counts.
+- **A function called `char_count` or `reverse`.** Both have several meanings for text. `s.chars().len()` says which one it counts.
 - **Values inside literals outside a template.** `print("{name} is {age}")` reads its variables already, because a `template` parameter takes its literal apart when compiling. An ordinary literal stays plain text, and `format` gives the same result as a value.
-- **Adding to a string in place.** Growing text with `++` in a recursion still takes time that grows with the square of its length. Fixing it needs spare room behind the text, which depends on the allocator of `ownership.md`. `joined` stays the answer until then.
+- **Adding to a string in place.** Growing text with `++` in a recursion still takes time that grows with the square of its length. Fixing it needs spare room behind the text, which depends on the allocator of `ownership.md`. `join` stays the answer until then.
 
 ## Other designs
 

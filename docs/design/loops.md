@@ -74,11 +74,11 @@ The stages after the rewrite see only the tail recursion they already compile, s
 
 ## Option C, library helpers
 
-No new syntax. `std/function` gains a few functions built on closures, alongside the `mapped`, `folded` and `filtered` it has for lists.
+No new syntax. `std/function` gains a few functions built on closures, alongside the `map`, `fold` and `filter` it has for lists.
 
 ```text
 fn sum_of_squares(n: i64) -> i64 {
-  counted(1, n).folded(0, |total, i| total + i * i)
+  counted(1, n).fold(0, |total, i| total + i * i)
 }
 
 fn fib(n: i64) -> i64 {

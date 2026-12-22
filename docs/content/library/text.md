@@ -28,7 +28,7 @@ In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text"
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of its ASCII letters changed. Every other character stays as it is. | Copies `s`. |
 | `b.to_string()` | `result[string, utf8_error]` | The bytes `b` as a string, or `invalid_utf8(at: i64)` with the first position that belongs to no character. | Reads `b`, 32 bytes at a time while they are ASCII, and copies nothing. |
 
-`s.quoted()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `joined`, on the [collections page]({{< relref "/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/library/bytes#integers" >}}), go between text and numbers.
+`s.quoted()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `join`, on the [collections page]({{< relref "/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/library/bytes#integers" >}}), go between text and numbers.
 
 ```qdx
 fn main() -> i64 {

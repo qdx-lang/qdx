@@ -63,7 +63,7 @@ fn area(self: shape) -> i64 {
 
 fn main() -> i64 {
   let shapes = [circle(radius: 5), rectangle(width: 3, height: 4)];
-  print("{}", shapes.mapped(|s| s.area().to_text()).joined(" "))
+  print("{}", shapes.map(|s| s.area().to_text()).join(" "))
 }
 ```
 

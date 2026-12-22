@@ -18,5 +18,5 @@ Recorded at `67b8b7da`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- Measures integer `to_text` + `joined`, two `replaced` passes (`"9"` <-> `"nine"`), and `split(",")` + `parse` in isolated `region` blocks.
+- Measures integer `to_text` + `join`, two `replaced` passes (`"9"` <-> `"nine"`), and `split(",")` + `parse` in isolated `region` blocks.
 - Recorded after `1051c5b8` (single-buffer `to_text` and `replaced`, direct `split`, and forwarding `string.byte_at`).

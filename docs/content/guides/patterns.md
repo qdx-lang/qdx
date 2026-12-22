@@ -55,7 +55,7 @@ There are three ways to walk a list, and they differ in stack use.
 - **Build a new list in order**, as `doubled` does. Because the call to itself directly fills a field of the new `cons` cell, the compiler turns it into a loop that fills each cell in place, so it also runs in constant stack.
 - **Build a list backwards**, as `reversed_ints` does. It moves items onto a second list and calls itself last, which helps when building from an accumulator loop before reversing once at the end.
 
-The library's `reversed` flips any list in constant stack.
+The library's `reverse` flips any list in constant stack.
 
 ## A value that may be missing
 
@@ -123,12 +123,12 @@ The same shape serves any function that uses up part of its input: return what i
 
 ## Building text
 
-Text is built with a [template]({{< relref "/library/io#templates" >}}), which `print` writes and `format` gives as a `string`. `++` joins two pieces that are already text, and `joined` a list of pieces.
+Text is built with a [template]({{< relref "/library/io#templates" >}}), which `print` writes and `format` gives as a `string`. `++` joins two pieces that are already text, and `join` a list of pieces.
 
 ```qdx
 fn main() -> i64 {
   let names = ["mira", "tomas", "ines"];
-  print("players: {}", names.sorted().joined(", "));
+  print("players: {}", names.sort().join(", "));
   print("rounds: {}, best: {}", 4, 24)
 }
 ```
@@ -138,7 +138,7 @@ players: ines, mira, tomas
 rounds: 4, best: 24
 ```
 
-One template or chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes a new string and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `joined` once instead, or print each piece as you go and build nothing.
+One template or chain of `++` copies each piece once. Growing text one piece at a time in a recursive function is different, because each step makes a new string and copies the whole prefix again, so the work grows with the square of the length. Collect the pieces in a list and call `join` once instead, or print each piece as you go and build nothing.
 
 ## Carrying state
 

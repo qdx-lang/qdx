@@ -16,7 +16,7 @@ fn numbers(n: i64, acc: list[i64]) -> list[i64] {
 
 fn main() -> i64 {
   let start = heap_size();
-  let total = numbers(100000, []).folded(0, |sum, n| sum + n);
+  let total = numbers(100000, []).fold(0, |sum, n| sum + n);
   let kept = heap_size() - start;
   print("{} {}", total, kept)
 }
@@ -37,7 +37,7 @@ fn numbers(n: i64, acc: list[i64]) -> list[i64] {
 
 fn main() -> i64 {
   let start = heap_size();
-  let total = region { numbers(100000, []).folded(0, |sum, n| sum + n) };
+  let total = region { numbers(100000, []).fold(0, |sum, n| sum + n) };
   let kept = heap_size() - start;
   print("{} {}", total, kept)
 }

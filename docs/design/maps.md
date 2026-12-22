@@ -69,7 +69,7 @@ The differences in time are within the noise. Moving the rules of `ir/known` had
 ### 5. Ordered map (`std/collections/ordered_map`)
 
 - **Complexity:** $O(\log N)$ lookup, update and structural sharing, with entries in key order.
-- **Best for:** Work that needs sorted order or ranges, such as the canonical order in `check/hash` (`buckets`, `groups`, `found_views`). Where entries are sorted only once at the end, `map` and `.entries().sorted_by(...)` is enough.
+- **Best for:** Work that needs sorted order or ranges, such as the canonical order in `check/hash` (`buckets`, `groups`, `found_views`). Where entries are sorted only once at the end, `map` and `.entries().sort_by(...)` is enough.
 
 ## Order of work
 

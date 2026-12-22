@@ -78,7 +78,7 @@ fn main() -> i64 { 6 * points_for_a_double }
 
 ## Comparing objects by identity
 
-`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sorted` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
+`==` never asks whether two values are the same object in memory. It compares contents, so two records made apart with the same fields are equal, and so are two lists with the same items. There is no `is` or `===`. `<` orders records, unions and lists field by field, so `sort` works on them too. See [comparing values]({{< relref "/language/operators#comparing-values" >}}).
 
 ```qdx
 record player { name: string, points: i64 }
@@ -94,7 +94,7 @@ fn main() -> i64 {
 
 ## Joining text with +, and numbers inside text
 
-`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join strings with `++`, as in Haskell, and a list of them with `joined`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
+`+` is for numbers. `print` and `format` put values of any type in the `{}` of a template, as in Rust. Join strings with `++`, as in Haskell, and a list of them with `join`. Outside a template a number never turns into text by itself, so convert it with `to_text`. A `{round}` is filled only in a template, so other text with braces is left as it is.
 
 ```qdx
 fn main() -> i64 {
