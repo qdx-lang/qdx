@@ -94,16 +94,48 @@ test joined_at_makes_one_literal_of_neighbours_and_drops_empty_ones {
     and joined_at(at, text(""), name) == name and joined_at(at, name, text("")) == name
 }
 
-fn assigned_names(self, names: list[string]) -> list[string] derived {
+fn unknown_names(self, names: list[string]) -> list[string] derived {
   self.fold_fields(names, |found, field| {
-    if type_holds[field.type, expr@compiler/check/checked]() { field.value.assigned_names(found) } else { found }
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.unknown_names(found) } else { found }
   })
 }
 
-fn assigned_names(self: expr@compiler/check/checked, names: list[string]) -> list[string] {
+fn unknown_names(self: expr@compiler/check/checked, names: list[string]) -> list[string] {
   match self.kind {
-    k_set(name, is_ambient, value) => value.assigned_names(if is_ambient { names } else { cons(head: name, tail: names) }),
+    k_set(name, is_ambient, value) => value.unknown_names(if is_ambient { names } else { cons(head: name, tail: names) }),
     k_mut_arg(name, is_ambient, _) => if is_ambient { names } else { cons(head: name, tail: names) },
-    others => derived self.assigned_names(names)
+    k_block(body, _) | k_region(body, _) => body.block_unknown_names(names),
+    k_if(cond, then_block, else_block, _) => else_block.block_unknown_names(then_block.block_unknown_names(cond.unknown_names(names))),
+    others => derived self.unknown_names(names)
   }
+}
+
+pub record local_set { name: string, value: expr@compiler/check/checked }
+
+pub fn local_set_of(self: expr@compiler/check/checked) -> option[local_set] {
+  match self.kind {
+    k_set(name, is_ambient, value) => if is_ambient { none() } else { some(value: local_set(name: name, value: value)) },
+    k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(..) | k_neg(..) | k_not(_) | k_binary(..) | k_cast(..) | k_compare(..)
+      | k_if(..) | k_call(..) | k_call_indirect(..) | k_call_poly(..) | k_builtin(..) | k_make(..) | k_get(..) | k_region(..)
+      | k_switch(..) | k_shape(..) | k_by_type(..) | k_try(..) | k_ambient(_) | k_with(..) | k_block(..) | k_mut_arg(..) => none()
+  }
+}
+
+fn bound_names(self: list[stmt@compiler/check/checked]) -> list[string] {
+  self.folded([], |names, s| match s {
+    s_bind(name, _) => cons(head: name, tail: names),
+    s_run(_) => names
+  })
+}
+
+pub fn block_unknown_names(self: block@compiler/check/checked, names: list[string]) -> list[string] {
+  let bound = self.stmts.bound_names();
+  let after = self.stmts.folded(names, |found, s| match s {
+    s_bind(_, value) => value.unknown_names(found),
+    s_run(value) => match value.local_set_of() {
+      some(set) => if bound.contains(set.name) { set.value.unknown_names(found) } else { value.unknown_names(found) },
+      none() => value.unknown_names(found)
+    }
+  });
+  self.result.unknown_names(after)
 }
