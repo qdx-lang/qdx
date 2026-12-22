@@ -151,6 +151,25 @@ all fields of 'point' are updated. Write point(...) instead
 
 When every field changes, make the record by its name instead of `with`.
 
+## '=' assigns to a name or to a field of one
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn made() -> point { point(x: 1, y: 2) }
+
+fn main() -> i64 {
+  made().x = 3;
+  0
+}
+```
+
+```error
+'=' assigns to a name or to a field of one, as in p.x = 1
+```
+
+Only a value with a name can change. Bind the result with `let mut` and assign its field.
+
 ## only unions can be matched
 
 ```qdx

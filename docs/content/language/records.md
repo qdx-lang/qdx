@@ -43,6 +43,31 @@ fn main() -> i64 {
 - **Rules.** At least one field must be named, and at least one field of the record must stay unchanged (if every field changes, construct the record by name instead). A field can appear at most once and must keep the base record's type, including any type arguments.
 - **Syntax and scope.** `with` is contextual, so a variable or field can still be named `with`. `value.step() with { x: 1 }` and `value with { x: 1 } with { y: 2 }` need no parentheses, while reading a field on the result writes `(value with { x: 1 }).y`. An [opaque record]({{< relref "/language/modules#opaque-types" >}}) can be updated only in the directory that declares it.
 
+### Changing a field
+
+A name declared with `let mut` or an `ambient mut` can have one field given a new value with `p.x = v`, or a field of a nested record with `p.a.b = v`. It means the same as giving the name a whole new record with that field changed, so a copy made earlier keeps its old value. When nothing else uses the old record, the field is written in place.
+
+```qdx
+record inner { b: i64, c: i64 }
+
+record outer { a: inner, d: i64 }
+
+fn main() -> i64 {
+  let mut p = outer(a: inner(b: 1, c: 2), d: 3);
+  let kept = p;
+  p.d = 30;
+  p.a.b = 10;
+  print("{} {} {}", p.a.b, p.d, kept.a.b)
+}
+```
+
+```output
+10 30 1
+```
+
+- **Rules.** The name must be a `let mut` or an `ambient mut`, every name along the path must be a field of a record, and the new value must have the field's type. A field of an [opaque record]({{< relref "/language/modules#opaque-types" >}}) can be assigned only in the directory that declares it.
+- **Updating.** As with `name = expr`, there is no `+=`, `-=` or `++`.
+
 ## Unions and match
 
 A union is a type with several named cases. Every case is written with parentheses, with or without fields, and a case value is made the way a record is.
