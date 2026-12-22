@@ -41,16 +41,21 @@ fn main() -> i64 {
 
 ## Changing a field
 
-A record cannot be modified. Make a new record from the old one with `with` to change chosen fields while keeping the rest, or construct the record by name when every field changes.
+A field of a `let mut` or a `&mut` parameter is assigned with `p.x = v`. A copy taken earlier keeps the old values, because no two names share a value.
 
 ```qdx
 record player { name: string, points: i64, rounds: i64 }
 
-fn after_round(self: player, scored: i64) -> player {
-  self with { points: self.points + scored, rounds: self.rounds + 1 }
+fn after_round(self: &mut player, scored: i64) -> () {
+  self.points = self.points + scored;
+  self.rounds = self.rounds + 1;
 }
 
-fn main() -> i64 { player(name: "mira", points: 10, rounds: 1).after_round(7).points }
+fn main() -> i64 {
+  let mut mira = player(name: "mira", points: 10, rounds: 1);
+  mira.after_round(7);
+  mira.points
+}
 ```
 
 ```status

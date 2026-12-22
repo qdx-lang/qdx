@@ -52,13 +52,13 @@ type-args   = "[" type { "," type } "]" ;
 case        = notes name "(" [ noted-fields ] ")" ;
 typed-names = name ":" type { "," name ":" type } ;
 params      = param { "," param } ;
-param       = [ "const" | "template" | ".." ] name ":" type ;
+param       = [ "const" | "template" | ".." ] name ":" [ "&" "mut" ] type ;
 noted-fields = notes name ":" type { "," notes name ":" type } ;
 type        = "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64"
             | "u8x32" | "u16x16" | "u32x8" | "u64x4" | "i8x32" | "i16x16" | "i32x8" | "i64x4"
             | "bool" | "bytes" | "string" | "char" | "never" | "pointer" | "vec" "[" type "]" | tuple-type | fn-type | name "." "type" | reference [ type-args ] ;
 tuple-type  = "(" [ type "," [ type { "," type } ] ] ")" ;
-fn-type     = "fn" "(" [ type { "," type } ] ")" "->" type ;
+fn-type     = "fn" "(" [ [ "&" "mut" ] type { "," [ "&" "mut" ] type } ] ")" "->" type ;
 
 block     = "{" { statement } [ expression ] "}" ;
 statement = "let" [ "mut" ] name [ ":" type ] "=" expression ";"
@@ -76,8 +76,8 @@ bits           = "&" | "|" | "^" | "<<" | ">>" | ">>>" ;
 compare        = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
 additive       = multiplicative { ( "+" | "-" | "++" ) multiplicative } ;
 multiplicative = unary { ( "*" | "/" | "%" ) unary } ;
-unary          = ( "-" | "~" ) unary | update ;
-update         = access { "with" "{" name ":" expression { "," name ":" expression } "}" } ;
+unary          = ( "-" | "~" ) unary | "&" "mut" reference | field-assign | access ;
+field-assign   = reference "." name { "." name } "=" expression ;
 access         = primary { "." ( call | name | integer ) | "(" [ expression { "," expression } ] ")" | "?" } ;
 primary        = integer | float | bytes | character | "true" | "false" | reference [ type-args ]
                | assign | call | make | closure | if | match | with-expr | region | block | list | tuple | fold | build
@@ -106,5 +106,5 @@ region         = "region" block ;
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
-- `derived` and `needs` are contextual words only after a trait function's result type. `with` starts a record update only right after an `access` expression. In a type, `field.type` names the type of a field inside a reflection closure.
+- `derived` and `needs` are contextual words only after a trait function's result type. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `field.type` names the type of a field inside a reflection closure.
 - An address is one token: no space comes between the name, the `@` and the path.

@@ -5,7 +5,7 @@ weight: 5
 
 ## Records
 
-A record groups named fields. It is made by writing its name with every field named once, in any order. A field is read with a dot. A record cannot be changed after it is made.
+A record groups named fields. It is made by writing its name with every field named once, in any order. A field is read with a dot. A record value never changes after it is made, and a name that can change is given a record with a field changed, as described under [changing a field](#changing-a-field).
 
 ```qdx
 record point { x: i64, y: i64 }
@@ -18,30 +18,6 @@ fn main() -> i64 { point(x: 3, y: 4).moved_right(10).x }
 ```status
 13
 ```
-
-To make a new record with chosen fields changed and the rest kept from an existing record, write `with` and the new fields in braces:
-
-```qdx
-record player { name: string, x: i64, y: i64 }
-
-fn moved_by(self: player, dx: i64, dy: i64) -> player {
-  self with { x: self.x + dx, y: self.y + dy }
-}
-
-fn main() -> i64 {
-  let start = player(name: "mira", x: 3, y: 4);
-  let next = start.moved_by(10, 0) with { y: 20 };
-  start.x + next.x + next.y
-}
-```
-
-```status
-36
-```
-
-- **Order and immutability.** `base` is evaluated once before any updated field, and the updated fields are evaluated in the order written. The old value is never changed.
-- **Rules.** At least one field must be named, and at least one field of the record must stay unchanged (if every field changes, construct the record by name instead). A field can appear at most once and must keep the base record's type, including any type arguments.
-- **Syntax and scope.** `with` is contextual, so a variable or field can still be named `with`. `value.step() with { x: 1 }` and `value with { x: 1 } with { y: 2 }` need no parentheses, while reading a field on the result writes `(value with { x: 1 }).y`. An [opaque record]({{< relref "/language/modules#opaque-types" >}}) can be updated only in the directory that declares it.
 
 ### Changing a field
 

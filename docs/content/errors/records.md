@@ -127,29 +127,19 @@ only records have fields, but this is i64
 
 A dot reads a field of a record. To get at the fields of a union value, use `match`. For the length of a string or of bytes, use `len`.
 
-## 'with' updates a record, but this is ...
-
-```qdx
-fn main() -> i64 { (1 with { x: 2 }).x }
-```
-
-```error
-'with' updates a record, but this is i64
-```
-
-## all fields of ... are updated
+## a record changes by assigning a field of a 'let mut'
 
 ```qdx
 record point { x: i64, y: i64 }
 
-fn main() -> i64 { (point(x: 1, y: 2) with { x: 3, y: 4 }).x }
+fn main() -> i64 { (point(x: 1, y: 2) with { x: 3 }).x }
 ```
 
 ```error
-all fields of 'point' are updated. Write point(...) instead
+a record changes by assigning a field of a 'let mut', as in 'p.x = 1', since 'with' only binds an ambient
 ```
 
-When every field changes, make the record by its name instead of `with`.
+Bind the record with `let mut`, assign the field and use the name, as in `let mut p = point(x: 1, y: 2); p.x = 3;`. When every field changes, make the record by its name.
 
 ## '=' assigns to a name or to a field of one
 

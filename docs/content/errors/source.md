@@ -279,42 +279,6 @@ result of 'main' must be i64 but is ()
 
 A block that ends with a semicolon produces `()`. Remove the semicolon after the last expression, or add the value the block should produce.
 
-## expected '{' after 'with'
-
-```qdx
-record point { x: i64, y: i64 }
-
-fn main() -> i64 { (point(x: 1, y: 2) with x: 3).x }
-```
-
-```error
-expected '{' after 'with', as in value with { field: value }
-```
-
-## a record update must change at least one field
-
-```qdx
-record point { x: i64, y: i64 }
-
-fn main() -> i64 { (point(x: 1, y: 2) with {}).x }
-```
-
-```error
-a record update must change at least one field
-```
-
-## use ':' in a record update
-
-```qdx
-record point { x: i64, y: i64 }
-
-fn main() -> i64 { (point(x: 1, y: 2) with { x = 3 }).x }
-```
-
-```error
-use ':' in a record update, as in value with { field: value }
-```
-
 ## unknown type
 
 ```qdx

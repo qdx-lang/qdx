@@ -7,12 +7,16 @@ Most data in a qdx program is a record, a union, or a list of them. A record hol
 
 ## Records
 
-A record type lists its fields with their types. A record is made by writing the type's name with every field named, and a field is read with a dot. A record never changes, so `with` makes a new one that copies the old record and changes the fields you name.
+A record type lists its fields with their types. A record is made by writing the type's name with every field named, and a field is read with a dot. A record value never changes, so to change a field you copy the record into a `let mut` and assign the field, which leaves the old record as it was.
 
 ```qdx
 record player { name: string, x: i64, y: i64 }
 
-fn moved_by(self: player, dx: i64) -> player { self with { x: self.x + dx } }
+fn moved_by(self: player, dx: i64) -> player {
+  let mut moved = self;
+  moved.x = self.x + dx;
+  moved
+}
 
 fn main() -> i64 {
   let mira = player(name: "mira", x: 3, y: 4);
