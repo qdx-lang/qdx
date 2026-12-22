@@ -67,7 +67,7 @@ A borrow can be passed, returned and held in a record field. Values are immutabl
 - A `&mut` can be passed and returned, with its lifetime written as for `&T`. A returned `&mut` must reach through an item of a `vec`, as `get_mut` on a `map` does, since only such a place always has an address. A result that is a parameter itself, or a field path of one that passes through no item, is refused, because a `&mut` to a local binding or an inline value travels in registers and has no address. Refusing costs nothing at run time, since the caller branches once where a returned choice of place would make it branch on every use.
 - A `&mut` cannot be held in a record field. A field that could change another binding would end value semantics, and holding one gains no speed over passing it.
 
-`&mut` replaces the consume-and-return `mut` parameters of `L4` (`records.md`). Field assignment (`p.x = v`, `p.a.b = v`) stays, and works on any `let mut`, `ambient mut` or `&mut` parameter.
+`&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/language/functions.md` and `docs/content/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
 
 ## Lifetimes
 
