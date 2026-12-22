@@ -1,0 +1,76 @@
+# Traits with type parameters and operators (`G1`)
+
+Status: approved, 23 December 2026. Comes before `f128` in `floats.md`, whose operators it provides.
+
+## Problem
+
+An operator works only on machine numbers and SIMD vectors. `f128`, a big integer, a complex number or a duration has no `+`, so code written once for every float cannot include `f128`, and a library type spells its arithmetic as calls. Comparisons already solve this for their own operators, since `==` and `<` on a type other than a machine number call its `equals` or `order` from `equatable` and `ordered`.
+
+The other operators need the same, with one difference. The right side and the result may have types other than the left side's, as in `instant - instant` giving a `duration` or `vector * f64` beside `vector * vector`. A trait cannot say that today, because a trait takes no type parameters and a type has at most one `impl` of it.
+
+## Goal
+
+Runtime speed is unchanged. Every operator is resolved when the program is compiled, so `a + b` costs the instruction on a machine number and a call open to inlining on any other type. Which function an operator calls is readable from the types of its two sides and the `impl`s those types have, and from nothing else.
+
+## Traits with type parameters
+
+```qdx
+pub trait addition[R, out O] {
+  fn add(self, other: R) -> O
+}
+
+impl addition[duration, duration] for duration { fn add(self: duration, other: duration) -> duration { ... } }
+impl addition[duration, instant] for instant { fn add(self: instant, other: duration) -> instant { ... } }
+impl multiplication[f64, vector] for vector { fn mul(self: vector, other: f64) -> vector { ... } }
+impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vector) -> vector { ... } }
+```
+
+- **Declaring.** A trait writes its type parameters in brackets after its name. A parameter written `out` is an output, decided by the `impl`. Every other parameter is an input. A closed trait takes no parameters.
+- **The impl.** It writes every argument of the trait, as in `impl addition[duration, instant] for instant`, and its functions put those types where the trait has its parameters. A generic `impl` takes its own parameters as today, as in `impl[T: integer] addition[T, T] for T`.
+- **Several impls for one type.** A type may have several `impl`s of one trait when their inputs differ. Two `impl`s for one type whose inputs are the same are refused, even when their outputs differ, so the inputs always decide the `impl` and its outputs follow.
+- **Constraints.** A constraint writes every argument, as in `fn sum[T: addition[T, T]](a: T, b: T) -> T`. Nothing is left out and nothing has a default, so a signature shows what each operator in its body gives.
+- **Calls.** A call of a trait function, such as `a.add(b)`, takes the `impl` whose inputs match the types of its arguments. When an argument is a literal whose type is not decided yet, the one `impl` its kind of literal fits decides it, and more than one is refused with the `impl`s listed, so the writer gives the literal a type. When nothing fits, the error names the trait and the types it was asked for.
+- **Placement.** An `impl` lives in the directory that declares the trait or the one that declares its `self` type. When the `self` type is built in, it lives in the directory of the first type among the trait's arguments that is not built in, and beside the trait when all of them are built in. So every `impl` has one possible directory, and a workspace has at most one `impl` for each trait, `self` type and inputs.
+- **Derived bodies.** A trait with type parameters has no derived functions, and `others` cannot hand cases to one. Families of `self` functions take no type parameters and are unchanged.
+- **Interface.** A trait's parameters are part of its interface, and an `impl`'s arguments are part of its directory's interface.
+
+## Operators
+
+`std/ops` holds one trait for each operator. Its function keeps the name the compiler uses today for operators on a type parameter.
+
+| Operator | Trait | Function |
+| --- | --- | --- |
+| `a + b` | `addition[R, out O]` | `add(self, other: R) -> O` |
+| `a - b` | `subtraction[R, out O]` | `sub(self, other: R) -> O` |
+| `a * b` | `multiplication[R, out O]` | `mul(self, other: R) -> O` |
+| `a / b` | `division[R, out O]` | `div(self, other: R) -> O` |
+| `a % b` | `remainder[R, out O]` | `rem(self, other: R) -> O` |
+| `-a` | `negation[out O]` | `neg(self) -> O` |
+| `a & b` | `bitwise_and[R, out O]` | `bit_and(self, other: R) -> O` |
+| `a \| b` | `bitwise_or[R, out O]` | `bit_or(self, other: R) -> O` |
+| `a ^ b` | `bitwise_xor[R, out O]` | `bit_xor(self, other: R) -> O` |
+| `~a` | `bitwise_not[out O]` | `bit_not(self) -> O` |
+| `a << b` | `left_shift[R, out O]` | `shift_left(self, other: R) -> O` |
+| `a >> b` | `right_shift[R, out O]` | `shift_right(self, other: R) -> O` |
+| `a >>> b` | `zero_right_shift[R, out O]` | `shift_right_zero(self, other: R) -> O` |
+
+- **The rule.** An operator whose left side is a machine number or a SIMD vector, with a right side that the instruction takes, is that instruction, as today. Any other operator calls its trait's function for the type of its left side and the type of its right side, with the left side first. Its result has the trait's output type.
+- **Type parameters.** An operator on a `T` takes the `impl` that a constraint on `T` names, such as `T: addition[T, T]`. A closed trait still gives its members' operators, so `T: integer` keeps `+` as an instruction in each copy.
+- **Machine numbers.** `std/ops` gives the machine types their `impl`s, written with the machine operator itself, as in `impl[T: number] addition[T, T] for T { fn add(self: T, other: T) -> T { self + other } }`. A function with `T: addition[T, T]` then takes `i64` as well as `f128`.
+- **Modes.** The operator passes its sides as the function's parameters say, so under `O1` an `add(self: &T, other: &T) -> T` borrows both and one taking `T` moves them.
+- **What stays apart.** `==` and the other comparisons stay with `equatable` and `ordered`. `++`, `and`, `or`, `not`, `?` and `.` cannot be given to another type.
+- **Loading.** An operator that calls a function loads `std/ops`, and the directory that holds the `impl` is loaded by the placement rule, since it declares the trait or one of the types.
+- **Errors.** Each error is one sentence, as in "'point' has no impl of 'addition' with a right side of 'point', so '+' cannot add two of them".
+
+## Interaction with existing features
+
+- **`f128`.** The compiler knows the type, its literals and its 16 bytes in the low half of a `ymm` register, and nothing about its arithmetic. Its operators are `impl`s in `std/ops`, beside the traits since `f128` and its operands are built in, calling the functions of `std/math/f128`. `f128` joins `float` and `number`, so a generic float body copied for `f128` calls those functions where it calls instructions for `f64`.
+- **Big integers and other library numbers.** `natural` in `std/math` gets `+`, `-` and `*` from `impl`s in its own directory.
+- **Plain calls stay.** `a.add(b)` and `a + b` call the same function, and the error for a type without the trait shows both.
+- **`compiler/ir/unique`.** An operator call is an ordinary call, so in-place updates and inlining treat it as any other.
+
+## Order of work
+
+1. **Trait parameters.** Parse parameters and `out` on traits, arguments on `impl`s and constraints, key `impl`s by trait, `self` type and inputs, choose an `impl` by argument types including the literal rule, check placement and uniqueness, refuse derived bodies, and hash the parameters into interfaces. Cases for each rule and error, and `docs/content/language/generics.md`.
+2. **Operators.** Add `std/ops` with the thirteen traits and the `impl`s for machine numbers and SIMD vectors, apply the rule in the checker for concrete types and type parameters in place of today's lookup by name, and document it in `docs/content/language/operators.md` and `docs/content/internals/reasons.md`.
+3. **Reseed** after each step, with the full suite and the coverage check.

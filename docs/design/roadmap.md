@@ -1,6 +1,6 @@
 # Roadmap and open proposals
 
-Status: 22 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `const-fn.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `lir.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `performance.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
+Status: 23 December 2026. This file tracks only open and deferred work across `abi.md`, `ambient.md`, `arrays.md`, `const-fn.md`, `floats.md`, `fmt.md`, `incremental.md`, `library.md`, `lir.md`, `loops.md`, `manifest.md`, `maps.md`, `modules.md`, `names.md`, `ownership.md`, `parallelism.md`, `performance.md`, `reflection.md`, `stack.md`, `storage.md`, `strings.md`, `testing.md` and `docs/content/project/status.md`. Completed features are documented under `docs/content/`.
 
 Every item follows the rule in `docs/content/internals/reasons.md`: the compiler knows a small, fixed set of primitives, and features live in `std`. The repository scope is strictly `compiler/` and `std/`.
 
@@ -10,7 +10,8 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | --- | --- | --- | --- | --- | --- |
 | `B2` | Open | Target-independent LLVM-style typed SSA LIR (`compiler/lir/`) with pure `load`/`store`/runtime-call lowering, verifier, text printer, and low-level SSA passes; `codegen/` consumes `lir` via structured `x86_inst` | `lir.md` | `O1` | Clean home for SCCP/GVN/LICM/DCE/`cold`/`P14`, eliminates `c_raw` byte decoder for `P12` IPRA, enables future non-x86 backends |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
-| `N1` | Partial | `f128`, float vectors and mathematical functions (`f16`, `bf16`, `f32` and `f64` are built, with their text and traits) | `floats.md` | none | `f32x8` and `f64x4` |
+| `G1` | Open | Traits with type parameters and `out` outputs, several `impl`s of one trait for a type chosen by their inputs, and operators given to any type through one trait each in `std/ops` | `operators.md` | none | `f128` arithmetic, operators on library numbers such as `natural` |
+| `N1` | Partial | `f128`, float vectors and mathematical functions (`f16`, `bf16`, `f32` and `f64` are built, with their text and traits, and so is `mul_high`) | `floats.md` | `G1` for `f128` | `f32x8` and `f64x4` |
 | `K1` | Open | `const fn`, whose body is part of its interface, as the only functions a compile-time refusal may call, with guards checked where they are written and running out of calls reported as its own error | `const-fn.md` | none | Refusals checked one directory at a time, the checker of `O1` |
 | `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `K1` for step 5 | General-purpose long-lived programs without leaks, final memory model for `B2` (`lir.md`) |
 | `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
@@ -34,7 +35,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Plain verb names (step 1 of `O1`).** `push`, `sort`, `filter`, `map`, `clone` and the rest, with `self`-function families kept apart from type names, ahead of the rest of `O1` so new `std` code is written once in its final form.
+1. **Traits with type parameters and operators (`G1`).** Trait parameters first, then the operator traits in `std/ops`, so `f128` gets its arithmetic from `impl`s instead of the compiler.
 2. **Floating-point types (`N1`).** `f128`, then the vectors and the mathematical functions.
 3. **Functions run at compile time (`K1`).** `const fn`, guards checked where they are written, and the evaluator following only `const fn`, before the checker of `O1` relies on checking one directory at a time.
 4. **Ownership and memory (`O1`).** The audit and the representation, then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `rc[T]`/`arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.

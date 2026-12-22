@@ -163,6 +163,8 @@ Automatic regions (`P15`, `performance.md`) come right after `O1` as well. They 
 
 ## Order of work
 
+Step 1 is built.
+
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
 2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the sizes of records and union cases, and set `inline_value_words` from the sizes and the registers a call passes and returns.
 3. **Representation.** Make values up to `inline_value_words` inline, keep recursive fields as heap blocks, give `option[&V]` and its kind one word, and store inline items side by side in `vec`, measured with `qdx bench` and the compiler's own build.

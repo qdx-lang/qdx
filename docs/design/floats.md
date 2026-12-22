@@ -31,7 +31,7 @@ Reading and showing use one exact method on whole numbers of any size, in `std/t
 | --- | --- | --- | --- | --- |
 | `f128` | 128 | about 34 | about 1.2e4932 | By library code in qdx |
 
-`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. They need the upper half of a 64-bit multiplication, which qdx has no operation for today, and tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
+`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. Its operators are `impl`s of the operator traits of `operators.md` (`G1`), which comes first. They use `mul_high` for the upper half of a 64-bit multiplication, and need tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
 
 ## Vectors
 
@@ -56,7 +56,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`f128`,** with the upper half of a multiplication as a new operation.
+1. **`f128`,** after `G1`. `mul_high` is built.
 2. **`f32x8` and `f64x4`.**
 3. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
