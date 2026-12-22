@@ -15,23 +15,27 @@ Runtime speed is unchanged. Every operator is resolved when the program is compi
 ## Traits with type parameters
 
 ```qdx
-pub trait addition[R, out O] {
+pub trait addition[R = self, out O = self] {
   fn add(self, other: R) -> O
 }
 
-impl addition[duration, duration] for duration { fn add(self: duration, other: duration) -> duration { ... } }
+impl addition for duration { fn add(self: duration, other: duration) -> duration { ... } }
 impl addition[duration, instant] for instant { fn add(self: instant, other: duration) -> instant { ... } }
 impl multiplication[f64, vector] for vector { fn mul(self: vector, other: f64) -> vector { ... } }
 impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vector) -> vector { ... } }
 ```
 
 - **Declaring.** A trait writes its type parameters in brackets after its name. A parameter written `out` is an output, decided by the `impl`. Every other parameter is an input. A closed trait takes no parameters.
-- **The impl.** It writes every argument of the trait, as in `impl addition[duration, instant] for instant`, and its functions put those types where the trait has its parameters. A generic `impl` takes its own parameters as today, as in `impl[T: integer] addition[T, T] for T`.
+- **Defaults.** A parameter may give a default after `=`, written with `self` and the parameters before it, as in `R = self`. Once one parameter has a default, every parameter after it has one too.
+- **Writing the arguments.** A constraint or an `impl` writes the trait's arguments in order and may stop before any parameter that has a default, which then takes it. `T: addition` is `T: addition[T, T]`, and `impl addition for duration` is `impl addition[duration, duration] for duration`. An argument after a left-out one cannot be written, so there is one way to write each.
+- **The impl.** Its functions put the arguments where the trait has its parameters. A generic `impl` takes its own parameters as today, as in `impl[T: integer] addition for T`.
 - **Several impls for one type.** A type may have several `impl`s of one trait when their inputs differ. Two `impl`s for one type whose inputs are the same are refused, even when their outputs differ, so the inputs always decide the `impl` and its outputs follow.
-- **Constraints.** A constraint writes every argument, as in `fn sum[T: addition[T, T]](a: T, b: T) -> T`. Nothing is left out and nothing has a default, so a signature shows what each operator in its body gives.
+- **Constraints.** A constraint names the `impl` an operator or call in the body uses, as in `fn sum[T: addition](a: T, b: T) -> T` or `fn scaled[T: multiplication[f64]](v: T, by: f64) -> T`.
 - **Calls.** A call of a trait function, such as `a.add(b)`, takes the `impl` whose inputs match the types of its arguments. When an argument is a literal whose type is not decided yet, the one `impl` its kind of literal fits decides it, and more than one is refused with the `impl`s listed, so the writer gives the literal a type. When nothing fits, the error names the trait and the types it was asked for.
 - **Placement.** An `impl` lives in the directory that declares the trait or the one that declares its `self` type. When the `self` type is built in, it lives in the directory of the first type among the trait's arguments that is not built in, and beside the trait when all of them are built in. So every `impl` has one possible directory, and a workspace has at most one `impl` for each trait, `self` type and inputs.
-- **Derived bodies.** A trait with type parameters has no derived functions, and `others` cannot hand cases to one. Families of `self` functions take no type parameters and are unchanged.
+- **Derived bodies.** A trait with type parameters may have derived functions. The body is checked once where it is written, with the trait's parameters as type parameters, as a generic function is checked. A record or union without its own `impl` gets the trait from it for the inputs a use asks for, unrolled for those types. Its outputs are their defaults, so a trait with a derived function gives every `out` parameter a default, and one without is refused at the trait. An `impl` may hand cases to it with `others`, which unrolls it with that `impl`'s arguments.
+- **Needs.** A `needs` entry of a trait with parameters writes its arguments with `self` standing for each field's type, or leaves them out to take the defaults. `needs addition` asks each field's type for `addition[F, F]`, where `F` is that type, so a body can add a field of `self` to the same field of `other` with `fold_fields_with`.
+- **Families.** Families of `self` functions take no type parameters and are unchanged.
 - **Interface.** A trait's parameters are part of its interface, and an `impl`'s arguments are part of its directory's interface.
 
 ## Operators
@@ -40,23 +44,24 @@ impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vec
 
 | Operator | Trait | Function |
 | --- | --- | --- |
-| `a + b` | `addition[R, out O]` | `add(self, other: R) -> O` |
-| `a - b` | `subtraction[R, out O]` | `sub(self, other: R) -> O` |
-| `a * b` | `multiplication[R, out O]` | `mul(self, other: R) -> O` |
-| `a / b` | `division[R, out O]` | `div(self, other: R) -> O` |
-| `a % b` | `remainder[R, out O]` | `rem(self, other: R) -> O` |
-| `-a` | `negation[out O]` | `neg(self) -> O` |
-| `a & b` | `bitwise_and[R, out O]` | `bit_and(self, other: R) -> O` |
-| `a \| b` | `bitwise_or[R, out O]` | `bit_or(self, other: R) -> O` |
-| `a ^ b` | `bitwise_xor[R, out O]` | `bit_xor(self, other: R) -> O` |
-| `~a` | `bitwise_not[out O]` | `bit_not(self) -> O` |
-| `a << b` | `left_shift[R, out O]` | `shift_left(self, other: R) -> O` |
-| `a >> b` | `right_shift[R, out O]` | `shift_right(self, other: R) -> O` |
-| `a >>> b` | `zero_right_shift[R, out O]` | `shift_right_zero(self, other: R) -> O` |
+| `a + b` | `addition[R = self, out O = self]` | `add(self, other: R) -> O` |
+| `a - b` | `subtraction[R = self, out O = self]` | `sub(self, other: R) -> O` |
+| `a * b` | `multiplication[R = self, out O = self]` | `mul(self, other: R) -> O` |
+| `a / b` | `division[R = self, out O = self]` | `div(self, other: R) -> O` |
+| `a % b` | `remainder[R = self, out O = self]` | `rem(self, other: R) -> O` |
+| `-a` | `negation[out O = self]` | `neg(self) -> O` |
+| `a & b` | `bitwise_and[R = self, out O = self]` | `bit_and(self, other: R) -> O` |
+| `a \| b` | `bitwise_or[R = self, out O = self]` | `bit_or(self, other: R) -> O` |
+| `a ^ b` | `bitwise_xor[R = self, out O = self]` | `bit_xor(self, other: R) -> O` |
+| `~a` | `bitwise_not[out O = self]` | `bit_not(self) -> O` |
+| `a << b` | `left_shift[R = i64, out O = self]` | `shift_left(self, other: R) -> O` |
+| `a >> b` | `right_shift[R = i64, out O = self]` | `shift_right(self, other: R) -> O` |
+| `a >>> b` | `zero_right_shift[R = i64, out O = self]` | `shift_right_zero(self, other: R) -> O` |
 
 - **The rule.** An operator whose left side is a machine number or a SIMD vector, with a right side that the instruction takes, is that instruction, as today. Any other operator calls its trait's function for the type of its left side and the type of its right side, with the left side first. Its result has the trait's output type.
-- **Type parameters.** An operator on a `T` takes the `impl` that a constraint on `T` names, such as `T: addition[T, T]`. A closed trait still gives its members' operators, so `T: integer` keeps `+` as an instruction in each copy.
-- **Machine numbers.** `std/ops` gives the machine types their `impl`s, written with the machine operator itself, as in `impl[T: number] addition[T, T] for T { fn add(self: T, other: T) -> T { self + other } }`. A function with `T: addition[T, T]` then takes `i64` as well as `f128`.
+- **Type parameters.** An operator on a `T` takes the `impl` that a constraint on `T` names, such as `T: addition`. A closed trait still gives its members' operators, so `T: integer` keeps `+` as an instruction in each copy.
+- **Machine numbers.** `std/ops` gives the machine types their `impl`s, written with the machine operator itself, as in `impl[T: number] addition for T { fn add(self: T, other: T) -> T { self + other } }`. A function with `T: addition` then takes `i64` as well as `f128`.
+- **No derived operators.** The thirteen traits have no derived functions, so a record gets `+` only from an `impl` its directory writes. Adding two values field by field is right for a vector and wrong for an `instant`, so the type's writer decides.
 - **Modes.** The operator passes its sides as the function's parameters say, so under `O1` an `add(self: &T, other: &T) -> T` borrows both and one taking `T` moves them.
 - **What stays apart.** `==` and the other comparisons stay with `equatable` and `ordered`. `++`, `and`, `or`, `not`, `?` and `.` cannot be given to another type.
 - **Loading.** An operator that calls a function loads `std/ops`, and the directory that holds the `impl` is loaded by the placement rule, since it declares the trait or one of the types.
@@ -71,6 +76,6 @@ impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vec
 
 ## Order of work
 
-1. **Trait parameters.** Parse parameters and `out` on traits, arguments on `impl`s and constraints, key `impl`s by trait, `self` type and inputs, choose an `impl` by argument types including the literal rule, check placement and uniqueness, refuse derived bodies, and hash the parameters into interfaces. Cases for each rule and error, and `docs/content/language/generics.md`.
+1. **Trait parameters.** Parse parameters, `out` and defaults on traits, and arguments on `impl`s, constraints and `needs`, filling left-out arguments from the defaults. Key `impl`s by trait, `self` type and inputs, choose an `impl` by argument types including the literal rule, and check placement and uniqueness. Check derived bodies with the trait's parameters, unroll them for the inputs a use asks for, refuse a derived trait with an `out` parameter that has no default, and let `others` pass an `impl`'s arguments. Hash the parameters into interfaces. Cases for each rule and error, and `docs/content/language/generics.md`.
 2. **Operators.** Add `std/ops` with the thirteen traits and the `impl`s for machine numbers and SIMD vectors, apply the rule in the checker for concrete types and type parameters in place of today's lookup by name, and document it in `docs/content/language/operators.md` and `docs/content/internals/reasons.md`.
 3. **Reseed** after each step, with the full suite and the coverage check.
