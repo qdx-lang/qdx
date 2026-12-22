@@ -64,6 +64,17 @@ fn itype_list_text(self: solver@compiler/check/context, args: list[itype@compile
   }
 }
 
+fn itype_params_text(self: solver@compiler/check/context, params: list[itype@compiler/check/context], modes: list[param_mode@compiler/source],
+  index: i64, acc: list[string]) -> string {
+  match params {
+    nil() => acc.reversed().joined(", "),
+    cons(head, tail) => {
+      let mark = if modes.mode_at@compiler/source(index) == mode_mut@compiler/source() { mut_mark@compiler/source } else { "" };
+      self.itype_params_text(tail, modes, index + 1, cons(head: mark ++ self.itype_name(head), tail: acc))
+    }
+  }
+}
+
 fn itype_args_text(self: solver@compiler/check/context, args: list[itype@compiler/check/context], acc: list[string]) -> string {
   match args {
     nil() => "[" ++ acc.reversed().joined(", ") ++ "]",
@@ -85,10 +96,10 @@ pub fn itype_name(self: solver@compiler/check/context, raw: itype@compiler/check
       nil() => name,
       cons(..) => name ++ self.itype_args_text(args, [])
     },
-    iv_fn(params, ret) => "fn(" ++ self.itype_list_text(params, []) ++ ") -> " ++ self.itype_name(ret),
-    iv_poly_fn(tp, cs, params, ret) =>
+    iv_fn(params, ret, modes) => "fn(" ++ self.itype_params_text(params, modes, 0, []) ++ ") -> " ++ self.itype_name(ret),
+    iv_poly_fn(tp, cs, params, ret, modes) =>
       "fn[" ++ tp.poly_param_texts@compiler/source(cs).joined(", ") ++ "]("
-        ++ self.itype_list_text(params, []) ++ ") -> " ++ self.itype_name(ret),
+        ++ self.itype_params_text(params, modes, 0, []) ++ ") -> " ++ self.itype_name(ret),
     iv_vec(elem) => "vec[" ++ self.itype_name(elem) ++ "]",
     iv_tuple(items) => match items {
       nil() => "()",
@@ -105,7 +116,7 @@ fn contains_var(self: solver@compiler/check/context, target: i64, raw: itype@com
   match self.resolve(raw) {
     iv_var(id) => id == target,
     iv_record(_, args) | iv_union(_, args) | iv_tuple(args) => self.any_contains_var(target, args),
-    iv_fn(params, ret) | iv_poly_fn(_, _, params, ret) => self.any_contains_var(target, params) or self.contains_var(target, ret),
+    iv_fn(params, ret, _) | iv_poly_fn(_, _, params, ret, _) => self.any_contains_var(target, params) or self.contains_var(target, ret),
     iv_vec(elem) => self.contains_var(target, elem),
     iv_fixed(_) => false
   }
@@ -295,10 +306,10 @@ pub fn unify_types(self: solver@compiler/check/context, a_raw: itype@compiler/ch
           else { self.unify_lists(args_a, args_b, at) },
         iv_record(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
       },
-      iv_fn(params_a, ret_a) => match b {
+      iv_fn(params_a, ret_a, modes_a) => match b {
         iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
-        iv_fn(params_b, ret_b) =>
-          if params_a.len() != params_b.len() { u_mismatch(decided_at: err_decided) }
+        iv_fn(params_b, ret_b, modes_b) =>
+          if params_a.len() != params_b.len() or modes_a != modes_b { u_mismatch(decided_at: err_decided) }
           else {
             match self.unify_lists(params_a, params_b, at) {
               u_ok(next) => next.unify_types(ret_a, ret_b, at),
@@ -308,10 +319,10 @@ pub fn unify_types(self: solver@compiler/check/context, a_raw: itype@compiler/ch
           },
         iv_record(..) | iv_union(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => u_mismatch(decided_at: err_decided)
       },
-      iv_poly_fn(tp_a, cs_a, params_a, ret_a) => match b {
+      iv_poly_fn(tp_a, cs_a, params_a, ret_a, modes_a) => match b {
         iv_var(id_b) => self.bind_var_to_concrete(id_b, a, at),
-        iv_poly_fn(tp_b, cs_b, params_b, ret_b) =>
-          if tp_a.len() != tp_b.len() or params_a.len() != params_b.len()
+        iv_poly_fn(tp_b, cs_b, params_b, ret_b, modes_b) =>
+          if tp_a.len() != tp_b.len() or params_a.len() != params_b.len() or modes_a != modes_b
             or not poly_constraints_match(tp_a, cs_a, tp_b, cs_b) { u_mismatch(decided_at: err_decided) }
           else {
             let renames = poly_param_renames(tp_b, tp_a);
@@ -352,17 +363,18 @@ test unify_rejects_occurs_check {
   let rec_b = iv_record@compiler/check/context(name: "b", args: [i64_t]);
   let uni_a = iv_union@compiler/check/context(name: "u1", args: [i64_t]);
   let uni_b = iv_union@compiler/check/context(name: "u2", args: [i64_t]);
-  let fn1 = iv_fn@compiler/check/context(params: [i64_t], ret: i64_t);
-  let fn2 = iv_fn@compiler/check/context(params: [i64_t, i64_t], ret: i64_t);
+  let fn1 = iv_fn@compiler/check/context(params: [i64_t], ret: i64_t, modes: []);
+  let fn2 = iv_fn@compiler/check/context(params: [i64_t, i64_t], ret: i64_t, modes: []);
   r1.state.unify_types(iv_var(id: r1.id), nested, at).is_occurs()
     and not r1.state.unify_types(rec_a, iv_record(name: "a", args: [iv_var(id: r1.id)]), at).is_mismatch()
     and empty_solver@compiler/check/context().unify_types(rec_a, rec_b, at).is_mismatch()
     and not r1.state.unify_types(uni_a, iv_union(name: "u1", args: [iv_var(id: r1.id)]), at).is_mismatch()
     and empty_solver@compiler/check/context().unify_types(uni_a, uni_b, at).is_mismatch()
-    and not r1.state.unify_types(fn1, iv_fn(params: [iv_var(id: r1.id)], ret: i64_t), at).is_mismatch()
+    and not r1.state.unify_types(fn1, iv_fn(params: [iv_var(id: r1.id)], ret: i64_t, modes: []), at).is_mismatch()
     and empty_solver@compiler/check/context().unify_types(fn1, fn2, at).is_mismatch()
-    and r1.state.unify_types(iv_fn(params: [iv_var(id: r1.id)], ret: i64_t),
-      iv_fn(params: [nested, i64_t], ret: i64_t), at).is_mismatch()
+    and empty_solver@compiler/check/context().unify_types(fn1, iv_fn(params: [i64_t], ret: i64_t, modes: [mode_mut@compiler/source()]), at).is_mismatch()
+    and r1.state.unify_types(iv_fn(params: [iv_var(id: r1.id)], ret: i64_t, modes: []),
+      iv_fn(params: [nested, i64_t], ret: i64_t, modes: []), at).is_mismatch()
 }
 test unify_tracks_decided_position_across_uses {
   let at1 = pos@compiler/source(file: "a.qdx", line: 2, col: 5);
@@ -454,11 +466,11 @@ fn renamed_itype(self: itype@compiler/check/context, renames: ordered_map@std/co
     iv_var(_) => self,
     iv_record(name, args) => iv_record(name: name, args: args.all_renamed_itype(renames)),
     iv_union(name, args) => iv_union(name: name, args: args.all_renamed_itype(renames)),
-    iv_fn(params, ret) => iv_fn(params: params.all_renamed_itype(renames), ret: ret.renamed_itype(renames)),
-    iv_poly_fn(tp, cs, params, ret) => {
+    iv_fn(params, ret, modes) => iv_fn(params: params.all_renamed_itype(renames), ret: ret.renamed_itype(renames), modes: modes),
+    iv_poly_fn(tp, cs, params, ret, modes) => {
       let inner = renames.entries().folded(empty_ordered_map@std/collections/ordered_map(), |acc, e|
         if tp.contains(e.key) { acc } else { acc.with_entry(e.key, e.value) });
-      iv_poly_fn(type_params: tp, constraints: cs, params: params.all_renamed_itype(inner), ret: ret.renamed_itype(inner))
+      iv_poly_fn(type_params: tp, constraints: cs, params: params.all_renamed_itype(inner), ret: ret.renamed_itype(inner), modes: modes)
     },
     iv_vec(elem) => iv_vec(elem: elem.renamed_itype(renames)),
     iv_tuple(items) => iv_tuple(items: items.all_renamed_itype(renames)),

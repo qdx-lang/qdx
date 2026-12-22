@@ -7,7 +7,8 @@ pub union float_kind { fk_f16(), fk_bf16(), fk_f32(), fk_f64() }
 pub union ty {
   t_int(kind: int_kind), t_float(kind: float_kind), t_bool(), t_bytes(), t_string(), t_char(), t_never(), t_pointer(),
   t_record(name: string, args: list[ty]), t_union(name: string, args: list[ty]), t_param(name: string),
-  t_fn(params: list[ty], ret: ty), t_poly_fn(type_params: list[string], constraints: list[type_constraint], params: list[ty], ret: ty),
+  t_fn(params: list[ty], ret: ty, modes: list[param_mode]),
+  t_poly_fn(type_params: list[string], constraints: list[type_constraint], params: list[ty], ret: ty, modes: list[param_mode]),
   t_vec(elem: ty), t_simd(elem: int_kind), t_tuple(items: list[ty])
 }
 
@@ -83,7 +84,8 @@ pub union expr_kind {
   e_tuple_index(target: expr, index: i64),
   e_try(operand: expr, names: try_names),
   e_with(bindings: list[ambient_bind], body: block),
-  e_assign(name: string, path: list[string], value: expr)
+  e_assign(name: string, path: list[string], value: expr),
+  e_mut(name: string)
 }
 
 pub record ambient_bind { at: pos, name: string, is_mut: bool, value: expr }
@@ -154,7 +156,7 @@ pub fn ends_in_block(self: expr) -> bool {
     e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
       | e_binary(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..)
       | e_update(..) | e_field(..) | e_list(..) | e_tuple(_) | e_tuple_index(..)
-      | e_try(..) | e_assign(..) => false
+      | e_try(..) | e_assign(..) | e_mut(_) => false
   }
 }
 
@@ -283,9 +285,29 @@ pub const note_int_name = "note_int"
 
 pub const note_bool_name = "note_bool"
 
-pub union passing { by_value(), by_const(), by_template(), by_rest() }
+pub union passing { by_value(), by_const(), by_template(), by_rest(), by_mut() }
 
 pub fn is_const(self: passing) -> bool { self == by_const() or self == by_template() }
+
+pub union param_mode { mode_value(), mode_mut() }
+
+pub fn mode_of(self: passing) -> param_mode { if self == by_mut() { mode_mut() } else { mode_value() } }
+
+pub fn written_modes(self: list[param_mode]) -> list[param_mode] {
+  if self.all(|m| m == mode_value()) { [] } else { self }
+}
+test written_modes_is_empty_when_every_parameter_is_a_plain_value {
+  [mode_value(), mode_value()].written_modes() == [] and [mode_value(), mode_mut()].written_modes() == [mode_value(), mode_mut()]
+}
+
+pub fn modes_of(self: list[param]) -> list[param_mode] { self.mapped(|p| p.passing.mode_of()).written_modes() }
+
+pub fn mode_at(self: list[param_mode], index: i64) -> param_mode {
+  match self {
+    nil() => mode_value(),
+    cons(head, tail) => if index == 0 { head } else { tail.mode_at(index - 1) }
+  }
+}
 
 pub record param { at: pos, name: string, type: ty, passing: passing, notes: list[note_decl] }
 
@@ -413,8 +435,8 @@ pub fn mentions_param(self: ty) -> bool {
     t_param(_) => true,
     t_record(_, args) | t_union(_, args) | t_tuple(args) => args.any_mentions_param(),
     t_vec(elem) => elem.mentions_param(),
-    t_fn(params, ret) => params.any_mentions_param() or ret.mentions_param(),
-    t_poly_fn(type_params, _, params, ret) =>
+    t_fn(params, ret, _) => params.any_mentions_param() or ret.mentions_param(),
+    t_poly_fn(type_params, _, params, ret, _) =>
       params.any_mentions_free_param(type_params) or ret.mentions_free_param(type_params),
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_simd(_) => false
   }
@@ -425,8 +447,8 @@ fn mentions_free_param(self: ty, bound: list[string]) -> bool {
     t_param(name) => not bound.contains(name),
     t_record(_, args) | t_union(_, args) | t_tuple(args) => args.any_mentions_free_param(bound),
     t_vec(elem) => elem.mentions_free_param(bound),
-    t_fn(params, ret) => params.any_mentions_free_param(bound) or ret.mentions_free_param(bound),
-    t_poly_fn(type_params, _, params, ret) =>
+    t_fn(params, ret, _) => params.any_mentions_free_param(bound) or ret.mentions_free_param(bound),
+    t_poly_fn(type_params, _, params, ret, _) =>
       params.any_mentions_free_param(bound ++ type_params) or ret.mentions_free_param(bound ++ type_params),
     t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_simd(_) => false
   }
@@ -604,6 +626,10 @@ pub fn constraints_of(self: list[string], trait: string) -> list[type_constraint
 
 pub fn with_funcs(self: program, funcs: list[func]) -> program {
   self with { funcs: funcs }
+}
+
+pub fn mut_param_names(self: list[param]) -> list[string] {
+  self.filtered(|p| p.passing == by_mut()).mapped(|p| p.name)
 }
 
 pub fn param_names(self: list[param]) -> list[string] {

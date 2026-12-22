@@ -106,7 +106,7 @@ fn typed_by_use(self: context@compiler/check/context, e: expr@compiler/source) -
       | e_complement(_) | e_not(_) | e_binary(..) | e_if(..) | e_call_expr(..) | e_closure(..)
       | e_field(..) | e_update(..) | e_match(..) | e_block(_) | e_region(_)
       | e_list(..) | e_tuple(_) | e_tuple_index(..)
-      | e_try(..) | e_with(..) | e_assign(..) => false
+      | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => false
   }
 }
 
@@ -236,7 +236,7 @@ fn receiver_name(self: expr@compiler/source) -> string {
       | e_complement(_) | e_not(_) | e_binary(..) | e_if(..) | e_call_expr(..) | e_closure(..)
       | e_field(..) | e_update(..) | e_match(..) | e_block(_) | e_region(_)
       | e_list(..) | e_tuple(_) | e_tuple_index(..)
-      | e_try(..) | e_with(..) | e_assign(..) => ""
+      | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => ""
   }
 }
 
@@ -368,7 +368,7 @@ fn family_fn_choice(self: context@compiler/check/context, e: expr@compiler/sourc
   let expected_chosen: option[string] = match expected {
     none() => none(),
     some(raw) => match st.resolve(raw) {
-      iv_fn(params, _) | iv_poly_fn(_, _, params, _) => match params {
+      iv_fn(params, _, _) | iv_poly_fn(_, _, params, _, _) => match params {
         nil() => none(),
         cons(raw_first, _) => {
           let first = st.resolve(raw_first);
@@ -435,7 +435,7 @@ fn typed_fn_sig(self: context@compiler/check/context, e: expr@compiler/source, n
   };
   let shown = name.unlabelled@compiler/source();
   s.check_is_a_plain_value(e.at, shown);
-  let fn_ast_ty = t_fn@compiler/source(params: s.params, ret: s.ret);
+  let fn_ast_ty = t_fn@compiler/source(params: s.params, ret: s.ret, modes: s.modes());
   let filled = self.sig_bindings(e.at, shown, s, fn_ast_ty, explicit, expected, st);
   let inst_fn_ty = fn_ast_ty.substituted_itype(filled.bindings);
   let type_args = itype_args_for(s.type_params, filled.bindings);
@@ -490,39 +490,50 @@ fn check_no_mut_captures(self: context@compiler/check/context, at: pos@compiler/
   }
 }
 
+fn names_passed_mut(self: list[string], modes: list[param_mode@compiler/source], index: i64) -> list[string] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.names_passed_mut(modes, index + 1);
+      if modes.mode_at@compiler/source(index) == mode_mut@compiler/source() { cons(head: head, tail: rest) } else { rest }
+    }
+  }
+}
+
 fn typed_closure(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source, params: list[string], body: expr@compiler/source,
   captures: list[string], expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match expected {
     none() => closure_needs_type(e.at),
     some(want) => match st.resolve(want) {
-      iv_fn(param_types, ret) =>
+      iv_fn(param_types, ret, modes) =>
         if param_types.len() != params.len() {
           fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), but '"
             ++ st.itype_name@compiler/check/func/unify(want) ++ "' expects " ++ param_types.len().to_text())
         } else {
-          let inside = self with { returning: none(), mut_locals: empty_map(), owner: self.owner with { consts: [] } };
+          let inside = self with { returning: none(), mut_locals: params.names_passed_mut(modes, 0).mutable_locals@compiler/check/context(),
+            owner: self.owner with { consts: [] } };
           self.check_no_mut_captures(e.at, captures);
           let held = captures.capture_types(env);
           let typed_body = inside.typed_expr(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())), body,
             ret.i_expecting(), st);
           let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
           let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
-          let fn_type = iv_fn@compiler/check/context(params: param_types, ret: ret);
+          let fn_type = iv_fn@compiler/check/context(params: param_types, ret: ret, modes: modes);
           typed@compiler/check/context(type: fn_type,
             value: e.p_rebuilt(pe_closure(name: name, type_args: self.owner.type_params.params_as_types@compiler/check/context(),
               fn_type: fn_type, captures: captures.p_captures(held, e))),
             state: unified with { closures: cons(head: closure_found@compiler/check/context(name: name, type_params: self.owner.type_params, params: params ++ captures,
-              param_types: param_types ++ held, ret: ret, body: typed_body.value, captures: held.len() > 0),
+              param_types: param_types ++ held, modes: modes, ret: ret, body: typed_body.value, captures: held.len() > 0),
               tail: unified.closures) })
         },
-      iv_poly_fn(tp, cs, param_types, ret) =>
+      iv_poly_fn(tp, cs, param_types, ret, modes) =>
         if param_types.len() != params.len() {
           fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), but '"
             ++ st.itype_name@compiler/check/func/unify(want) ++ "' expects " ++ param_types.len().to_text())
         } else {
           let inside = self.with_constraints(self.constraints ++ cs) with {
             returning: none(),
-            mut_locals: empty_map(),
+            mut_locals: params.names_passed_mut(modes, 0).mutable_locals@compiler/check/context(),
             owner: self.owner with { type_params: self.owner.type_params ++ tp, consts: [] }
           };
           self.check_no_mut_captures(e.at, captures);
@@ -531,12 +542,12 @@ fn typed_closure(self: context@compiler/check/context, env: ordered_map@std/coll
             ret.i_expecting(), st);
           let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
           let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
-          let fn_type = iv_poly_fn@compiler/check/context(type_params: tp, constraints: cs, params: param_types, ret: ret);
+          let fn_type = iv_poly_fn@compiler/check/context(type_params: tp, constraints: cs, params: param_types, ret: ret, modes: modes);
           typed@compiler/check/context(type: fn_type,
             value: e.p_rebuilt(pe_closure(name: name, type_args: self.owner.type_params.params_as_types@compiler/check/context(),
               fn_type: fn_type, captures: captures.p_captures(held, e))),
             state: unified with { closures: cons(head: closure_found@compiler/check/context(name: name, type_params: self.owner.type_params ++ tp, params: params ++ captures,
-              param_types: param_types ++ held, ret: ret, body: typed_body.value, captures: held.len() > 0),
+              param_types: param_types ++ held, modes: modes, ret: ret, body: typed_body.value, captures: held.len() > 0),
               tail: unified.closures) })
         },
       iv_var(_) | iv_record(..) | iv_union(..) | iv_vec(_) | iv_tuple(_) | iv_fixed(_) => closure_needs_type(e.at)
@@ -609,17 +620,20 @@ fn finish_indirect_call(self: context@compiler/check/context, env: ordered_map@s
       typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(pe_hole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    iv_fn(param_types, ret_type) =>
+    iv_fn(param_types, ret_type, modes) =>
       if args.len() != param_types.len() {
         fail@compiler/report(e.at, "function of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' takes "
           ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text())
       } else {
-        let checked = self.typed_indirect_args(env, args, param_types, st);
+        let shown = st.itype_name@compiler/check/func/unify(rt);
+        let targets = self.mut_targets(env, shown, args, modes, false, 0);
+        targets.check_passed_once(shown, args);
+        let checked = self.typed_indirect_args(env, args.mapped(|a| a.without_mut()), param_types, st);
         typed@compiler/check/context(type: checked.state.resolve(ret_type),
-          value: e.p_rebuilt(pe_call_indirect(callee: callee_typed.value, args: checked.value, ret: ret_type)),
-          state: checked.state)
+          value: e.p_rebuilt(pe_call_indirect(callee: callee_typed.value, args: checked.value.with_mut_args(targets, 0), ret: ret_type)),
+          state: checked.state.with_targets_assigned(targets))
       },
-    iv_poly_fn(tp, cs, param_types, ret_type) =>
+    iv_poly_fn(tp, cs, param_types, ret_type, modes) =>
       if args.len() != param_types.len() {
         fail@compiler/report(e.at, "function of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' takes "
           ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text())
@@ -629,12 +643,15 @@ fn finish_indirect_call(self: context@compiler/check/context, env: ordered_map@s
           empty_ordered_map@std/collections/ordered_map());
         let inst_params = param_types.mapped(|pt| pt.itype_substituted(filled.bindings));
         let inst_ret = ret_type.itype_substituted(filled.bindings);
-        let checked = self.typed_indirect_args(env, args, inst_params, filled.state);
+        let shown = st.itype_name@compiler/check/func/unify(rt);
+        let targets = self.mut_targets(env, shown, args, modes, false, 0);
+        targets.check_passed_once(shown, args);
+        let checked = self.typed_indirect_args(env, args.mapped(|a| a.without_mut()), inst_params, filled.state);
         let type_args = itype_args_for(tp, filled.bindings);
         typed@compiler/check/context(type: checked.state.resolve(inst_ret),
           value: e.p_rebuilt(pe_call_poly(ctx: self, callee: callee_typed.value, fn_type: rt, type_args: type_args,
-            args: checked.value, ret: inst_ret)),
-          state: checked.state)
+            args: checked.value.with_mut_args(targets, 0), ret: inst_ret)),
+          state: checked.state.with_targets_assigned(targets))
       },
     iv_fixed(t) =>
       if t.is_never@compiler/check/context() {
@@ -686,13 +703,19 @@ fn typed_function_call(self: context@compiler/check/context, env: ordered_map@st
           fail@compiler/report(e.at, "'" ++ shown ++ "' requires explicit type arguments, as in " ++ shown ++ "[...](...)")
         };
         self.check_const_args(shown, value.passing, given);
+        let dotted = match first {
+          some(_) => true,
+          none() => false
+        };
+        let targets = self.mut_targets(env, shown, given, value.modes(), dotted, 0);
+        targets.check_passed_once(shown, given);
         let filled = self.call_bindings(e.at, shown, value, explicit, expected, st);
-        let checked = self.typed_args_after(env, shown, given, value.params, filled.bindings, first, filled.state);
+        let checked = self.typed_args_after(env, shown, given.mapped(|a| a.without_mut()), value.params, filled.bindings, first, filled.state);
         let type_args = itype_args_for(value.type_params, filled.bindings);
         typed@compiler/check/context(type: checked.state.resolve(value.ret.substituted_itype(filled.bindings)),
           value: e.p_rebuilt(pe_call(ctx: self, name: name, shown: shown, sig: value,
-            type_args: type_args, args: checked.value)),
-          state: checked.state)
+            type_args: type_args, args: checked.value.with_mut_args(targets, 0))),
+          state: checked.state.with_targets_assigned(targets))
       }
     }
   }
@@ -924,7 +947,7 @@ fn is_checked_p_var(self: p_expr@compiler/check/context) -> bool {
       | pe_fn(..) | pe_closure(..) | pe_call_indirect(..) | pe_call_poly(..)
       | pe_make(..) | pe_block(..) | pe_get(..) | pe_region(..)
       | pe_switch(..) | pe_shape(..) | pe_try(..)
-      | pe_keep(..) | pe_ambient(_) | pe_with(..) | pe_set(..) | pe_hole(_) => false
+      | pe_keep(..) | pe_ambient(_) | pe_with(..) | pe_set(..) | pe_mut_arg(..) | pe_hole(_) => false
   }
 }
 
@@ -1021,7 +1044,7 @@ fn is_written_update(self: expr@compiler/source) -> bool {
     e_update(_, _, written) => written,
     e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
       | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_field(..) | e_match(..)
-      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) => false
+      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => false
   }
 }
 
@@ -1164,7 +1187,7 @@ fn typed_match(self: context@compiler/check/context, env: ordered_map@std/collec
       e_tuple(items) => self.typed_tuple_match(env, e, scrutinee, items, arms, expected, st),
       e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_update(..) | e_field(..)
-        | e_match(..) | e_block(_) | e_region(_) | e_list(..) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) => {
+        | e_match(..) | e_block(_) | e_region(_) | e_list(..) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => {
         let s = self.typed_expr(env, scrutinee, none(), st);
         self.finish_match(env, e, scrutinee, s, arms, expected, s.state)
       }

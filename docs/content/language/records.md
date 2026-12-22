@@ -45,7 +45,7 @@ fn main() -> i64 {
 
 ### Changing a field
 
-A name declared with `let mut` or an `ambient mut` can have one field given a new value with `p.x = v`, or a field of a nested record with `p.a.b = v`. It means the same as giving the name a whole new record with that field changed, so a copy made earlier keeps its old value. When nothing else uses the old record, the field is written in place.
+A name declared with `let mut`, an `ambient mut` or a [`&mut` parameter]({{< relref "/language/functions#mut-parameters" >}}) can have one field given a new value with `p.x = v`, or a field of a nested record with `p.a.b = v`. It means the same as giving the name a whole new record with that field changed, so a copy made earlier keeps its old value. When nothing else uses the old record, the field is written in place.
 
 ```qdx
 record inner { b: i64, c: i64 }
@@ -65,7 +65,7 @@ fn main() -> i64 {
 10 30 1
 ```
 
-- **Rules.** The name must be a `let mut` or an `ambient mut`, every name along the path must be a field of a record, and the new value must have the field's type. A field of an [opaque record]({{< relref "/language/modules#opaque-types" >}}) can be assigned only in the directory that declares it.
+- **Rules.** The name must be a `let mut`, an `ambient mut` or a `&mut` parameter, every name along the path must be a field of a record, and the new value must have the field's type. A field of an [opaque record]({{< relref "/language/modules#opaque-types" >}}) can be assigned only in the directory that declares it.
 - **Updating.** As with `name = expr`, there is no `+=`, `-=` or `++`.
 
 ## Unions and match

@@ -238,7 +238,7 @@ fn main() -> i64 {
 - **Shadowing.** A later `let` or `let mut` of the same name hides it as it hides any name, and may give it another type. A `match` arm that binds the name hides it too, so assigning to it inside that arm is refused.
 - **Updating.** There is no `+=`, `-=` or `++`, so an update is written out in full, as in `total = total + 1`.
 - **Fields.** When the name holds a record, `p.x = v` gives one field a new value and `p.a.b = v` one field of a nested record, as described under [records]({{< relref "/language/records#changing-a-field" >}}).
-- **Calls.** Passing the name to a function passes its value at that moment. No function can assign a name its caller declared, so a change stays inside the function that declared it.
+- **Calls.** Passing the name to a function passes its value at that moment. Only a call that passes it as `&mut name` to a [`&mut` parameter](#mut-parameters) gives it a new value, so any other change stays inside the function that declared it.
 - **Closures.** A closure cannot capture a `let mut` name, because a closure keeps the values it captures and this one may still change.
 
 ```qdx
@@ -266,6 +266,44 @@ fn main() -> i64 {
 ```
 
 A value that changes as calls go down and come back, such as a counter the whole program shares, is an [`ambient mut`]({{< relref "/language/ambients" >}}) instead.
+
+## `&mut` parameters
+
+A parameter whose type is written `&mut T` can be given a new value, or have a field assigned, inside the function, and the caller sees the new value when the call returns. The caller writes `&mut` and the name of a `let mut`, an `ambient mut` or its own `&mut` parameter. A call with a dot passes the value before the dot without `&mut`, so `p.move_by(1, 2)` changes `p`.
+
+```qdx
+record player { name: string, x: i64, y: i64 }
+
+fn move_by(self: &mut player, dx: i64, dy: i64) -> () {
+  self.x = self.x + dx;
+  self.y = self.y + dy;
+}
+
+fn bumped(n: &mut i64, by: i64) -> i64 {
+  n = n + by;
+  n * 10
+}
+
+fn main() -> i64 {
+  let mut p = player(name: "mira", x: 1, y: 2);
+  let kept = p;
+  p.move_by(10, 20);
+  let mut n = 3;
+  let r = bumped(&mut n, 4);
+  print("{} {} {} {} {}", p.x, p.y, kept.x, n, r)
+}
+```
+
+```output
+11 22 1 7 70
+```
+
+- **Value semantics.** `p.move_by(1, 2)` means exactly what `p = p.moved_by(1, 2)` would, so a copy taken earlier, such as `kept`, keeps its old value. Nothing else can see the change while it happens.
+- **One access at a time.** A call that passes `&mut v` may not pass `v` in any other argument, so `f(&mut v, v)` is refused.
+- **Part of the type.** The mode is part of the function's type, as in `fn(&mut player, i64, i64) -> ()`, and of a `trait` function's signature. A closure takes its modes from the type it is given, and its `&mut` parameters can be assigned like any other.
+- **Where it is written.** `&mut` is written only before the type of a parameter, in a function type and before the name a call passes. A record field cannot be `&mut`, and neither can a parameter that is also `const`, `template` or `..`.
+- **Cost.** The value is passed in registers and the changed value comes back in registers, as an [`ambient mut`]({{< relref "/language/ambients" >}}) does, so no value is placed in memory to be passed by its address.
+- **Errors.** A change made before a `?` returns an error goes back to the caller with the error.
 
 ## if
 

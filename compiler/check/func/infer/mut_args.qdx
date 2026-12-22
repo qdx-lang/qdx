@@ -1,0 +1,102 @@
+record mut_target { index: i64, name: string, written: string, is_ambient: bool, type: itype@compiler/check/context }
+
+fn passed_name(self: expr@compiler/source, receiver: bool) -> option[string] {
+  match self.kind {
+    e_mut(name) => some(value: name),
+    e_var(name) => if receiver { some(value: name) } else { none() },
+    e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_update(..) | e_field(..) | e_match(..)
+      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) => none()
+  }
+}
+
+fn is_mut_written(self: expr@compiler/source) -> bool { self.passed_name(false) != none() }
+
+fn without_mut(self: expr@compiler/source) -> expr@compiler/source {
+  match self.passed_name(false) {
+    some(name) => self with { kind: e_var@compiler/source(name: name) },
+    none() => self
+  }
+}
+
+fn mut_target_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
+  at: pos@compiler/source, name: string, index: i64) -> mut_target {
+  let refused = "'" ++ name.bare_name@compiler/source() ++ "' is passed '&mut', so it must be a 'let mut', an 'ambient mut' or a '&mut' parameter";
+  match env.value_of(name) {
+    some(type) =>
+      if self.is_mutable_local(name) {
+        mut_target(index: index, name: name, written: self.written_local(name), is_ambient: false, type: type)
+      } else { fail@compiler/report(at, refused) },
+    none() => match self.ambient_named(name) {
+      some(decl) =>
+        if decl.is_mut { mut_target(index: index, name: name, written: decl.name, is_ambient: true, type: decl.type.to_itype()) }
+        else { fail@compiler/report(at, refused) },
+      none() => fail@compiler/report(at, refused)
+    }
+  }
+}
+
+fn mut_targets(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
+  shown: string, args: list[expr@compiler/source], modes: list[param_mode@compiler/source], dotted: bool, index: i64) -> list[mut_target] {
+  match args {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = self.mut_targets(env, shown, tail, modes, dotted, index + 1);
+      let place = "argument " ++ (index + 1).to_text() ++ " of '" ++ shown ++ "'";
+      if modes.mode_at@compiler/source(index) == mode_mut@compiler/source() {
+        match head.passed_name(dotted and index == 0) {
+          some(name) => cons(head: self.mut_target_of(env, head.at, name, index), tail: rest),
+          none() =>
+            if dotted and index == 0 {
+              fail@compiler/report(head.at, "'" ++ shown ++ "' changes its 'self', so it is called on a 'let mut', an 'ambient mut' "
+                ++ "or a '&mut' parameter")
+            } else { fail@compiler/report(head.at, place ++ " is '&mut', so it is written '&mut' and a name, as in '&mut p'") }
+        }
+      } else if head.is_mut_written() {
+        fail@compiler/report(head.at, place ++ " is not '&mut', so it is passed without '&mut'")
+      } else { rest }
+    }
+  }
+}
+
+fn names_passed(self: list[expr@compiler/source], name: string) -> list[expr@compiler/source] {
+  self.filtered(|a| match a.kind {
+    e_var(n) | e_mut(n) => n == name,
+    e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
+      | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_update(..) | e_field(..) | e_match(..)
+      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) => false
+  })
+}
+
+fn check_passed_once(self: list[mut_target], shown: string, args: list[expr@compiler/source]) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => match args.names_passed(head.name) {
+      cons(_, again) => match again {
+        cons(second, _) => fail@compiler/report(second.at, "'" ++ head.name.bare_name@compiler/source() ++ "' is passed '&mut' to '"
+          ++ shown ++ "', so it cannot be passed again in the same call"),
+        nil() => tail.check_passed_once(shown, args)
+      },
+      nil() => tail.check_passed_once(shown, args)
+    }
+  }
+}
+
+fn with_mut_args(self: list[p_expr@compiler/check/context], targets: list[mut_target], index: i64) -> list[p_expr@compiler/check/context] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let rest = tail.with_mut_args(targets, index + 1);
+      match targets.filtered(|t| t.index == index) {
+        cons(target, _) => cons(head: p_expr@compiler/check/context(at: head.at,
+          kind: pe_mut_arg(name: target.written, is_ambient: target.is_ambient, type: target.type)), tail: rest),
+        nil() => cons(head: head, tail: rest)
+      }
+    }
+  }
+}
+
+fn with_targets_assigned(self: solver@compiler/check/context, targets: list[mut_target]) -> solver@compiler/check/context {
+  targets.filtered(|t| not t.is_ambient).folded(self, |st, t|
+    st with { assigned: cons(head: assigned_local@compiler/check/context(name: t.written, type: st.resolve(t.type)), tail: st.assigned) })
+}
