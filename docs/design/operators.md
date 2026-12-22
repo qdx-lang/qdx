@@ -4,9 +4,9 @@ Status: approved, 23 December 2026. Comes before `f128` in `floats.md`, whose op
 
 ## Problem
 
-An operator works only on machine numbers and SIMD vectors. `f128`, a big integer, a complex number or a duration has no `+`, so code written once for every float cannot include `f128`, and a library type spells its arithmetic as calls. Comparisons already solve this for their own operators, since `==` and `<` on a type other than a machine number call its `equals` or `order` from `equatable` and `ordered`.
+An operator works only on machine numbers and SIMD vectors. `f128`, a big integer, a complex number or a duration has no `+`, so code written once for every float cannot include `f128`, and a library type spells its arithmetic as calls. Comparisons have a path of their own, since `==` and `<` on a type other than a machine number call its `equals` or `order` from `equatable` and `ordered` in `std/cmp`, and `==` falls back to `order` when `equals` is missing. Two paths for one idea is one more thing to learn and to keep consistent, so comparisons move into the same system as the other operators, and the fallback goes.
 
-The other operators need the same, with one difference. The right side and the result may have types other than the left side's, as in `instant - instant` giving a `duration` or `vector * f64` beside `vector * vector`. A trait cannot say that today, because a trait takes no type parameters and a type has at most one `impl` of it.
+Every operator needs one more thing. The right side and the result may have types other than the left side's, as in `instant - instant` giving a `duration` or `vector * f64` beside `vector * vector`. A trait cannot say that today, because a trait takes no type parameters and a type has at most one `impl` of it.
 
 ## Goal
 
@@ -40,10 +40,12 @@ impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vec
 
 ## Operators
 
-`std/ops` holds one trait for each operator. Its function keeps the name the compiler uses today for operators on a type parameter.
+`std/ops` holds one trait for each operator, or for each pair of operators that one function answers. Its function keeps the name the compiler or `std/cmp` uses today. `std/cmp` goes, and its `impl`s for the machine types move to `std/ops`.
 
 | Operator | Trait | Function |
 | --- | --- | --- |
+| `a == b`, `a != b` | `equality[R = self]` | `equals(self, other: R) -> bool` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `ordering[R = self]` | `order(self, other: R) -> i64` |
 | `a + b` | `addition[R = self, out O = self]` | `add(self, other: R) -> O` |
 | `a - b` | `subtraction[R = self, out O = self]` | `sub(self, other: R) -> O` |
 | `a * b` | `multiplication[R = self, out O = self]` | `mul(self, other: R) -> O` |
@@ -58,18 +60,21 @@ impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vec
 | `a >> b` | `right_shift[R = i64, out O = self]` | `shift_right(self, other: R) -> O` |
 | `a >>> b` | `zero_right_shift[R = i64, out O = self]` | `shift_right_zero(self, other: R) -> O` |
 
-- **The rule.** An operator whose left side is a machine number or a SIMD vector, with a right side that the instruction takes, is that instruction, as today. Any other operator calls its trait's function for the type of its left side and the type of its right side, with the left side first. Its result has the trait's output type.
+- **The rule.** An operator whose sides are values the compiler handles itself is its instruction or routine, as today. Those are the machine numbers and SIMD vectors for every operator they take, and `bool`, `char`, `bytes` and `string` for the comparisons. Any other operator calls its trait's function for the type of its left side and the type of its right side, with the left side first. Its result has the trait's output type.
+- **Comparisons.** `a == b` is `a.equals(b)` and `a != b` is `not a.equals(b)`. `a < b` is `a.order(b) < 0`, and `<=`, `>` and `>=` compare the same result with 0. `==` never falls back to `order`, so a type without `equality` has no `==` even when it has `ordering`.
 - **Type parameters.** An operator on a `T` takes the `impl` that a constraint on `T` names, such as `T: addition`. A closed trait still gives its members' operators, so `T: integer` keeps `+` as an instruction in each copy.
 - **Machine numbers.** `std/ops` gives the machine types their `impl`s, written with the machine operator itself, as in `impl[T: number] addition for T { fn add(self: T, other: T) -> T { self + other } }`. A function with `T: addition` then takes `i64` as well as `f128`.
-- **No derived operators.** The thirteen traits have no derived functions, so a record gets `+` only from an `impl` its directory writes. Adding two values field by field is right for a vector and wrong for an `instant`, so the type's writer decides.
+- **Derived comparisons.** `equality` and `ordering` keep the derived bodies `std/cmp` has today, comparing field by field and ordering by case first, so every record and union without its own `impl` has `==` and `<` when its fields do. `compared as f` and `ordered as f` on an opaque type stay, and give it `equality`, or both traits, through `f`.
+- **No derived arithmetic.** The thirteen arithmetic and bit traits have no derived functions, so a record gets `+` only from an `impl` its directory writes. Comparing two values field by field is right for every type, while adding them field by field is right for a vector and wrong for an `instant`, so the type's writer decides.
 - **Modes.** The operator passes its sides as the function's parameters say, so under `O1` an `add(self: &T, other: &T) -> T` borrows both and one taking `T` moves them.
-- **What stays apart.** `==` and the other comparisons stay with `equatable` and `ordered`. `++`, `and`, `or`, `not`, `?` and `.` cannot be given to another type.
+- **What stays apart.** `++`, `and`, `or`, `not`, `?` and `.` cannot be given to another type.
 - **Loading.** An operator that calls a function loads `std/ops`, and the directory that holds the `impl` is loaded by the placement rule, since it declares the trait or one of the types.
 - **Errors.** Each error is one sentence, as in "'point' has no impl of 'addition' with a right side of 'point', so '+' cannot add two of them".
 
 ## Interaction with existing features
 
 - **`f128`.** The compiler knows the type, its literals and its 16 bytes in the low half of a `ymm` register, and nothing about its arithmetic. Its operators are `impl`s in `std/ops`, beside the traits since `f128` and its operands are built in, calling the functions of `std/math/f128`. `f128` joins `float` and `number`, so a generic float body copied for `f128` calls those functions where it calls instructions for `f64`.
+- **The names `equatable` and `ordered`.** They become `equality` and `ordering` everywhere, as in `map[K: equality + hashed, V]`, and no old name is kept. A type's `hashed` still has to agree with its `equality` with itself, which a right side of another type does not touch.
 - **Big integers and other library numbers.** `natural` in `std/math` gets `+`, `-` and `*` from `impl`s in its own directory.
 - **Plain calls stay.** `a.add(b)` and `a + b` call the same function, and the error for a type without the trait shows both.
 - **`compiler/ir/unique`.** An operator call is an ordinary call, so in-place updates and inlining treat it as any other.
@@ -77,5 +82,5 @@ impl multiplication[vector, vector] for vector { fn mul(self: vector, other: vec
 ## Order of work
 
 1. **Trait parameters.** Parse parameters, `out` and defaults on traits, and arguments on `impl`s, constraints and `needs`, filling left-out arguments from the defaults. Key `impl`s by trait, `self` type and inputs, choose an `impl` by argument types including the literal rule, and check placement and uniqueness. Check derived bodies with the trait's parameters, unroll them for the inputs a use asks for, refuse a derived trait with an `out` parameter that has no default, and let `others` pass an `impl`'s arguments. Hash the parameters into interfaces. Cases for each rule and error, and `docs/content/language/generics.md`.
-2. **Operators.** Add `std/ops` with the thirteen traits and the `impl`s for machine numbers and SIMD vectors, apply the rule in the checker for concrete types and type parameters in place of today's lookup by name, and document it in `docs/content/language/operators.md` and `docs/content/internals/reasons.md`.
+2. **Operators.** Add `std/ops` with the fifteen traits and the `impl`s for machine numbers, SIMD vectors, `bool`, `char`, `bytes` and `string`, and move `equatable` and `ordered` there as `equality` and `ordering`, removing `std/cmp`. Apply the rule in the checker for concrete types and type parameters, in place of today's lookup by name and of the comparison path with `compared_by` and its fallback to `order`. Rename every use in `std`, `compiler`, `tasks` and the docs, and document the rule in `docs/content/language/operators.md`, `docs/content/language/generics.md` and `docs/content/internals/reasons.md`.
 3. **Reseed** after each step, with the full suite and the coverage check.
