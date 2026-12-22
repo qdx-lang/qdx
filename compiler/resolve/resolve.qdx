@@ -1,4 +1,4 @@
-record place { module: string, public: bool }
+record place { module: string, public: bool, function: bool }
 
 record resolver {
   places: ordered_map@std/collections/ordered_map[string, place], builtins: map[string, bool], module: string, program_module: string, type_params: list[string],
@@ -46,7 +46,12 @@ fn is_public(self: program@compiler/source, identity: string) -> bool {
 
 fn placed(self: ordered_map@std/collections/ordered_map[string, place], at: pos@compiler/source, identity: string, public: bool)
   -> ordered_map@std/collections/ordered_map[string, place] {
-  self.with_entry(identity, place(module: at.file.module_of@compiler/source(), public: public))
+  self.with_entry(identity, place(module: at.file.module_of@compiler/source(), public: public, function: false))
+}
+
+fn function_placed(self: ordered_map@std/collections/ordered_map[string, place], at: pos@compiler/source, identity: string, public: bool)
+  -> ordered_map@std/collections/ordered_map[string, place] {
+  self.with_entry(identity, place(module: at.file.module_of@compiler/source(), public: public, function: true))
 }
 
 fn func_places(self: program@compiler/source, funcs: list[func@compiler/source], places: ordered_map@std/collections/ordered_map[string, place])
@@ -59,7 +64,7 @@ fn func_places(self: program@compiler/source, funcs: list[func@compiler/source],
         none() => head.name,
         some(_) => head.name.unlabelled@compiler/source()
       };
-      self.func_places(tail, places.placed(head.at, head.name, public).family_placed(head.at, in_family, public))
+      self.func_places(tail, places.function_placed(head.at, head.name, public).family_placed(head.at, in_family, public))
     }
   }
 }
@@ -73,7 +78,7 @@ fn family_placed(self: ordered_map@std/collections/ordered_map[string, place], a
       none() => false,
       some(value) => value.public
     };
-    self.placed(at, family, public or earlier)
+    self.function_placed(at, family, public or earlier)
   }
 }
 
@@ -146,7 +151,7 @@ fn trait_func_places(self: ordered_map@std/collections/ordered_map[string, place
   -> ordered_map@std/collections/ordered_map[string, place] {
   match funcs {
     nil() => self,
-    cons(head, tail) => self.placed(head.at, head.name, public).trait_func_places(tail, public)
+    cons(head, tail) => self.function_placed(head.at, head.name, public).trait_func_places(tail, public)
   }
 }
 
@@ -251,6 +256,51 @@ fn name_resolved(self: resolver, at: pos@compiler/source, name: string) -> strin
   }
 }
 
+fn function_place_in(self: resolver, identity: string, module: string) -> option[place] {
+  match self.place_in(identity, module) {
+    some(value) => if value.function { some(value: value) } else { none() },
+    none() => none()
+  }
+}
+
+fn listed_function(self: resolver, name: string) -> option[string] {
+  match self.prelude.value_of(name) {
+    some(mod) => {
+      let listed = mod.identity_in@compiler/source(self.program_module, name);
+      match self.function_place_in(listed, mod) {
+        some(value) => if value.public { some(value: listed) } else { none() },
+        none() => none()
+      }
+    },
+    none() => none()
+  }
+}
+
+fn dotted_resolved(self: resolver, at: pos@compiler/source, name: string) -> string {
+  if name.has_address@compiler/source() { self.addressed(at, name) }
+  else {
+    let own = self.module.identity_in@compiler/source(self.program_module, name);
+    if self.function_place_in(own, self.module) != none() { own }
+    else if self.is_builtin(name) { name }
+    else {
+      match self.listed_function(name) {
+        some(listed) => listed,
+        none() => {
+          self.refused_elsewhere(at, own);
+          own
+        }
+      }
+    }
+  }
+}
+test dotted_resolved_passes_over_a_type_of_the_same_name {
+  let at = pos@compiler/source(file: "app/a.qdx", line: 1, col: 1);
+  let typed = prelude_test_resolver("", "pub record print { x: i64 }", "");
+  let called = prelude_test_resolver("", "pub fn print(self: i64) -> i64 { self }", "");
+  typed.dotted_resolved(at, "print") == "print" and typed.name_resolved(at, "print") == "print@std/fmt"
+    and called.dotted_resolved(at, "print") == "print@std/fmt"
+}
+
 fn variable_resolved(self: resolver, at: pos@compiler/source, name: string, bound: list[string]) -> string {
   if bound.contains(name) { name } else { self.name_resolved(at, name) }
 }
@@ -269,7 +319,7 @@ fn resolved_by(self: expr@compiler/source, r: resolver, bound: list[string]) -> 
       { let mut updated = self; updated.kind = e_binary(op: r.op_resolved(at, op), left: left.resolved_by(r, bound), right: right.resolved_by(r, bound)); updated },
     e_call(name, type_args, args, dotted, lookup) => {
       let is_local = lookup.calls_local(dotted, name, bound);
-      let called = if is_local { name } else { r.name_resolved(at, name) };
+      let called = if is_local { name } else if dotted { r.dotted_resolved(at, name) } else { r.name_resolved(at, name) };
       let given = if is_local or dotted { args } else {
         match r.templates.value_of(called) {
           none() => args,
