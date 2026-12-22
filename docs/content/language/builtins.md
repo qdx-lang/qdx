@@ -18,6 +18,7 @@ These functions are provided by the compiler and safe to call anywhere. The ones
 | `b.slice(start: i64, end: i64)` | `bytes` | The bytes from `start` up to, not including, `end`. |
 | `x.rotate_right(count: i64)`, `x.rotate_left(count: i64)` | the type of `x` | The bits of `x` rotated by `count` modulo the width of its type, so a `u32` rotates 32 bits. |
 | `x.swap_bytes()` | the type of `x` | The bytes of `x` in reverse order, for every integer type from 16 bits up. |
+| `a.mul_high(b)` | the type of `a` | The upper 64 bits of the product of two `u64` or two `i64`, which `a * b` drops. |
 | `a.add_overflows(b)`, `a.sub_overflows(b)`, `a.mul_overflows(b)` | `bool` | Whether the operator would wrap in the type of `a` and `b`. |
 | `x.compare_with(y)`, `b.compare_with(other: bytes)` | `i64` | -1, 0 or 1 as the first sorts before, equal to or after the second, which is how `order` is written for every integer type and `bytes`. |
 
