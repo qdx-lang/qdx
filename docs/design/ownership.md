@@ -14,7 +14,7 @@ A tracing GC would break "nothing needs to find a register" in `docs/content/int
 
 Runtime speed is the goal. Where a choice trades the speed of the program against the effort of writing it or the time to compile it, speed wins.
 
-- **What a program means is checked one directory at a time.** Whether a call moves, borrows or is refused follows from the `pub` signatures of other directories and never from their bodies. Whole-program analysis may only make a program faster.
+- **What a program means is checked one directory at a time.** Whether a call moves, borrows or is refused follows from the `pub` signatures of other directories and never from their bodies. The one body that counts is a `const fn`'s, which its signature makes part of its interface (`const-fn.md`). Whole-program analysis may only make a program faster.
 - **Whole-program passes start from summaries.** Each function's summary is small, a pass reads summaries instead of walking every body again for each caller, and a change stops spreading where a summary stays the same. A more precise and more costly analysis is allowed when it measurably speeds up the program.
 - **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/language/regions.md` says today.
 - **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a copy that allocates is always written.
