@@ -2,7 +2,7 @@ fn declare_trait_funcs(self: map[string, symbol@compiler/check/context], trait: 
   funcs: list[trait_func@compiler/source]) -> map[string, symbol@compiler/check/context] {
   match funcs {
     nil() => self,
-    cons(head, tail) => self.declared_once@compiler/check/context(head.at, head.name, d_function@compiler/check/context(sig: head.trait_signature(trait.name)).plain())
+    cons(head, tail) => self.declared_once@compiler/check/context(head.at, head.name, d_function@compiler/check/context(sig: head.trait_signature(trait)).plain())
       .declare_trait_funcs(trait, tail)
   }
 }
@@ -16,17 +16,11 @@ pub fn declare_traits(self: map[string, symbol@compiler/check/context], traits: 
   }
 }
 
-pub fn trait_func_set(self: list[trait_decl@compiler/source], set: map[string, bool]) -> map[string, bool] {
+pub fn trait_func_set(self: list[trait_decl@compiler/source], set: map[string, list[trait_param@compiler/source]])
+  -> map[string, list[trait_param@compiler/source]] {
   match self {
     nil() => set,
-    cons(head, tail) => tail.trait_func_set(head.funcs.trait_funcs_into(set))
-  }
-}
-
-fn trait_funcs_into(self: list[trait_func@compiler/source], set: map[string, bool]) -> map[string, bool] {
-  match self {
-    nil() => set,
-    cons(head, tail) => tail.trait_funcs_into(set.with_entry(head.name, true))
+    cons(head, tail) => tail.trait_func_set(head.funcs.fold(set, |done, f| done.with_entry(f.name, head.params)))
   }
 }
 
@@ -94,12 +88,21 @@ fn check_impl_place(self: context@compiler/check/context, i: impl_decl@compiler/
   else {
     let trait_home = trait.at.file.module_of@compiler/source();
     match self.type_home(i.for_type) {
-      none() =>
-        if here == trait_home or here.is_language_module@compiler/source() { 0 }
-        else {
-          fail@compiler/report(i.at, "an impl of '" ++ i.trait ++ "' for '" ++ type_text
-            ++ "' belongs in the directory that declares '" ++ i.trait ++ "', because '" ++ type_text ++ "' is built in")
-        },
+      none() => match i.trait_args.first_where(|arg| self.type_home(arg) != none()) {
+        some(arg) =>
+          if here == trait_home or some(value: here) == self.type_home(arg) { 0 }
+          else {
+            fail@compiler/report(i.at, "an impl of '" ++ i.trait ++ "' for '" ++ type_text
+              ++ "' belongs in the directory that declares '" ++ i.trait ++ "' or the one that declares '" ++ arg.type_name()
+              ++ "', because '" ++ type_text ++ "' is built in and '" ++ arg.type_name() ++ "' is its first argument that is not")
+          },
+        none() =>
+          if here == trait_home or here.is_language_module@compiler/source() { 0 }
+          else {
+            fail@compiler/report(i.at, "an impl of '" ++ i.trait ++ "' for '" ++ type_text
+              ++ "' belongs in the directory that declares '" ++ i.trait ++ "', because '" ++ type_text ++ "' is built in")
+          }
+      },
       some(type_module) =>
         if here == trait_home or here == type_module { 0 }
         else {
@@ -214,8 +217,8 @@ fn check_impl_func(self: context@compiler/check/context, i: impl_decl@compiler/s
         none() => false,
         some(sig) => {
           let own = sig.type_params.after_count(in_type.len());
-          let b = cons(head: self_param@compiler/source, tail: wanted.type_params)
-            .bindings_of@compiler/source(cons(head: i.for_type, tail: own.as_params@compiler/check/derive()));
+          let b = cons(head: self_param@compiler/source, tail: trait.params.map(|p| p.name) ++ wanted.type_params)
+            .bindings_of@compiler/source(cons(head: i.for_type, tail: i.trait_args ++ own.as_params@compiler/check/derive()));
           let names = wanted.type_params.renaming@compiler/check/derive(own, empty_map());
           sig.type_params == in_type ++ own and own.len() == wanted.type_params.len()
             and sig.explicit_types == wanted.explicit_types
@@ -227,7 +230,8 @@ fn check_impl_func(self: context@compiler/check/context, i: impl_decl@compiler/s
       };
       if fits { 0 }
       else {
-        let b = [self_param@compiler/source].bindings_of@compiler/source([i.for_type]);
+        let b = cons(head: self_param@compiler/source, tail: trait.params.map(|p| p.name))
+          .bindings_of@compiler/source(cons(head: i.for_type, tail: i.trait_args));
         let place = if i.trait.is_derived_family@compiler/check/derive() { "' takes what its derived function takes, so it must be written fn " }
           else { "' in this impl must be written fn " };
         fail@compiler/report(at, "'" ++ part.written ++ place ++ part.written
@@ -249,15 +253,24 @@ fn check_impl_funcs(self: context@compiler/check/context, i: impl_decl@compiler/
   }
 }
 
-pub fn check_impls_distinct(self: list[impl_decl@compiler/source], seen: map[string, pos@compiler/source]) -> i64 {
+fn impl_inputs(self: impl_decl@compiler/source, traits: list[trait_decl@compiler/source]) -> list[ty@compiler/source] {
+  match traits.first_where(|t| t.name == self.trait) {
+    some(t) => t.params.input_args@compiler/source(self.trait_args),
+    none() => []
+  }
+}
+
+pub fn check_impls_distinct(self: list[impl_decl@compiler/source], traits: list[trait_decl@compiler/source], seen: map[string, pos@compiler/source]) -> i64 {
   match self {
     nil() => 0,
     cons(head, tail) => {
-      let key = head.trait.declared_impl_key@compiler/check/context(head.for_type);
+      let inputs = head.impl_inputs(traits);
+      let key = head.trait.declared_impl_key@compiler/check/context(head.for_type).with_inputs@compiler/source(inputs);
+      let with_inputs = if inputs == [] { "" } else { " with inputs " ++ inputs.map(|t| t.type_name()).join(", ") };
       match seen.value_of(key) {
         some(earlier) => fail@compiler/report(head.at, "'" ++ head.trait ++ "' already has an impl for '"
-          ++ head.for_type.type_name() ++ "' at " ++ position_text@compiler/report(earlier)),
-        none() => tail.check_impls_distinct(seen.with_entry(key, head.at))
+          ++ head.for_type.type_name() ++ "'" ++ with_inputs ++ " at " ++ position_text@compiler/report(earlier)),
+        none() => tail.check_impls_distinct(traits, seen.with_entry(key, head.at))
       }
     }
   }
@@ -273,10 +286,17 @@ pub fn impl_table(self: context@compiler/check/context, impls: list[impl_decl@co
         fail@compiler/report(head.at, "'" ++ head.trait.bare_name@compiler/source()
           ++ "' is a closed trait, so only the types listed where it is declared have it, and no impl can add one")
       };
+      let inputs = trait.params.input_args@compiler/source(head.trait_args);
+      match inputs.first_where(|t| t.is_type_param@compiler/check/context() and head.type_params.contains(t.type_name())) {
+        some(bare) => fail@compiler/report(head.at, "'" ++ bare.type_name() ++ "' is an input of '" ++ head.trait.bare_name@compiler/source()
+          ++ "' that can be any type, but an impl is chosen by the type of each input, so write a type such as box["
+          ++ bare.type_name() ++ "]"),
+        none() => 0
+      };
       self.check_impl_place(head, trait);
       self.check_impl_funcs(head, trait, head.funcs);
       head.check_every_func_given(trait.funcs);
-      self.impl_table(tail, table.with_entry(head.trait.declared_impl_key@compiler/check/context(head.for_type), head))
+      self.impl_table(tail, table.with_entry(head.trait.declared_impl_key@compiler/check/context(head.for_type).with_inputs@compiler/source(inputs), head))
     }
   }
 }

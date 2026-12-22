@@ -117,6 +117,41 @@ fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
+### Traits with type parameters
+
+A trait can take type parameters in brackets after its name, so one type can have it several times, once for each type its functions work with. A parameter written `out` is decided by the `impl` rather than by the call, and any parameter can give a default after `=`, written with `self` and the parameters before it.
+
+```qdx
+trait scaled[R, out O = self] {
+  fn scale(self, by: R) -> O
+}
+
+record pair { x: i64, y: i64 }
+
+impl scaled[i64] for pair {
+  fn scale(self: pair, by: i64) -> pair { pair(x: self.x * by, y: self.y * by) }
+}
+
+impl scaled[pair, i64] for pair {
+  fn scale(self: pair, by: pair) -> i64 { self.x * by.x + self.y * by.y }
+}
+
+fn twice[T: scaled[i64]](value: T) -> T { value.scale(2).scale(2) }
+
+fn main() -> i64 { twice(pair(x: 1, y: 2)).scale(pair(x: 1, y: 1)) }
+```
+
+```status
+12
+```
+
+- **Arguments.** An `impl` or a constraint writes the trait's arguments in order and may stop before any parameter that has a default, which then takes it, so `impl scaled[i64] for pair` is `impl scaled[i64, pair] for pair`. Once a parameter has a default, every parameter after it has one.
+- **Choosing the impl.** The arguments that are not `out` are the inputs, and a call takes the `impl` whose inputs are the types of its arguments, so `p.scale(2)` and `p.scale(q)` above call different functions, and the result has the type the chosen `impl` gives its `out` parameter. Two `impl`s for one type with the same inputs are refused.
+- **Literals.** A literal whose type is not decided yet takes the type of the one `impl` its kind of literal fits, as `2` takes `i64` above. When it fits more than one, the call is refused until the literal has a type.
+- **Inputs have a shape.** An `impl` is chosen by the type of each input, so an input written as one of the `impl`'s own type parameters, which could be any type, is refused.
+- **Constraints.** `T: scaled[i64]` lets the body call `scale` on a `T` with an `i64` and gives the result the type `T`, its default. Each call to the generic function needs that `impl` for the type it is given.
+- **Placement.** When the `self` type is built in, the `impl` lives beside the trait or in the directory that declares the first of the trait's arguments that is not built in.
+
 ### Closed traits
 
 A closed trait lists its types after `=` and has no functions, as Go's type sets do. Every listed type has it with nothing more written, and no `impl` can give it to another type.

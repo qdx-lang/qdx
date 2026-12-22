@@ -4,7 +4,7 @@ fn parse_trait_func(self: type_names, tokens: list[token@compiler/lex], public: 
   -> parsed[trait_func@compiler/source] {
   let name = tokens.expect_kw("fn").expect_ident();
   let type_params = self.parse_type_params(name.rest);
-  let inner = self.with_type_params(cons(head: self_param@compiler/source, tail: type_params.values));
+  let inner = self.with_type_params(cons(head: self_param@compiler/source, tail: self.params ++ type_params.values));
   let params = inner.parse_typed_names(type_params.rest.expect_sym("("), ")");
   params.value.refuse_templates();
   let ret = inner.parse_type(params.rest.expect_sym("->"));
@@ -40,15 +40,41 @@ fn trait_funcs_loop(self: type_names, tokens: list[token@compiler/lex], public: 
 fn parse_trait(self: type_names, tokens: list[token@compiler/lex], public: bool)
   -> parsed[trait_decl@compiler/source] {
   let name = tokens.after().expect_ident();
-  if name.rest.is_sym("=") {
-    let members = self.member_types(name.rest.after());
+  let params = if name.rest.is_sym("[") { self.trait_params_loop(name.rest.after(), []) }
+    else { parsed(value: [], rest: name.rest) };
+  if params.rest.is_sym("=") {
+    if params.value.len() > 0 {
+      fail@compiler/report(tokens.first().at, "'" ++ name.value ++ "' is a closed trait, so it lists its types and takes no type parameters")
+    };
+    let members = self.member_types(params.rest.after());
     parsed(value: trait_decl(at: tokens.first().at, name: self.identity_here(name.value, public),
       params: [], funcs: [], members: members.value), rest: members.rest)
   } else {
-    let funcs = self.trait_funcs_loop(name.rest.expect_sym("{"), public);
+    let inside = self.with_type_params(params.value.map(|p| p.name));
+    let funcs = inside.trait_funcs_loop(params.rest.expect_sym("{"), public);
     parsed(value: trait_decl(at: tokens.first().at, name: self.identity_here(name.value, public),
-      params: [], funcs: funcs.value, members: []), rest: funcs.rest)
+      params: params.value, funcs: funcs.value, members: []), rest: funcs.rest)
   }
+}
+
+const out_word = "out"
+
+fn trait_params_loop(self: type_names, tokens: list[token@compiler/lex], before: list[trait_param@compiler/source])
+  -> parsed[list[trait_param@compiler/source]] {
+  let output = tokens.is_word(out_word) and tokens.after().first().ident_of().len() > 0;
+  let named = (if output { tokens.after() } else { tokens }).expect_ident();
+  let earlier = cons(head: self_param@compiler/source, tail: before.map(|p| p.name));
+  let default = if named.rest.is_sym("=") {
+    let t = self.with_type_params(earlier).parse_type(named.rest.after());
+    parsed(value: some(value: t.value), rest: t.rest)
+  } else { parsed(value: none(), rest: named.rest) };
+  if default.value == none() and before.any(|p| p.default != none()) {
+    fail@compiler/report(tokens.first().at, "'" ++ named.value
+      ++ "' follows a type parameter with a default, so it needs a default too")
+  };
+  let done = before ++ [trait_param@compiler/source(name: named.value, output: output, default: default.value)];
+  if default.rest.is_sym(",") { self.trait_params_loop(default.rest.after(), done) }
+  else { parsed(value: done, rest: default.rest.expect_sym("]")) }
 }
 
 fn member_types(self: type_names, tokens: list[token@compiler/lex]) -> parsed[list[ty@compiler/source]] {

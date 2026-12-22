@@ -1,0 +1,132 @@
+record trait_choice { trait: string, args: list[ty@compiler/source] }
+
+fn self_trait_choice(self: signature@compiler/check/builtins) -> option[trait_choice] {
+  match self.constraints {
+    nil() => none(),
+    cons(own, _) =>
+      if own.param == self_param@compiler/source and own.args != [] { some(value: trait_choice(trait: own.trait, args: own.args)) }
+      else { none() }
+  }
+}
+
+fn itype_shape(self: itype@compiler/check/context) -> option[ty@compiler/source] {
+  match self {
+    iv_fixed(t) => some(value: t.without_type_args()),
+    iv_record(name, _) => some(value: t_record@compiler/source(name: name, args: [])),
+    iv_union(name, _) => some(value: t_union@compiler/source(name: name, args: [])),
+    iv_vec(_) => some(value: t_vec@compiler/source(elem: t_never@compiler/source())),
+    iv_var(_) | iv_fn(..) | iv_poly_fn(..) | iv_tuple(_) => none()
+  }
+}
+
+fn itype_args(self: itype@compiler/check/context) -> list[itype@compiler/check/context] {
+  match self {
+    iv_record(_, args) | iv_union(_, args) => args,
+    iv_vec(elem) => [elem],
+    iv_fixed(_) | iv_var(_) | iv_fn(..) | iv_poly_fn(..) | iv_tuple(_) => []
+  }
+}
+
+fn kind_fits(self: option[var_kind@compiler/check/context], t: ty@compiler/source) -> bool {
+  match self {
+    none() => true,
+    some(kind) => match kind {
+      vk_general() => true,
+      vk_number() => t.is_int_type() or t.is_float_type(),
+      vk_int() => t.is_int_type(),
+      vk_float() => t.is_float_type(),
+      vk_text() => t == t_string@compiler/source() or t == t_bytes@compiler/source(),
+      vk_char() => t == t_char@compiler/source() or t == t_int@compiler/source(kind: char_number@compiler/source())
+    }
+  }
+}
+
+fn input_fits(self: solver@compiler/check/context, wanted: itype@compiler/check/context, offered: ty@compiler/source) -> bool {
+  let now = self.resolve(wanted);
+  match now.itype_shape() {
+    some(shape) => shape == offered.without_type_args(),
+    none() => self.kind_of@compiler/check/func/unify(now).kind_fits(offered)
+  }
+}
+
+fn inputs_fit(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], offered: list[ty@compiler/source]) -> bool {
+  match wanted {
+    nil() => true,
+    cons(head, tail) => match offered {
+      nil() => false,
+      cons(first, later) => self.input_fits(head, first) and self.inputs_fit(tail, later)
+    }
+  }
+}
+
+record offered_args { args: list[ty@compiler/source], bindings: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context] }
+
+fn impls_offered(self: context@compiler/check/context, trait: string, own: itype@compiler/check/context) -> list[offered_args] {
+  match own.itype_shape() {
+    none() => [],
+    some(shape) =>
+      if shape.is_type_param@compiler/check/context() {
+        self.constraints.filter(|c| c.param == shape.type_name() and c.trait == trait)
+          .map(|c| offered_args(args: c.args, bindings: empty_ordered_map@std/collections/ordered_map()))
+      } else {
+        self.impls.entries().map(|entry| entry.value)
+          .filter(|i| i.trait == trait and i.for_type.without_type_args() == shape)
+          .map(|i| offered_args(args: i.trait_args,
+            bindings: i.for_type.params_in_order().zipped_itypes(own.itype_args(), empty_ordered_map@std/collections/ordered_map())))
+      }
+  }
+}
+
+fn zipped_itypes(self: list[string], args: list[itype@compiler/check/context],
+  done: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]) -> ordered_map@std/collections/ordered_map[string, itype@compiler/check/context] {
+  match self {
+    nil() => done,
+    cons(head, tail) => match args {
+      nil() => done,
+      cons(first, later) => tail.zipped_itypes(later, done.with_entry(head, first))
+    }
+  }
+}
+
+fn params_bound(self: list[string], bindings: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]) -> list[itype@compiler/check/context] {
+  self.map(|p| bindings.value_of(p).unwrap_or(iv_fixed@compiler/check/context(t: t_never@compiler/source())))
+}
+
+fn unified_args(self: solver@compiler/check/context, at: pos@compiler/source, wanted: list[itype@compiler/check/context], given: list[itype@compiler/check/context]) -> solver@compiler/check/context {
+  match wanted {
+    nil() => self,
+    cons(head, tail) => match given {
+      nil() => self,
+      cons(first, later) => self.unify_assign@compiler/check/func/unify(at, "type argument of the trait", head, first).unified_args(at, tail, later)
+    }
+  }
+}
+
+fn outputs_chosen(self: context@compiler/check/context, at: pos@compiler/source, shown: string, sig: signature@compiler/check/builtins,
+  bindings: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], st: solver@compiler/check/context) -> solver@compiler/check/context {
+  match sig.self_trait_choice() {
+    none() => st,
+    some(choice) => match self.trait_decl_named@compiler/check/derive(choice.trait) {
+      none() => st,
+      some(trait) => {
+        let names = trait.params.map(|p| p.name);
+        let own = st.resolve(bindings.value_of(self_param@compiler/source).unwrap_or(iv_fixed@compiler/check/context(t: t_never@compiler/source())));
+        let wanted_inputs = trait.params.input_args@compiler/source(names.params_bound(bindings));
+        let fitting = self.impls_offered(trait.name, own)
+          .filter(|o| st.inputs_fit(wanted_inputs, trait.params.input_args@compiler/source(o.args)));
+        let trait_shown = trait.name.bare_name@compiler/source();
+        match fitting {
+          nil() => st,
+          cons(only, others) =>
+            if others != [] {
+              let choices = fitting.map(|o| trait.params.input_args@compiler/source(o.args).map(|t| t.type_name()).join(", "));
+              fail@compiler/report(at, "'" ++ shown ++ "' fits the impls of '" ++ trait_shown ++ "' for " ++ choices.join(" and ")
+                ++ " alike, so give the argument a type")
+            } else {
+              st.unified_args(at, names.params_bound(bindings), only.args.map(|a| a.substituted_itype(only.bindings)))
+            }
+        }
+      }
+    }
+  }
+}

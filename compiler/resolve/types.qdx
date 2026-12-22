@@ -5,7 +5,49 @@ record type_entry { kind: type_kind, public: bool, module: string }
 record type_found { identity: string, kind: type_kind, public: bool, module: string }
 
 record type_resolver {
-  kinds: map[string, type_entry], module: string, program_module: string, prelude: map[string, string]
+  kinds: map[string, type_entry], module: string, program_module: string, prelude: map[string, string],
+  trait_params: map[string, list[trait_param@compiler/source]]
+}
+
+fn filled_args(self: type_resolver, at: pos@compiler/source, trait: string, written: list[ty@compiler/source], own: ty@compiler/source)
+  -> list[ty@compiler/source] {
+  let params = self.trait_params.value_of(trait).unwrap_or([]);
+  let shown = trait.bare_name@compiler/source();
+  if written.len() > params.len() {
+    fail@compiler/report(at, "'" ++ shown ++ "' takes " ++ params.len().to_text() ++ " type arguments, but "
+      ++ written.len().to_text() ++ " are written")
+  } else {
+    params.filled_from(at, shown, written, empty_map().with_entry(self_param@compiler/source, own))
+  }
+}
+
+fn filled_from(self: list[trait_param@compiler/source], at: pos@compiler/source, shown: string, written: list[ty@compiler/source],
+  bindings: map[string, ty@compiler/source]) -> list[ty@compiler/source] {
+  match self {
+    nil() => [],
+    cons(head, tail) => {
+      let arg = match written {
+        cons(given, _) => given,
+        nil() => match head.default {
+          some(default) => default.substituted(bindings),
+          none() => fail@compiler/report(at, "'" ++ shown ++ "' needs a type for '" ++ head.name
+            ++ "', which has no default, so write it as in " ++ shown ++ "[...]")
+        }
+      };
+      let later = match written {
+        cons(_, more) => more,
+        nil() => []
+      };
+      cons(head: arg, tail: tail.filled_from(at, shown, later, bindings.with_entry(head.name, arg)))
+    }
+  }
+}
+
+fn trait_params_table(self: type_resolver, traits: list[trait_decl@compiler/source]) -> map[string, list[trait_param@compiler/source]] {
+  traits.fold(empty_map(), |table, t| {
+    let here = self.in_type_module(t.at.file.module_of@compiler/source());
+    table.with_entry(t.name, t.params.map(|p| { let mut param = p; param.default = p.default.map(|d| here.resolve_type(t.at, d)); param }))
+  })
 }
 
 fn in_type_module(self: type_resolver, module: string) -> type_resolver {
@@ -125,17 +167,22 @@ fn resolve_trait(self: type_resolver, at: pos@compiler/source, raw: string) -> t
 }
 
 fn resolve_trait_refs(self: type_resolver, at: pos@compiler/source, refs: list[trait_ref@compiler/source]) -> list[trait_ref@compiler/source] {
-  refs.map(|r| trait_ref@compiler/source(name: self.resolve_trait(at, r.name).identity, args: r.args.map(|t| self.resolve_type(at, t))))
+  refs.map(|r| {
+    let identity = self.resolve_trait(at, r.name).identity;
+    trait_ref@compiler/source(name: identity,
+      args: self.filled_args(at, identity, r.args.map(|t| self.resolve_type(at, t)), t_param@compiler/source(name: self_param@compiler/source)))
+  })
 }
 
 fn resolve_constraints(self: type_resolver, at: pos@compiler/source,
   constraints: list[type_constraint@compiler/source]) -> list[type_constraint@compiler/source] {
   match constraints {
     nil() => [],
-    cons(head, tail) => cons(
-      head: type_constraint@compiler/source(param: head.param, trait: self.resolve_trait(at, head.trait).identity,
-        args: head.args.map(|t| self.resolve_type(at, t))),
-      tail: self.resolve_constraints(at, tail))
+    cons(head, tail) => {
+      let identity = self.resolve_trait(at, head.trait).identity;
+      let args = self.filled_args(at, identity, head.args.map(|t| self.resolve_type(at, t)), t_param@compiler/source(name: head.param));
+      cons(head: type_constraint@compiler/source(param: head.param, trait: identity, args: args), tail: self.resolve_constraints(at, tail))
+    }
   }
 }
 
@@ -265,6 +312,7 @@ fn resolve_traits_types(self: type_resolver, traits: list[trait_decl@compiler/so
       cons(head: {
         let mut updated = head;
         updated.funcs = here.resolve_trait_funcs_types(head.funcs);
+        updated.params = head.params.map(|p| { let mut param = p; param.default = p.default.map(|t| here.resolve_type(head.at, t)); param });
         updated.members = here.resolve_types(head.at, head.members);
         updated
       }, tail: self.resolve_traits_types(tail))
@@ -276,15 +324,15 @@ record impl_rename { name: string, trait_id: string }
 
 record resolved_impl_funcs { funcs: list[impl_func@compiler/source], renames: map[string, impl_rename] }
 
-fn resolve_impl_funcs(self: type_resolver, trait: type_found, for_type: ty@compiler/source,
+fn resolve_impl_funcs(self: type_resolver, trait: type_found, for_type: ty@compiler/source, inputs: list[ty@compiler/source],
   funcs: list[impl_func@compiler/source], renames: map[string, impl_rename]) -> resolved_impl_funcs {
   match funcs {
     nil() => resolved_impl_funcs(funcs: [], renames: renames),
     cons(head, tail) => {
       let trait_name = trait.module.declared_identity@compiler/source(self.program_module, head.written, trait.public);
-      let new_name = trait_name.impl_label@compiler/source(for_type);
+      let new_name = trait_name.impl_label@compiler/source(for_type).with_inputs@compiler/source(inputs);
       let next_renames = renames.with_entry(head.name, impl_rename(name: new_name, trait_id: trait.identity));
-      let more = self.resolve_impl_funcs(trait, for_type, tail, next_renames);
+      let more = self.resolve_impl_funcs(trait, for_type, inputs, tail, next_renames);
       resolved_impl_funcs(
         funcs: cons(head: impl_func@compiler/source(written: head.written, name: new_name), tail: more.funcs),
         renames: more.renames)
@@ -303,13 +351,15 @@ fn resolve_impls_types(self: type_resolver, impls: list[impl_decl@compiler/sourc
       let trait = here.resolve_trait(head.at, head.trait);
       let for_type = here.resolve_type(head.at, head.for_type);
       let constraints = here.resolve_constraints(head.at, head.constraints);
-      let parts = here.resolve_impl_funcs(trait, for_type, head.funcs, renames);
+      let trait_args = here.filled_args(head.at, trait.identity, head.trait_args.map(|t| here.resolve_type(head.at, t)), for_type);
+      let inputs = self.trait_params.value_of(trait.identity).unwrap_or([]).input_args@compiler/source(trait_args);
+      let parts = here.resolve_impl_funcs(trait, for_type, inputs, head.funcs, renames);
       let more = self.resolve_impls_types(tail, parts.renames);
       resolved_impls(
         impls: cons(head: {
           let mut updated = head;
           updated.trait = trait.identity;
-          updated.trait_args = head.trait_args.map(|t| here.resolve_type(head.at, t));
+          updated.trait_args = trait_args;
           updated.constraints = constraints;
           updated.for_type = for_type;
           updated.funcs = parts.funcs;
@@ -456,7 +506,8 @@ fn with_derived_families(self: program@compiler/source) -> program@compiler/sour
   }
 }
 
-fn with_types_resolved(self: program@compiler/source, tr: type_resolver) -> program@compiler/source {
+fn with_types_resolved(self: program@compiler/source, plain: type_resolver) -> program@compiler/source {
+  let tr = { let mut updated = plain; updated.trait_params = plain.trait_params_table(self.traits); updated };
   let impls_res = tr.resolve_impls_types(self.impls, empty_map());
   let funcs_res = tr.resolve_funcs_types(self.funcs, self.externs, impls_res.renames,
     resolved_funcs_state(funcs: [], public: self.public, renamed: empty_map()));
