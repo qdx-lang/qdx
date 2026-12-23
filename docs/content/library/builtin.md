@@ -64,7 +64,7 @@ fn main() -> i64 { i64(last_byte("abc")) }
 
 ## Dynamic arrays
 
-In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equatable`, `ordered`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
+In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equality`, `ordering`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) i
 | `v.appended(back: vec[T])` | `vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
 | `items.to_vec()`, `v.to_list()` | `vec[T]`, `list[T]` | Convert between `list[T]` and `vec[T]`. | Linear. |
 | `v.reverse()` | `vec[T]` | The items of `v` in reverse order. | |
-| `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: equatable`. | |
+| `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: equality`. | |
 | `v.map(f: fn(T) -> U)` | `vec[U]` | Each item transformed by `f`. | |
 | `v.filter(keep: fn(T) -> bool)` | `vec[T]` | Items for which `keep` is true. | |
 | `v.fold(start: S, step: fn(S, T) -> S)` | `S` | Reduces `v` from left to right. | |
@@ -92,7 +92,7 @@ In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) i
 
 ## SIMD vectors
 
-In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `equatable`, `shown`, `hashed` and `reported`.
+In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer vector types (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), implementing `shown`, `hashed` and `reported`, and `std/ops` gives them `equality` and the operators they take.
 
 | Function | Result | Meaning |
 | --- | --- | --- |

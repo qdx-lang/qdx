@@ -74,7 +74,8 @@ pub fn with_closed_impls(self: program@compiler/source) -> program@compiler/sour
   let names = self.impls.closed_part_names(table, empty_map());
   if names.len() == 0 { self } else {
     let split = self.funcs.split_by_names(names);
-    let e = self.impls.impls_expanded(split.picked, table, closed_expansion(impls: [], made: []));
+    let params = self.traits.fold(empty_map(), |found, t| found.with_entry(t.name, t.params));
+    let e = self.impls.impls_expanded(split.picked, table, params, closed_expansion(impls: [], made: []));
     { let mut updated = self; updated.impls = e.impls.reverse(); updated.funcs = split.kept ++ e.made; updated }
   }
 }
@@ -128,11 +129,15 @@ fn member_impls_of(self: list[ty@compiler/source], t: trait_decl@compiler/source
 
 pub record closed_expansion { impls: list[impl_decl@compiler/source], made: list[func@compiler/source] }
 
-fn parts_for(self: list[impl_func@compiler/source], member: ty@compiler/source) -> list[impl_func@compiler/source] {
+fn member_name(self: string, member: ty@compiler/source, inputs: list[ty@compiler/source]) -> string {
+  self.unlabelled@compiler/source().impl_label@compiler/source(member).with_inputs@compiler/source(inputs)
+}
+
+fn parts_for(self: list[impl_func@compiler/source], member: ty@compiler/source, inputs: list[ty@compiler/source]) -> list[impl_func@compiler/source] {
   match self {
     nil() => [],
-    cons(head, tail) => cons(head: { let mut updated = head; updated.name = head.name.unlabelled@compiler/source().impl_label@compiler/source(member); updated },
-      tail: tail.parts_for(member))
+    cons(head, tail) => cons(head: { let mut updated = head; updated.name = head.name.member_name(member, inputs); updated },
+      tail: tail.parts_for(member, inputs))
   }
 }
 
@@ -152,13 +157,13 @@ test begins_with_tells_impls_of_different_traits_apart {
 }
 
 fn funcs_for(self: list[impl_func@compiler/source], picked: map[string, list[func@compiler/source]],
-  constraints: list[type_constraint@compiler/source], param: string, member: ty@compiler/source) -> list[func@compiler/source] {
+  constraints: list[type_constraint@compiler/source], param: string, member: ty@compiler/source, inputs: list[ty@compiler/source]) -> list[func@compiler/source] {
   match self {
     nil() => [],
     cons(head, tail) => {
-      let later = tail.funcs_for(picked, constraints, param, member);
+      let later = tail.funcs_for(picked, constraints, param, member, inputs);
       match picked.value_of(head.name).unwrap_or([]).first_where(|f| f.constraints.begins_with(constraints)) {
-        some(f) => cons(head: f.func_closed@compiler/check/context(closing_of@compiler/check/context([param], [member], f.at), f.name.unlabelled@compiler/source().impl_label@compiler/source(member)),
+        some(f) => cons(head: f.func_closed@compiler/check/context(closing_of@compiler/check/context([param], [member], f.at), f.name.member_name(member, inputs)),
           tail: later),
         none() => later
       }
@@ -167,19 +172,24 @@ fn funcs_for(self: list[impl_func@compiler/source], picked: map[string, list[fun
 }
 
 fn impls_for_members(self: impl_decl@compiler/source, param: string, members: list[ty@compiler/source],
-  picked: map[string, list[func@compiler/source]], done: closed_expansion) -> closed_expansion {
+  picked: map[string, list[func@compiler/source]], params: map[string, list[trait_param@compiler/source]], done: closed_expansion) -> closed_expansion {
   match members {
     nil() => done,
-    cons(head, tail) => self.impls_for_members(param, tail, picked, closed_expansion(
-      impls: cons(head: {
-        let mut updated = self;
-        updated.type_params = self.type_params.without_params@compiler/check/context([param]);
-        updated.constraints = self.constraints.constraints_without@compiler/check/context([param]);
-        updated.for_type = head;
-        updated.funcs = self.funcs.parts_for(head);
-        updated
-      }, tail: done.impls),
-      made: self.funcs.funcs_for(picked, self.constraints, param, head) ++ done.made))
+    cons(head, tail) => {
+      let args = self.trait_args.map(|arg| arg.substituted(empty_map().with_entry(param, head)));
+      let inputs = params.value_of(self.trait).unwrap_or([]).input_args@compiler/source(args);
+      self.impls_for_members(param, tail, picked, params, closed_expansion(
+        impls: cons(head: {
+          let mut updated = self;
+          updated.type_params = self.type_params.without_params@compiler/check/context([param]);
+          updated.constraints = self.constraints.constraints_without@compiler/check/context([param]);
+          updated.for_type = head;
+          updated.trait_args = args;
+          updated.funcs = self.funcs.parts_for(head, inputs);
+          updated
+        }, tail: done.impls),
+        made: self.funcs.funcs_for(picked, self.constraints, param, head, inputs) ++ done.made))
+    }
   }
 }
 
@@ -195,11 +205,11 @@ pub fn param_of_closed_impl(self: impl_decl@compiler/source, table: map[string, 
 }
 
 pub fn impls_expanded(self: list[impl_decl@compiler/source], picked: map[string, list[func@compiler/source]],
-  table: map[string, list[ty@compiler/source]], done: closed_expansion) -> closed_expansion {
+  table: map[string, list[ty@compiler/source]], params: map[string, list[trait_param@compiler/source]], done: closed_expansion) -> closed_expansion {
   match self {
     nil() => done,
-    cons(head, tail) => tail.impls_expanded(picked, table, match head.param_of_closed_impl(table) {
-      some(closed) => head.impls_for_members(closed.param, closed.members, picked, done),
+    cons(head, tail) => tail.impls_expanded(picked, table, params, match head.param_of_closed_impl(table) {
+      some(closed) => head.impls_for_members(closed.param, closed.members, picked, params, done),
       none() => { let mut updated = done; updated.impls = cons(head: head, tail: done.impls); updated }
     })
   }

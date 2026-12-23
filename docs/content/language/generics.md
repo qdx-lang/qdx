@@ -54,15 +54,16 @@ fn main() -> i64 {
 
 A value whose type is a type parameter can be stored, handed on, returned and kept through a region, but a generic function or declaration cannot add to it or look inside it, and can compare it only when the parameter has a constraint.
 
-A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: shown + equatable`. `std/cmp` declares the two traits behind comparison, which every record and union derives from its fields.
+A function's type parameter can carry constraints, each of which names a [trait]({{< relref "/language/generics#traits" >}}), and several are joined with `+`, as in `T: shown + equality`. `std/ops` declares a trait for each operator, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists, and every record and union derives the two traits behind comparison from its fields.
 
-- `T: equatable` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
-- `T: ordered` takes any type that has an order, and lets the function use all six comparisons, with `==` worked out by `order`.
+- `T: equality` takes any type that `==` works on, and lets the function use `==` and `!=` on its `T` values.
+- `T: ordering` takes any type that has an order, and lets the function use `<`, `<=`, `>` and `>=`. `==` needs `equality` as well, since it never falls back to `order`.
+- `T: addition`, and the trait of each other operator, lets the function use that operator, which calls the `impl` the type is copied with.
 
 Each copy of the function compares the way its type does, as [comparing values]({{< relref "/language/operators#comparing-values" >}}) describes. The compiler checks the constraint at each call, so a mistake is reported where the function is called, not inside it. Records and unions cannot put a constraint on their type parameters.
 
 ```qdx
-fn smaller[T: ordered](a: T, b: T) -> T { if a < b { a } else { b } }
+fn smaller[T: ordering](a: T, b: T) -> T { if a < b { a } else { b } }
 
 fn main() -> i64 {
   if smaller("pear", "fig") == "fig" { smaller(7, 5) } else { 0 }
@@ -113,7 +114,7 @@ fn main() -> i64 { print("{}", twice(point(x: 1, y: 2))) }
 - **One per type.** An `impl` of a trait for a type lives in the directory that declares the trait or the one that declares the type, or beside the trait when the type is built in. So a workspace has at most one `impl` for each trait and type.
 - **Names.** A trait's functions belong to the trait's directory, so another directory writes them with its address, as in `p.show@texts()`.
 
-`equatable` and `ordered` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
+`equality` and `ordering` are ordinary traits with derived bodies, so a type gets them from its fields, or from `compared as` and `ordered as` on an opaque type, and its directory can write an `impl` that gives `==` or `<` another meaning for it.
 
 Prefer small traits, each with one job, such as `shown` or `hashed`, to large bundles. A small closed set of choices stays a union with a `match`, which keeps every case written out.
 
@@ -151,6 +152,7 @@ fn main() -> i64 { twice(pair(x: 1, y: 2)).scale(pair(x: 1, y: 1)) }
 - **Inputs have a shape.** An `impl` is chosen by the type of each input, so an input written as one of the `impl`'s own type parameters, which could be any type, is refused.
 - **Constraints.** `T: scaled[i64]` lets the body call `scale` on a `T` with an `i64` and gives the result the type `T`, its default. Each call to the generic function needs that `impl` for the type it is given.
 - **Placement.** When the `self` type is built in, the `impl` lives beside the trait or in the directory that declares the first of the trait's arguments that is not built in.
+- **Operators.** Each operator is a trait with type parameters in `std/ops`, so an `impl` such as `impl multiplication[f64] for vector` gives `vector * 2.0` its meaning, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) describes.
 - **Derived functions.** A trait with type parameters can have [derived functions]({{< relref "/language/generics#derived-functions" >}}) when every parameter has a default. The body is checked with each parameter at its default, so `other: R` with `R = self` has the type being derived, and a `needs` entry takes the defaults for each field's type. A record or union without its own `impl` gets the derived one for the default arguments only, beside any `impl`s written for other inputs, and an `others` arm can hand cases to it only from an `impl` with the default arguments.
 
 ### Closed traits
@@ -289,7 +291,7 @@ fn main() -> i64 {
 1
 ```
 
-The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equatable`, which lets it use `field.left == field.right`.
+The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs equality`, which lets it use `field.left == field.right`.
 
 - **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the needs and have the trait wherever the body, unrolled for the type, calls a trait function on the field. A field the body only passes along, or leaves out with a branch that is known once the body is unrolled, needs nothing. Otherwise a use of the trait for it is refused with the field that lacks it.
 - **Bodies that look at no field.** A derived body without `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` or a shape function needs only what it names in `needs`, so it works for every record and union that has those traits, an opaque type included, and runs on the value itself.

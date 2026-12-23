@@ -19,7 +19,7 @@ From loosest to tightest:
 | `-` `~` before a value | an integer (and `-` on a float, and `~` on a SIMD vector) | its type |
 | `.field`, `.0`, `?` | a record, a tuple, or a `result` or `option` | the field's or element's type, or its unwrapped value |
 
-The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/os(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
+The operands listed are those the machine handles, and any other type takes an operator other than `++`, `and`, `or` and `not` from an `impl` in `std/ops`, as [other types](#operators-on-other-types) describes. The six comparisons share one level and do not chain, so an expression holds at most one without parentheses. `+`, `-` and `++` share one level. Arithmetic groups from left to right. `.field`, calls and `?` share the tightest level and group from left to right, as in `read_file@std/os(path)?.len()`. `and` and `or` skip their right side when the left side already decides the result.
 
 `/` rounds toward zero and `%` has the sign of its left side. Dividing by zero stops the program, and the smallest value of a signed type divided by -1 gives itself. An unsigned type compares by its unsigned value.
 
@@ -76,7 +76,7 @@ fn main() -> i64 {
 
 ## Comparing values
 
-`==` and `!=` ask whether two values are the same, and `<`, `<=`, `>` and `>=` put them in order. Both sides have one type, and the right side takes its type from the left, so `items == []` needs nothing more.
+`==` and `!=` ask whether two values are the same, and `<`, `<=`, `>` and `>=` put them in order. When the machine compares them, both sides have one type. On any other type the right side chooses the `impl`, and when the left side's type has only one, the right side takes that `impl`'s type, so `items == []` needs nothing more.
 
 | Type | Same when | Order |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ fn main() -> i64 {
 
 A record, union or list can be compared when all its field types can be, and has an order when all its field types have one. A value is never compared by its address in memory, so two records made apart with the same fields are equal. Comparing two values takes time that grows with the part they share.
 
-Integer and float types, `bool`, `string`, `char` and `bytes` are compared by the machine. Every other type is compared by ordinary functions: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`, with the names looked up from the file as the brackets of a list are. The traits `equatable` and `ordered` give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
+Integer and float types, `bool`, `string`, `char` and `bytes` are compared by the machine. Every other type is compared through the traits `equality` and `ordering` in `std/ops`, as [other types](#operators-on-other-types) below describes: `a == b` is `a.equals(b)`, `a != b` is `not a.equals(b)`, and `a < b` is `a.order(b) < 0`. `==` never falls back to `order`, so a type parameter declared only `ordering` has no `==`. The two traits give `equals` and `order` to every record and union whose fields have them, by derived bodies, and a directory can write its own `impl` for one of its types instead. In a generic function, each comparison on a type parameter is worked out for the type it is copied for, so comparing `i64` keys in a generic map costs the same machine comparison as it does anywhere else. A derived comparison follows a field of the same type in its last position in constant stack, as the `tail` of a list, and any other such field uses stack, which grows as needed.
 
 ```qdx
 record point { x: i64, y: i64 }
@@ -120,4 +120,53 @@ fn main() -> i64 {
 
 ```output
 x is 7
+```
+
+## Operators on other types
+
+The machine handles every operator on integers, floats and SIMD vectors that they take, and the comparisons on `bool`, `char`, `bytes` and `string`. Any other operator calls a function of a trait in `std/ops`, with its left side first, and chooses the `impl` by the types of its two sides. So `-` on a `bool` and `+` on a `pointer` are refused because neither has an `impl`.
+
+| Operator | Trait | Function |
+| --- | --- | --- |
+| `a == b`, `a != b` | `equality[R = self]` | `equals(self, other: R) -> bool` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `ordering[R = self]` | `order(self, other: R) -> i64` |
+| `a + b` | `addition[R = self, out O = self]` | `add(self, other: R) -> O` |
+| `a - b` | `subtraction[R = self, out O = self]` | `sub(self, other: R) -> O` |
+| `a * b` | `multiplication[R = self, out O = self]` | `mul(self, other: R) -> O` |
+| `a / b` | `division[R = self, out O = self]` | `div(self, other: R) -> O` |
+| `a % b` | `remainder[R = self, out O = self]` | `rem(self, other: R) -> O` |
+| `-a` | `negation[out O = self]` | `neg(self) -> O` |
+| `a & b` | `bitwise_and[R = self, out O = self]` | `bit_and(self, other: R) -> O` |
+| `a \| b` | `bitwise_or[R = self, out O = self]` | `bit_or(self, other: R) -> O` |
+| `a ^ b` | `bitwise_xor[R = self, out O = self]` | `bit_xor(self, other: R) -> O` |
+| `~a` | `bitwise_not[out O = self]` | `bit_not(self) -> O` |
+| `a << b` | `left_shift[R = i64, out O = self]` | `shift_left(self, other: R) -> O` |
+| `a >> b` | `right_shift[R = i64, out O = self]` | `shift_right(self, other: R) -> O` |
+| `a >>> b` | `zero_right_shift[R = i64, out O = self]` | `shift_right_zero(self, other: R) -> O` |
+
+The result has the type of the trait's output, so `instant - instant` can give a `duration` and `vector * f64` a `vector` beside `vector * vector` giving an `f64`. A type gets arithmetic only from an `impl` its directory writes, since adding two values field by field is right for a vector and wrong for an `instant`, while `equality` and `ordering` are derived from the fields. An operator on a type parameter takes the `impl` its constraint names, as in `T: addition`, and `std/ops` gives the machine types their `impl`s, so a function with `T: addition` takes `i64` as well as a library number. A closed trait such as `T: integer` keeps each operator an instruction in every copy. `a.add(b)` and `a + b` call the same function. `++`, `and`, `or`, `not`, `?` and `.` cannot be given to another type.
+
+When the right side fits no `impl` the operator is refused, and when it is a literal that fits more than one, it needs a type.
+
+```qdx
+record instant { at: i64 }
+
+record duration { length: i64 }
+
+impl subtraction[instant, duration] for instant {
+  fn sub(self: instant, other: instant) -> duration { duration(length: self.at - other.at) }
+}
+
+impl addition[duration, instant] for instant {
+  fn add(self: instant, other: duration) -> instant { instant(at: self.at + other.length) }
+}
+
+fn main() -> i64 {
+  let gap = instant(at: 9) - instant(at: 4);
+  (instant(at: 1) + gap).at
+}
+```
+
+```status
+6
 ```

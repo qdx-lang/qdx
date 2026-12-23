@@ -39,7 +39,7 @@ A
 
 ## Integers
 
-In `std/math/`, which also declares the trait `integer`, with `to_text` in `std/fmt/`, `parse` in `std/text/parse/`, and the functions between integers and bytes in `std/encoding/binary/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equatable`, `ordered`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
+In `std/math/`, which also declares the trait `integer`, with `to_text` in `std/fmt/`, `parse` in `std/text/parse/`, and the functions between integers and bytes in `std/encoding/binary/`. `integer` is the [closed trait]({{< relref "/language/generics#closed-traits" >}}) `u8 | u16 | u32 | u64 | i8 | i16 | i32 | i64`, and each function below is written once over it, so it works for every integer type and its checked copy for one type is that type's own code. Every integer type has `equality`, `ordering`, `shown`, `hashed`, `encoded` and `decoded`, and `encode` writes as many bytes as the type is wide, lowest first.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ read_be[u32]: 16909060
 
 In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
 
-The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
+The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

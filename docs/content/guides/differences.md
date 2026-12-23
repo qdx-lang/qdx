@@ -202,7 +202,7 @@ the score sheet is empty
 
 ## A generic list, array or map
 
-There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "/language/lists#lists" >}}), [vectors]({{< relref "/language/lists#vectors" >}}) and [walking a list]({{< relref "/guides/patterns#walking-a-list" >}}). The library has a balanced tree map, `map[K, V]`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) key type. See [maps]({{< relref "/library/collections#maps" >}}).
+There are no fixed-size arrays. The generic linked list is built in as `list[T]`, and the generic contiguous dynamic array is `vec[T]` with O(1) indexing. See [lists]({{< relref "/language/lists#lists" >}}), [vectors]({{< relref "/language/lists#vectors" >}}) and [walking a list]({{< relref "/guides/patterns#walking-a-list" >}}). The library has a hash map, `map[K, V]`, for any key type with `equality` and `hashed`, and a balanced tree map, `ordered_map[K, V]`, for any key type with [ordering]({{< relref "/language/generics#type-parameters" >}}). See [maps]({{< relref "/library/collections#maps" >}}).
 
 ## Passing a function
 

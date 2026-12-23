@@ -70,7 +70,7 @@ The evacuation routine keeps the region's bounds in `rbx` and `r12`, and uses `r
 
 A shared block is copied once, and blocks below the mark are never touched. The copy puts the value first, so inside a moved value a block can point to a later one. What holds is that nothing made before a region points into it.
 
-**Comparisons.** The code generator compares only what the machine compares. Records, unions and lists reach it as calls to `equals` and `order` in `std/cmp`, which are ordinary functions, so a comparison deep through a field other than the last uses stack for each level.
+**Comparisons.** The code generator compares only what the machine compares. Records, unions and lists reach it as calls to `equals` and `order` in `std/ops`, which are ordinary functions, as does any other operator on a type the machine does not handle, so a comparison deep through a field other than the last uses stack for each level.
 
 - **Integer types (`u8` to `u64`, `i8` to `i64`) and `bool`** compare the two words.
 - **`bytes`** calls one routine with the two values in `rax` and `rcx`. It compares the common length eight bytes at a time, and at the first word that differs it reverses the bytes of both words so that an unsigned comparison of them orders the first byte that differs. The last bytes of the common length, fewer than eight, are compared one at a time, so the routine never reads past either value, and when the common length is equal the lengths decide. It gives -1, 0 or 1. `repe cmpsb` compared a byte at a time and took a fixed start-up on each call, and the compiler, which compares names on every map lookup, spent 12% of its time there.

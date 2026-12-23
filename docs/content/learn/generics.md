@@ -27,10 +27,10 @@ pair(first: "one", second: 1)
 
 ## Constraints
 
-A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `ordered` gives `<` and the other comparisons. Every integer and float type and `string` has it, and so does every record and union whose fields have it.
+A generic function knows nothing about its type parameter unless it asks. A constraint after the parameter names a trait the type must have. `ordering` gives `<` and the other comparisons. Every integer and float type and `string` has it, and so does every record and union whose fields have it.
 
 ```qdx
-fn larger[T: ordered](a: T, b: T) -> T { if a < b { b } else { a } }
+fn larger[T: ordering](a: T, b: T) -> T { if a < b { b } else { a } }
 
 fn main() -> i64 {
   print("{} {}", larger(3, 9), larger("fig", "pear"))
@@ -97,4 +97,4 @@ fn main() -> i64 { twice_the_area(circle(radius: 1)) }
 15:20: error: 'twice_the_area' needs 'T' to have 'measured', but 'circle' has no impl of it
 ```
 
-Traits such as `shown` and `equatable` are written once and derived for every record and union from its fields, which is why `show()` and `==` work on your own types with no `impl`. [Type parameters and traits]({{< relref "/language/generics" >}}) in the reference shows how to write one.
+Traits such as `shown` and `equality` are written once and derived for every record and union from its fields, which is why `show()` and `==` work on your own types with no `impl`. [Type parameters and traits]({{< relref "/language/generics" >}}) in the reference shows how to write one.

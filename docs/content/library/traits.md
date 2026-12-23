@@ -3,17 +3,21 @@ title: Comparing, hashing, showing and encoding
 weight: 3
 ---
 
-## Comparison
+## Comparison and the other operators
 
-In `std/cmp/`. The traits `equatable` and `ordered` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bool`, `bytes`, `string` and `char` have `impl`s built on the machine comparisons.
+In `std/ops/`. Each operator a type other than a machine number can take is a trait there, as [other types]({{< relref "/language/operators#operators-on-other-types" >}}) lists. The traits `equality` and `ordering` give `==`, `!=`, `<`, `<=`, `>` and `>=` to records and unions by deriving `equals` and `order` from their cases and fields. Every integer and float type, `bytes`, `string` and `char` have `impl`s of both built on the machine comparisons, `bool` and the SIMD vectors have `equality`, and the machine types have `impl`s of the arithmetic and bit traits they take, written with the machine operator itself. The arithmetic and bit traits have no derived functions.
 
 ```text
-pub trait equatable {
-  fn equals(self, other: self) -> bool derived { ... }
+pub trait equality[R = self] {
+  fn equals(self, other: R) -> bool derived { ... }
 }
 
-pub trait ordered {
-  fn order(self, other: self) -> i64 derived { ... }
+pub trait ordering[R = self] {
+  fn order(self, other: R) -> i64 derived { ... }
+}
+
+pub trait addition[R = self, out O = self] {
+  fn add(self, other: R) -> O
 }
 ```
 
@@ -190,7 +194,7 @@ In `std/function/`. The record `function` stands for every function type in an `
 
 | Trait | For a function value or closure |
 | --- | --- |
-| `equatable`, `ordered` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
+| `equality`, `ordering` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
 | `hashed` | Mixes the 32-byte hash of the code, then hashes any captured values in order. |
 | `shown` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#332ae74088cee6e2`, or `closure#` with the hash and captured values in parentheses for a closure. |
 | `encoded`, `decoded` | Writes the 32-byte hash followed by any captured values. Reading finds the function or closure with that hash by a binary search over the program's functions of that type, rebuilds any captures, and gives `unknown_function(hash)` when there is none. |

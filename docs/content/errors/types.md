@@ -13,7 +13,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'appended', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison the machine makes takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'appended', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
 
 ## operand of 'not' or '-' must be ...
 
@@ -25,7 +25,41 @@ fn main() -> i64 { if not 1 { 1 } else { 0 } }
 operand of 'not' must be bool but is i64
 ```
 
-`not` takes a `bool`, `-` before a value takes an integer or float type, and `~` takes an integer or SIMD vector type. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
+`not` takes a `bool`, `-` before a value takes an integer or float type or a type with `negation`, and `~` takes an integer or SIMD vector type or a type with `bitwise_not`. On a `bool`, `~` says `'~' works on integers, not bool. For truth values write 'not'`.
+
+## values of type ... cannot use ...
+
+```qdx
+record point { x: i64, y: i64 }
+
+fn main() -> i64 { (point(x: 1, y: 2) + point(x: 3, y: 4)).x }
+```
+
+```error
+values of type 'point' cannot use '+': it has no impl of 'addition'
+```
+
+An operator on a type the machine does not handle calls the function of its trait in `std/ops`, and this type has no `impl` of it. Arithmetic and bit operators are never derived from the fields, so the type's directory writes the `impl`, as in `impl addition for point`. On a type parameter the message ends with the constraint to declare.
+
+## ... has no impl of ... with a right side of ...
+
+```qdx
+record instant { at: i64 }
+
+record duration { length: i64 }
+
+impl addition[duration, instant] for instant {
+  fn add(self: instant, other: duration) -> instant { instant(at: self.at + other.length) }
+}
+
+fn main() -> i64 { (instant(at: 1) + instant(at: 2)).at }
+```
+
+```error
+'instant' has no impl of 'addition' with a right side of 'instant', so '+' cannot add two of them
+```
+
+The left side's type has `impl`s of the operator's trait, but none takes the type of the right side. Add an `impl` for that right side, or convert the right side to a type one of them takes. When the right side is a literal that more than one `impl` takes, the message says it fits them alike, and the literal needs a type, as in `f32(3.0)`.
 
 ## works on integers, not bool
 
@@ -50,10 +84,10 @@ fn main() -> i64 { 0 }
 ```
 
 ```error
-values of type 'box[T]' cannot be compared with '==' or '!='. Declare it as 'T: equatable'
+values of type 'box[T]' cannot be compared with '==' or '!='. Declare it as 'T: equality'
 ```
 
-`==` and `!=` on a record or union call its `equals`, which the trait `equatable` derives from the fields when there is no `impl`. They work on every type except a type parameter without `equatable` or `ordered`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
+`==` and `!=` on a record or union call its `equals`, which the trait `equality` derives from the fields when there is no `impl`. They work on every type except a type parameter without `equality`, an opaque type that gives no `compared as` or `ordered as`, and a record or union with a field of such a type. The message names the field or the type parameter that blocks the comparison, and ends with the fix when there is one.
 
 ## values of type ... cannot be ordered
 
@@ -66,10 +100,10 @@ fn main() -> i64 {
 ```
 
 ```error
-values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordered'
+values of type 'entry' cannot be ordered with '<', '<=', '>' or '>=': field 'seen' has type 'bool', which has no 'ordering'
 ```
 
-`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `ordered`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordered` derives. `bool` and SIMD vectors have no order. To sort by some fields only, compare those fields.
+`<`, `<=`, `>` and `>=` work on every integer and float type, `bytes`, `string`, `char`, function values, a type parameter declared `ordering`, and a record, tuple, union, list or `vec` whose fields are all of such types, through the `order` that the trait `ordering` derives. `bool` and SIMD vectors have no order. To sort by some fields only, compare those fields.
 
 ## condition of 'if' must be bool
 

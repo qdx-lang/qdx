@@ -12,8 +12,8 @@ In `std/collections/list/`. Declares the type `list[T]`, with its cases `nil` an
 | `items.len()` | `i64` | The number of items. | Grows with the length. |
 | `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reverse()` | `list[T]` | The items in opposite order, for any item type `T`. | |
-| `items.sort()` | `list[T]` | The items stably ordered by `<`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows as $n \log n$. |
-| `items.sort_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any [ordered]({{< relref "/language/generics#type-parameters" >}}) key type `K`. | Grows as $n \log n$. |
+| `items.sort()` | `list[T]` | The items stably ordered by `<`, for any item type `T` with [ordering]({{< relref "/language/generics#type-parameters" >}}). | Grows as $n \log n$. |
+| `items.sort_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any key type `K` with [ordering]({{< relref "/language/generics#type-parameters" >}}). | Grows as $n \log n$. |
 | `items.map(f: fn(T) -> U)` | `list[U]` | The list of `f(item)` for each item, in order. | Constant stack, grows with the length. |
 | `items.filter(keep: fn(T) -> bool)` | `list[T]` | The items for which `keep` is true, in order. | Constant stack, grows with the length. |
 | `items.fold(start: S, step: fn(S, T) -> S)` | `S` | `step` applied from left to right, starting from `start`. | Constant stack, grows with the length. |
@@ -21,7 +21,7 @@ In `std/collections/list/`. Declares the type `list[T]`, with its cases `nil` an
 | `items.all(holds: fn(T) -> bool)` | `bool` | Whether `holds` is true for every item. Stops at the first mismatch. | Grows with the length. |
 | `items.first_where(holds: fn(T) -> bool)` | `option[T]` | `some` with the first item for which `holds` is true, or `none()`. | Grows with the length. |
 | `items.join(separator)` | `string` or `bytes` | The items of a `list[string]` or a `list[bytes]` in one run, with `separator` between each two. With `""` nothing goes between them. | Copies the total length once for each doubling of the item count. |
-| `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any [equatable]({{< relref "/language/generics#type-parameters" >}}) item type `T`. | Grows with the length. |
+| `items.contains(item: T)` | `bool` | Whether some item equals `item`, for any item type `T` with [equality]({{< relref "/language/generics#type-parameters" >}}). | Grows with the length. |
 | `text.lines()` | `list[string]` | The string `text` split at each line end. A line end at the very end adds no empty item. | |
 
 ```qdx
@@ -110,7 +110,7 @@ pub record map_entry[K, V] { key: K, value: V }
 
 ### Hash maps
 
-In `std/collections/map/map.qdx`. The key type has `equatable` and `hashed`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
+In `std/collections/map/map.qdx`. The key type has `equality` and `hashed`, as integers, `bool`, `string`, `bytes` and the records and unions made of them do. Entries keep the order they were first added in.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ same entries: yes
 
 ### Ordered maps
 
-In `std/collections/ordered_map/ordered_map.qdx`. The key type is [ordered]({{< relref "/language/generics#type-parameters" >}}). A changed map shares all entries with the earlier one except those on the path to the changed key, so keeping both costs little. Two ordered maps are equal when they hold the same entries, and they are ordered by their entries in key order.
+In `std/collections/ordered_map/ordered_map.qdx`. The key type has [ordering]({{< relref "/language/generics#type-parameters" >}}). A changed map shares all entries with the earlier one except those on the path to the changed key, so keeping both costs little. Two ordered maps are equal when they hold the same entries, and they are ordered by their entries in key order.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |

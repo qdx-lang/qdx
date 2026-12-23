@@ -15,7 +15,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Parameters whose argument is known when compiling (`const name: T`), with a copy of the function for each value, and a last parameter that takes the rest of the arguments as a tuple (`..name: T`).
 - Compiler-threaded ambient values (`[pub] ambient name: T`, `[pub] ambient mut name: T`), `with` / `with mut` scoping and shadowing, automatic whole-program inference for private functions, explicit `using (...)` contracts on `pub fn` and `trait` methods, `extern qdx` blocks declaring OS primitives under capabilities, `extern "<library>"` blocks through which a Windows program calls a system library such as `ntdll.dll`, and the `io` and `arguments` capabilities of the prelude, implicitly provided in `main` and erased to zero runtime instructions.
 - Calls with `self`, where a function whose first parameter is `self` is called with a dot, so a chain of calls reads in the order it runs.
-- Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equatable` on a generic function, all resolved when the program is compiled.
+- Traits, which name functions a type can have, with an `impl` for each type and constraints such as `T: shown + equality` on a generic function, all resolved when the program is compiled. Traits take type parameters, so one type can have several `impl`s of a trait chosen by their inputs, and every operator on a type the machine does not handle calls a trait in `std/ops`.
 - Derived functions and general reflection methods (`fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case`) over a type's fields, compile-time notes (`#[key = value, flag]`) on types, cases, fields and `main` (`#[name = "...", version = "..."]`), read via `field.notes`, `type_notes[T]()`, `case_notes_at[T](i)` and `value.case_notes()`, and compile-time refusals (`refuse(message)`), which every record and union without its own `impl` then has.
 - The types `bool`, `bytes` for raw data and `never`, integers of every common width (`u8` to `u64` and `i8` to `i64`), and the full 8-type 256-bit AVX2 integer SIMD family (`u8x32`, `i8x32`, `u16x16`, `i16x16`, `u32x8`, `i32x8`, `u64x4`, `i64x4`), with wrapping arithmetic, conversions written `u32(x)`, and number literals typed by how they are used.
 - The types `string`, which is always valid UTF-8, and `char`, with literals typed by how they are used and checked when compiling, `\u{...}`, `++`, comparisons, and conversions to `bytes` and `u32`.
@@ -55,7 +55,7 @@ If something is not listed under "Works today", assume it does not exist, even i
 - Printing with templates whose holes are checked when compiling (`print`, `print_part`, `print_error`, `print_error_part`, `format`), and `panic`, with named holes, widths, alignment, digits and number bases, where any value that can be shown fills a hole, through the traits `displayed` and `formatted`.
 - SHA-256 and BLAKE3.
 - Showing, hashing, encoding and test-reporting any value whose types allow it, through the traits `shown`, `hashed`, `encoded`, `decoded` (returning `result[..., decode_error]`) and `reported`, plus the `std/test` runner.
-- Lists of any [equatable]({{< relref "/language/generics#type-parameters" >}}) or [ordered]({{< relref "/language/generics#type-parameters" >}}) type (`reverse`, `sort`, `sort_by`, `map`, `filter`, `fold`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`join`).
+- Lists of any type with [equality]({{< relref "/language/generics#type-parameters" >}}) or [ordering]({{< relref "/language/generics#type-parameters" >}}) (`reverse`, `sort`, `sort_by`, `map`, `filter`, `fold`, `any`, `all`, `first_where`, `contains`), and joining a list of strings or bytes (`join`).
 - Optional values (`option[T]` with `map`, `unwrap`, `unwrap_or`, `ok_or`), results (`result[T, E]` with `map`, `map_err`, `unwrap`, `unwrap_or`, `is_ok`, `is_err`), hash maps (`map[K, V]`) and balanced ordered maps (`ordered_map[K, V]` in `std/collections/ordered_map`).
 - JSON (`std/encoding/json`), read strictly by RFC 8259 into a program's own records and unions, with errors that name the place in the document, and written on one line or indented.
 - Declarative command-line parsing (`std/cli`), deriving argument parsing, `--help`, three-line errors with exit status 2, and compile-time declaration checks from annotated unions and records.
@@ -82,10 +82,6 @@ These are intended, and nothing below works today.
 **The standard library**
 
 - Mathematical functions such as `sin`, `exp` and `log`.
-
-## Undecided
-
-- **Operators in traits.** A trait gives a type its functions, and `T: equatable` and `T: ordered` let a generic function compare its `T` values. Whether a type parameter can ask for `+` or other operators is open.
 
 ## Known problems
 

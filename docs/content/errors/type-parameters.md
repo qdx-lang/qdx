@@ -111,7 +111,7 @@ Each call to a generic function with new type arguments makes another copy of it
 ## ... cannot put a constraint on a type parameter
 
 ```qdx
-union box[T: ordered] { box_of(value: T) }
+union box[T: ordering] { box_of(value: T) }
 
 fn main() -> i64 { 0 }
 ```
@@ -120,7 +120,7 @@ fn main() -> i64 { 0 }
 'box' cannot put a constraint on a type parameter. Only a function can
 ```
 
-A record or union only holds its values. The functions that compare them ask for `ordered` or `equatable`.
+A record or union only holds its values. The functions that compare them ask for `ordering` or `equality`.
 
 ## ... is not a trait
 
@@ -134,7 +134,7 @@ fn main() -> i64 { first(0) }
 'sortable' is not a trait
 ```
 
-A constraint names a trait, which is declared with `trait`, such as `equatable` and `ordered`.
+A constraint names a trait, which is declared with `trait`, such as `equality` and `ordering`.
 
 ## ... is a trait, not a type
 
@@ -447,10 +447,10 @@ fn main() -> i64 {
 ```
 
 ```error
-this closure captures 's', a 'secret' with no 'equatable', and 'equatable' is used on 'fn(i64) -> i64' at
+this closure captures 's', a 'secret' with no 'equality', and 'equality' is used on 'fn(i64) -> i64' at
 ```
 
-A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equatable`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
+A trait used on a function type goes through the captured values of every closure that can reach that use (or every closure of that type for a trait such as `decoded`, which can construct any of them), since two closures are equal only when their captured values are. Here `==` compares two closures that each hold a `secret`, an opaque type with no `compared as` view, so it has no `equality`. Either give the captured type the trait, capture a value that already has it (such as `let v = s.value;` before the closure), or keep such closures out of values that reach the trait, since calling, passing and storing a closure needs nothing from what it captures.
 
 ## 'fold_fields' and 'build_case' take apart a record, a union or a function value, and ... is none of them
 

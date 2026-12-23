@@ -113,67 +113,126 @@ fn typed_receiver(self: context@compiler/check/context, env: ordered_map@std/col
   self.typed_expr(env, head, self.literal_receiver(head.literal_kind(), name).map(|t| t.to_itype()), st)
 }
 
-fn trait_method_candidates(self: context@compiler/check/context, candidates: list[string], t: ty@compiler/source) -> list[string] {
-  match candidates {
-    nil() => [],
-    cons(head, tail) => self.for_receiver(head, t).option_items@compiler/check/context() ++ self.trait_method_candidates(tail, t)
-  }
-}
-
-fn operator_candidates(self: context@compiler/check/context, t: ty@compiler/source, op_name: string) -> list[string] {
-  let constrained = match t {
-    t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_record(..)
-      | t_union(..) | t_fn(..) | t_poly_fn(..) | t_vec(_) | t_simd(_) | t_tuple(_) => []
-  };
-  constrained
-    ++ self.home_candidates(t, op_name)
-    ++ self.found_in(self.module, op_name, t).option_items@compiler/check/context()
-    ++ self.found_in_language(op_name, t)
-}
-
-fn operator_homes(self: context@compiler/check/context, t: ty@compiler/source, op_name: string) -> list[string] {
+fn by_machine(self: solver@compiler/check/context, t: itype@compiler/check/context) -> bool {
   match t {
-    t_param(p) => self.trait_method_candidates(self.constraint_homes(self.constraints, p, op_name), t),
-    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_record(..)
-      | t_union(..) | t_fn(..) | t_poly_fn(..) | t_vec(_) | t_simd(_) | t_tuple(_) => self.home_candidates(t, op_name)
+    iv_fixed(fixed) => fixed.is_int_type() or fixed.is_float_type() or fixed.is_simd_type() or fixed.is_never@compiler/check/context(),
+    iv_var(id) => match self.var_of(id).kind {
+      vk_int() | vk_number() | vk_float() | vk_char() | vk_general() => true,
+      vk_text() => false
+    },
+    iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
   }
 }
+
+fn known_ty(self: solver@compiler/check/context, raw: itype@compiler/check/context) -> option[ty@compiler/source] {
+  match self.resolve(raw) {
+    iv_var(_) => none(),
+    iv_record(_, args) | iv_union(_, args) | iv_tuple(args) =>
+      if args.all(|a| self.known_ty(a) != none()) { some(value: self.concrete_ty(raw)) } else { none() },
+    iv_fn(params, ret, _) | iv_poly_fn(_, _, params, ret, _) =>
+      if params.all(|a| self.known_ty(a) != none()) and self.known_ty(ret) != none() { some(value: self.concrete_ty(raw)) } else { none() },
+    iv_vec(elem) => self.known_ty(elem).map(|_| self.concrete_ty(raw)),
+    iv_fixed(t) => some(value: t)
+  }
+}
+
+fn typed_operator(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+  op: operator_trait@compiler/source, sym: string, refused: string, args: list[expr@compiler/source], first: typed@compiler/check/context,
+  expected: option[itype@compiler/check/context]) -> typed@compiler/check/context {
+  let trait = self.operator_named(op.trait);
+  let own = first.state.resolve(first.type);
+  let at = match args {
+    nil() => e.at,
+    cons(head, _) => head.at
+  };
+  match first.state.known_ty(own) {
+    none() => 0,
+    some(t) => if self.impls_written(trait, own).len() == 0 {
+      match self.trait_missing@compiler/check/derive(trait, t) {
+        none() => 0,
+        some(reason) => fail@compiler/report(at, "values of type '" ++ t.type_name() ++ "' cannot " ++ refused ++ reason)
+      }
+    } else { 0 }
+  };
+  match args {
+    cons(_, rest) => match rest {
+      cons(right, _) => self.typed_operator_call(env, e, op, sym, at, right, first),
+      nil() => self.typed_call(env, e, self.operator_named(op.function), [], args, true, expected, some(value: first), first.state)
+    },
+    nil() => panic("an operator has no operand")
+  }
+}
+
+fn typed_operator_call(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+  op: operator_trait@compiler/source, sym: string, left_at: pos@compiler/source, right: expr@compiler/source,
+  first: typed@compiler/check/context) -> typed@compiler/check/context {
+  let function = self.operator_named(op.function);
+  let trait_name = self.operator_named(op.trait);
+  match self.trait_decl_named@compiler/check/derive(trait_name) {
+    none() => panic("an operator's trait is missing from std/ops"),
+    some(trait) => match self.find_signature(function) {
+      none() => panic("an operator's function is missing from std/ops"),
+      some(sig) => {
+        let own = first.state.resolve(first.type);
+        let offered = self.impls_offered(trait_name, own);
+        let hint: option[itype@compiler/check/context] = match offered {
+          cons(only, others) => if others != [] { none() } else { only.right_side(trait) },
+          nil() => none()
+        };
+        let r = self.typed_expr(env, right, hint, first.state);
+        let fitting = offered.filter(|o| r.state.right_fits(r.type, o, trait));
+        let left_shown = first.state.itype_name@compiler/check/func/unify(own);
+        let right_shown = r.state.itype_name@compiler/check/func/unify(r.type);
+        match fitting {
+          nil() => fail@compiler/report(left_at, "'" ++ left_shown ++ "' has no impl of '" ++ op.trait ++ "' with a right side of '"
+            ++ right_shown ++ "', so '" ++ sym ++ "' cannot " ++ op.verb ++ (if left_shown == right_shown { " two of them" } else { " them" })),
+          cons(only, others) =>
+            if others != [] {
+              fail@compiler/report(right.at, "the right side of '" ++ sym ++ "' fits the impls of '" ++ op.trait ++ "' for '" ++ left_shown
+                ++ "' with " ++ fitting.map(|o| trait.params.input_args@compiler/source(o.args).map(|t| t.type_name()).join(", ")).join(" and ")
+                ++ " alike, so give it a type")
+            } else {
+              let args = only.args.map(|a| a.substituted_itype(only.bindings));
+              let next = match trait.params.input_args@compiler/source(args) {
+                cons(input, _) => r.state.unify_assign@compiler/check/func/unify(right.at, "right side of '" ++ sym ++ "'", input, r.type),
+                nil() => r.state
+              };
+              let bindings = trait.params.map(|p| p.name).zipped_itypes(args,
+                empty_ordered_map@std/collections/ordered_map().with_entry(self_param@compiler/source, own));
+              typed@compiler/check/context(type: next.resolve(sig.ret.substituted_itype(bindings)), state: next,
+                value: e.p_rebuilt(pe_call(ctx: self, name: function, shown: function.unlabelled@compiler/source(), sig: sig,
+                  type_args: itype_args_for(sig.type_params, bindings), args: [first.value, r.value])))
+            }
+        }
+      }
+    }
+  }
+}
+
+fn used_with(sym: string) -> string { "use '" ++ sym ++ "'" }
 
 fn typed_unary_op(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
-  operand: expr@compiler/source, method_name: string, sym: string, is_complement: bool,
+  operand: expr@compiler/source, sym: string, is_complement: bool,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let o = self.typed_expr(env, operand, expected, st);
   let rt = o.state.resolve(o.type);
-  let param_t: option[ty@compiler/source] = match rt {
-    iv_fixed(t) => if t.is_type_param@compiler/check/context() { some(value: t) } else { none() },
-    iv_var(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => none()
-  };
-  match param_t {
-    some(t) => match self.first_visible(self.operator_candidates(t, method_name)) {
-      some(chosen) => {
-        self.check_operator_layers(e.at, chosen, self.operator_homes(t, method_name));
-        self.typed_call(env, e, chosen, [], [operand], true, expected, some(value: o), o.state)
-      },
-      none() => fail@compiler/report(operand.at,
-        "values of type '" ++ t.type_name() ++ "' cannot use '" ++ sym ++ "'. Nothing named '" ++ method_name ++ "' takes it")
-    },
-    none() =>
-      if is_complement and rt == iv_fixed(t: t_bool()) {
-        fail@compiler/report(operand.at, "'~' works on integers, not bool. For truth values write 'not'")
-      } else if is_complement and match rt {
-        iv_fixed(t) => t.is_simd_type(),
-        iv_var(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
-      } {
-        typed@compiler/check/context(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
-      } else {
-        let what = "operand of '" ++ sym ++ "'";
-        let next = if is_complement { o.state.require_int(operand.at, what, rt) } else { o.state.require_number(operand.at, what, rt) };
-        let final_t = if next.errors.len() != o.state.errors.len() { iv_fixed@compiler/check/context(t: t_never()) } else { next.resolve(rt) };
-        let kind = if is_complement { pe_complement@compiler/check/context(operand: o.value, of: final_t) }
-          else { pe_neg(operand: o.value, of: final_t) };
-        typed@compiler/check/context(type: final_t, value: e.p_rebuilt(kind), state: next)
-      }
+  if not o.state.by_machine(rt) and not (is_complement and rt == iv_fixed(t: t_bool())) {
+    let op = if is_complement { bit_not_trait@compiler/source() } else { negation_trait@compiler/source() };
+    self.typed_operator(env, e, op, sym, used_with(sym), [operand], o, expected)
+  } else if is_complement and rt == iv_fixed(t: t_bool()) {
+    fail@compiler/report(operand.at, "'~' works on integers, not bool. For truth values write 'not'")
+  } else if is_complement and match rt {
+    iv_fixed(t) => t.is_simd_type(),
+    iv_var(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
+  } {
+    typed@compiler/check/context(type: rt, value: e.p_rebuilt(pe_complement(operand: o.value, of: rt)), state: o.state)
+  } else {
+    let what = "operand of '" ++ sym ++ "'";
+    let next = if is_complement { o.state.require_int(operand.at, what, rt) } else { o.state.require_number(operand.at, what, rt) };
+    let final_t = if next.errors.len() != o.state.errors.len() { iv_fixed@compiler/check/context(t: t_never()) } else { next.resolve(rt) };
+    let kind = if is_complement { pe_complement@compiler/check/context(operand: o.value, of: final_t) }
+      else { pe_neg(operand: o.value, of: final_t) };
+    typed@compiler/check/context(type: final_t, value: e.p_rebuilt(kind), state: next)
   }
 }
 
@@ -212,16 +271,16 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
           let neg_text = if text.len() > 0 { "-" ++ text } else { neg_val.exact_to_text() };
           self.typed_literal(e.at, neg_val, false, neg_text, expected, st)
         } else {
-          self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
+          self.typed_unary_op(env, e, operand, "-", false, expected, st)
         },
       e_float(value, shown) => typed_float_literal(e.at, wf_negated@compiler/source(of: value), shown, expected, st),
       e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..)
         | e_make(..) | e_update(..) | e_field(..) | e_match(..) | e_block(_)
         | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..)
-        | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => self.typed_unary_op(env, e, operand, "neg", "-", false, expected, st)
+        | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => self.typed_unary_op(env, e, operand, "-", false, expected, st)
     },
-    e_complement(operand) => self.typed_unary_op(env, e, operand, "bit_not", "~", true, expected, st),
+    e_complement(operand) => self.typed_unary_op(env, e, operand, "~", true, expected, st),
     e_not(operand) => {
       let bool_t = iv_fixed@compiler/check/context(t: t_bool());
       let o = self.typed_expr(env, operand, bool_t.i_expecting(), st);
@@ -230,7 +289,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
     },
     e_binary(op, left, right) => match op {
       op_append(appended) => self.typed_append(env, e, appended, left, right, expected, st),
-      op_compare(kind, by) => self.typed_compare(env, e, kind, by, left, right, st),
+      op_compare(kind) => self.typed_compare(env, e, kind, left, right, st),
       op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_and() | op_or()
         | op_bit_and() | op_bit_or() | op_bit_xor() | op_shift_left()
         | op_shift_right() | op_shift_right_zero() => self.typed_binary(env, e, op, left, right, expected, st)
@@ -684,23 +743,6 @@ fn is_bit_bool_hint(self: binop@compiler/source) -> option[string] {
   }
 }
 
-fn op_method_name(self: binop@compiler/source) -> string {
-  match self {
-    op_add() => "add",
-    op_sub() => "sub",
-    op_mul() => "mul",
-    op_div() => "div",
-    op_mod() => "rem",
-    op_bit_and() => "bit_and",
-    op_bit_or() => "bit_or",
-    op_bit_xor() => "bit_xor",
-    op_shift_left() => "shift_left",
-    op_shift_right() => "shift_right",
-    op_shift_right_zero() => "shift_right_zero",
-    op_append(_) | op_compare(..) | op_and() | op_or() => ""
-  }
-}
-
 fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   op: binop@compiler/source, left: expr@compiler/source, right: expr@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
@@ -722,24 +764,12 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
       let shift = op.is_shift();
       let l = self.typed_expr(env, left, expected, st);
       let lr = l.state.resolve(l.type);
-      let param_t: option[ty@compiler/source] = match lr {
-        iv_fixed(t) => if t.is_type_param@compiler/check/context() { some(value: t) } else { none() },
-        iv_var(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => none()
-      };
-      match param_t {
-        some(t) => {
-          let method_name = op.op_method_name();
-          match self.first_visible(self.operator_candidates(t, method_name)) {
-            some(chosen) => {
-              self.check_operator_layers(e.at, chosen, self.operator_homes(t, method_name));
-              self.typed_call(env, e, chosen, [], [left, right], true, expected, some(value: l), l.state)
-            },
-            none() => fail@compiler/report(left.at,
-              "values of type '" ++ t.type_name() ++ "' cannot use '" ++ op.op_symbol() ++ "'. Nothing named '"
-                ++ method_name ++ "' takes it")
-          }
-        },
-        none() => {
+      let bool_hinted = lr == iv_fixed(t: t_bool()) and op.is_bit_bool_hint() != none();
+      match op.called_trait() {
+        none() => panic("an arithmetic operator has no trait in std/ops"),
+        some(trait) => if not l.state.by_machine(lr) and not bool_hinted {
+          self.typed_operator(env, e, trait, op.op_symbol(), used_with(op.op_symbol()), [left, right], l, expected)
+        } else {
           let bit_hint = op.is_bit_bool_hint();
           let bool_handled = match bit_hint {
             some(truth_word) => if lr == iv_fixed(t: t_bool()) {
@@ -848,10 +878,126 @@ fn arith_op(self: binop@compiler/source) -> arith_op@compiler/check/checked {
   }
 }
 
+fn compared_by_trait(self: itype@compiler/check/context) -> bool {
+  match self {
+    iv_record(..) | iv_union(..) | iv_vec(_) => true,
+    iv_fixed(t) => match t {
+      t_record(..) | t_union(..) | t_param(_) | t_vec(_) => true,
+      t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer()
+        | t_fn(..) | t_poly_fn(..) | t_simd(_) | t_tuple(_) => false
+    },
+    iv_var(_) | iv_fn(..) | iv_poly_fn(..) | iv_tuple(_) => false
+  }
+}
+
+fn typed_trait_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+  kind: comparison@compiler/source, left: expr@compiler/source, right: expr@compiler/source, l: typed@compiler/check/context) -> typed@compiler/check/context {
+  let call = self.typed_operator(env, e, kind.comparison_trait(), op_compare@compiler/source(kind: kind).op_symbol(), "be " ++ kind.comparison_words@compiler/check/context(), [left, right], l, none());
+  let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
+  let zero = e.p_rebuilt(pe_int(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: i64_t));
+  let value = match call.compared_alike() {
+    some(sides) => e.p_rebuilt(pe_compare(ctx: self, kind: kind, left_at: left.at, right_at: right.at,
+      compared: sides.compared, left: sides.left, right: sides.right)),
+    none() => match kind {
+      c_eq() => call.value,
+      c_ne() => e.p_rebuilt(pe_not(operand: call.value)),
+      c_lt() | c_le() | c_gt() | c_ge() => e.p_rebuilt(pe_compare(ctx: self, kind: kind, left_at: left.at, right_at: right.at,
+        compared: i64_t, left: call.value, right: zero))
+    }
+  };
+  typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: value, state: call.state)
+}
+
+fn same_type(self: solver@compiler/check/context, a: itype@compiler/check/context, b: itype@compiler/check/context) -> bool {
+  match self.resolve(a) {
+    iv_var(id) => self.resolve(b) == iv_var@compiler/check/context(id: id),
+    iv_fixed(t) => self.resolve(b) == iv_fixed@compiler/check/context(t: t),
+    iv_record(name, args) => match self.resolve(b) {
+      iv_record(other, more) => name == other and self.same_types(args, more),
+      iv_var(_) | iv_fixed(_) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
+    },
+    iv_union(name, args) => match self.resolve(b) {
+      iv_union(other, more) => name == other and self.same_types(args, more),
+      iv_var(_) | iv_fixed(_) | iv_record(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
+    },
+    iv_vec(elem) => match self.resolve(b) {
+      iv_vec(other) => self.same_type(elem, other),
+      iv_var(_) | iv_fixed(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_tuple(_) => false
+    },
+    iv_tuple(items) => match self.resolve(b) {
+      iv_tuple(more) => self.same_types(items, more),
+      iv_var(_) | iv_fixed(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) => false
+    },
+    iv_fn(params, ret, modes) => match self.resolve(b) {
+      iv_fn(more, other, other_modes) => modes == other_modes and self.same_types(params, more) and self.same_type(ret, other),
+      iv_var(_) | iv_fixed(_) | iv_record(..) | iv_union(..) | iv_poly_fn(..) | iv_vec(_) | iv_tuple(_) => false
+    },
+    iv_poly_fn(..) => false
+  }
+}
+
+fn same_types(self: solver@compiler/check/context, a: list[itype@compiler/check/context], b: list[itype@compiler/check/context]) -> bool {
+  match a {
+    nil() => b == [],
+    cons(head, tail) => match b {
+      nil() => false,
+      cons(first, rest) => self.same_type(head, first) and self.same_types(tail, rest)
+    }
+  }
+}
+
+record compared_sides { compared: itype@compiler/check/context, left: p_expr@compiler/check/context, right: p_expr@compiler/check/context }
+
+fn compared_alike(self: typed@compiler/check/context) -> option[compared_sides] {
+  match self.value.kind {
+    pe_call(_, _, _, sig, type_args, args) => match sig.self_trait_choice() {
+      none() => none(),
+      some(choice) => {
+        let bound = sig.type_params.zipped_itypes(type_args, empty_ordered_map@std/collections/ordered_map());
+        let own = bound.value_of(self_param@compiler/source);
+        let other = match choice.args {
+          nil() => none(),
+          cons(first, _) => bound.value_of(first.type_name())
+        };
+        let alike = match own {
+          none() => false,
+          some(left_t) => match other {
+            none() => false,
+            some(right_t) => self.state.same_type(left_t, right_t)
+          }
+        };
+        match args {
+          cons(left, rest) => match rest {
+            cons(right, _) => if alike {
+              some(value: compared_sides(compared: self.state.resolve(own.unwrap()), left: left, right: right))
+            } else { none() },
+            nil() => none()
+          },
+          nil() => none()
+        }
+      }
+    },
+    pe_int(..) | pe_float(..) | pe_bool(_) | pe_bytes(..) | pe_char(..) | pe_var(_) | pe_neg(..) | pe_complement(..)
+      | pe_not(_) | pe_binary(..) | pe_cast(..) | pe_compare(..) | pe_if(..)
+      | pe_fn(..) | pe_closure(..) | pe_call_indirect(..) | pe_call_poly(..)
+      | pe_make(..) | pe_block(..) | pe_get(..) | pe_region(..)
+      | pe_switch(..) | pe_shape(..) | pe_try(..)
+      | pe_keep(..) | pe_ambient(_) | pe_with(..) | pe_set(..) | pe_mut_arg(..) | pe_hole(_) => none()
+  }
+}
+
 fn typed_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
-  kind: comparison@compiler/source, by: compared_by@compiler/source, left: expr@compiler/source,
+  kind: comparison@compiler/source, left: expr@compiler/source,
   right: expr@compiler/source, st: solver@compiler/check/context) -> typed@compiler/check/context {
   let l = self.typed_expr(env, left, none(), st);
+  let lt = l.state.resolve(l.type);
+  if lt.compared_by_trait() { self.typed_trait_compare(env, e, kind, left, right, l) }
+  else { self.typed_machine_compare(e, kind, left, right, l, env) }
+}
+
+fn typed_machine_compare(self: context@compiler/check/context, e: expr@compiler/source, kind: comparison@compiler/source,
+  left: expr@compiler/source, right: expr@compiler/source, l: typed@compiler/check/context,
+  env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]) -> typed@compiler/check/context {
   let lt = l.state.resolve(l.type);
   let right_exp: option[itype@compiler/check/context] = if lt.is_never_itype@compiler/check/func/unify() { none() } else { lt.i_expecting() };
   let r = self.typed_expr(env, right, right_exp, l.state);
@@ -868,7 +1014,7 @@ fn typed_compare(self: context@compiler/check/context, env: ordered_map@std/coll
   let next = if lt_now.is_never_itype@compiler/check/func/unify() { r.state }
     else { r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", l.type, r.type) };
   let compared = if next.resolve(l.type).is_never_itype@compiler/check/func/unify() { r.type } else { next.resolve(l.type) };
-  typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_compare(ctx: self, kind: kind, by: by,
+  typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_compare(ctx: self, kind: kind,
     left_at: left.at, right_at: right.at, compared: compared, left: l.value, right: r.value)), state: next)
 }
 
