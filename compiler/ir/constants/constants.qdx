@@ -1,4 +1,8 @@
-record known_numbers { numbers: ordered_map@std/collections/ordered_map[string, i64], once: ordered_map@std/collections/ordered_map[string, bool] }
+record known_numbers {
+  numbers: ordered_map@std/collections/ordered_map[string, i64],
+  floats: ordered_map@std/collections/ordered_map[string, i64],
+  once: ordered_map@std/collections/ordered_map[string, bool]
+}
 
 fn number_of(self: known_numbers, a: atom@compiler/ir/tree) -> option[i64] {
   match a.kind {
@@ -46,6 +50,60 @@ fn put_in(self: atom@compiler/ir/tree, k: known_numbers) -> atom@compiler/ir/tre
   }
 }
 
+fn float_constant_of(self: value@compiler/ir/tree) -> option[i64] {
+  match self.kind {
+    v_builtin(which, _) => which.float_constant_bits(),
+    v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..) | v_compare(..) | v_if(..)
+      | v_call(..) | v_call_indirect(..) | v_make(..) | v_block(_) | v_get(..) | v_region(..) | v_switch(..) => none()
+  }
+}
+
+fn splat_of(kind: float_kind@compiler/source) -> machine_op@compiler/check/builtins {
+  m_simd@compiler/check/builtins(op: so_float@compiler/check/builtins(op: fv_splat@compiler/check/builtins(), kind: kind))
+}
+
+fn splatted_lanes(self: machine_op@compiler/check/builtins) -> option[float_kind@compiler/source] {
+  if self == splat_of(fk_f32@compiler/source()) { some(value: fk_f32@compiler/source()) }
+  else if self == splat_of(fk_f64@compiler/source()) { some(value: fk_f64@compiler/source()) }
+  else { none() }
+}
+
+fn with_float_named(self: known_numbers, name: string, v: value@compiler/ir/tree) -> known_numbers {
+  match if self.once.is_set@compiler/ir/tree(name) { v.float_constant_of() } else { none() } {
+    some(bits) => { let mut updated = self; updated.floats = self.floats.with_entry(name, bits); updated },
+    none() => self
+  }
+}
+
+fn splat_made_constant(self: known_numbers, which: machine_op@compiler/check/builtins, args: list[atom@compiler/ir/tree])
+  -> option[machine_op@compiler/check/builtins] {
+  let kind = which.splatted_lanes()?;
+  let bits = self.first_float_named(args)?;
+  some(value: m_simd@compiler/check/builtins(op: so_float@compiler/check/builtins(op: fv_constant@compiler/check/builtins(bits: bits), kind: kind)))
+}
+
+fn first_float_named(self: known_numbers, args: list[atom@compiler/ir/tree]) -> option[i64] {
+  match args {
+    cons(only, _) => match only.kind {
+      a_var(name) => self.floats.value_of(name),
+      a_int(_) | a_bool(_) | a_bytes(_) | a_fn(_) => none()
+    },
+    nil() => none()
+  }
+}
+
+fn put_in(self: value@compiler/ir/tree, k: known_numbers) -> value@compiler/ir/tree {
+  match self.kind {
+    v_builtin(which, args) => {
+      let made = k.splat_made_constant(which, args);
+      let mut updated = self;
+      updated.kind = v_builtin@compiler/ir/tree(which: made.unwrap_or(which), args: if made == none() { args.map(|a| a.put_in(k)) } else { [] });
+      updated
+    },
+    others => derived self.put_in(k)
+  }
+}
+
 fn put_in(self, k: known_numbers) -> self derived {
   let rebuilt = self.map_fields_with(k, |state, field| {
     part(value: if type_holds[field.type, atom@compiler/ir/tree]() { field.value.put_in(state) } else { field.value }, state: state)
@@ -53,18 +111,38 @@ fn put_in(self, k: known_numbers) -> self derived {
   rebuilt.value
 }
 
+fn binds_float_of(self: step@compiler/ir/tree, k: known_numbers) -> bool {
+  match self {
+    st_let(name, _, _) => k.floats.value_of(name) != none(),
+    st_run(_) | st_fields(..) => false
+  }
+}
+
+fn is_unread_float(self: step@compiler/ir/tree, k: known_numbers, read: ordered_map@std/collections/ordered_map[string, bool]) -> bool {
+  match self {
+    st_let(name, _, _) => k.floats.value_of(name) != none() and not read.contains(name),
+    st_run(_) | st_fields(..) => false
+  }
+}
+
 fn put_in(self: term@compiler/ir/tree, k: known_numbers) -> term@compiler/ir/tree { self.steps.put_in_steps(k, [], self.result) }
 
 fn put_in_steps(self: list[step@compiler/ir/tree], k: known_numbers, done: list[step@compiler/ir/tree], result: value@compiler/ir/tree)
   -> term@compiler/ir/tree {
   match self {
-    nil() => term@compiler/ir/tree(steps: done.reverse(), result: result.put_in(k)),
+    nil() => {
+      let whole = term@compiler/ir/tree(steps: done.reverse(), result: result.put_in(k));
+      if not whole.steps.any(|s| s.binds_float_of(k)) { whole } else {
+        let read = whole.names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map());
+        let mut updated = whole; updated.steps = whole.steps.filter(|s| not s.is_unread_float(k, read)); updated
+      }
+    },
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
         let v = bound.put_in(k);
         match if k.once.is_set@compiler/ir/tree(name) { k.number_made(v) } else { none() } {
           some(number) => tail.put_in_steps({ let mut updated = k; updated.numbers = k.numbers.with_entry(name, number); updated }, done, result),
-          none() => tail.put_in_steps(k, cons(head: st_let@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
+          none() => tail.put_in_steps(k.with_float_named(name, v), cons(head: st_let@compiler/ir/tree(name: name, made: made, value: v), tail: done), result)
         }
       },
       st_run(ran) => tail.put_in_steps(k, cons(head: st_run@compiler/ir/tree(value: ran.put_in(k)), tail: done), result),
@@ -93,7 +171,7 @@ fn is_number(self: value@compiler/ir/tree) -> bool {
 
 fn has_number_let(self: step@compiler/ir/tree) -> bool {
   match self {
-    st_let(_, _, bound) => bound.is_number() or bound.has_number_let(),
+    st_let(_, _, bound) => bound.is_number() or bound.float_constant_of() != none() or bound.has_number_let(),
     others => derived self.has_number_let()
   }
 }
@@ -102,7 +180,8 @@ fn constants_funcs(self: list[ir_func@compiler/ir/tree]) -> list[ir_func@compile
   match self {
     nil() => [],
     cons(head, tail) => cons(head: if not head.body.has_number_let() { head } else {
-      let mut updated = head; updated.body = head.body.put_in(known_numbers(numbers: empty_ordered_map@std/collections/ordered_map(), once: head.names_bound_once())); updated
+      let mut updated = head; updated.body = head.body.put_in(known_numbers(numbers: empty_ordered_map@std/collections/ordered_map(),
+        floats: empty_ordered_map@std/collections/ordered_map(), once: head.names_bound_once())); updated
     }, tail: tail.constants_funcs())
   }
 }

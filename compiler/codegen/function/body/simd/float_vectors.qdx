@@ -12,34 +12,42 @@ pub fn emitted_float_vector(self: ordered_map@std/collections/ordered_map[string
   op: float_vector_op@compiler/check/builtins, kind: float_kind@compiler/source, args: list[atom@compiler/ir/tree], dst: i64)
   -> code@compiler/x86[destination@compiler/destination] {
   let wide = kind.is_wide();
-  let first = args.atom_at@compiler/codegen/function/operators(0);
+  let first: fn() -> atom@compiler/ir/tree = || args.atom_at@compiler/codegen/function/operators(0);
   match op {
     fv_splat() => {
-      let source = self.ymm_src_reg@compiler/places(first, ymm_acc@compiler/places);
+      let source = self.ymm_src_reg@compiler/places(first(), ymm_acc@compiler/places);
       source.load.seq(first_lane_broadcast@compiler/x86(wide, dst, source.reg))
     },
-    fv_from_bits() => self.load_ymm(dst, first),
-    fv_to_bits() => self.zero_signs_cleared(kind, first, dst),
-    fv_to_bytes() => self.zero_signs_cleared(kind, first, ymm_acc@compiler/places).seq(acc_copied_into_bytes()),
-    fv_lane() => self.lane_of(at, kind, first, args.atom_at@compiler/codegen/function/operators(1), dst),
+    fv_constant(bits) => first_lane_broadcast_to@compiler/x86(wide, dst, to_const(data: bits.imm64@compiler/x86())),
+    fv_from_bits() => self.load_ymm(dst, first()),
+    fv_to_bits() => self.zero_signs_cleared(kind, first(), dst),
+    fv_to_bytes() => self.zero_signs_cleared(kind, first(), ymm_acc@compiler/places).seq(acc_copied_into_bytes()),
+    fv_lane() => self.lane_of(at, kind, first(), args.atom_at@compiler/codegen/function/operators(1), dst),
     fv_add() => self.lanes_calculated(at, kind, scalar_adding@compiler/x86, args, dst),
     fv_sub() => self.lanes_calculated(at, kind, scalar_subtracting@compiler/x86, args, dst),
     fv_mul() => self.lanes_calculated(at, kind, scalar_multiplying@compiler/x86, args, dst),
     fv_div() => self.lanes_calculated(at, kind, scalar_dividing@compiler/x86, args, dst),
-    fv_neg() => self.lanes_masked(vpxor@compiler/x86, if wide { f64_signs } else { f32_signs }, first, dst),
-    fv_abs() => self.lanes_masked(vpand@compiler/x86, if wide { f64_magnitudes } else { f32_magnitudes }, first, dst),
+    fv_neg() => self.lanes_masked(vpxor@compiler/x86, if wide { f64_signs } else { f32_signs }, first(), dst),
+    fv_abs() => self.lanes_masked(vpand@compiler/x86, if wide { f64_magnitudes } else { f32_magnitudes }, first(), dst),
     fv_sqrt() => {
-      let source = self.ymm_src_reg@compiler/places(first, ymm_acc@compiler/places);
+      let source = self.ymm_src_reg@compiler/places(first(), ymm_acc@compiler/places);
       let negative = at.stop_for("the square root of a negative number");
       source.load.seq(packed_square_root@compiler/x86(wide, dst, source.reg).watched_for(negative, negative))
     },
     fv_min() => self.lanes_paired(|left, right| packed_applied@compiler/x86(scalar_smaller@compiler/x86, wide, dst, left, right), args),
     fv_max() => self.lanes_paired(|left, right| packed_applied@compiler/x86(scalar_larger@compiler/x86, wide, dst, left, right), args),
     fv_rounded(to) => {
-      let source = self.ymm_src_reg@compiler/places(first, ymm_acc@compiler/places);
+      let source = self.ymm_src_reg@compiler/places(first(), ymm_acc@compiler/places);
       source.load.seq(packed_rounded@compiler/x86(to.rounding_mode(), wide, dst, source.reg))
     },
-    fv_mul_add() => self.lanes_multiplied_and_added(at, kind, args).seq(vmovdqa_ymm@compiler/x86(dst, ymm_acc@compiler/places)),
+    fv_mul_add() => {
+      let left = first();
+      let right = args.atom_at@compiler/codegen/function/operators(1);
+      let added = args.atom_at@compiler/codegen/function/operators(2);
+      if dst == ymm_acc@compiler/places or self.is_in_ymm(left, dst) or self.is_in_ymm(right, dst) {
+        self.lanes_multiplied_and_added(at, kind, args).seq(vmovdqa_ymm@compiler/x86(dst, ymm_acc@compiler/places))
+      } else { self.load_ymm(dst, added).seq(self.product_added_into(at, kind, dst, left, right)) }
+    },
     fv_cmpeq() => self.lanes_paired(|left, right| packed_compared@compiler/x86(lanes_equal@compiler/x86, wide, dst, left, right), args),
     fv_cmpgt() => self.lanes_paired(|left, right| packed_compared@compiler/x86(lanes_greater@compiler/x86, wide, dst, left, right), args),
     fv_eq() => self.every_lane_equal(kind, args, if_equal@compiler/x86),
@@ -128,11 +136,24 @@ fn lanes_multiplied_and_added(self: ordered_map@std/collections/ordered_map[stri
       some(disp) => packed_multiplied_then_plus_frame@compiler/x86(wide, acc, by.reg, disp),
       none() => packed_multiplied_then_plus@compiler/x86(wide, acc, by.reg, self.ymm_src_reg@compiler/places(added, acc).reg)
     }).watched_for(too_large, too_large))
-  } else {
-    let product_left = self.ymm_src_reg@compiler/places(left, ymm_scratch@compiler/places);
-    self.load_ymm(acc, added).seq3(product_left.load, (match self.ymm_frame_disp(right) {
-      some(disp) => packed_frame_product_added_to@compiler/x86(wide, acc, product_left.reg, disp),
-      none() => packed_product_added_to@compiler/x86(wide, acc, product_left.reg, self.ymm_src_reg@compiler/places(right, acc).reg)
-    }).watched_for(too_large, too_large))
+  } else { self.load_ymm(acc, added).seq(self.product_added_into(at, kind, acc, left, right)) }
+}
+
+fn product_added_into(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+  kind: float_kind@compiler/source, sum: i64, left: atom@compiler/ir/tree, right: atom@compiler/ir/tree)
+  -> code@compiler/x86[destination@compiler/destination] {
+  let wide = kind.is_wide();
+  let too_large = kind.result_too_large(at);
+  let product_left = self.ymm_src_reg@compiler/places(left, ymm_scratch@compiler/places);
+  product_left.load.seq((match self.ymm_frame_disp(right) {
+    some(disp) => packed_frame_product_added_to@compiler/x86(wide, sum, product_left.reg, disp),
+    none() => packed_product_added_to@compiler/x86(wide, sum, product_left.reg, self.ymm_src_reg@compiler/places(right, ymm_acc@compiler/places).reg)
+  }).watched_for(too_large, too_large))
+}
+
+fn is_in_ymm(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], a: atom@compiler/ir/tree, number: i64) -> bool {
+  match a.atom_name@compiler/places() {
+    some(name) => self.place_of@compiler/places(name) == in_ymm@compiler/places(number: number),
+    none() => false
   }
 }
