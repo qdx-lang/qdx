@@ -49,16 +49,6 @@ fn input_fits(self: solver@compiler/check/context, wanted: itype@compiler/check/
   }
 }
 
-fn inputs_fit(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], offered: list[ty@compiler/source]) -> bool {
-  match wanted {
-    nil() => true,
-    cons(head, tail) => match offered {
-      nil() => false,
-      cons(first, later) => self.input_fits(head, first) and self.inputs_fit(tail, later)
-    }
-  }
-}
-
 record offered_args { args: list[ty@compiler/source], bindings: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context] }
 
 fn right_side(self: offered_args, trait: trait_decl@compiler/source) -> option[itype@compiler/check/context] {
@@ -71,11 +61,37 @@ fn right_side(self: offered_args, trait: trait_decl@compiler/source) -> option[i
 fn right_fits(self: solver@compiler/check/context, right: itype@compiler/check/context, offered: offered_args, trait: trait_decl@compiler/source) -> bool {
   match offered.right_side(trait) {
     none() => true,
-    some(side) => match self.resolve(side).itype_shape() {
-      none() => true,
-      some(shape) => self.input_fits(right, shape)
+    some(side) => self.side_fits(right, side)
+  }
+}
+
+fn side_fits(self: solver@compiler/check/context, wanted: itype@compiler/check/context, side: itype@compiler/check/context) -> bool {
+  match self.resolve(side).itype_shape() {
+    none() => true,
+    some(shape) => self.input_fits(wanted, shape)
+  }
+}
+
+fn offered_fits(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], offered: offered_args, trait: trait_decl@compiler/source) -> bool {
+  self.sides_fit(wanted, trait.params.input_args@compiler/source(offered.args).map(|a| a.substituted_itype(offered.bindings)))
+}
+
+fn sides_fit(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], sides: list[itype@compiler/check/context]) -> bool {
+  match wanted {
+    nil() => true,
+    cons(head, tail) => match sides {
+      nil() => false,
+      cons(first, later) => self.side_fits(head, first) and self.sides_fit(tail, later)
     }
   }
+}
+
+fn no_impl_takes(self: solver@compiler/check/context, at: pos@compiler/source, shown: string, trait: string, own: itype@compiler/check/context,
+  wanted: list[itype@compiler/check/context]) -> never {
+  let names = wanted.map(|t| "'" ++ self.itype_name@compiler/check/func/unify(t) ++ "'");
+  let taken = if names.len() == 1 { "an argument of " ++ names.join("") ++ ", so '" ++ shown ++ "' cannot take it" }
+    else { "arguments of " ++ names.join(" and ") ++ ", so '" ++ shown ++ "' cannot take them" };
+  fail@compiler/report(at, "'" ++ self.itype_name@compiler/check/func/unify(own) ++ "' has no impl of '" ++ trait ++ "' with " ++ taken)
 }
 
 fn impls_offered(self: context@compiler/check/context, trait: string, own: itype@compiler/check/context) -> list[offered_args] {
@@ -155,11 +171,11 @@ fn outputs_chosen(self: context@compiler/check/context, at: pos@compiler/source,
         let names = trait.params.map(|p| p.name);
         let own = st.resolve(bindings.value_of(self_param@compiler/source).unwrap_or(iv_fixed@compiler/check/context(t: t_never@compiler/source())));
         let wanted_inputs = trait.params.input_args@compiler/source(names.params_bound(bindings));
-        let fitting = self.impls_offered(trait.name, own)
-          .filter(|o| st.inputs_fit(wanted_inputs, trait.params.input_args@compiler/source(o.args)));
+        let offered = self.impls_offered(trait.name, own);
+        let fitting = offered.filter(|o| st.offered_fits(wanted_inputs, o, trait));
         let trait_shown = trait.name.bare_name@compiler/source();
         match fitting {
-          nil() => st,
+          nil() => if offered == [] { st } else { st.no_impl_takes(at, shown, trait_shown, own, wanted_inputs) },
           cons(only, others) =>
             if others != [] {
               let choices = fitting.map(|o| trait.params.input_args@compiler/source(o.args).map(|t| t.type_name()).join(", "));
