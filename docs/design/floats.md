@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 23 December 2026. `f16`, `bf16`, `f32`, `f64` and `f128` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
+Status: 23 December 2026. `f16`, `bf16`, `f32`, `f64` and `f128` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows, and so are the vectors `f32x8` and `f64x4`. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
 
 ## Requirements
 
@@ -42,7 +42,17 @@ What is left is the cost of the records and calls of clear code, and the library
 
 ## Vectors
 
-`f32x8` and `f64x4` join the integer vectors, with the same names for loading, storing and lanes, and the same rules for stopping and rounding. The exceptions caught one bad lane among eight when measured. `f16` and `bf16` vectors are left for later, since they would be converted to `f32x8` for every step.
+`f32x8` and `f64x4` are built as the design said, documented in `docs/content/language/lists.md`. A vector's type is `t_simd` with a lane that is an integer or a float kind, and its operations are one `so_float` case of the vector operations. Two details follow from Requirements 2 and 3. A reader gives an `option`, since bytes can hold the bits of an infinity or a NaN, and `cmpeq` and `cmpgt` give an integer mask, since a lane of all ones is a NaN. The bit operators and the bitcasts are left out for the same reasons. `f16` and `bf16` vectors are left for later, since they would be converted to `f32x8` for every step.
+
+Measured on 23 December 2026 with `benches/float_vectors`, in instructions for each vector, against the same loops written with AVX2 and FMA intrinsics in C and built by gcc 13 with `-O2 -mavx2 -mfma -ffp-contract=off`, counted by callgrind:
+
+| Loop | qdx | gcc |
+| --- | --- | --- |
+| `f32x8` dot product with `float_mul_add` | 16 | 5 |
+| `f64x4` axpy, updating a `vec` in place | 27, 2 of them its copy | 6 |
+| `f64x4` polynomial of degree 3 in registers | 15.3 | 10 |
+
+The vector instructions are the same as gcc's. What is left is general code. Each `at(i)` computes its address with four instructions where gcc folds the index into the load, a `vec` whose length the loop does not test is checked on every read, and a loop that counts down tests its counter again after subtracting. gcc also keeps the polynomial's constants in registers across the loop, where qdx loads each one in every round. Those belong to `B2` in `lir.md` and `P10` in `performance.md`, and the library stays as it is.
 
 ## Calls
 
@@ -63,8 +73,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`f32x8` and `f64x4`.**
-2. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 
