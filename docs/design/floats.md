@@ -26,13 +26,29 @@ More precision never settles a result that lies exactly halfway. `pow` can give 
 
 **Chosen numbers.** `power_table` holds 2^(j/128) in two floats, and `reciprocal_table` holds for each of 128 intervals a short reciprocal `c` and `-ln c` in two floats, all rounded to the nearest. With 128 steps the rest is below 2^-7, so a few terms reach the precision, and the tables take 5 KiB. `c` has so few bits that `m * c - 1` is exact. `exp_doubt` is 2^-67, about four times the calculated error of 2^-69. A logarithm is in doubt by `sum_doubt`, 2^-85 of the sum, plus `cube_doubt`, 2^-52 of the cube of the rest, whose rounding is the largest error. The largest error measured was 0.56 of that. `pow` multiplies this doubt by `y`, twice over for the products on the way. `exp_m1` keeps the square of the rest exactly below `near_one_exp_below`, 0.5, where subtracting 1 would keep the error of the larger number. `less_one_doubt` is 2^-69 of the result and `less_one_power_doubt` 2^-78 of the power, and the largest error measured was 0.07 of the two. `scaling_doubt` adds half to that for the multiplication that makes `log2` and `log10`. `narrow_exp_doubt` is 2^-47, since the `f32` path leaves out the low part of the step, worth up to 2^-48. `narrow_ln_doubt` is 2^-49, four times its rounding, and `narrow_scaled_doubt` twice that. `exp_m1` and `ln_1p` use a series of their own below `small_for_series`, 2^-7, and give `x` itself below 2^-54, where the next term is less than half a unit. The exact path starts at 160 bits, since the hardest `f64` cases of most functions need about 120, and takes the last 32 as uncertain, far more than its divisions and doublings lose. `pow` calculates its logarithm with 80 bits more, since `y` reaches 2^64. `cbrt` starts from a third of the bits of `x`, right to 3.5%, which two steps of Halley's method bring to about 2^-46 and one of Newton's to 2^-84, and `cbrt_doubt` is 2^-80. `hypot_doubt` is 2^-98, where the correction to its square root is right to about 2^-105. The `f32` forms allow 2^-50 and 2^-51. A result of -1 stands for one that is too large inside `pow` and `hypot`, since an `option` would take memory on every call.
 
-**Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`. Left are `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
+**The circle.** `sin`, `cos` and `tan` count `x` in steps of pi/128, and `circle_table` holds the sine at each of the 256 steps of a turn in two floats, which gives the cosine 64 steps further on. The rest is at most pi/256, so four terms of each series reach the precision. Below `long_turn_from`, 2^27, the step is taken away in three floats, and the first product is exact. From there up only the part of 128/pi that matters for the exponent of `x` is multiplied, 256 bits out of `turn_table`, and everything above a whole turn falls off the top of the words. That leaves 184 bits past the point, while no `f64` comes nearer to a multiple of pi/2 than about 2^-61. `circle_doubt` is 2^-70 of the sum and `circle_cube_doubt` 2^-53 of the cube of the rest, and the largest error measured was 0.53 of the two. `tangent_spare` adds a quarter for the division. `narrow_circle_doubt` is 2^-44, about three times the rounding where the sine is smallest. The exact path takes 80 bits more than it needs plus the exponent of `x`, and `tan` 100 more again, since a small cosine loses as many bits as it lacks.
+
+**Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`, and `pow`, `cbrt` and `hypot` in the trait `powers`, and `sin`, `cos` and `tan` in the trait `trigonometry`. Left are `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
 
 **Types.** `f32` and `f64` first, then `f16` and `bf16`, whose 65,536 values can all be checked, and `f128` last, with fast methods of its own.
 
-**Checked on 24 December 2026 against MPFR 4.2.1.** The seven exponentials and logarithms were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values. Their exact path alone was right for 250,000 `f64` values of each. `cbrt` was right for every `f32` and 6 million `f64` values. `pow` was right for 10 million pairs of each type, and `hypot` for 12 million of `f64` and 16 million of `f32`. A quarter of those pairs were small whole numbers and halves, or sides of whole triangles, which give exact halves.
+**Checked on 24 December 2026 against MPFR 4.2.1.** The seven exponentials and logarithms were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values. Their exact path alone was right for 250,000 `f64` values of each. `cbrt` was right for every `f32` and 6 million `f64` values. `pow` was right for 10 million pairs of each type, and `hypot` for 12 million of `f64` and 16 million of `f32`. A quarter of those pairs were small whole numbers and halves, or sides of whole triangles, which give exact halves. `sin` was right for every `f32`, `cos` and `tan` for every `f32` from zero up, and each for 16 million `f64` values, a quarter of them within a rounding of a multiple of pi/2. The exact path alone was right for 40,000 of each.
 
-**Speed.** `benches/exponentials` runs `f64` `exp` in 5.6 ns and `ln` in 7.7 ns, loop included, against 2.5 ns and 2.4 ns for glibc, whose results are not always the nearest. The other five take 5.8 to 9.6 ns. In `benches/powers` the `f64` `pow`, `cbrt` and `hypot` take 18.1, 7.1 and 4.9 ns, against 8.7, 7.7 and 2.9 ns for glibc, and the `f32` ones 15.3, 9.6 and 4.7 ns against 5.0, 7.4 and 1.8 ns. The comparison ran on a Core i7-14650HX. The exact path takes 8 to 10 microseconds, and about 30 for `pow`. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
+**Speed.** Measured on 24 December 2026 on a Core i7-14650HX with `time compare`, five interleaved pairs pinned to one core, against glibc built by gcc with `-O2`, whose results are not always the nearest. Each program makes 10 million calls in the same loop, and the times are for one call with the loop included.
+
+| Function | glibc `f64` | qdx `f64` | Ratio | glibc `f32` | qdx `f32` | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `exp` | 2.8 ns | 5.4 ns | 1.89 | 2.2 ns | 4.9 ns | 2.19 |
+| `ln` | 2.8 ns | 6.4 ns | 2.36 | 2.3 ns | 5.4 ns | 2.35 |
+| `pow` | 8.6 ns | 17.4 ns | 2.05 | 4.5 ns | 11.1 ns | 2.42 |
+| `cbrt` | 7.8 ns | 7.5 ns | 0.94 | 7.7 ns | 9.8 ns | 1.27 |
+| `hypot` | 3.0 ns | 4.9 ns | 1.64 | 1.8 ns | 5.3 ns | 2.92 |
+| `sin` | 4.9 ns | 12.8 ns | 2.60 | 2.5 ns | 6.8 ns | 2.75 |
+| `cos` | 5.2 ns | 11.8 ns | 2.26 | 2.5 ns | 6.0 ns | 2.38 |
+| `tan` | 5.0 ns | 22.8 ns | 4.51 | 8.6 ns | 9.9 ns | 1.17 |
+| `sin` from 1e9 to 4e12 | 26.7 ns | 27.3 ns | 1.03 | | | |
+
+The other exponentials and logarithms are in `docs/bench/exponentials.md`. The arithmetic is what gcc emits for the same steps, and `lir.md` holds the rules for the instructions around it. An `f32` `pow` with a base above zero and a result between e^-87 and e^87 (`quick_narrow_power`) skips every other test, since such a result can neither overflow nor lose digits near zero. The exact path takes 8 to 10 microseconds, and about 30 for `pow`. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
 
 ## Text
 
@@ -91,7 +107,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **The trigonometric functions, then the hyperbolic ones.**
+1. **The inverse trigonometric functions, then the hyperbolic ones.**
 2. **All of them for `f16` and `bf16`, then `f128`.**
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
