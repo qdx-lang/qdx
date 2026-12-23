@@ -107,3 +107,7 @@ In `std/arch/simd/`. The closed trait `simd` covers all eight 256-bit integer ve
 | `x.splat()` | matching SIMD vector | A 256-bit SIMD vector with every lane set to `x` (`u8` → `u8x32`, ..., `i64` → `i64x4`). |
 | `u32x8_from@std/arch/simd(a0..a7)`, `i32x8_from@std/arch/simd(a0..a7)` | `u32x8`, `i32x8` | Pack 8 scalar 32-bit lanes into a 256-bit vector. |
 | `u64x4_from@std/arch/simd(a0..a3)`, `i64x4_from@std/arch/simd(a0..a3)` | `u64x4`, `i64x4` | Pack 4 scalar 64-bit lanes into a 256-bit vector. |
+| `f32x8_from@std/arch/simd(a0..a7)`, `f64x4_from@std/arch/simd(a0..a3)` | `f32x8`, `f64x4` | Pack 8 `f32` or 4 `f64` lanes into a float vector. |
+| `b.f32x8_le_at(offset: i64)`, `b.f64x4_le_at(offset: i64)` | `option[f32x8]`, `option[f64x4]` | 32 bytes loaded little-endian from `b` at `offset`, or `none()` when any lane holds the bits of an infinity or a NaN. Stops if outside `b`. |
+
+The closed trait `float_simd` covers `f32x8` and `f64x4` and implements `shown`, `hashed` and `reported` the same way, with `-0.0` given as `0.0`, and `std/ops` gives them `equality`, `addition`, `subtraction`, `multiplication`, `division` and `negation`. `x.splat()` on an `f32` or `f64` gives the float vector with every lane set to `x`.
