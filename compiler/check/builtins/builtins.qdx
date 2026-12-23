@@ -41,7 +41,15 @@ pub union simd_op {
   so_cmpeq(elem: int_kind@compiler/source), so_cmpgt(elem: int_kind@compiler/source),
   so_movemask(), so_eq(), so_ne(), so_shuffle_bytes(),
   so_unpack_lo32(), so_unpack_hi32(), so_unpack_lo64(), so_unpack_hi64(),
-  so_permute_lo128(), so_permute_hi128()
+  so_permute_lo128(), so_permute_hi128(),
+  so_float(op: float_vector_op, kind: float_kind@compiler/source)
+}
+
+pub union float_vector_op {
+  fv_splat(), fv_from_bits(), fv_to_bits(), fv_to_bytes(), fv_lane(),
+  fv_add(), fv_sub(), fv_mul(), fv_div(), fv_neg(),
+  fv_sqrt(), fv_abs(), fv_min(), fv_max(), fv_rounded(to: float_rounding), fv_mul_add(),
+  fv_cmpeq(), fv_cmpgt(), fv_eq(), fv_ne()
 }
 
 pub union number_read { read_value(), read_lone(past: i64, number: i64), read_byte_tag(past: i64), read_word_tag(past: i64) }
@@ -86,6 +94,28 @@ test makes_float_holds_for_all_but_comparisons_whole_parts_and_bits {
     and not fo_to_int(from: fk_f32@compiler/source(), to: ik_u8@compiler/source()).makes_float()
     and not fo_to_bits(kind: fk_f64@compiler/source()).makes_float()
     and fo_from_words().makes_float() and not fo_word(high: true).makes_float()
+}
+
+pub fn makes_ymm_value(self: float_vector_op) -> bool {
+  match self {
+    fv_splat() | fv_from_bits() | fv_to_bits() | fv_lane() | fv_add() | fv_sub() | fv_mul() | fv_div() | fv_neg() | fv_sqrt() | fv_abs()
+      | fv_min() | fv_max() | fv_rounded(_) | fv_mul_add() | fv_cmpeq() | fv_cmpgt() => true,
+    fv_to_bytes() | fv_eq() | fv_ne() => false
+  }
+}
+
+pub fn raises_float_exceptions(self: float_vector_op) -> bool {
+  match self {
+    fv_add() | fv_sub() | fv_mul() | fv_div() | fv_sqrt() | fv_mul_add() => true,
+    fv_splat() | fv_from_bits() | fv_to_bits() | fv_to_bytes() | fv_lane() | fv_neg() | fv_abs() | fv_min() | fv_max() | fv_rounded(_)
+      | fv_cmpeq() | fv_cmpgt() | fv_eq() | fv_ne() => false
+  }
+}
+test float_vector_ops_raise_exceptions_only_where_scalar_floats_do {
+  fv_div().raises_float_exceptions() and fv_mul_add().raises_float_exceptions()
+    and not fv_neg().raises_float_exceptions() and not fv_from_bits().raises_float_exceptions()
+    and fv_lane().makes_ymm_value() and fv_cmpgt().makes_ymm_value()
+    and not fv_eq().makes_ymm_value() and not fv_to_bytes().makes_ymm_value()
 }
 
 pub fn is_wide_vec_builtin(self: machine_op) -> bool {
@@ -212,7 +242,8 @@ pub fn keeps_registers(self: machine_op) -> bool {
       so_splat(_) | so_load_le(_) | so_lane(_) | so_bitcast() | so_add(_) | so_sub(_) | so_mul(_) | so_and() | so_or() | so_xor() | so_andn()
         | so_not() | so_shl(_) | so_shr(_) | so_shr_zero(_) | so_ror(_) | so_cmpeq(_) | so_cmpgt(_) | so_movemask() | so_eq() | so_ne()
         | so_shuffle_bytes() | so_unpack_lo32() | so_unpack_hi32() | so_unpack_lo64() | so_unpack_hi64() | so_permute_lo128() | so_permute_hi128() => true,
-      so_to_bytes() => false
+      so_to_bytes() => false,
+      so_float(float_op, _) => float_op != fv_to_bytes()
     },
     m_byte_at() | m_byte_at_unchecked() | m_len() | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_leading_zeros(_) | m_overflows(..) | m_rotate_right(_) | m_float(_)
       | m_rotate_left(_) | m_function_hash() | m_fn_case_index() | m_case_number(_) | m_function_at(..) | m_function_hash_at(..) => true,
@@ -301,6 +332,8 @@ fn float_signatures(later: list[signature]) -> list[signature] {
     self_builtin_signature("raw_f32", fo_unstopped(op: uo_to_f32(), kind: wide).float_code(), [wide_t], narrow_t),
     builtin_signature("raw_f32_from_bits", fo_from_bits(kind: narrow).float_code(), [narrow.bits_type()], narrow_t),
     builtin_signature("raw_f64_from_bits", fo_from_bits(kind: wide).float_code(), [wide.bits_type()], wide_t),
+    builtin_signature("raw_f32x8_from_bits", narrow.vector_code(fv_from_bits()), [narrow.vector_bits_type()], narrow.vector_type()),
+    builtin_signature("raw_f64x4_from_bits", wide.vector_code(fv_from_bits()), [wide.vector_bits_type()], wide.vector_type()),
     builtin_signature("raw_f16_from_bits", fo_from_bits(kind: half).float_code(), [half.bits_type()], t_float@compiler/source(kind: half)),
     builtin_signature("raw_bf16_from_bits", fo_from_bits(kind: brain).float_code(), [brain.bits_type()], t_float@compiler/source(kind: brain)),
     builtin_signature("raw_f128_from_words", fo_from_words().float_code(), [word, word], quad_t),
@@ -350,6 +383,14 @@ fn bits_type(self: float_kind@compiler/source) -> ty@compiler/source {
 }
 
 fn float_code(self: float_op) -> builtin { m_float(op: self).code() }
+
+fn vector_bits_type(self: float_kind@compiler/source) -> ty@compiler/source {
+  t_simd@compiler/source(elem: lk_int@compiler/source(kind: self.bits_type().int_kind_of().unwrap()))
+}
+
+fn vector_type(self: float_kind@compiler/source) -> ty@compiler/source { t_simd@compiler/source(elem: lk_float@compiler/source(kind: self)) }
+
+fn vector_code(self: float_kind@compiler/source, op: float_vector_op) -> builtin { m_simd(op: so_float(op: op, kind: self)).code() }
 
 fn pointer_signatures(later: list[signature]) -> list[signature] {
   let int64 = t_i64@compiler/source();
@@ -468,7 +509,7 @@ fn simd_bitcasts(from: ty@compiler/source, targets: list[int_kind@compiler/sourc
     nil() => [],
     cons(head, tail) => cons(
       head: self_builtin_signature(simd_bitcast_name(head),
-        m_simd(op: so_bitcast()).code(), [from], t_simd@compiler/source(elem: head)),
+        m_simd(op: so_bitcast()).code(), [from], t_simd@compiler/source(elem: lk_int@compiler/source(kind: head))),
       tail: simd_bitcasts(from, tail))
   }
 }
@@ -479,7 +520,7 @@ fn simd_signatures(self: list[int_kind@compiler/source], later: list[signature])
   match self {
     nil() => later,
     cons(head, tail) => {
-      let own = t_simd@compiler/source(elem: head);
+      let own = t_simd@compiler/source(elem: lk_int@compiler/source(kind: head));
       let scalar = t_int@compiler/source(kind: head);
       let name = head.simd_kind_name();
       let bits = head.int_bits();
@@ -530,5 +571,29 @@ fn bytes_signatures(later: list[signature]) -> list[signature] {
     builtin_signature("raw_string", b_same_value(), [t_bytes()], t_string()),
     builtin_signature("raw_char", b_same_value(), [t_int(kind: char_number@compiler/source())], t_char()),
     builtin_signature("embed", b_embed(), [t_string()], t_bytes())
-  ] ++ vec_signatures(all_int_kinds().simd_signatures(later))
+  ] ++ vec_signatures(all_int_kinds().simd_signatures(
+    fk_f32@compiler/source().float_vector_signatures(fk_f64@compiler/source().float_vector_signatures(later))))
+}
+
+fn float_vector_signatures(self: float_kind@compiler/source, later: list[signature]) -> list[signature] {
+  let own = self.vector_type();
+  let scalar = t_float@compiler/source(kind: self);
+  let bits = self.vector_bits_type();
+  let paired = [own, own];
+  [
+    builtin_signature(own.type_name() ++ "_splat", self.vector_code(fv_splat()), [scalar], own),
+    self_builtin_signature("float_to_bits", self.vector_code(fv_to_bits()), [own], bits),
+    self_builtin_signature("to_bytes", self.vector_code(fv_to_bytes()), [own], t_bytes()),
+    self_builtin_signature("lane", self.vector_code(fv_lane()), [own, t_i64@compiler/source()], scalar),
+    self_builtin_signature("float_sqrt", self.vector_code(fv_sqrt()), [own], own),
+    self_builtin_signature("float_abs", self.vector_code(fv_abs()), [own], own),
+    self_builtin_signature("float_min", self.vector_code(fv_min()), paired, own),
+    self_builtin_signature("float_max", self.vector_code(fv_max()), paired, own),
+    self_builtin_signature("float_floor", self.vector_code(fv_rounded(to: fr_floor())), [own], own),
+    self_builtin_signature("float_ceil", self.vector_code(fv_rounded(to: fr_ceil())), [own], own),
+    self_builtin_signature("float_trunc", self.vector_code(fv_rounded(to: fr_trunc())), [own], own),
+    self_builtin_signature("float_mul_add", self.vector_code(fv_mul_add()), [own, own, own], own),
+    self_builtin_signature("cmpeq", self.vector_code(fv_cmpeq()), paired, bits),
+    self_builtin_signature("cmpgt", self.vector_code(fv_cmpgt()), paired, bits)
+  ] ++ later
 }

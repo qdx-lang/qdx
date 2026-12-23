@@ -9,6 +9,7 @@ weight: 2
 | `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
 | `f16` `bf16` `f32` `f64` `f128` | [Floating-point numbers]({{< relref "/language/types#floating-point-types" >}}) of 16, 16, 32, 64 and 128 bits. |
 | `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 32, 16, 8 or 4 integer lanes. |
+| `f32x8` `f64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 8 `f32` or 4 `f64` lanes. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, of any kind. |
 | `string` | [Text]({{< relref "/language/types#text" >}}), always as valid UTF-8. |

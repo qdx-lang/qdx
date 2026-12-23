@@ -40,6 +40,7 @@ Two kinds of raw functions work on floats rather than memory. They let a program
 | `a.raw_add(b)`, `a.raw_sub(b)`, `a.raw_mul(b)`, `a.raw_div(b)`, `a.raw_sqrt()` | the type of `a` | `a + b`, `a - b`, `a * b`, `a / b` or the square root of `a`, which is an infinity or a NaN where the operation would stop. For `f32` and `f64` only. |
 | `x.raw_f32()` | `f32` | The `f64` `x` rounded to an `f32`, which is an infinity where `f32(x)` would stop. |
 | `raw_f32_from_bits(bits: u32)`, `raw_f64_from_bits(bits: u64)` | `f32`, `f64` | The float with those bits. |
+| `raw_f32x8_from_bits(bits: u32x8)`, `raw_f64x4_from_bits(bits: u64x4)` | `f32x8`, `f64x4` | The float vector whose lanes have those bits, with no instruction of its own. |
 | `raw_f16_from_bits(bits: u16)`, `raw_bf16_from_bits(bits: u16)` | `f16`, `bf16` | The float with those bits. The bits of a signaling NaN, a NaN whose first fraction bit is 0, stop the program as an `f16`. |
 | `raw_f128_from_words(high: u64, low: u64)` | `f128` | The `f128` whose upper 64 bits are `high` and lower 64 bits are `low`. `std/math` builds every `f128` operation on it. |
 | `x.raw_high_word()`, `x.raw_low_word()` | `u64` | The upper or lower 64 bits of the `f128` `x`. |

@@ -5,9 +5,12 @@ fn finalize_compare(self: solver@compiler/check/context, at: pos@compiler/source
   let l = self.finalize_expr(left);
   let r = self.finalize_expr(right);
   if t.is_simd_type() and kind.is_equality() {
-    expr@compiler/check/checked(at: at, kind: k_builtin(
-      which: if kind == c_eq@compiler/source() { m_simd@compiler/check/builtins(op: so_eq@compiler/check/builtins()) } else { m_simd@compiler/check/builtins(op: so_ne@compiler/check/builtins()) },
-      args: [l, r]))
+    let equal = kind == c_eq@compiler/source();
+    let op = match t.float_lanes_of() {
+      some(lanes) => so_float@compiler/check/builtins(op: if equal { fv_eq@compiler/check/builtins() } else { fv_ne@compiler/check/builtins() }, kind: lanes),
+      none() => if equal { so_eq@compiler/check/builtins() } else { so_ne@compiler/check/builtins() }
+    };
+    expr@compiler/check/checked(at: at, kind: k_builtin(which: m_simd@compiler/check/builtins(op: op), args: [l, r]))
   } else if t.is_never@compiler/check/context() or (if kind.is_equality() { t.compared_by_machine@compiler/check/context() } else { t.ordered_by_machine@compiler/check/context() }) {
     expr@compiler/check/checked(at: at, kind: k_compare(op: kind.compare_op(), compared: t, left: l, right: r))
   } else if t.compared_by_machine@compiler/check/context() and not kind.is_equality() {
@@ -131,6 +134,32 @@ fn float_op(self: arith_op@compiler/check/checked, kind: float_kind@compiler/sou
   })
 }
 
+fn float_vector_op(self: arith_op@compiler/check/checked) -> float_vector_op@compiler/check/builtins {
+  match self {
+    arith_add() => fv_add@compiler/check/builtins(),
+    arith_sub() => fv_sub@compiler/check/builtins(),
+    arith_mul() => fv_mul@compiler/check/builtins(),
+    arith_div() => fv_div@compiler/check/builtins(),
+    arith_mod() | arith_append() | arith_and() | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
+      | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => panic("unsupported float vector operator in finalize")
+  }
+}
+
+fn int_vector_op(self: arith_op@compiler/check/checked, elem: int_kind@compiler/source) -> machine_op@compiler/check/builtins {
+  m_simd@compiler/check/builtins(op: match self {
+    arith_add() => so_add@compiler/check/builtins(elem: elem),
+    arith_sub() => so_sub@compiler/check/builtins(elem: elem),
+    arith_mul() => so_mul@compiler/check/builtins(elem: elem),
+    arith_bit_and() => so_and@compiler/check/builtins(),
+    arith_bit_or() => so_or@compiler/check/builtins(),
+    arith_bit_xor() => so_xor@compiler/check/builtins(),
+    arith_shift_left() => so_shl@compiler/check/builtins(elem: elem),
+    arith_shift_right() => so_shr@compiler/check/builtins(elem: elem),
+    arith_shift_right_zero() => so_shr_zero@compiler/check/builtins(elem: elem),
+    arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() => panic("unsupported simd binary operator in finalize")
+  })
+}
+
 fn finalized_literal(self: solver@compiler/check/context, at: pos@compiler/source, value: exact_int@compiler/source,
   hex: bool, text: string, of: itype@compiler/check/context) -> expr_kind@compiler/check/checked {
   let kind = self.concrete_int_kind(of);
@@ -204,7 +233,11 @@ pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/che
       fn_type: self.concrete_ty(fn_type), captures: self.finalized_captures(captures)),
     pe_neg(operand, of) => match self.concrete_ty(of).float_kind_of() {
       some(kind) => k_builtin(which: m_float@compiler/check/builtins(op: fo_neg(kind: kind)), args: [self.finalize_expr(operand)]),
-      none() => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand))
+      none() => match self.concrete_ty(of).float_lanes_of() {
+        some(lanes) => k_builtin(which: m_simd@compiler/check/builtins(op: so_float@compiler/check/builtins(op: fv_neg@compiler/check/builtins(), kind: lanes)),
+          args: [self.finalize_expr(operand)]),
+        none() => k_neg(kind: self.concrete_int_kind(of), operand: self.finalize_expr(operand))
+      }
     },
     pe_complement(operand, of) => match self.concrete_ty(of) {
       t_simd(_) => k_builtin(which: m_simd@compiler/check/builtins(op: so_not@compiler/check/builtins()), args: [self.finalize_expr(operand)]),
@@ -218,18 +251,9 @@ pub fn finalize_expr(self: solver@compiler/check/context, e: p_expr@compiler/che
     },
     pe_not(operand) => k_not(operand: self.finalize_expr(operand)),
     pe_binary(op, of, right_of, left, right) => match self.concrete_ty(of) {
-      t_simd(elem) => k_builtin(which: match op {
-        arith_add() => m_simd@compiler/check/builtins(op: so_add@compiler/check/builtins(elem: elem)),
-        arith_sub() => m_simd@compiler/check/builtins(op: so_sub@compiler/check/builtins(elem: elem)),
-        arith_mul() => m_simd@compiler/check/builtins(op: so_mul@compiler/check/builtins(elem: elem)),
-        arith_bit_and() => m_simd@compiler/check/builtins(op: so_and@compiler/check/builtins()),
-        arith_bit_or() => m_simd@compiler/check/builtins(op: so_or@compiler/check/builtins()),
-        arith_bit_xor() => m_simd@compiler/check/builtins(op: so_xor@compiler/check/builtins()),
-        arith_shift_left() => m_simd@compiler/check/builtins(op: so_shl@compiler/check/builtins(elem: elem)),
-        arith_shift_right() => m_simd@compiler/check/builtins(op: so_shr@compiler/check/builtins(elem: elem)),
-        arith_shift_right_zero() => m_simd@compiler/check/builtins(op: so_shr_zero@compiler/check/builtins(elem: elem)),
-        arith_div() | arith_mod() | arith_append() | arith_and() | arith_or() =>
-          panic("unsupported simd binary operator in finalize")
+      t_simd(lane) => k_builtin(which: match lane {
+        lk_float(kind) => m_simd@compiler/check/builtins(op: so_float@compiler/check/builtins(op: op.float_vector_op(), kind: kind)),
+        lk_int(elem) => op.int_vector_op(elem)
       }, args: [self.finalize_expr(left), self.finalize_expr(right)]),
       t_float(kind) => k_builtin(which: op.float_op(kind), args: [self.finalize_expr(left), self.finalize_expr(right)]),
       t_int(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_record(..) | t_union(..)

@@ -17,7 +17,7 @@ fn main() -> i64 { average(17, 0) }
 1:48: error: division by zero
 ```
 
-Raised by `/` and `%` when the right side is zero, for integers and floats, where `-0.0` is zero too. The position is the operator in the source. Check the divisor before dividing.
+Raised by `/` and `%` when the right side is zero, for integers and floats, where `-0.0` is zero too, and by `/` on `f32x8` and `f64x4` when any lane of the right side is zero. The position is the operator in the source. Check the divisor before dividing.
 
 ## the result is too large for ...
 
@@ -31,7 +31,7 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead.
 
 ## the square root of a negative number
 
@@ -45,7 +45,7 @@ fn main() -> i64 { if side(-4.0) > 0.0 { 0 } else { 1 } }
 1:34: error: the square root of a negative number
 ```
 
-Raised by `float_sqrt` on a float below zero, which has no square root. `sqrt` in `std/math/float.qdx` is written on it, so there the position is in that file. The square root of `-0.0` is zero. Compare the value with zero first, or call `checked_sqrt`.
+Raised by `float_sqrt` on a float below zero, or on a float vector with such a lane, which has no square root. `sqrt` in `std/math/float.qdx` is written on it, so there the position is in that file. The square root of `-0.0` is zero. Compare the value with zero first, or call `checked_sqrt`.
 
 ## the float does not fit in ...
 

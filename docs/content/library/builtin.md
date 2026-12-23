@@ -52,6 +52,11 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `v.shuffle_bytes(mask)` | same vector | In-lane 16-byte lookup/shuffle using `mask` (`vpshufb`). | One `vpshufb`. |
 | `a.unpack_lo32(b)`, `a.unpack_hi32(b)`, `a.unpack_lo64(b)`, `a.unpack_hi64(b)` | same vector | Interleave low or high 32-bit or 64-bit lanes within each 128-bit half. | One `vpunpck*`. |
 | `a.permute_lo128(b)`, `a.permute_hi128(b)` | same vector | Combine the low (`0x20`) or high (`0x31`) 128-bit halves of `a` and `b`. | One `vperm2i128`. |
+| `f32x8_splat(v)`, `f64x4_splat(v)` | `f32x8`, `f64x4` | A float vector with every lane set to `v`. | One broadcast. |
+| `v.lane(index: i64)` on `f32x8` or `f64x4` | `f32` or `f64` | The float at `index`. Stops if `index` is outside the vector. | One permute or less for a written index, a store and a load otherwise. |
+| `v.float_sqrt()` .. `v.float_mul_add(w, u)` on `f32x8` or `f64x4` | same vector | The float functions above, lane by lane, with the same stops. | One instruction, or two with a constant for `float_abs`. |
+| `v.float_to_bits()`, `v.to_bytes()` on `f32x8` or `f64x4` | `u32x8` or `u64x4`, `bytes` | The bits of every lane, with `-0.0` given as `0.0`. | One addition, and the copy for `to_bytes`. |
+| `a.cmpeq(b)`, `a.cmpgt(b)` on `f32x8` or `f64x4` | `u32x8` or `u64x4` | Lane-wise equality or greater-than mask, all ones per true lane. | One `vcmpps` or `vcmppd`. |
 
 ```qdx
 fn last_byte(data: bytes) -> u8 { data.byte_at(data.len()) }
