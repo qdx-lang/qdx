@@ -70,6 +70,24 @@ With `lir/` handling all target-independent low-level optimisations, `compiler/c
 2. **SSA destruction & unified register allocation:** Split critical edges, run one unified Wimmer–Franz linear scan over `GPR` and `YMM` virtual registers, lower `phi` edge copies via the existing parallel-move solver, and legalise x86 2-address operands.
 3. **IPRA (`P12`) without a byte decoder:** Because `codegen/` emits structured `x86_inst` before final byte encoding, exact clobber sets, custom argument/result registers, leaf-frame elimination, and `--count-instructions` read instruction operands directly instead of decoding raw bytes.
 
+### Float code
+
+The arithmetic of float code is already what gcc emits, and the instructions around it are not. Instruction selection, register allocation and LICM get four rules for it:
+
+- **Compare and branch:** `fcmp + cond_br` → `vucomisd + jcc`, as for `icmp`. Today the comparison makes a 0 or 1 that is then tested, which takes five instructions.
+- **Multiply-add:** the 132, 213 or 231 form is chosen by which operand is read for the last time, so the result takes that operand's register. Today it goes through `ymm0` with a copy on either side.
+- **Constants as operands:** a float constant read once is the memory operand of the instruction that reads it.
+- **Constants in loops:** LICM moves the loads of a loop's float constants before it while registers are free.
+
+The baseline was taken on 24 December 2026 by stepping through 60,000 instructions of a loop that sums one function of `std/math`, against the same steps written in C and built by gcc with `-O2`. The numbers are instructions for each call, with the loop included.
+
+| Function | qdx | gcc | Float arithmetic, qdx and gcc |
+| --- | ---: | ---: | ---: |
+| `exp` for `f64` | 130 | 59 | 31 and 31 |
+| `sin` for `f64` | 262 | 112 | 67 and 67 |
+
+In time, `exp` takes 1.15 times as long as the C version and `sin` about 1.4 times.
+
 ## Order of work
 
 1. **Core `compiler/lir/tree/`, `verify/`, and `print/`:** Define `lir_type`, `lir_inst`, `lir_term`, `lir_block`, `lir_func`, `lir_program`, SSA verifier, and readable text printer.
