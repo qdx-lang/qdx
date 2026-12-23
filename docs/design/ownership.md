@@ -1,6 +1,6 @@
 # Ownership and memory (`O1`)
 
-Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Replaces the assumption that long-lived mutable state belongs only in `world`, and gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting.
+Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 to allow returning `&mut` from any place through yield projection. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting.
 
 ## Problem
 
@@ -64,7 +64,7 @@ A borrow can be passed, returned and held in a record field. Values are immutabl
 `&mut T` keeps value semantics. A call `v.push(x)` with `push(self: &mut vec[T], item: T)` means exactly what `v = v.pushed(x)` means today, and no other name can see the change while it happens.
 
 - While a `&mut` to a value is alive, nothing else may read or change that value. The checker follows this across statements, as Rust's non-lexical borrow checker does, so `f(&mut v, &v)` is refused and so is reading `v` while a `&mut` returned from `v.get_mut(k)` is still used.
-- A `&mut` can be passed and returned, with its lifetime written as for `&T`. A returned `&mut` must reach through an item of a `vec`, as `get_mut` on a `map` does, since only such a place always has an address. A result that is a parameter itself, or a field path of one that passes through no item, is refused, because a `&mut` to a local binding or an inline value travels in registers and has no address. Refusing costs nothing at run time, since the caller branches once where a returned choice of place would make it branch on every use.
+- A `&mut` can be passed and returned, with its lifetime written as for `&T`, whether it reaches through a `vec` item, a heap record or union, an inline record or union, a `match` case, or a parameter itself. Whether the place lives on the heap or in registers stays invisible to the writer. A function whose result contains `&mut` can be called directly or through a trait, and is not a function value (as for `const` parameters).
 - A `&mut` cannot be held in a record field. A field that could change another binding would end value semantics, and holding one gains no speed over passing it.
 
 `&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/language/functions.md` and `docs/content/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
@@ -122,6 +122,9 @@ The stack grows when it faults (`reasons.md`), so no value is placed on the stac
 - A `&T` or `&mut T` to a place inside a heap block, such as a field of a large record or an entry of a map, passes a pointer to that place. The block is kept whole for as long as the borrow is alive.
 - A `&T` to an inline value passes the value's words. Nothing can change the value while the borrow is alive, so a copy of its words and a pointer to them mean the same.
 - A `&mut T` to a whole local binding, or to a field of an inline value in a binding, passes the words in registers and returns them changed, as an `ambient mut` is lowered today. An inline value is at most `inline_value_words` words, so this costs what passing a pointer would.
+- A returned `&mut T` (or a union or tuple holding one, such as `option[&'a mut V]` or `result[&'a mut V, E]`) is lowered after monomorphisation in one of two ways, invisible to the writer:
+  - When the source place lies in a heap block (a `vec` item, a large record or union, or a recursive field), the function returns a pointer to that place directly, so `option[&mut V]` stays one word and recursive traversals such as `find_mut` on a tree return plain pointers.
+  - When the source place lies in an inline value (a local binding or a field or case of an inline record or union), the function lowers as a **yield projection**. Direct non-recursive calls inline the projection at the call site, so `let x = p.x_mut(); x = x + 1;` becomes `p.x = p.x + 1;` in registers. Non-inlined calls split into an `enter` half that returns the projected value together with the parent's words and path tag in registers (or `none()`/`err(...)` with nothing to write back) and an `exit` half called at the borrow's last use — including before `?` returns early, and in any order when two borrows overlap — to write the changed value back into the parent. Because qdx has no `return` and a returned `&'a mut` cannot borrow a local of the callee, every local of the callee is already dropped before yielding, so `exit` only writes words back and needs no stack address and no heap allocation.
 
 ## In-place updates in `std`
 
@@ -143,7 +146,6 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 
 - **`compiler/ir/unique`.** A `&mut` and a consumed value are unique by construction, so updates through them run in place without the analysis. The analysis still serves code it can prove more about, and its liveness places every drop.
 - **`P11` parallelism.** Values are immutable and carry no count, so workers read the same value through `&T` with no atomic operation.
-- **Worlds (`E1`).** The world store moved out of the compiler into the engine library, `qdx-lang/engine`. Its API is written on `O1`, once long-lived data is freed outside regions.
 - **Shared ownership.** `rc[T]` (not atomic) and `arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `vec`. Persistent structures (`S4`) share their nodes through `rc[T]`.
 - **`std/sync`.** A task spawned without a scope accepts only owned values and `arc[T]`, since a borrow's lifetime cannot be shown to outlive it. `channel`, `atomic` and `mutex[T]` build on `O1` and `arc[T]`. A `mutex[T]` guard has an `impl drop`, so it is released at the end of its scope.
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
@@ -170,7 +172,7 @@ Step 1 is built.
 3. **Representation.** Make values up to `inline_value_words` inline, keep recursive fields as heap blocks, give `option[&V]` and its kind one word, and store inline items side by side in `vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
 5. **Checker.** Check written modes and lifetimes, moves with `.clone()` suggestions, `&mut` exclusivity across statements, and `impl copy` and `impl drop`.
-6. **Drop.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, free `vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
+6. **Drop and `&mut` projection lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower returned `&mut` through direct heap pointers or yield projection (`enter`/`exit` and call-site inlining), free `vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
 9. **Shared ownership.** Add `rc[T]` and `arc[T]`.
