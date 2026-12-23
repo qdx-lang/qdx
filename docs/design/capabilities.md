@@ -8,17 +8,6 @@ A function with no permission gives the same result for the same input on every 
 
 A permission says what a function touches. It is there so that a reader sees it and the compiler keeps the promise. It does not protect a program from a library its writer chose.
 
-## Fix first, an address a test can read
-
-`system.md` says a result can depend on an address only through `raw_number_of`, which needs `io`. A test with no capability can do it too.
-
-```qdx
-let stored = raw_store_pointer(cell, target);
-raw_word(cell)
-```
-
-Two runs gave `93825030164592` and `93825229275248` on 23 December 2026. `raw_store` followed by `raw_pointer_word` also makes a pointer out of any number. `raw_store_pointer` and `raw_pointer_word` go behind a capability, beside `raw_number_of` and `raw_pointer_at`. This needs nothing else here and comes first.
-
 ## Writing a permission
 
 A function that uses anything outside, directly or through what it calls, says so above itself. Private functions and `main` do the same.
@@ -163,8 +152,7 @@ The full classification of all 37 raw functions, 76 Linux calls and 31 Windows f
 
 ## Order of work
 
-1. Close the address hole.
-2. After ownership, typed `extern` with `call`, and a separate type for each kind of handle.
-3. After the manifest, `permissions` and `extern` in `qdx.json`, and `#[...]` in place of `io` and `arguments` everywhere in one change.
-4. `buffer[T]` in `vec` and `map`.
-5. `volatile[T]`, with the first library that needs it.
+1. After ownership, typed `extern` with `call`, and a separate type for each kind of handle.
+2. After the manifest, `permissions` and `extern` in `qdx.json`, and `#[...]` in place of `io` and `arguments` everywhere in one change.
+3. `buffer[T]` in `vec` and `map`.
+4. `volatile[T]`, with the first library that needs it.
