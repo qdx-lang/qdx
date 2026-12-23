@@ -31,7 +31,21 @@ fn main() -> i64 { if scaled(1e200, 1e200) > 0.0 { 0 } else { 1 } }
 1:47: error: the result is too large for f64
 ```
 
-Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead.
+Raised by `+`, `-`, `*`, `/` and `float_mul_add` on floats, or on one lane of a float vector, when the result is past the largest value of the type, where other languages give infinity. The position is the operator or the call in the source. Converting a float that is too large, as with `f32(x)` from an `f64`, says `the float is too large for f32`, and converting an integer that is too large with `f16(n)` says `the integer is too large for f16`. `checked_add`, `checked_mul` and the others give `none()` instead. `exp` says the same without a position, and `checked_exp` gives `none()`.
+
+## the logarithm of a number that is not above zero
+
+```qdx
+fn growth(ratio: f64) -> f64 { ratio.ln() }
+
+fn main() -> i64 { if growth(0.0) > 0.0 { 0 } else { 1 } }
+```
+
+```stops
+the logarithm of a number that is not above zero
+```
+
+Raised by `ln` on zero or a float below zero, which have no logarithm. Compare the value with zero first, or call `checked_ln`.
 
 ## the square root of a negative number
 

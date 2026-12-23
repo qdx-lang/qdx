@@ -83,7 +83,7 @@ read_be[u32]: 16909060
 
 ## Floats
 
-In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32`, `f64` and `f128`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32`, `f64` and `f128`. Every function gives the same bits on every machine. `sqrt`, `mul_add`, `exp`, `ln` and `parse` round once, to the nearest value, and the others are exact.
 
 The closed trait `float` is `f16 | bf16 | f32 | f64 | f128`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. `machine_float` and `machine_number` are the same without `f128`, for code built on what the processor calculates, such as the bits in one word. All five float types have `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
@@ -95,6 +95,9 @@ The closed trait `float` is `f16 | bf16 | f32 | f64 | f128`, and `number` is eve
 | `x.floor()`, `x.ceil()`, `x.trunc()` | the type of `x` | The nearest whole number at or below `x`, at or above it, or toward zero. | One instruction. |
 | `x.round()` | the type of `x` | The nearest whole number, with a half going away from zero, so `2.5` gives `3.0` and `-2.5` gives `-3.0`. | A few instructions. |
 | `x.mul_add(y, z)` | the type of `x` | `x * y + z`, rounded once where the two operators round twice. Stops if the result is too large. | One instruction. |
+| `x.exp()` | the type of `x` | The value nearest to e raised to `x`, for `f32` and `f64`. Stops if the result is too large, and gives `0.0` when it is too close to zero. | About 100 instructions. About one `f64` in 16,000, and every `x` above 709 or below -708, takes exact arithmetic on whole numbers instead, about 8 microseconds. |
+| `x.ln()` | the type of `x` | The value nearest to the natural logarithm of `x`, for `f32` and `f64`. Stops if `x` is not above zero. | About 160 instructions, and rarely the exact arithmetic of `exp`. |
+| `x.checked_exp()`, `x.checked_ln()` | `option` of the type | `some` with the result, or `none()` where `exp` or `ln` would stop. | One comparison more. |
 | `a.checked_add(b)`, `a.checked_sub(b)`, `a.checked_mul(b)`, `a.checked_div(b)`, `x.checked_sqrt()` | `option` of the type | `some` with the result, or `none()` where the plain operation would stop. | The operation, and turning the processor's float exceptions off and on around it. |
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
 | `x.show()` | `string` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |

@@ -1,0 +1,79 @@
+record reduced { doublings: f64, rest: f64, ln_high: f64, ln_low: f64 }
+
+const least_fraction_bits = 0x3FE6000000000000
+
+const reciprocal_index_shift = 45
+
+const reciprocal_entry_size = 24
+
+const ln_two = 0.6931471805599453
+
+const ln_two_high = 0.6931471805598903
+
+const ln_two_low = 0.00000000000005497923018708371
+
+const least_normal_f64 = 2.2250738585072014e-308
+
+const subnormal_lift = 4503599627370496.0
+
+const ln_doubt = 1.6940658945086007e-21
+
+const ln_cube_doubt = 2.220446049250313e-16
+
+const narrow_ln_doubt = 1.7763568394002505e-15
+
+const one_third = 0.3333333333333333
+
+const one_seventh = 0.14285714285714285
+
+const one_ninth = 0.1111111111111111
+
+fn ln_reduced(self: f64, lifted: f64) -> reduced {
+  let past = self.to_bits() - least_fraction_bits;
+  let doublings = i64(past) >> f64_fraction_bits;
+  let entry = i64((past >> reciprocal_index_shift) & (table_steps - 1)) * reciprocal_entry_size;
+  let fraction = raw_f64_from_bits(self.to_bits() - (u64(doublings) << f64_fraction_bits));
+  let reciprocal = raw_f64_from_bits(reciprocal_table.u64_le_at(entry));
+  reduced(doublings: f64(doublings) - lifted, rest: fraction.float_mul_add(reciprocal, -1.0),
+    ln_high: raw_f64_from_bits(reciprocal_table.u64_le_at(entry + 8)), ln_low: raw_f64_from_bits(reciprocal_table.u64_le_at(entry + 16)))
+}
+
+fn ln_nearest(self: f64) -> f64 {
+  if self <= 0.0 { raw_stop("the logarithm of a number that is not above zero\n") }
+  else {
+    let parts = if self < least_normal_f64 { (self * subnormal_lift).ln_reduced(f64(f64_fraction_bits)) } else { self.ln_reduced(0.0) };
+    let rest = parts.rest;
+    let known = parts.doublings.float_mul_add(ln_two_high, parts.ln_high);
+    let first = known + rest;
+    let held = first - known;
+    let first_low = (known - (first - held)) + (rest - held);
+    let square = rest * rest;
+    let square_low = rest.float_mul_add(rest, -square);
+    let sum = first - 0.5 * square;
+    let sum_low = (first - sum) - 0.5 * square;
+    let cube = square * rest;
+    let higher = rest.float_mul_add(-0.1, one_ninth).float_mul_add(rest, -0.125).float_mul_add(rest, one_seventh)
+      .float_mul_add(rest, -third_power_share).float_mul_add(rest, 0.2).float_mul_add(rest, -0.25).float_mul_add(rest, one_third);
+    let known_low = parts.doublings.float_mul_add(ln_two_low, parts.ln_low);
+    let low = cube.float_mul_add(higher, (first_low + sum_low) + (known_low - 0.5 * square_low));
+    let doubt = sum.abs().float_mul_add(ln_doubt, cube.abs() * ln_cube_doubt);
+    let nearest = sum + (low + doubt);
+    if nearest == sum + (low - doubt) { nearest } else { self.exact_ln(self.layout()) }
+  }
+}
+
+fn ln_nearest(self: f32) -> f32 {
+  if self <= 0.0 { raw_stop("the logarithm of a number that is not above zero\n") }
+  else {
+    let wide = f64(self);
+    let parts = wide.ln_reduced(0.0);
+    let rest = parts.rest;
+    let higher = rest.float_mul_add(one_seventh, -third_power_share).float_mul_add(rest, 0.2).float_mul_add(rest, -0.25)
+      .float_mul_add(rest, one_third).float_mul_add(rest, -0.5);
+    let known = parts.doublings.float_mul_add(ln_two, parts.ln_high + parts.ln_low);
+    let value = known + (rest * rest).float_mul_add(higher, rest);
+    let doubt = value.abs() * narrow_ln_doubt;
+    let nearest = f32(value + doubt);
+    if nearest == f32(value - doubt) { nearest } else { f32(wide.exact_ln(self.layout())) }
+  }
+}

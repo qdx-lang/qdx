@@ -16,6 +16,22 @@ Three rules follow for later work. No function comes from the system, so `sin`, 
 
 A remainder can be a library function later.
 
+## Mathematical functions
+
+Every function gives the float nearest to the true result. That result is fixed by mathematics and not by the method, so a faster method can replace an old one without changing what a program gives, and a test has one right answer.
+
+**Method.** A function calculates its result as a sum of two floats with a known error bound, and adds and subtracts the bound. When both round to the same float, that is the answer. Otherwise the exact path in `std/math/exact_function.qdx` calculates with whole numbers of any size, 160 bits after the point at first and twice as many each time the rounding is not yet certain. It rounds straight to the type asked for, because going through `f64` rounds twice, which gave a wrong `f32` for five logarithms. No list of hardest cases is relied on, so it also serves `pow`, whose hardest cases are not known.
+
+**Chosen numbers.** `power_table` holds 2^(j/128) in two floats, and `reciprocal_table` holds for each of 128 intervals a short reciprocal `c` and `-ln c` in two floats, all rounded to the nearest. With 128 steps the rest is below 2^-7, so a few terms reach the precision, and the tables take 5 KiB. `c` has so few bits that `m * c - 1` is exact. `exp_doubt` is 2^-67, about four times the calculated error of 2^-69. `ln_doubt` is 2^-69 of the sum plus 2^-52 of the cube of the rest, whose rounding is the largest error. `narrow_exp_doubt` is 2^-47, since the `f32` path leaves out the low part of the step, worth up to 2^-48. `narrow_ln_doubt` is 2^-49, four times its rounding. The exact path starts at 160 bits, since the hardest `f64` cases of most functions need about 120, and takes the last 32 as uncertain, far more than its divisions and doublings lose.
+
+**Functions.** `exp`, `ln`, `checked_exp` and `checked_ln` are built for `f32` and `f64`, in the trait `exponentials`. Left are `exp2`, `exp_m1`, `log2`, `log10`, `ln_1p`, `pow`, `cbrt`, `hypot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
+
+**Types.** `f32` and `f64` first, then `f16` and `bf16`, whose 65,536 values can all be checked, and `f128` last, with fast methods of its own.
+
+**Checked on 24 December 2026 against MPFR 4.2.1.** `exp` and `ln` were right for every `f32` whose result is not known in advance, 4.38 billion of them, and for 160 million `f64` values. The exact path alone was right for 1.8 million.
+
+**Speed.** `benches/exponentials` runs `f64` `exp` in 5.3 ns and `ln` in 6.4 ns, loop included, against 2.5 ns and 2.4 ns for glibc, whose results are not always the nearest. The comparison ran on a Core i7-14650HX. The exact path takes 8 to 10 microseconds. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
+
 ## Text
 
 Reading and showing use one exact method on whole numbers of any size, in `std/text/parse/float.qdx` and `std/fmt/float/float.qdx`. It takes a type's precision and exponent bits, so it serves the types below too. Faster methods (Lemire for reading, Ryu for showing) can replace it for `f32` and `f64` once a benchmark asks for them, checked against the exact one.
@@ -73,7 +89,9 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **The other exponentials and logarithms, then `pow`, `cbrt` and `hypot`,** on the tables and the exact path of `exp` and `ln`.
+2. **The trigonometric functions, then the hyperbolic ones.**
+3. **All of them for `f16` and `bf16`, then `f128`.**
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 
