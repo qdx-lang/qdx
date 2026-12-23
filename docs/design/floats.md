@@ -1,6 +1,6 @@
 # Floating-point numbers (`N1`)
 
-Status: 13 December 2026. `f16`, `bf16`, `f32` and `f64` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
+Status: 23 December 2026. `f16`, `bf16`, `f32`, `f64` and `f128` are built with their literals, operators, conversions, constants, stops, functions, text and traits, on Linux and Windows. They are documented in `docs/content/language/types.md`, `docs/content/library/bytes.md`, `docs/content/library/traits.md`, `docs/content/internals/generated-code.md` and `docs/content/internals/reasons.md`. This document holds what is left. The JSON library of `manifest.md` has the text and traits it waited for.
 
 ## Requirements
 
@@ -27,11 +27,7 @@ Reading and showing use one exact method on whole numbers of any size, in `std/t
 
 ## `f128`
 
-| Type | Bits | Significant decimal digits | Largest value | How it is calculated |
-| --- | --- | --- | --- | --- |
-| `f128` | 128 | about 34 | about 1.2e4932 | By library code in qdx |
-
-`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. Its operators are `impl`s of the operator traits in `std/ops`, which are built. They use `mul_high` for the upper half of a 64-bit multiplication, and need tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
+`f128` is built as the design said: the compiler knows the type, its literals and its 16 bytes, and its arithmetic is qdx in `std/math/f128.qdx` on two `u64` words. Its operations gave the bits of an exact rational reference on about 19,000 random operations and 2,900 conversions, subnormal results and cancellations included. Berkeley TestFloat has not been run on it yet. An addition takes about 1,300 instructions, mostly records the passes do not yet keep in registers, which `O1`'s inline small records may bring down without changing the library.
 
 ## Vectors
 
@@ -56,9 +52,8 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`f128`.** `mul_high` and the operator traits are built.
-2. **`f32x8` and `f64x4`.**
-3. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
+1. **`f32x8` and `f64x4`.**
+2. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 
 Each step is its own set of commits, with the full suite run and the compiler reseeded at the end of each. The compiler's own source uses no floats until the seed knows them.
 

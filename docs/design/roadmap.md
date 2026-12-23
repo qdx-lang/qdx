@@ -10,7 +10,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | --- | --- | --- | --- | --- | --- |
 | `B2` | Open | Target-independent LLVM-style typed SSA LIR (`compiler/lir/`) with pure `load`/`store`/runtime-call lowering, verifier, text printer, and low-level SSA passes; `codegen/` consumes `lir` via structured `x86_inst` | `lir.md` | `O1` | Clean home for SCCP/GVN/LICM/DCE/`cold`/`P14`, eliminates `c_raw` byte decoder for `P12` IPRA, enables future non-x86 backends |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
-| `N1` | Partial | `f128`, float vectors and mathematical functions (`f16`, `bf16`, `f32` and `f64` are built, with their text and traits, and so are `mul_high` and the operator traits) | `floats.md` | none | `f32x8` and `f64x4` |
+| `N1` | Partial | Float vectors and mathematical functions (`f16`, `bf16`, `f32`, `f64` and `f128` are built, with their text and traits) | `floats.md` | none | `f32x8` and `f64x4` |
 | `K1` | Open | `const fn`, whose body is part of its interface, as the only functions a compile-time refusal may call, with guards checked where they are written and running out of calls reported as its own error | `const-fn.md` | none | Refusals checked one directory at a time, the checker of `O1` |
 | `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `K1` for step 5 | General-purpose long-lived programs without leaks, final memory model for `B2` (`lir.md`) |
 | `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
@@ -34,7 +34,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 
 ## Suggested order
 
-1. **Floating-point types (`N1`).** `f128`, then the vectors and the mathematical functions.
+1. **Floating-point types (`N1`).** The vectors, then the mathematical functions.
 2. **Functions run at compile time (`K1`).** `const fn`, guards checked where they are written, and the evaluator following only `const fn`, before the checker of `O1` relies on checking one directory at a time.
 3. **Ownership and memory (`O1`).** The audit and the representation, then the allocator, written modes and lifetimes, deterministic drops, region placement without copy-out, `update` and `get_mut` in `std`, and opt-in `rc[T]`/`arc[T]`. Comes ahead of `B2` (`lir.md`) so `ir → lir` lowers directly from the final memory model. Owned regions (`O2`) and automatic regions (`P15`) follow it directly, and task regions wait for `P11`.
 4. **Records inside a `vec` (`S3`),** now part of step 3 of `O1`. What remains after it is large records, if measuring supports them.
