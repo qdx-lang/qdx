@@ -2,6 +2,10 @@ record wide { high: u64, low: u64 }
 
 record shifted { value: wide, lost: bool }
 
+record digit { value: u64, rest: u64 }
+
+record wide_digit { value: u64, rest: wide }
+
 record unpacked { negative: bool, exponent: i64, significand: wide }
 
 record packed_float { negative: bool, exponent: i64, fraction: wide }
@@ -22,11 +26,23 @@ const quad_precision = 113
 
 const guard_bits = 10
 
-const quotient_length = 116
+const half_word_bits = 32
 
-const root_padding_pairs = 60
+const quad_room = 15
 
-const top_word_step = 32
+const reciprocal_scale = 63
+
+const reciprocal_excess = 3
+
+const quotient_digit_bits = 58
+
+const radicand_room = 6
+
+const half_root_bits = 30
+
+const lower_root_bits = 57
+
+const root_divisor_room = 3
 
 fn nothing() -> wide { wide(high: 0, low: 0) }
 
@@ -75,13 +91,7 @@ test moved_right_keeps_what_fits_and_says_whether_anything_fell_off {
     and one_bit_each.moved_right(200).value.is_nothing() and one_bit_each.moved_right(200).lost == true
 }
 
-fn length_from(self: u64, found: i64, step: i64) -> i64 {
-  if step == 0 { found + i64(self) }
-  else if self >> step != 0 { (self >> step).length_from(found + step, step / 2) }
-  else { self.length_from(found, step / 2) }
-}
-
-fn bit_length(self: u64) -> i64 { self.length_from(0, top_word_step) }
+fn bit_length(self: u64) -> i64 { word_bits - self.leading_zeros() }
 test bit_length_counts_up_to_the_highest_set_bit {
   u64(0).bit_length() == 0 and u64(1).bit_length() == 1 and u64(2).bit_length() == 2
     and u64(0xFF).bit_length() == 8 and sign_bit.bit_length() == 64
@@ -90,6 +100,8 @@ test bit_length_counts_up_to_the_highest_set_bit {
 fn length(self: wide) -> i64 { if self.high != 0 { word_bits + self.high.bit_length() } else { self.low.bit_length() } }
 
 fn product_of(self: u64, other: u64) -> wide { wide(high: self.mul_high(other), low: self * other) }
+
+fn scaled_by(self: wide, factor: u64) -> wide { wide(high: self.low.mul_high(factor) + self.high * factor, low: self.low * factor) }
 
 fn opened(self: f128) -> unpacked {
   let high = self.raw_high_word();
@@ -204,21 +216,31 @@ pub fn divided_by(self: f128, other: f128) -> f128 {
   else {
     let top = left.normalized();
     let bottom = right.normalized();
-    let found = quotient_words(bottom.significand.high, bottom.significand.low, 0, 0, top.significand.high, top.significand.low, quotient_length + 1);
-    unpacked(negative: negative, exponent: top.exponent - bottom.exponent - quotient_length, significand: found.value)
+    let found = top.significand.over(bottom.significand);
+    unpacked(negative: negative, exponent: top.exponent - bottom.exponent - 2 * quotient_digit_bits, significand: found.value)
       .made(found.lost)
   }
 }
 
-fn quotient_words(dh: u64, dl: u64, qh: u64, ql: u64, rh: u64, rl: u64, steps: i64) -> shifted {
-  if steps == 0 { shifted(value: wide(high: qh, low: ql), lost: rh != 0 or rl != 0) }
-  else {
-    let fits = rh > dh or (rh == dh and rl >= dl);
-    let left_high = if fits { rh - dh - (if rl < dl { 1 } else { 0 }) } else { rh };
-    let left_low = if fits { rl - dl } else { rl };
-    quotient_words(dh, dl, (qh << 1) | (ql >> (word_bits - 1)), (ql << 1) | (if fits { 1 } else { 0 }),
-      (left_high << 1) | (left_low >> (word_bits - 1)), left_low << 1, steps - 1)
-  }
+fn over(self: wide, divisor: wide) -> shifted {
+  let reciprocal = divisor.moved_left(quad_room).high.reciprocal_below();
+  let first = self.next_digit(divisor, reciprocal);
+  let second = first.rest.next_digit(divisor, reciprocal);
+  shifted(value: word(first.value).moved_left(quotient_digit_bits).added(word(second.value)), lost: not second.rest.is_nothing())
+}
+
+fn next_digit(self: wide, divisor: wide, reciprocal: u64) -> wide_digit {
+  let guess = self.moved_left(quad_room).high.mul_high(reciprocal) >> (reciprocal_scale - quotient_digit_bits);
+  let rest = divisor.scaled_by(guess).taken_from(self.moved_left(quotient_digit_bits));
+  if rest.below(divisor) { wide_digit(value: guess, rest: rest) } else { wide_digit(value: guess + 1, rest: divisor.taken_from(rest)) }
+}
+
+fn reciprocal_below(self: u64) -> u64 {
+  let rough = 0xFFFFFFFFFFFFFFFF / ((self >> half_word_bits) + 1);
+  let covered = rough.product_of(self);
+  let short_by = 0 - ((covered.high << half_word_bits) | (covered.low >> half_word_bits));
+  let scaled = rough << (half_word_bits - 1);
+  scaled + scaled.mul_high(short_by) - reciprocal_excess
 }
 
 pub fn square_root(self: f128) -> f128 {
@@ -228,31 +250,46 @@ pub fn square_root(self: f128) -> f128 {
   else {
     let normal = value.normalized();
     let odd = normal.exponent & 1 != 0;
-    let radicand = if odd { normal.significand.moved_left(1) } else { normal.significand };
     let exponent = if odd { normal.exponent - 1 } else { normal.exponent };
-    let pairs = (radicand.length() + 1) / 2;
-    let found = root_words(radicand.high, radicand.low, 0, 0, 0, 0, pairs, pairs + root_padding_pairs);
-    unpacked(negative: false, exponent: (exponent - 2 * root_padding_pairs) / 2, significand: found.value).made(found.lost)
+    let root = normal.significand.moved_left(radicand_room + (if odd { 1 } else { 0 })).root_of();
+    let may_be_inexact = true;
+    unpacked(negative: false, exponent: (exponent - radicand_room) / 2 - lower_root_bits, significand: root).made(may_be_inexact)
   }
 }
 
-fn root_words(ah: u64, al: u64, oh: u64, ol: u64, rh: u64, rl: u64, written_pairs: i64, steps: i64) -> shifted {
-  if steps == 0 { shifted(value: wide(high: oh, low: ol), lost: rh != 0 or rl != 0) }
-  else {
-    let at = 2 * (written_pairs - 1);
-    let pair = if written_pairs <= 0 { 0 }
-      else if at >= word_bits { (ah >> (at - word_bits)) & 3 }
-      else { ((al >> at) | (ah << (word_bits - at))) & 3 };
-    let widened_high = (rh << 2) | (rl >> (word_bits - 2));
-    let widened_low = (rl << 2) | pair;
-    let trial_high = (oh << 2) | (ol >> (word_bits - 2));
-    let trial_low = (ol << 2) | 1;
-    let fits = widened_high > trial_high or (widened_high == trial_high and widened_low >= trial_low);
-    let left_high = if fits { widened_high - trial_high - (if widened_low < trial_low { 1 } else { 0 }) } else { widened_high };
-    let left_low = if fits { widened_low - trial_low } else { widened_low };
-    root_words(ah, al, (oh << 1) | (ol >> (word_bits - 1)), (ol << 1) | (if fits { 1 } else { 0 }),
-      left_high, left_low, written_pairs - 1, steps - 1)
-  }
+fn root_of(self: wide) -> wide {
+  let upper = self.upper_root();
+  let twice = upper.value << 1;
+  let guess = (upper.rest << root_divisor_room).mul_high((twice << root_divisor_room).reciprocal_below()) >> (reciprocal_scale - lower_root_bits);
+  let left = (upper.rest << lower_root_bits) - guess * twice;
+  let lower = if left < twice { digit(value: guess, rest: left) } else { digit(value: guess + 1, rest: left - twice) };
+  let root = word(upper.value).moved_left(lower_root_bits).added(word(lower.value));
+  let unsquared = word(lower.rest).moved_left(lower_root_bits);
+  if unsquared.below(lower.value.product_of(lower.value)) { word(1).taken_from(root) } else { root }
+}
+
+fn upper_root(self: wide) -> digit {
+  let top = (self.high << (word_bits - 2 * half_root_bits)) | (self.low >> (2 * half_root_bits));
+  let first = top.whole_root();
+  let twice = first << 1;
+  let half_mask = (u64(1) << half_root_bits) - 1;
+  let dividend = ((top - first * first) << half_root_bits) | ((self.low >> half_root_bits) & half_mask);
+  let second = dividend / twice;
+  let root = (first << half_root_bits) + second;
+  let unsquared = ((dividend - second * twice) << half_root_bits) | (self.low & half_mask);
+  let square = second * second;
+  if unsquared < square { digit(value: root - 1, rest: unsquared - square + (root << 1) - 1) }
+  else { digit(value: root, rest: unsquared - square) }
+}
+
+fn whole_root(self: u64) -> u64 {
+  let nearest = u64(f64(self).sqrt());
+  if nearest * nearest > self { nearest - 1 } else { nearest }
+}
+test whole_root_rounds_down_when_the_float_root_rounds_up {
+  let largest_root: u64 = 0x3FFFFFFF;
+  let next_square = (largest_root + 1) * (largest_root + 1);
+  (next_square - 1).whole_root() == largest_root and (largest_root * largest_root).whole_root() == largest_root
 }
 
 pub fn negated(self: f128) -> f128 { raw_f128_from_words(self.raw_high_word() ^ sign_bit, self.raw_low_word()) }

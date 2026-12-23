@@ -27,7 +27,18 @@ Reading and showing use one exact method on whole numbers of any size, in `std/t
 
 ## `f128`
 
-`f128` is built as the design said: the compiler knows the type, its literals and its 16 bytes, and its arithmetic is qdx in `std/math/f128.qdx` on two `u64` words. Its operations gave the bits of an exact rational reference on about 19,000 random operations and 2,900 conversions, subnormal results and cancellations included. Berkeley TestFloat has not been run on it yet. An addition takes about 1,300 instructions, mostly records the passes do not yet keep in registers, which `O1`'s inline small records may bring down without changing the library.
+`f128` is built as the design said: the compiler knows the type, its literals and its 16 bytes, and its arithmetic is qdx in `std/math/f128.qdx` on two `u64` words. On 23 December 2026 its operations and its conversions to and from `f64` and to `f32` gave the results of Berkeley TestFloat, and `+`, `-`, `*`, `/` and `sqrt` gave those of Berkeley SoftFloat on 9 million more cases, many of them exact quotients and squares and their neighbours.
+
+Division finds two digits of 58 bits from one reciprocal, and a square root starts from the root of an `f64` and corrects it twice. In instructions, against the software `__float128` of gcc 13 at `-O2`:
+
+| Operation | qdx | gcc |
+| --- | --- | --- |
+| `+` | 916 | 134 |
+| `*` | 893 | 201 |
+| `/` | 1,378 | 190 |
+| `sqrt` | 958 | 1,758 |
+
+What is left is the cost of the records and calls of clear code, and the library stays as it is. An operation also takes 230 to 400 bytes of heap. `O1`'s inline small records remove the blocks, and `P10k` in `performance.md` the calls.
 
 ## Vectors
 
@@ -41,7 +52,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 - **`f16` and `bf16`:** every pair of values, against the exact result.
 - **`f32`:** every value, for functions of one argument. On 13 December 2026 square root, rounding, `abs`, the bits and the conversions to `f64`, `i64` and `i8` gave the results of a C program on all of them.
-- **`f64` and `f128`:** the cases Berkeley TestFloat makes. They have not been run yet. On 13 December 2026 the operations on `f64` gave the results of a C program on 40 million sets of three values, half of them zeros, limits and values beside powers of two.
+- **`f64` and `f128`:** the cases Berkeley TestFloat makes. `f128` passed its level 1 on 23 December 2026, and those of `f64` have not been run yet. On 13 December 2026 the operations on `f64` gave the results of a C program on 40 million sets of three values, half of them zeros, limits and values beside powers of two.
 - **Text:** the collected hard cases for reading, and reading back what was shown. On 13 December 2026 `f32` and `f64` gave the right result for all 5.3 million numbers of `parse-number-fxx-test-data` that qdx accepts, and 39 million `f32` and 18 million `f64` values read back as themselves. The new types have to pass both.
 - **Determinism:** one program that calculates with every type and hashes its results, with the hash written in the test, run on Linux and on Windows.
 

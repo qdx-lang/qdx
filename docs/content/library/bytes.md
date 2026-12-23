@@ -107,8 +107,8 @@ The closed trait `float` is `f16 | bf16 | f32 | f64 | f128`, and `number` is eve
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `a.plus(b)`, `a.minus(b)`, `a.times(b)`, `a.divided_by(b)` | `f128` | `a + b`, `a - b`, `a * b` and `a / b`. | About 1,300 instructions for the first three and 7,800 for a division. |
-| `x.square_root()`, `x.negated()` | `f128` | The square root of `x`, which stops below zero, and `-x`. | About 11,800 instructions, and two. |
+| `a.plus(b)`, `a.minus(b)`, `a.times(b)`, `a.divided_by(b)` | `f128` | `a + b`, `a - b`, `a * b` and `a / b`. | About 900 to 1,000 instructions for the first three and 1,400 for a division. |
+| `x.square_root()`, `x.negated()` | `f128` | The square root of `x`, which stops below zero, and `-x`. | About 1,000 instructions, and two. |
 | `a.size_against(b)` | `i64` | -1, 0 or 1 as `a` is below, equal to or above `b`. | About 230 instructions. |
 | `f128_of(value: T)`, `f128_to[T](value: f128)` | `f128`, `T` | The conversions that `f128(x)` and `T(x)` call, for any number type `T`. | As the operations. |
 | `quad_from_bits(bits: natural)` | `option[f128]` | The `f128` with those 128 bits, or `none()` for an infinity or a NaN. | A comparison. |
