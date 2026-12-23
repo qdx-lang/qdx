@@ -83,9 +83,9 @@ read_be[u32]: 16909060
 
 ## Floats
 
-In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32` and `f64`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
+In `std/math/`, with `parse` in `std/text/parse/`, writing of numbers as text in `std/fmt/`, and the readers from bytes in `std/encoding/binary/`, for `f16`, `bf16`, `f32`, `f64` and `f128`. Every function gives the same bits on every machine. `sqrt`, `mul_add` and `parse` round once, to the nearest value, and the others are exact.
 
-The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. All four float types have `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
+The closed trait `float` is `f16 | bf16 | f32 | f64 | f128`, and `number` is every integer type and every float type, for code such as a sum that needs only `+`, `-` and `*`. `machine_float` and `machine_number` are the same without `f128`, for code built on what the processor calculates, such as the bits in one word. All five float types have `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`. `show` writes the shortest text that reads back as the same value of the same type, with the even digit when two are as near. It has a dot or an exponent, so a float never looks like an integer. The exponent is used from `1e16` up and below `0.0001`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -99,9 +99,20 @@ The closed trait `float` is `f16 | bf16 | f32 | f64`, and `number` is every inte
 | `x.try_into()` | `option[U]` | `some` with `x` converted to the number type `U` its result goes to, or `none()` where the conversion would stop. | A few instructions. |
 | `x.show()` | `string` | `x` in decimal, as described above. | Exact arithmetic on whole numbers as long as the value needs, about 2 microseconds for `0.1 + 0.2` and 14 for the largest `f64`. |
 | `text.parse()` | `result[T, parse_error]` | The float nearest to the number in `text`, for any number of digits, with ties to the even one. The text is digits with an optional `-` in front, an optional dot with digits on both sides, and an optional exponent such as `e5`, `E+5` or `e-5`. The type is the float type the result goes to, so write it where nothing else says it. Gives `invalid_digit(at: i64)` with the position where a digit or the end was expected, and `too_large()` or `too_small()` past the largest value. A value too close to zero gives `0.0`. | As `show`, and grows with the digits. |
-| `b.read_float_le[T](index: i64)`, `b.read_float_be[T](index: i64)` | `option[T]` | The float of type `T` (`f16`, `bf16`, `f32` or `f64`) in the 2, 4 or 8 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. `T` is an `explicit` type parameter. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
+| `b.read_float_le[T](index: i64)`, `b.read_float_be[T](index: i64)` | `option[T]` | The float of type `T` (`f16`, `bf16`, `f32`, `f64` or `f128`) in the 2, 4, 8 or 16 bytes of `b` from `index`, lowest or highest byte first, or `none()` for the bits of an infinity or a NaN. `T` is an `explicit` type parameter. Stops if any of the bytes is outside `b`. | As the integer readers and `from_bits`. |
 | `x.to_bits()` | `u16`, `u32` or `u64` | The bits of `x` in its binary format. `0.0` and `-0.0` both give 0, since they are one value. | Three instructions. |
 | `bits.from_bits()` | `option` of the float type | The float with the bits of a `u16`, `u32` or `u64`, or `none()` for the bits of an infinity or a NaN, which files and other programs can hold. For a `u16`, the result type chooses between `f16` and `bf16`. | One comparison. |
+
+`f128` has `sqrt`, `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `try_into`, `show`, `parse` and the readers, which read 16 bytes. It has no `mul_add`, `checked_*`, `to_bits` or `from_bits`, since no whole number type holds its 128 bits. Its operators come from `impl`s in `std/ops` that call these functions of `std/math`, which a program can call as well:
+
+| Function | Result | Meaning | Cost |
+| --- | --- | --- | --- |
+| `a.plus(b)`, `a.minus(b)`, `a.times(b)`, `a.divided_by(b)` | `f128` | `a + b`, `a - b`, `a * b` and `a / b`. | About 1,300 instructions for the first three and 7,800 for a division. |
+| `x.square_root()`, `x.negated()` | `f128` | The square root of `x`, which stops below zero, and `-x`. | About 11,800 instructions, and two. |
+| `a.size_against(b)` | `i64` | -1, 0 or 1 as `a` is below, equal to or above `b`. | About 230 instructions. |
+| `f128_of(value: T)`, `f128_to[T](value: f128)` | `f128`, `T` | The conversions that `f128(x)` and `T(x)` call, for any number type `T`. | As the operations. |
+| `quad_from_bits(bits: natural)` | `option[f128]` | The `f128` with those 128 bits, or `none()` for an infinity or a NaN. | A comparison. |
+| `x.split_bits()` | `float_split` | The exponent field and the fraction bits of any float, for the exact text methods. | A few instructions, and a `natural` for `f128`. |
 
 `checked_add`, `checked_sub` and `checked_mul` belong to the trait `checked` and `try_into` to the trait `convertible`, both in `std/math/number.qdx`, so one name serves integers and floats. A type is a target of `try_into` through the trait `conversion_target`, with its functions `from_integer` and `from_float`.
 
@@ -143,6 +154,7 @@ In `std/math/`, arbitrary-precision whole numbers (`natural`) and IEEE-754 layou
 | --- | --- | --- |
 | `natural_of@std/math(value: u64)` | `natural` | Makes a `natural` from a `u64`. |
 | `n.is_zero()`, `n.is_odd()`, `n.low_word()`, `n.bit_length()` | `bool`, `bool`, `u64`, `i64` | Queries zero/parity, low 64 bits, and bit width. |
+| `n.word_at(index: i64)` | `u64` | The 64 bits from bit `64 * index` up, so `word_at(0)` is `low_word()`. |
 | `n.plus(other)`, `n.minus(smaller)`, `n.size_against(other)` | `natural`, `natural`, `i64` | Addition, subtraction (`n >= smaller`), and three-way comparison. |
 | `n.times(factor)`, `n.times_plus(factor, plus)`, `n.times_power_of_ten(power)`, `n.times_power_of_two(power)` | `natural` | Scaling by a `u64` or by powers of 10 or 2. |
-| `x.layout()`, `l.exponent_past_largest()`, `l.smallest_unit()`, `l.infinity_bits()` | `float_layout`, `i64`, `i64`, `natural` | Precision, exponent range and infinity bit pattern for `f16`, `bf16`, `f32` and `f64`. |
+| `x.layout()`, `l.exponent_past_largest()`, `l.smallest_unit()`, `l.infinity_bits()` | `float_layout`, `i64`, `i64`, `natural` | Precision, exponent range and infinity bit pattern for `f16`, `bf16`, `f32`, `f64` and `f128`. |

@@ -7,7 +7,7 @@ weight: 2
 | --- | --- |
 | `u8` `u16` `u32` `u64` | Whole numbers from 0 that fit in 8, 16, 32 or 64 bits. |
 | `i8` `i16` `i32` `i64` | Whole numbers with a sign that fit in 8, 16, 32 or 64 bits, from -128 to 127 for `i8` and from -9223372036854775808 to 9223372036854775807 for `i64`. |
-| `f16` `bf16` `f32` `f64` | [Floating-point numbers]({{< relref "/language/types#floating-point-types" >}}) of 16, 16, 32 and 64 bits. |
+| `f16` `bf16` `f32` `f64` `f128` | [Floating-point numbers]({{< relref "/language/types#floating-point-types" >}}) of 16, 16, 32, 64 and 128 bits. |
 | `u8x32` `u16x16` `u32x8` `u64x4` `i8x32` `i16x16` `i32x8` `i64x4` | 256-bit [SIMD vectors]({{< relref "/language/lists#simd-vectors" >}}) holding 32, 16, 8 or 4 integer lanes. |
 | `bool` | `true` and `false`. |
 | `bytes` | A fixed run of bytes, of any kind. |
@@ -53,19 +53,22 @@ A number with no written type takes its type from how it is used across the func
 | `bf16` | 16 | about 2 | about 3.4e38 |
 | `f32` | 32 | about 7 | about 3.4e38 |
 | `f64` | 64 | about 16 | about 1.8e308 |
+| `f128` | 128 | about 34 | about 1.2e4932 |
 
-`f16`, `f32` and `f64` are the binary formats of IEEE 754. `bf16` is the upper half of an `f32`, with its range and fewer digits, as machine learning uses it. `f16` and `bf16` take half the memory of an `f32` but more instructions, since each result is calculated as an `f32` and rounded once more. That gives the same bits as rounding once. `+`, `-`, `*` and `/` give the representable value nearest to the exact result, with ties to the even one, so the same calculation gives the same bits on every machine and OS. `0.1 + 0.2` is therefore `0.30000000000000004` as an `f64`, as in other languages.
+`f16`, `f32`, `f64` and `f128` are the binary formats of IEEE 754. `bf16` is the upper half of an `f32`, with its range and fewer digits, as machine learning uses it. `f16` and `bf16` take half the memory of an `f32` but more instructions, since each result is calculated as an `f32` and rounded once more. That gives the same bits as rounding once. No processor calculates with `f128`, so its operations are functions in `std/math` written in qdx on two 64-bit words, and the compiler knows only the type, its literals and its 16 bytes. They round the same way, and they are many times slower than `f64`: an addition or a multiplication takes about 1,300 instructions, a division about 7,800 and a square root about 11,800. `+`, `-`, `*` and `/` give the representable value nearest to the exact result, with ties to the even one, so the same calculation gives the same bits on every machine and OS. `0.1 + 0.2` is therefore `0.30000000000000004` as an `f64`, as in other languages.
 
-A float is always a number, because there is no NaN and no infinity. Dividing by zero, or a result too large for the type, stops the program with a message naming the place. A result too small for the type becomes one of the smallest values or zero, and does not stop. `0.0` and `-0.0` are equal and have the same order.
+A float is always a number, because there is no NaN and no infinity. Dividing by zero, or a result too large for the type, stops the program with a message naming the place, or for `f128` with the message alone. A result too small for the type becomes one of the smallest values or zero, and does not stop. `0.0` and `-0.0` are equal and have the same order.
 
 The float types never mix, and a float never mixes with an integer. `%` and the bit operators are not defined for floats. A conversion is a call with the type's name:
 
 | Conversion | Result |
 | --- | --- |
-| `f64(x)` from any float, or `f32(x)` from an `f16` or a `bf16` | The same value. |
+| `f128(x)` from any float, `f64(x)` from any float but `f128`, or `f32(x)` from an `f16` or a `bf16` | The same value. |
 | Any other conversion between floats, such as `f16(x)` from an `f64` | The nearest value, rounded once, or a stop when it is too large. |
-| `f64(n)` and the rest from an integer | The nearest value, rounded once. `f16(n)` stops when `n` is too large. |
+| `f64(n)` and the rest from an integer | The nearest value, rounded once. `f16(n)` stops when `n` is too large, and `f128(n)` is always exact. |
 | `i64(x)`, `u8(x)` and the rest from a float | The part before the dot, so `i64(-2.7)` is -2, or a stop when the type cannot hold it. |
+
+A float literal written as the argument of `f128` is read at the precision of `f128`, so `f128(0.1)` is the `f128` nearest to 0.1, not the `f64` nearest to it made wider.
 
 ```qdx
 fn average(total: f64, count: i64) -> f64 { total / f64(count) }
