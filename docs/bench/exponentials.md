@@ -10,7 +10,7 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Benchmark | `insns` | `rate` | `mem` | `br` | `call` | `heap` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `exponentials/exp2_f64/10000` | 1,360,016 | 136.0/op | 110,004 | 90,003 | 0 | 0 B |
-| `exponentials/exp_m1_f64/10000` | 1,579,380 | 157.9/op | 109,964 | 109,961 | 0 | 0 B |
+| `exponentials/exp_m1_f64/10000` | 1,671,664 | 167.2/op | 109,964 | 109,981 | 0 | 0 B |
 | `exponentials/log2_f64/10000` | 2,150,016 | 215.0/op | 130,004 | 120,003 | 10,000 | 0 B |
 | `exponentials/log10_f64/10000` | 2,150,016 | 215.0/op | 130,004 | 120,003 | 10,000 | 0 B |
 | `exponentials/ln_1p_f64/10000` | 2,429,398 | 242.9/op | 129,968 | 139,967 | 9,994 | 0 B |
@@ -24,7 +24,7 @@ Recorded on 24 December 2026. Re-run `qdx bench` to refresh.
 | Machine | Benchmark | Median | IQR | Throughput |
 | --- | --- | ---: | ---: | ---: |
 | Intel Core i7-14650HX (WSL2) | `exponentials/exp2_f64/10000` | 58.3 us | 1.7 us | 171.6 Mops/s |
-| Intel Core i7-14650HX (WSL2) | `exponentials/exp_m1_f64/10000` | 71.4 us | 1.7 us | 140.0 Mops/s |
+| Intel Core i7-14650HX (WSL2) | `exponentials/exp_m1_f64/10000` | 77.5 us | 524 ns | 129.1 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `exponentials/log2_f64/10000` | 84.4 us | 4.1 us | 118.5 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `exponentials/log10_f64/10000` | 86.6 us | 4.1 us | 115.5 Mops/s |
 | Intel Core i7-14650HX (WSL2) | `exponentials/ln_1p_f64/10000` | 95.8 us | 2.8 us | 104.4 Mops/s |
