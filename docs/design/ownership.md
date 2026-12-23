@@ -1,6 +1,6 @@
 # Ownership and memory (`O1`)
 
-Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 to allow returning `&mut` from any place through yield projection. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting.
+Status: approved, 13 December 2026. Rewritten 18 December 2026 around runtime speed, with written ownership modes, first-class `&T` and `&mut T`, written lifetimes, and regions as an allocation strategy instead of a second set of rules. Updated 23 December 2026 with returned `&mut` as a plain address, field-path disjoint borrows, three closure kinds that are static unless written `dyn`, zero-copy slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), and `linear` types. Gives qdx programs deterministic freeing everywhere without a tracing GC or runtime reference counting.
 
 ## Problem
 
@@ -16,24 +16,50 @@ Runtime speed is the goal. Where a choice trades the speed of the program agains
 
 - **What a program means is checked one directory at a time.** Whether a call moves, borrows or is refused follows from the `pub` signatures of other directories and never from their bodies. The one body that counts is a `const fn`'s, which its signature makes part of its interface (`const-fn.md`). Whole-program analysis may only make a program faster.
 - **Whole-program passes start from summaries.** Each function's summary is small, a pass reads summaries instead of walking every body again for each caller, and a change stops spreading where a summary stays the same. A more precise and more costly analysis is allowed when it measurably speeds up the program.
+- **Explicit code.** A mistake is an error that the compiler explains, never a silent slowdown. The language is written by agents as well as people.
+- **Complete from the start.** The rules for memory are hard to change once `std` is written on them, so they are settled before it is.
+- **Strict first.** Where a rule is in doubt the stricter one is taken. Allowing more later breaks no program, and forbidding something later does.
+- **While a value is changing, only one can see it.** There is no `Cell` and no `RefCell`, and graphs use indexes into a `vec`.
 - **A region never changes what a program computes.** Removing one changes only its speed and peak memory, as `docs/content/language/regions.md` says today.
+- **No hidden heap use.** A value of a fixed size is not on the heap, whatever its size. What can vary in size is, which means `string`, `bytes`, `vec` and `map`. `box`, `rc` and `arc` are on the heap because the writer asked. Text written in the source is part of the program and needs no heap.
 - **No GC, no per-object headers, no hidden copies.** Every value is freed deterministically, layouts stay header-free, and a copy that allocates is always written.
 
 ## Values
 
-A value is either copied or owned.
+A value is copied, owned, or linear.
 
-- **Copied values** are copied implicitly, like integers today. Integers, floats, `bool`, `char` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory or is too large to be inline. Adding a field never changes whether a type is copied, because only the `impl` decides, and a field that makes it too large is refused at the `impl`.
-- **Owned values** have exactly one owner. `bytes`, `string`, `vec[T]`, `map[K, V]` and every type without an `impl copy` are owned.
+- **Copied values** are copied implicitly, like integers today. Integers, floats, SIMD vectors, `bool`, `char` and fieldless union cases are copied. A record, union or tuple is copied when it has an `impl copy`, and the checker refuses that `impl` for a type that holds heap memory. Adding a field never changes whether a type is copied, because only the `impl` decides.
+- **Owned values** have exactly one owner and are dropped automatically when not moved. `bytes`, `string`, `vec[T]`, `map[K, V]` and every type without an `impl copy` or `linear` are owned.
+- **Linear values** have exactly one owner and **cannot be dropped implicitly**. A type declared `linear` (`linear record`, `linear union`) has neither `impl copy` nor `impl drop`; every path through a function — including `if`/`match` arms, `region` exits and `?` early returns — must consume it explicitly (for example `tx.commit()`, `tx.rollback()`, or `file.close()?`), return it, or take it apart inside its own directory. A record or union holding a `linear` field must itself be declared `linear`, so adding one never silently changes a type's contract. Generic parameters default to droppable types, so ordinary generic code needs no annotation; a generic function or container that accepts linear types writes `linear T` (such as `option[linear T]` and `result[linear T, linear E]`), and the checker verifies that its body never silently drops `T`. A droppable type can always be passed for `linear T`. Giving a place a new value while it holds an unfinished linear value is refused, and so is a closure that takes one with `move`, since the value would be lost if the closure were never called. It is passed to a function as a parameter instead. Linear types guarantee no silent discard on normal and `?` paths, not on fatal runtime stops (`panic`, out-of-bounds).
 
 ### Representation
 
 Today every record and every union case with fields is a heap block, and making one allocates. Under ownership a value has one owner and is read through borrows, so nothing needs a small value to have an address.
 
-- **Inline values.** A record, tuple or union value of at most `inline_value_words` words is its words, kept in registers or frame slots and moved by copying them, with no allocation and no drop. A larger one is a heap block. The compiler chooses, the writer never sees it, and what a program computes does not change. The number is set by the audit in step 2, bounded by how many words a call passes and returns in registers.
-- **Recursive fields.** A field whose type contains the type itself, such as a list's tail or a tree's children, is always a heap block.
-- **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `option[&V]` costs what a pointer costs.
+- **Inline values.** A record, tuple or union value of any size is its words, kept in registers or on the stack and moved by copying them, with no allocation. The compiler never puts one on the heap by itself. Moving a large one copies all its words, and a writer who wants to avoid that writes `box`.
+- **Recursive fields.** A field whose type contains the type itself, such as a list's tail or a tree's children, is written `box[T]`. Without it the type is refused, and the error shows where to put the `box`.
+- **Unions.** A union value is its case number and the words of its largest case. A union whose one case holds a single address and whose other cases have no fields is one word, with each fieldless case a small number no address can be, so `option[box[T]]` costs what a pointer costs.
 - **Items.** A `vec` and a record field hold inline values themselves, side by side, which settles most of `S3`.
+
+### `box[T]`
+
+`box[T]` is an owned heap value of any type, held as one word.
+
+```qdx
+union tree { leaf(), node(left: box[tree], right: box[tree]) }
+
+fn size(self: &tree) -> i64 {
+  match self {
+    leaf() => 1,
+    node(left, right) => left.size() + right.size()
+  }
+}
+
+let t = node(left: box(leaf()), right: box(leaf()));
+```
+
+- **Making one** is written `box(x)`, because it allocates.
+- **Reading one** needs no mark, because it allocates nothing. Fields, methods and `match` reach through it.
 
 ## Modes
 
@@ -42,8 +68,8 @@ Every parameter and result says how it holds its value, in Rust's spelling.
 | Written | Meaning | Machine |
 | --- | --- | --- |
 | `x: T` | Consumes the value. The caller's binding is moved and cannot be used again. | The value's words |
-| `x: &T` | Borrows the value to read it. The caller keeps it. | An inline value passes its words. A heap block passes its pointer. |
-| `x: &mut T` | Borrows the value to change it. The caller sees the changed value when the call returns. | See Lowering below |
+| `x: &T` | Borrows the value to read it. The caller keeps it. | The words of a small value, the address of a large one |
+| `x: &mut T` | Borrows the value to change it. The caller sees the changed value when the call returns. | The address of its place |
 
 The mode is written on every parameter, `pub` or private, and on function types, so `fn(S, T) -> S` consumes `S` and `fn(&mut S, &T)` changes `S` in place. The compiler infers no mode.
 
@@ -52,20 +78,80 @@ pub fn len[T](self: &vec[T]) -> i64
 pub fn push[T](self: &mut vec[T], item: T)
 pub fn value_of['a, K: equality + hashed, V](self: &'a map[K, V], key: &K) -> option[&'a V]
 pub fn get_mut['a, K: equality + hashed, V](self: &'a mut map[K, V], key: &K) -> option[&'a mut V]
-pub fn update[K: equality + hashed, V](self: &mut map[K, V], key: &K, change: fn(&mut V))
+pub fn update[K: equality + hashed, V, F: once fn(&mut V)](self: &mut map[K, V], key: &K, change: F)
 ```
 
 ### `&T`
 
-A borrow can be passed, returned and held in a record field. Values are immutable, so any number of `&T` to one value can exist at once.
+A borrow can be passed, returned and held in a record field. Nothing can change a value while it is borrowed, so any number of `&T` to one value can exist at once. A `&T` is itself a copied value.
+
+The functions of `equality` and `ordering` take `&self` and `&R`. Otherwise `a == b` would consume both sides.
 
 ### `&mut T`
 
 `&mut T` keeps value semantics. A call `v.push(x)` with `push(self: &mut vec[T], item: T)` means exactly what `v = v.pushed(x)` means today, and no other name can see the change while it happens.
 
-- While a `&mut` to a value is alive, nothing else may read or change that value. The checker follows this across statements, as Rust's non-lexical borrow checker does, so `f(&mut v, &v)` is refused and so is reading `v` while a `&mut` returned from `v.get_mut(k)` is still used.
+- While a `&mut` to a place is alive, nothing else may read or change that place. The checker tracks borrows by **place path** (`s`, `s.a`, `s.a.b`) across statements, as Rust's non-lexical borrow checker does, so `f(&mut v, &v)` and reading `v` while a `&mut` returned from `v.get_mut(k)` is still used are refused, while disjoint fields such as `f(&mut s.a, &mut s.b)` or holding `&mut s.a` while reading `s.b` are allowed. Method signatures still check one directory at a time and never expose private fields of `opaque` types.
 - A `&mut` can be passed and returned, with its lifetime written as for `&T`, whether it reaches through a `vec` item, a heap record or union, an inline record or union, a `match` case, or a parameter itself. Whether the place lives on the heap or in registers stays invisible to the writer. A function whose result contains `&mut` can be called directly or through a trait, and is not a function value (as for `const` parameters).
+- Passing a `&mut` on to another call lends it for that call, and returning it moves it.
+- The `T` behind a `&mut` is invariant, so the lifetimes inside it cannot be shortened. Otherwise a callee could put a short borrow where the caller expects a long one.
 - A `&mut` cannot be held in a record field. A field that could change another binding would end value semantics, and holding one gains no speed over passing it.
+
+### Closures
+
+A closure has one of three kinds, by what a call does to the values it captured.
+
+| Kind | A call | Rust's name |
+| --- | --- | --- |
+| `fn(A) -> B` | Reads them | `Fn` |
+| `mut fn(A) -> B` | Changes them | `FnMut` |
+| `once fn(A) -> B` | Consumes them, so it can be called once | `FnOnce` |
+
+A `fn` is accepted where a `mut fn` is wanted, and both are accepted where a `once fn` is wanted.
+
+**Static** is the ordinary form. The kind is a constraint on a type parameter, as `T: shown` is. Each closure gets its own copy of the function it is passed to, so its calls can be inlined.
+
+```qdx
+pub fn fold[T, S, F: fn(S, &T) -> S](self: &vec[T], start: S, step: F) -> S
+```
+
+**Dynamic** is written `dyn`. One copy of the function serves every closure, and a call goes through a code address.
+
+```text
+&dyn fn(A) -> B
+&mut dyn mut fn(A) -> B
+box[dyn fn(A) -> B]
+box[dyn mut fn(A) -> B]
+box[dyn once fn(A) -> B]
+rc[dyn fn(A) -> B]
+arc[dyn fn(A) -> B]
+```
+
+- `&dyn fn` and `&mut dyn mut fn` can point at a closure on the stack, so they need no allocation.
+- There is no `&dyn mut fn`, because the call changes the captures, and no `&dyn once fn`, because a call consumes the closure and a borrowed value cannot be consumed.
+- A plain `fn(A) -> B` is not the type of a parameter, field or result, so the source always shows whether a call is static or dynamic. The two records that store one today, the test record in `std/test/run` and `ir_pass` in `compiler/ir`, take `box[dyn fn(...)]`.
+
+**Captures.** Without `move` a closure only borrows what it uses, as `&T`, or as `&mut` for a place its body changes. It borrows only the fields it uses and not the whole record. With `move`, as in `move |x| ...`, it takes what it captures. Copied values are copied either way.
+
+- A body that consumes a captured value is refused without `move`, so `|| tx.commit()` is written `move || tx.commit()`. Rust takes the value there without a mark.
+- A closure that would outlive what it borrows is refused, and the error suggests `move`.
+
+A `&mut` place that a closure captures is exclusive while the closure is alive, like any other `&mut`. So `m.update(k, |v| { v.score = v.score + 1; total = total + v.score; })` works, and capturing `m` inside the same closure is refused.
+
+**Rules for closure values.**
+
+- **Naming one.** `let f: fn(i64) -> i64 = |x| x + 1;` stays. The type gives the closure's signature, and `f` keeps the closure's own type. Two closures therefore have two types, and a place that can hold either is a `dyn fn`.
+- **No captures, no allocation.** `box[dyn fn]` of a function or closure that captures nothing points at its code, as function values do today.
+- **Lifetimes.** A dynamic closure that holds a borrow names it, as in `box[dyn fn(A) -> B + 'a]`.
+- **Holding a `&mut`.** Such a closure can be passed and returned, and cannot be stored in a field, since a field never holds a `&mut`. A closure that owns the state it changes can be stored anywhere.
+- **Traits.** A `box`, `rc` or `arc` of a `dyn fn` that owns what it captures keeps the traits function types have today, so it can be compared, ordered, hashed, shown, reported, encoded and decoded, and so can a record that holds one. No other closure has them, which covers static closures, `mut fn`, `once fn` and a `dyn fn` that holds a borrow. The error for a borrow suggests `move`.
+
+### Borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`)
+
+Sub-ranges are borrowed without copying:
+
+- **`&'a string` and `&'a bytes`** are two-word borrowed slices `(ptr, len)` pointing into static data or an owned heap buffer. Text keeps one type (`string` / `&string`, never a separate `str`), `s.slice(start, end)` on `&'a string` and `b.slice(start, end)` on `&'a bytes` return a borrowed slice with no allocation (checking UTF-8 boundaries for `string`), and every `std` reader (`parse`, `hash`, `encoding/binary`, `json`, `f32x8_le_at`) takes `&string` or `&bytes` so it works on both whole values and sub-slices. Turning a borrowed slice into an owned value uses `.clone()`.
+- **`&'a [T]` and `&'a mut [T]`** are two-word borrowed slices `(ptr, len)` of contiguous elements in a `vec[T]`. `&'a vec[T]` borrows as `&'a [T]` and `&'a mut vec[T]` as `&'a mut [T]`, with `slice(start, end)` for sub-ranges and `split_at_mut(mid)` returning `(&'a mut [T], &'a mut [T])` so two disjoint parts of one `vec` can be mutated side by side. `&'a [T]` is `copy` (two words); `&'a mut [T]` follows the exclusivity rules of `&mut`.
 
 `&mut` parameters and field assignment (`p.x = v`, `p.a.b = v`) on any `let mut`, `ambient mut` or `&mut` parameter are built, as `docs/content/language/functions.md` and `docs/content/language/records.md` describe. What remains for `O1` is returning a `&mut`, its lifetimes and exclusivity across statements.
 
@@ -98,7 +184,7 @@ An owned value that is not moved is dropped after its last use, using the livene
 
 A type with an `impl drop`, such as a file or a lock, is dropped at the end of its scope instead, so a lock is never released before the block that holds it ends.
 
-Nothing is dropped when `main` returns. The OS takes back all memory at once, so a large structure alive at the end costs nothing to tear down. A type with an `impl drop` is still dropped there, since a file may have bytes to flush.
+Nothing is dropped when `main` returns. The OS takes back all memory at once, so a large structure alive at the end costs nothing to tear down. A type with an `impl drop` is still dropped there, since a file may have bytes to flush, and a `linear` value still cannot be left unconsumed.
 
 ## Regions
 
@@ -111,20 +197,18 @@ A region is a way to allocate and free, not a second set of rules. Ownership is 
 - **Values from outside.** A region may consume or change a value made outside it. In `region { step(&mut state) }`, `push` on `state` updates its owner buffer in place, and a buffer it outgrows is freed when it is replaced.
 - **Loops.** A tail-recursive loop whose round runs in a region frees each round's garbage in one reset, as today.
 
-Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time.
+Where each allocation goes is decided at compile time. A function gets one variant per placement of what it allocates, as `compiler/ir/unique/variants.qdx` makes `$own` copies today, so a callee such as `push` allocates where its receiver lives. These variants replace the `$reg` variants of the earlier design, and no drop checks anything at run time. A function has at most a fixed number of them, set by the measurements of step 7, and a call past it uses owner memory.
 
 `--profile-regions` reports, for each region, the allocations that fell back to owner memory, so a region that does less than its writer expects shows it.
 
 ## Lowering
 
-The stack grows when it faults (`reasons.md`), so no value is placed on the stack and passed by its address. Borrows are lowered within that rule.
+The stack will never move (`stack.md`, decided 23 December 2026, not built), so a value on it can be passed by its address.
 
-- A `&T` or `&mut T` to a place inside a heap block, such as a field of a large record or an entry of a map, passes a pointer to that place. The block is kept whole for as long as the borrow is alive.
-- A `&T` to an inline value passes the value's words. Nothing can change the value while the borrow is alive, so a copy of its words and a pointer to them mean the same.
-- A `&mut T` to a whole local binding, or to a field of an inline value in a binding, passes the words in registers and returns them changed, as an `ambient mut` is lowered today. An inline value is at most `inline_value_words` words, so this costs what passing a pointer would.
-- A returned `&mut T` (or a union or tuple holding one, such as `option[&'a mut V]` or `result[&'a mut V, E]`) is lowered after monomorphisation in one of two ways, invisible to the writer:
-  - When the source place lies in a heap block (a `vec` item, a large record or union, or a recursive field), the function returns a pointer to that place directly, so `option[&mut V]` stays one word and recursive traversals such as `find_mut` on a tree return plain pointers.
-  - When the source place lies in an inline value (a local binding or a field or case of an inline record or union), the function lowers as a **yield projection**. Direct non-recursive calls inline the projection at the call site, so `let x = p.x_mut(); x = x + 1;` becomes `p.x = p.x + 1;` in registers. Non-inlined calls split into an `enter` half that returns the projected value together with the parent's words and path tag in registers (or `none()`/`err(...)` with nothing to write back) and an `exit` half called at the borrow's last use — including before `?` returns early, and in any order when two borrows overlap — to write the changed value back into the parent. Because qdx has no `return` and a returned `&'a mut` cannot borrow a local of the callee, every local of the callee is already dropped before yielding, so `exit` only writes words back and needs no stack address and no heap allocation.
+- A `&T` to a small value passes its words, and a `&T` to a large one passes its address, on the stack or on the heap. Nothing can change the value while the borrow is alive, so both mean the same and only speed differs. The size of the type alone decides, so every function has one form. Where the border lies is measured in step 3. Reading a record of 20 fields took 1.83 ns a call by words and 1.36 ns by address, with no difference up to 8 fields (`stack.md`).
+- A block that a borrow points into is kept whole for as long as the borrow is alive.
+- A `&mut T` passes the address of its place, whether the place is on the heap or on the stack. A value whose `&mut` is taken is kept on the stack for as long as the borrow is alive, unless the call is inlined and it can stay in registers.
+- A returned `&mut T` is that same kind of address, so `option[&mut V]` is one word and a function that returns one is compiled once. It cannot borrow a local of the function that returns it, so the place is still there when the caller uses it.
 
 ## In-place updates in `std`
 
@@ -135,7 +219,7 @@ Without held `&mut`, the standard library carries the updates that would otherwi
 - **Bump heap.** Unchanged (`compiler/codegen/program/runtime/regions.qdx`).
 - **Small blocks.** Size-class freelists. Every size is known at compile time from `compiler/check/checked/layout.qdx`, so an allocation pops the freelist of its class and a free pushes it, inline at the call site, with no call into the runtime and no size header.
 - **Large buffers.** `vec`, `bytes` and hash tables take whole pages, from `mmap` on Linux and `NtAllocateVirtualMemory` on Windows. A buffer that grows is moved with `mremap` on Linux, which remaps its pages and copies no byte. On Windows a large buffer reserves address space ahead and commits pages as it grows. Freed large blocks go into a cache, so the next large allocation takes no system call and no page fault, and the cache returns memory to the OS only above `large_cache_bytes`, set by the measurements of step 9.
-- **Threads.** Each thread has its own freelists, so `P11` workers never share them. The heads sit in the block `r13` points at, which each worker gets its own of, so an allocation reaches its list with one load and no thread-local lookup. A block freed by a thread other than the one that made it, such as one received through a `channel`, goes onto a remote list of the thread that made it, with one atomic operation, and that thread takes the list back when its own freelist runs empty. A free on the thread that made the block takes no atomic operation.
+- **Threads.** Each thread has its own freelists, so `P11` workers never share them. The heads sit in the block `r13` points at, which each worker gets its own of, so an allocation reaches its list with one load and no thread-local lookup. A block freed by a thread other than the one that made it, such as one returned from a `join` branch, goes onto a remote list of the thread that made it, with one atomic operation, and that thread takes the list back when its own freelist runs empty. A free on the thread that made the block takes no atomic operation.
 - **No per-object refcount word.** Record and union layouts stay those of compact storage (`7a043ff`, `98abae1`).
 
 ## Plain verb names
@@ -147,10 +231,10 @@ With `&mut self`, a method that changes a value is called for its effect and ret
 - **`compiler/ir/unique`.** A `&mut` and a consumed value are unique by construction, so updates through them run in place without the analysis. The analysis still serves code it can prove more about, and its liveness places every drop.
 - **`P11` parallelism.** Values are immutable and carry no count, so workers read the same value through `&T` with no atomic operation.
 - **Shared ownership.** `rc[T]` (not atomic) and `arc[T]` (atomic) are opt-in, with an $O(1)$ `.clone()` and a drop when the count reaches zero. Values are immutable, so no cycle can form and neither needs a `Weak` type. Cyclic graphs use indexes into a `vec`. Persistent structures (`S4`) share their nodes through `rc[T]`.
-- **`std/sync`.** A task spawned without a scope accepts only owned values and `arc[T]`, since a borrow's lifetime cannot be shown to outlive it. `channel`, `atomic` and `mutex[T]` build on `O1` and `arc[T]`. A `mutex[T]` guard has an `impl drop`, so it is released at the end of its scope.
+- **Tasks.** `mutex`, `atomic` and `channel` are not part of `O1`. They belong to the design of tasks (`tasks.md`).
 - **Incremental checking (`I1`).** A `pub fn`'s modes and lifetimes are part of its signature, so they are in its interface hash with no summary of their own.
-- **Records inside a `vec` (`S3`).** Inline values are stored in a `vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `vec` goes away. `S3` keeps only large records, which stay heap blocks.
-- **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for large records.
+- **Records inside a `vec` (`S3`).** Inline values are stored in a `vec` themselves, and reading a whole item loads its words, so the cost `storage.md` names for a whole record out of a `vec` goes away. Large records are stored the same way, so nothing is left for `S3`.
+- **Unboxing in `compiler/ir`.** Inline values need no unboxing, so the passes keep their work for values in a `box`.
 
 ## Later, owned regions and task regions (`O2`)
 
@@ -163,18 +247,31 @@ A region in `O1` is an owned region tied to a scope, so `O2` extends it and chan
 
 Automatic regions (`P15`, `performance.md`) come right after `O1` as well. They use its placement analysis to add a region wherever an allocation provably dies, with no region written, so they change only speed.
 
+## Expected speed
+
+These are expectations from the benchmarks of 15 December 2026, not measurements.
+
+| Program | Against C today | Expected effect |
+| --- | --- | --- |
+| `nbody` | 5.6x slower | Large gain from inline records |
+| `strings` | 7.3x slower | Much less memory, and faster once `std` appends in place |
+| `map` | 2.4x slower | Good gain from slots side by side |
+| `sha256` | 4.2x slower | Some gain, part of it is a library fix |
+| `fib`, `floats` | about 3x slower | Almost none, this is call cost and code generation |
+
+Most of the gain needs `std` rewritten on the new rules, so `nbody`, `strings` and `map` are measured before and after step 3.
+
 ## Order of work
 
 Step 1 is built.
 
 1. **Plain verb names.** Rename the past-participle functions in `std/` (`pushed` to `push`, `truncated` to `truncate`, `reversed` to `reverse`, `sorted` to `sort`, `sorted_by` to `sort_by`, `joined` to `join`, `filtered` to `filter`, `folded` to `fold`, `mapped` to `map`, `mapped_err` to `map_err`), keep `self`-function families apart from type names in the symbol table, and update callers and docs.
-2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the sizes of records and union cases, and set `inline_value_words` from the sizes and the registers a call passes and returns.
-3. **Representation.** Make values up to `inline_value_words` inline, keep recursive fields as heap blocks, give `option[&V]` and its kind one word, and store inline items side by side in `vec`, measured with `qdx bench` and the compiler's own build.
+2. **Audit `compiler/` and `std/`.** Count the functions that return or store borrows, the `.clone()` calls region code will need, and the sizes of records and union cases, to find the large ones that are moved often and want a `box`.
+3. **Representation.** Make records, tuples and unions of every size inline, add `box[T]` and write it in the recursive types of `compiler/` and `std/`, give `option[box[T]]` and its kind one word, and store inline items side by side in `vec`, measured with `qdx bench` and the compiler's own build.
 4. **Allocator runtime.** Add size-class freelists with an inline fast path, per-thread lists with remote frees, and the page path for large buffers with `mremap` and a cache on Linux and reserved ranges on Windows, with tests that show no memory growth in a long-running loop.
-5. **Checker.** Check written modes and lifetimes, moves with `.clone()` suggestions, `&mut` exclusivity across statements, and `impl copy` and `impl drop`.
-6. **Drop and `&mut` projection lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower returned `&mut` through direct heap pointers or yield projection (`enter`/`exit` and call-site inlining), free `vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
+5. **Checker.** Check written modes and lifetimes, place-path disjoint borrows, moves with `.clone()` suggestions, `&mut` exclusivity across statements, the three closure kinds, static first and then `dyn`, borrowed slices (`&string`, `&bytes`, `&[T]`, `&mut [T]`), `linear` types (and `[linear T]`), and `impl copy` and `impl drop`. The algorithm is that of Rust's RFC 2094. A function body has no loops, so one backward pass finds each last use, which `while` (`loops.md`) would end.
+6. **Drop and lowering.** Emit drops at the last use, and at the end of the scope for `impl drop`, in `compiler/ir`, lower `&mut` parameters and returned `&mut` as addresses, lower closures and two-word slices, free `vec` and `map` buffers when they are replaced, and leave out every drop but `impl drop` when `main` returns.
 7. **Region placement.** Place each allocation in a region by escape, make the placement variants, remove copy-out, and report fallbacks in `--profile-regions`.
 8. **In-place updates in `std`.** Add `update` and `get_mut` to the collections.
 9. **Shared ownership.** Add `rc[T]` and `arc[T]`.
 10. **Reseed and measure.** Check that `build/qdx2 == build/qdx3`, compare the compiler building itself and a long-running allocation test with `command time compare`, and set `large_cache_bytes`.
-11. **Concurrency (`std/sync`, with `P11`).** Add `channel`, `atomic` and `mutex[T]` over `O1` and `arc[T]`.

@@ -3,7 +3,7 @@ title: Reasons for the rules
 weight: 5
 ---
 
-**Nothing is changed after it is made.** The engine must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple when values cannot change. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
+**While a value is changing, only one can see it.** The engine must give the same result every time for the same inputs, and must be able to keep an old state while computing a new one. Both are simple because a change through `let mut`, `ambient mut` or `&mut` is seen only under that name, and every other name keeps the value it had. The `raw_` functions are the exception, and they exist so that the library and the engine can be written in qdx and not in another language.
 
 **No loops.** A loop is only useful with something that changes. A function calling itself in last position costs the same, and the compiler guarantees it.
 
