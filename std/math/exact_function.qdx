@@ -24,6 +24,28 @@ const unit_quotient_step = 8
 
 fn exact_exp(self: f64, layout: float_layout) -> f64 { nearest_of(|bits| self.exp_to(bits), layout, first_exact_bits) }
 
+fn exact_exp2(self: f64, layout: float_layout) -> f64 { nearest_of(|bits| self.exp2_to(bits), layout, first_exact_bits) }
+
+fn exact_exp_m1(self: f64, layout: float_layout) -> f64 { nearest_of(|bits| self.exp_m1_to(bits), layout, first_exact_bits) }
+
+fn exact_log2(self: f64, layout: float_layout) -> f64 {
+  nearest_of(|bits| self.ln_to(bits).over(ln_two_to(bits), per_ln_two), layout, first_exact_bits)
+}
+
+fn exact_log10(self: f64, layout: float_layout) -> f64 {
+  nearest_of(|bits| self.ln_to(bits).over(ln_ten_to(bits), per_ln_ten), layout, first_exact_bits)
+}
+
+fn exact_ln_1p(self: f64, layout: float_layout) -> f64 { nearest_of(|bits| self.ln_1p_to(bits), layout, first_exact_bits) }
+test exact_functions_near_one_round_known_values_to_the_nearest {
+  let wide = 1.0.layout();
+  0.5.exact_exp2(wide) == 1.4142135623730951 and (-0.5).exact_exp2(wide) == 0.7071067811865476 and (-1074.0).exact_exp2(wide) == 5e-324
+    and 1.0.exact_exp_m1(wide) == 1.7182818284590453 and (-1.0).exact_exp_m1(wide) == -0.6321205588285577
+    and 10.0.exact_log2(wide) == 3.321928094887362 and 8.0.exact_log2(wide) == 3.0 and 0.001.exact_log10(wide) == -3.0
+    and 1.0.exact_ln_1p(wide) == 0.6931471805599453 and (-0.5).exact_ln_1p(wide) == -0.6931471805599453
+    and 0.1.exact_ln_1p(wide) == 0.09531017980432487
+}
+
 fn exact_ln(self: f64, layout: float_layout) -> f64 { nearest_of(|bits| self.ln_to(bits), layout, first_exact_bits) }
 test exact_functions_round_known_values_to_the_nearest {
   let wide = 1.0.layout();
@@ -109,6 +131,26 @@ fn exp_to(self: f64, bits: i64) -> close_scaled {
   close_scaled(negative: false, size: growth)
 }
 
+fn exp2_to(self: f64, bits: i64) -> close_scaled {
+  let whole = i64(self.abs());
+  let one = natural_of(1).times_power_of_two(bits);
+  let part = self.opened().scaled_to(bits).minus(one.times(u64(whole)));
+  let ln_two = ln_two_to(bits);
+  let growth = if self < 0.0 {
+    scaled(value: one.minus(part).product(ln_two).without_low_bits(bits).exp_of_small(bits), bits: bits + whole + 1)
+  } else {
+    scaled(value: part.product(ln_two).without_low_bits(bits).exp_of_small(bits), bits: bits - whole)
+  };
+  close_scaled(negative: false, size: growth)
+}
+
+fn exp_m1_to(self: f64, bits: i64) -> close_scaled {
+  let growth = self.exp_to(bits).size;
+  let one = if growth.bits < 0 { natural_of(0) } else { natural_of(1).times_power_of_two(growth.bits) };
+  let past = if self < 0.0 { one.minus(growth.value) } else { growth.value.minus(one) };
+  close_scaled(negative: self < 0.0, size: scaled(value: past, bits: growth.bits))
+}
+
 fn exp_of_small(self: natural, bits: i64) -> natural {
   let one = natural_of(1).times_power_of_two(bits);
   self.without_low_bits(halvings).exp_terms(one, one, 1, bits).squared(halvings, bits)
@@ -126,13 +168,49 @@ fn squared(self: natural, count: i64, bits: i64) -> natural {
 fn ln_to(self: f64, bits: i64) -> close_scaled {
   let whole = self.opened();
   let spare = f64_precision - whole.value.bit_length();
-  let fraction = whole.value << spare;
+  ln_of_parts(whole.value << spare, whole.exponent - spare + f64_fraction_bits, natural_of(0), bits)
+}
+
+fn ln_1p_to(self: f64, bits: i64) -> close_scaled {
+  let one = natural_of(1).times_power_of_two(bits);
+  let part = self.opened().scaled_to(bits);
+  let value = if self < 0.0 { one.minus(part) } else { one.plus(part) };
+  let below = value.bit_length() - f64_precision;
+  let fraction = value.without_low_bits(below).low_word();
+  let left = value.minus(natural_of(fraction).times_power_of_two(below));
+  let past = left.times_power_of_two(bits).divided_by(fraction).without_low_bits(below);
+  ln_of_parts(fraction, below + f64_fraction_bits - bits, past.ln_past_one_to(bits), bits)
+}
+
+fn ln_of_parts(fraction: u64, doublings: i64, further: natural, bits: i64) -> close_scaled {
   let one = u64(1) << f64_fraction_bits;
-  let doublings = whole.exponent - spare + f64_fraction_bits;
-  let of_fraction = natural_of(fraction - one).times_power_of_two(bits).divided_by(fraction + one).twice_atanh(bits);
+  let of_fraction = natural_of(fraction - one).times_power_of_two(bits).divided_by(fraction + one).twice_atanh(bits).plus(further);
   let of_doublings = ln_two_to(bits).times(u64(if doublings < 0 { -doublings } else { doublings }));
   let size = if doublings < 0 { of_doublings.minus(of_fraction) } else { of_doublings.plus(of_fraction) };
   close_scaled(negative: doublings < 0, size: scaled(value: size, bits: bits))
+}
+
+fn ln_past_one_to(self: natural, bits: i64) -> natural { self.ln_terms(self, natural_of(0), self, 2, bits) }
+
+fn ln_terms(self: natural, added: natural, taken: natural, power: natural, index: u64, bits: i64) -> natural {
+  let next = self.product(power).without_low_bits(bits);
+  if next.is_zero() { added.minus(taken) }
+  else if index & 1 == 0 { self.ln_terms(added, taken.plus(next.divided_by(index)), next, index + 1, bits) }
+  else { self.ln_terms(added.plus(next.divided_by(index)), taken, next, index + 1, bits) }
+}
+
+fn over(self: close_scaled, divisor: natural, guess: f64) -> close_scaled {
+  let bits = self.size.bits;
+  let reciprocal = divisor.reciprocal_from(guess.opened().scaled_to(bits), f64_fraction_bits, bits);
+  close_scaled(negative: self.negative, size: scaled(value: self.size.value.product(reciprocal).without_low_bits(bits), bits: bits))
+}
+
+fn reciprocal_from(self: natural, guess: natural, right_bits: i64, bits: i64) -> natural {
+  if right_bits >= bits { guess }
+  else {
+    let short_by = natural_of(2).times_power_of_two(bits).minus(self.product(guess).without_low_bits(bits));
+    self.reciprocal_from(guess.product(short_by).without_low_bits(bits), 2 * right_bits - 1, bits)
+  }
 }
 
 fn twice_atanh(self: natural, bits: i64) -> natural {
@@ -150,6 +228,11 @@ fn ln_two_to(bits: i64) -> natural {
 }
 test ln_two_to_gives_the_first_bits_of_the_logarithm_of_two {
   ln_two_to(128).without_low_bits(64) == natural_of(0xB17217F7D1CF79AB)
+}
+
+fn ln_ten_to(bits: i64) -> natural { ln_two_to(bits).times(3).plus(atanh_of_one_over(9, bits).times(2)) }
+test ln_ten_to_gives_the_first_bits_of_the_logarithm_of_ten {
+  ln_ten_to(128).without_low_bits(66) == natural_of(0x935D8DDDAAA8AC16)
 }
 
 fn atanh_of_one_over(divisor: u64, bits: i64) -> natural {

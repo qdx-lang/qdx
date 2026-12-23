@@ -1,3 +1,5 @@
+record near { sum: f64, low: f64, doubt: f64 }
+
 const table_steps = 128
 
 const table_step_bits = 7
@@ -10,21 +12,51 @@ const table_step_high = 0.0054152123481245725
 
 const table_step_low = 0.00000000000000000018117553233174215
 
+const table_step_of_exp2 = 0.0078125
+
+const table_steps_per_doubling = 128.0
+
 const quick_exp_most = 709.0
 
 const quick_exp_least = -708.0
+
+const quick_exp2_most = 1023.9
+
+const quick_exp2_least = -1022.0
 
 const largest_exp_f64 = 709.782712893384
 
 const largest_exp_f32 = 88.722839
 
+const least_too_large_exp2_f64 = 1024.0
+
+const least_too_large_exp2_f32 = 128.0
+
 const zero_exp_f64 = -746.0
 
 const zero_exp_f32 = -104.0
 
+const zero_exp2_f64 = -1075.0
+
+const zero_exp2_f32 = -150.0
+
+const all_lost_exp_m1_f64 = -38.0
+
+const all_lost_exp_m1_f32 = -18.0
+
+const small_for_series = 0.0078125
+
+const own_result_below = 5.551115123125783e-17
+
 const exp_doubt = 6.776263578034403e-21
 
+const sum_doubt = 1.6940658945086007e-21
+
+const cube_doubt = 2.220446049250313e-16
+
 const narrow_exp_doubt = 7.105427357601002e-15
+
+const narrow_series_doubt = 1.7763568394002505e-15
 
 const third_power_share = 0.16666666666666666
 
@@ -34,28 +66,41 @@ const fifth_power_share = 0.008333333333333333
 
 const sixth_power_share = 0.001388888888888889
 
+const seventh_power_share = 0.0001984126984126984
+
+const eighth_power_share = 0.0000248015873015873
+
+fn upper(self: near) -> f64 { self.sum + (self.low + self.doubt) }
+
+fn lower(self: near) -> f64 { self.sum + (self.low - self.doubt) }
+
+fn power_near(rest: f64, rest_low: f64, number: i64) -> near {
+  let entry = (number & (table_steps - 1)) * power_entry_size;
+  let power = raw_f64_from_bits(power_table.u64_le_at(entry));
+  let power_low = raw_f64_from_bits(power_table.u64_le_at(entry + 8));
+  let higher = rest.float_mul_add(sixth_power_share, fifth_power_share)
+    .float_mul_add(rest, fourth_power_share).float_mul_add(rest, third_power_share).float_mul_add(rest, 0.5);
+  let square = rest * rest;
+  let tail = square.float_mul_add(higher, rest_low.float_mul_add(square.float_mul_add(0.5, rest), rest_low));
+  let grown = power * rest;
+  let grown_low = power.float_mul_add(rest, -grown);
+  let sum = power + grown;
+  let low = (grown - (sum - power)) + (power.float_mul_add(tail, grown_low) + power_low.float_mul_add(rest, power_low));
+  near(sum: sum, low: low, doubt: sum * exp_doubt)
+}
+
+fn doublings_in(number: i64) -> f64 {
+  raw_f64_from_bits(u64((number >> table_step_bits) + f64_exponent_bias) << f64_fraction_bits)
+}
+
 fn exp_nearest(self: f64) -> f64 {
   if self > quick_exp_most or self < quick_exp_least { self.exp_near_the_limits() }
   else {
     let steps = (self * table_steps_per_unit + 0.5).floor();
-    let rest = (-steps).float_mul_add(table_step_high, self);
-    let rest_low = -steps * table_step_low;
     let number = i64(steps);
-    let entry = (number & (table_steps - 1)) * power_entry_size;
-    let power = raw_f64_from_bits(power_table.u64_le_at(entry));
-    let power_low = raw_f64_from_bits(power_table.u64_le_at(entry + 8));
-    let higher = rest.float_mul_add(sixth_power_share, fifth_power_share)
-      .float_mul_add(rest, fourth_power_share).float_mul_add(rest, third_power_share).float_mul_add(rest, 0.5);
-    let square = rest * rest;
-    let tail = square.float_mul_add(higher, rest_low.float_mul_add(square.float_mul_add(0.5, rest), rest_low));
-    let grown = power * rest;
-    let grown_low = power.float_mul_add(rest, -grown);
-    let sum = power + grown;
-    let low = (grown - (sum - power)) + (power.float_mul_add(tail, grown_low) + power_low.float_mul_add(rest, power_low));
-    let doubt = sum * exp_doubt;
-    let nearest = sum + (low + doubt);
-    if nearest != sum + (low - doubt) { self.exact_exp(self.layout()) }
-    else { nearest * raw_f64_from_bits(u64((number >> table_step_bits) + f64_exponent_bias) << f64_fraction_bits) }
+    let found = power_near((-steps).float_mul_add(table_step_high, self), -steps * table_step_low, number);
+    let nearest = found.upper();
+    if nearest != found.lower() { self.exact_exp(self.layout()) } else { nearest * doublings_in(number) }
   }
 }
 
@@ -65,35 +110,113 @@ fn exp_near_the_limits(self: f64) -> f64 {
   else { self.exact_exp(self.layout()) }
 }
 
+fn exp2_nearest(self: f64) -> f64 {
+  if self > quick_exp2_most or self < quick_exp2_least { self.exp2_near_the_limits() }
+  else {
+    let steps = (self * table_steps_per_doubling + 0.5).floor();
+    let number = i64(steps);
+    let part = (-steps).float_mul_add(table_step_of_exp2, self);
+    let rest = part * ln_two;
+    let found = power_near(rest, part.float_mul_add(ln_two_past, part.float_mul_add(ln_two, -rest)), number);
+    let nearest = found.upper();
+    if nearest != found.lower() { self.exact_exp2(self.layout()) } else { nearest * doublings_in(number) }
+  }
+}
+
+fn exp2_near_the_limits(self: f64) -> f64 {
+  if self >= least_too_large_exp2_f64 { raw_stop("the result is too large for f64\n") }
+  else if self <= zero_exp2_f64 { 0.0 }
+  else { self.exact_exp2(self.layout()) }
+}
+
+fn exp_m1_nearest(self: f64) -> f64 {
+  if self.abs() < small_for_series { self.exp_m1_of_small() }
+  else if self < all_lost_exp_m1_f64 { -1.0 }
+  else if self > quick_exp_most {
+    if self > largest_exp_f64 { raw_stop("the result is too large for f64\n") } else { self.exact_exp_m1(self.layout()) }
+  } else {
+    let steps = (self * table_steps_per_unit + 0.5).floor();
+    let number = i64(steps);
+    let doublings = doublings_in(number);
+    let found = power_near((-steps).float_mul_add(table_step_high, self), -steps * table_step_low, number);
+    let whole = found.sum * doublings;
+    let sum = whole - 1.0;
+    let held = sum - whole;
+    let lost = (whole - (sum - held)) + (-1.0 - held);
+    let less = near(sum: sum, low: found.low.float_mul_add(doublings, lost), doubt: whole * exp_doubt);
+    let nearest = less.upper();
+    if nearest == less.lower() { nearest } else { self.exact_exp_m1(self.layout()) }
+  }
+}
+
+fn exp_m1_of_small(self: f64) -> f64 {
+  if self.abs() < own_result_below { self }
+  else {
+    let square = self * self;
+    let square_low = self.float_mul_add(self, -square);
+    let sum = 0.5.float_mul_add(square, self);
+    let cube = square * self;
+    let higher = self.float_mul_add(eighth_power_share, seventh_power_share).float_mul_add(self, sixth_power_share)
+      .float_mul_add(self, fifth_power_share).float_mul_add(self, fourth_power_share).float_mul_add(self, third_power_share);
+    let low = cube.float_mul_add(higher, 0.5.float_mul_add(square_low, 0.5.float_mul_add(square, self - sum)));
+    let found = near(sum: sum, low: low, doubt: sum.abs().float_mul_add(sum_doubt, cube.abs() * cube_doubt));
+    let nearest = found.upper();
+    if nearest == found.lower() { nearest } else { self.exact_exp_m1(self.layout()) }
+  }
+}
+
+fn narrow_growth(rest: f64) -> f64 { narrow_growth_from(rest, fifth_power_share) }
+
+fn narrow_growth_from(rest: f64, fifth: f64) -> f64 {
+  rest.float_mul_add(fifth, fourth_power_share)
+    .float_mul_add(rest, third_power_share).float_mul_add(rest, 0.5).float_mul_add(rest, 1.0) * rest
+}
+
+fn narrow_power(number: i64) -> f64 {
+  raw_f64_from_bits(power_table.u64_le_at((number & (table_steps - 1)) * power_entry_size)
+    + (u64(number >> table_step_bits) << f64_fraction_bits))
+}
+
 fn exp_nearest(self: f32) -> f32 {
   let wide = f64(self);
   if wide > largest_exp_f32 { raw_stop("the result is too large for f32\n") }
   else if wide < zero_exp_f32 { 0.0 }
   else {
     let steps = (wide * table_steps_per_unit + 0.5).floor();
-    let rest = (-steps).float_mul_add(table_step_high, wide);
-    let number = i64(steps);
-    let power = raw_f64_from_bits(power_table.u64_le_at((number & (table_steps - 1)) * power_entry_size)
-      + (u64(number >> table_step_bits) << f64_fraction_bits));
-    let grown = rest.float_mul_add(fifth_power_share, fourth_power_share)
-      .float_mul_add(rest, third_power_share).float_mul_add(rest, 0.5).float_mul_add(rest, 1.0) * rest;
-    let value = power.float_mul_add(grown, power);
+    let power = narrow_power(i64(steps));
+    let value = power.float_mul_add(narrow_growth((-steps).float_mul_add(table_step_high, wide)), power);
     let doubt = value * narrow_exp_doubt;
     let nearest = f32(value + doubt);
     if nearest == f32(value - doubt) { nearest } else { f32(wide.exact_exp(self.layout())) }
   }
 }
 
-impl exponentials for f64 {
-  fn exp(self: f64) -> f64 { self.exp_nearest() }
-  fn ln(self: f64) -> f64 { self.ln_nearest() }
-  fn checked_exp(self: f64) -> option[f64] { if self > largest_exp_f64 { none() } else { some(value: self.exp_nearest()) } }
-  fn checked_ln(self: f64) -> option[f64] { if self <= 0.0 { none() } else { some(value: self.ln_nearest()) } }
+fn exp2_nearest(self: f32) -> f32 {
+  let wide = f64(self);
+  if self >= least_too_large_exp2_f32 { raw_stop("the result is too large for f32\n") }
+  else if self <= zero_exp2_f32 { 0.0 }
+  else {
+    let steps = (wide * table_steps_per_doubling + 0.5).floor();
+    let power = narrow_power(i64(steps));
+    let value = power.float_mul_add(narrow_growth((-steps).float_mul_add(table_step_of_exp2, wide) * ln_two), power);
+    let doubt = value * narrow_exp_doubt;
+    let nearest = f32(value + doubt);
+    if nearest == f32(value - doubt) { nearest } else { f32(wide.exact_exp2(self.layout())) }
+  }
 }
 
-impl exponentials for f32 {
-  fn exp(self: f32) -> f32 { self.exp_nearest() }
-  fn ln(self: f32) -> f32 { self.ln_nearest() }
-  fn checked_exp(self: f32) -> option[f32] { if f64(self) > largest_exp_f32 { none() } else { some(value: self.exp_nearest()) } }
-  fn checked_ln(self: f32) -> option[f32] { if self <= 0.0 { none() } else { some(value: self.ln_nearest()) } }
+fn exp_m1_nearest(self: f32) -> f32 {
+  let wide = f64(self);
+  if wide > largest_exp_f32 { raw_stop("the result is too large for f32\n") }
+  else if self < all_lost_exp_m1_f32 { -1.0 }
+  else {
+    let small = wide.abs() < small_for_series;
+    let steps = (wide * table_steps_per_unit + 0.5).floor();
+    let power = narrow_power(i64(steps));
+    let value = if small { narrow_growth_from(wide, wide.float_mul_add(sixth_power_share, fifth_power_share)) }
+      else { power.float_mul_add(narrow_growth((-steps).float_mul_add(table_step_high, wide)), power - 1.0) };
+    let doubt = if small { value.abs() * narrow_series_doubt } else { (value.abs() + 1.0) * narrow_exp_doubt };
+    let nearest = f32(value + doubt);
+    if nearest == f32(value - doubt) { nearest } else { f32(wide.exact_exp_m1(self.layout())) }
+  }
 }

@@ -22,15 +22,15 @@ Every function gives the float nearest to the true result. That result is fixed 
 
 **Method.** A function calculates its result as a sum of two floats with a known error bound, and adds and subtracts the bound. When both round to the same float, that is the answer. Otherwise the exact path in `std/math/exact_function.qdx` calculates with whole numbers of any size, 160 bits after the point at first and twice as many each time the rounding is not yet certain. It rounds straight to the type asked for, because going through `f64` rounds twice, which gave a wrong `f32` for five logarithms. No list of hardest cases is relied on, so it also serves `pow`, whose hardest cases are not known.
 
-**Chosen numbers.** `power_table` holds 2^(j/128) in two floats, and `reciprocal_table` holds for each of 128 intervals a short reciprocal `c` and `-ln c` in two floats, all rounded to the nearest. With 128 steps the rest is below 2^-7, so a few terms reach the precision, and the tables take 5 KiB. `c` has so few bits that `m * c - 1` is exact. `exp_doubt` is 2^-67, about four times the calculated error of 2^-69. `ln_doubt` is 2^-69 of the sum plus 2^-52 of the cube of the rest, whose rounding is the largest error. `narrow_exp_doubt` is 2^-47, since the `f32` path leaves out the low part of the step, worth up to 2^-48. `narrow_ln_doubt` is 2^-49, four times its rounding. The exact path starts at 160 bits, since the hardest `f64` cases of most functions need about 120, and takes the last 32 as uncertain, far more than its divisions and doublings lose.
+**Chosen numbers.** `power_table` holds 2^(j/128) in two floats, and `reciprocal_table` holds for each of 128 intervals a short reciprocal `c` and `-ln c` in two floats, all rounded to the nearest. With 128 steps the rest is below 2^-7, so a few terms reach the precision, and the tables take 5 KiB. `c` has so few bits that `m * c - 1` is exact. `exp_doubt` is 2^-67, about four times the calculated error of 2^-69. A logarithm is in doubt by `sum_doubt`, 2^-69 of the sum, plus `cube_doubt`, 2^-52 of the cube of the rest, whose rounding is the largest error. `scaling_doubt` adds half to that for the multiplication that makes `log2` and `log10`. `narrow_exp_doubt` is 2^-47, since the `f32` path leaves out the low part of the step, worth up to 2^-48. `narrow_ln_doubt` is 2^-49, four times its rounding, and `narrow_scaled_doubt` twice that. `exp_m1` and `ln_1p` use a series of their own below `small_for_series`, 2^-7, and give `x` itself below 2^-54, where the next term is less than half a unit. The exact path starts at 160 bits, since the hardest `f64` cases of most functions need about 120, and takes the last 32 as uncertain, far more than its divisions and doublings lose.
 
-**Functions.** `exp`, `ln`, `checked_exp` and `checked_ln` are built for `f32` and `f64`, in the trait `exponentials`. Left are `exp2`, `exp_m1`, `log2`, `log10`, `ln_1p`, `pow`, `cbrt`, `hypot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
+**Functions.** `exp`, `exp2`, `exp_m1`, `ln`, `log2`, `log10` and `ln_1p` are built for `f32` and `f64`, in the trait `exponentials`. Left are `pow`, `cbrt`, `hypot`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh` and the inverses of the last three. Each one that can stop has a `checked_` form.
 
 **Types.** `f32` and `f64` first, then `f16` and `bf16`, whose 65,536 values can all be checked, and `f128` last, with fast methods of its own.
 
-**Checked on 24 December 2026 against MPFR 4.2.1.** `exp` and `ln` were right for every `f32` whose result is not known in advance, 4.38 billion of them, and for 160 million `f64` values. The exact path alone was right for 1.8 million.
+**Checked on 24 December 2026 against MPFR 4.2.1.** The seven functions were right for every `f32` whose result is not known in advance, 16.2 billion inputs in all, and each for at least 16 million `f64` values, `exp` and `ln` for 80 million. The exact path alone was right for 250,000 `f64` values of each.
 
-**Speed.** `benches/exponentials` runs `f64` `exp` in 5.3 ns and `ln` in 6.4 ns, loop included, against 2.5 ns and 2.4 ns for glibc, whose results are not always the nearest. The comparison ran on a Core i7-14650HX. The exact path takes 8 to 10 microseconds. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
+**Speed.** `benches/exponentials` runs `f64` `exp` in 5.6 ns and `ln` in 7.7 ns, loop included, against 2.5 ns and 2.4 ns for glibc, whose results are not always the nearest. The other five take 5.8 to 9.6 ns. `exp_m1` takes the exact path for about one `f64` in 100 near 0.01, because subtracting 1 keeps the error of the larger number, and a longer series there would cure it. The comparison ran on a Core i7-14650HX. The exact path takes 8 to 10 microseconds. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
 
 ## Text
 
@@ -89,7 +89,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **The other exponentials and logarithms, then `pow`, `cbrt` and `hypot`,** on the tables and the exact path of `exp` and `ln`.
+1. **`pow`, `cbrt` and `hypot`,** on the tables and the exact path of `exp` and `ln`.
 2. **The trigonometric functions, then the hyperbolic ones.**
 3. **All of them for `f16` and `bf16`, then `f128`.**
 
