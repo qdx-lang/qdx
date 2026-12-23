@@ -50,9 +50,9 @@ The mode is written on every parameter, `pub` or private, and on function types,
 ```qdx
 pub fn len[T](self: &vec[T]) -> i64
 pub fn push[T](self: &mut vec[T], item: T)
-pub fn value_of['a, K: equatable + hashed, V](self: &'a map[K, V], key: &K) -> option[&'a V]
-pub fn get_mut['a, K: equatable + hashed, V](self: &'a mut map[K, V], key: &K) -> option[&'a mut V]
-pub fn update[K: equatable + hashed, V](self: &mut map[K, V], key: &K, change: fn(&mut V))
+pub fn value_of['a, K: equality + hashed, V](self: &'a map[K, V], key: &K) -> option[&'a V]
+pub fn get_mut['a, K: equality + hashed, V](self: &'a mut map[K, V], key: &K) -> option[&'a mut V]
+pub fn update[K: equality + hashed, V](self: &mut map[K, V], key: &K, change: fn(&mut V))
 ```
 
 ### `&T`

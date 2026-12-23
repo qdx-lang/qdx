@@ -23,7 +23,7 @@ Reading and showing use one exact method on whole numbers of any size, in `std/t
 ## Generics
 
 - `float` and `number` in `std/math/` gain each type as it is built, up to `f16 | bf16 | f32 | f64 | f128`.
-- Every new type has `equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded` and `reported`, is read by `parse`, and has readers such as `f16_le_at`.
+- Every new type has `equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded` and `reported`, is read by `parse`, and has readers such as `f16_le_at`.
 
 ## `f128`
 
@@ -31,7 +31,7 @@ Reading and showing use one exact method on whole numbers of any size, in `std/t
 | --- | --- | --- | --- | --- |
 | `f128` | 128 | about 34 | about 1.2e4932 | By library code in qdx |
 
-`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. Its operators are `impl`s of the operator traits of `operators.md` (`G1`), which comes first. They use `mul_high` for the upper half of a 64-bit multiplication, and need tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
+`f128` is the 128-bit binary format of IEEE 754 and takes sixteen bytes in memory. No x86-64 processor calculates with `f128`. Its operations are functions in `std/math`, on two `u64` words, so the compiler knows the type and its literals but not its arithmetic. Its operators are `impl`s of the operator traits in `std/ops`, which are built. They use `mul_high` for the upper half of a 64-bit multiplication, and need tests of their own for the results that stop. `f128` will be many times slower than `f64`, and the documentation has to say so.
 
 ## Vectors
 
@@ -56,7 +56,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **`f128`,** after `G1`. `mul_high` is built.
+1. **`f128`.** `mul_high` and the operator traits are built.
 2. **`f32x8` and `f64x4`.**
 3. **`sin`, `cos`, `exp`, `log` and the rest,** in `std/math`.
 

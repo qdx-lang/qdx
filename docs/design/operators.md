@@ -1,6 +1,6 @@
 # Traits with type parameters and operators (`G1`)
 
-Status: approved, 23 December 2026. Comes before `f128` in `floats.md`, whose operators it provides.
+Status: built, 23 December 2026, and documented in `docs/content/language/operators.md`, `docs/content/language/generics.md`, `docs/content/library/traits.md` and `docs/content/internals/reasons.md`. The problem below describes qdx as it was before.
 
 ## Problem
 

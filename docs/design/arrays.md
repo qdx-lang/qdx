@@ -38,5 +38,5 @@ Three language/compiler features underpin `[T; N]` (two are already built):
 
 1. **Built (`a5961b3`).** Land multi-word value layout (`compiler/check/checked/layout.qdx`).
 2. Add const integer parameters to `compiler/source`, `compiler/parse` and `compiler/check`.
-3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equatable`, `ordered`, `shown`, `hashed`, `encoded`, `decoded`).
+3. Add `[T; N]` / `array[T, N]` with `at`, `with_at`, `len` and derived traits (`equality`, `ordering`, `shown`, `hashed`, `encoded`, `decoded`).
 4. Extend static uniqueness in `compiler/ir/unique` to lower array `with_at` in place, and measure on `sha256` and `gzip`.

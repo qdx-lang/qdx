@@ -117,7 +117,7 @@ A match of one valid string inside another always starts and ends between charac
 | `read_stdin_line` | Gives a `string`, or an error for invalid text. `read_stdin` still gives `bytes`. |
 | Hashes in `std/crypto` | Read `bytes`, and give their digest as `bytes`. |
 
-**Traits.** `equatable`, `ordered`, `hashed` and `encoded` work as for `bytes`. `decoded` also checks the text, and reports `invalid_text(at: i64)`, a new case of `decode_error`. `shown` writes a `string` as a literal, with characters beyond ASCII left readable and control characters as `\u{...}`.
+**Traits.** `equality`, `ordering`, `hashed` and `encoded` work as for `bytes`. `decoded` also checks the text, and reports `invalid_text(at: i64)`, a new case of `decode_error`. `shown` writes a `string` as a literal, with characters beyond ASCII left readable and control characters as `\u{...}`.
 
 **File names and arguments.** Linux allows any byte but two in a file name, and Windows allows half of a surrogate pair. Converting at every call would put the rare case in everyone's way, so the two layers that exist today divide the work:
 
