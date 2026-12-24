@@ -1,6 +1,6 @@
 # Traits as parameters (`G1`)
 
-Status: approved, 24 December 2026. Step 1 of the order of work is built. The rest replaces `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`, before step 5 builds on them.
+Status: approved, 24 December 2026. Steps 1 and 2 of the order of work are built. The rest replaces `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`, before step 5 builds on them.
 
 ## Problem
 
@@ -230,7 +230,7 @@ On the compiler of 24 December 2026, with step 4 built.
 | Can a named generic function be passed as one? | It could not. Step 1 added it |
 | Does checking every field cost `std/fmt` anything? | No. `print` already refuses a value that lacks any of the three traits |
 
-Nothing with `trait C` or `next` has been compiled. Stored closures are a union with a `match` today, so the tables are new as well.
+`next` has not been compiled. Stored closures are a union with a `match` today, so the tables are new as well.
 
 ## Costs
 
@@ -243,7 +243,7 @@ Nothing with `trait C` or `next` has been compiled. Stored closures are a union 
 Each step ends with the whole suite, coverage and the benchmarks, and with its pages in `docs/content`.
 
 1. **Closures that write their type parameters**, and named generic functions passed as values. `language/functions.md` has a section on functions that work for every type. (Built.)
-2. **`trait C` in functions**, tested by ordinary programs. `language/generics.md` describes it.
+2. **`trait C` in functions**, tested by ordinary programs. `language/generics.md` describes it. (Built.)
 3. **`trait C` in records, unions, traits and impls**, in the same section.
 4. **`std/reflect` on top of it**, and the removal of `f.type`, of `needs` on a type parameter and of their rules. `language/macros.md` is rewritten.
 5. **Step 5 of `macros.md`.**

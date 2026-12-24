@@ -5,7 +5,7 @@ weight: 9
 
 ## Type parameters
 
-A record or union can take type parameters in brackets after its name. Each use of the type gives them: `pair[string, i64]` is a `Pair` whose `A` is `string` and whose `B` is `i64`, and it is a different type from `pair[i64, i64]`. A type parameter is written as a capital letter by convention, and it cannot be the name of a type.
+A record or union can take type parameters in brackets after its name. Each use of the type gives them, so `Pair[string, i64]` is a `Pair` whose `A` is `string` and whose `B` is `i64`, and it is a different type from `Pair[i64, i64]`. A type parameter starts with a capital letter, and it cannot be the name of a type.
 
 ```qdx
 union Seq[T] { Done(), More(head: T, tail: Seq[T]) }
@@ -29,7 +29,7 @@ fn main() -> i64 {
 42
 ```
 
-The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `seq[i64]` from the 20, and the inner `Done()` gets `i64` from the `More` around it. Where nothing settles them, as in `let nothing = Done();`, write them in brackets after the name (`done[i64]()`) or annotate the `let` (`let nothing: seq[i64] = Done();`).
+The type arguments of a record or case being made are worked out by the compiler, first from the type its position expects and then from its field values. Above, `p.second` gets `Seq[i64]` from the 20, and the inner `Done()` gets `i64` from the `More` around it. Where nothing settles them, as in `let nothing = Done();`, write them in brackets after the name (`Done[i64]()`) or annotate the `let` (`let nothing: Seq[i64] = Done();`).
 
 A function can take type parameters too. Its type arguments are worked out at each call from the arguments and the expected result, or written in brackets: `count[string](names, 0)`. Writing `explicit` before a function's type parameter, as in `fn as_zero[explicit T: Integer]() -> T`, requires every call to write the type arguments in brackets instead of leaving them to inference. Records, unions and `impl` headers cannot mark a type parameter `explicit`.
 
@@ -77,6 +77,34 @@ fn main() -> i64 {
 There is no way to ask that a type parameter support `+`, so a function that needs it is written for the concrete type.
 
 A generic function that calls itself, directly or through other generic functions, passes its own type parameters on unchanged, or a part of them, as a function on `List[List[i64]]` may call itself on a `List[i64]`. The compiler makes one copy of each generic function for each set of type arguments it is called with, and this rule keeps that number finite, because the type arguments can only shrink.
+
+### Trait parameters
+
+A function can also take traits. `trait C` among its type parameters stands for the traits that a call decides, and it is used where a trait goes.
+
+```qdx
+fn map_both[trait C, A: C, B: C, R](a: A, b: B, f: fn[F: C](F) -> R) -> (R, R) { (f(a), f(b)) }
+
+fn main() -> i64 {
+  print("{}", map_both(3, true, fn[F: Show]|x| x.show()));
+  print("{}", map_both(3, "a", fn[F: Hash]|x| 1));
+  0
+}
+```
+
+```output
+("3", "true")
+(1, 1)
+```
+
+`map_both` works for every trait, so a library writes one such function and not one for `Show` and another for `Hash`. The value `f` is a [function that works for every type]({{< relref "/language/functions#functions-that-work-for-every-type" >}}).
+
+- **The call decides `C`** from the functions it is given, as every trait they ask for together. `C` can stand for one trait, several or none. A call can also write it with the other type arguments, as in `map_both[Show + Hash, i64, bool, string](...)`.
+- **The closure writes its traits.** Nothing else in the call names them, so `|x| x.show()` alone is refused there. A function passed by its name brings the traits of its own type parameters.
+- **The function knows nothing about `C`.** A value declared `A: C` can go to something that asks for `C`, and nothing more can be done with it. `A: C + Show` allows `show` as well, and `C` is then the traits beside `Show`.
+- **It costs nothing.** `C` is gone once the function is copied for a call.
+
+A function, and a function of a trait, can have trait parameters. A function type and a closure use the ones around them.
 
 ## Traits
 

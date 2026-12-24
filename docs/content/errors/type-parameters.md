@@ -34,7 +34,7 @@ fn main() -> i64 { 0 }
 'Seq' takes 1 type argument(s) but was given 0
 ```
 
-A type with type parameters is always written with its arguments: `seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types.
+A type with type parameters is always written with its arguments: `Seq[i64]`. The same message comes from brackets after a record or case name with the wrong number of types.
 
 ## type parameter ... is declared more than once
 
@@ -49,6 +49,48 @@ type parameter 'A' is declared more than once
 ```
 
 A type parameter that names a type is refused with `is already ...`, as `union Seq[Vec]` gives `'Vec' is already a built-in type`.
+
+## ... stands for traits and not for a type
+
+```qdx
+fn same[trait C](x: C) -> i64 { 1 }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'C' stands for traits and not for a type, so it goes after a ':', as in F: C
+```
+
+A [trait parameter]({{< relref "/language/generics#trait-parameters" >}}) is used where a trait goes, as in `fn same[trait C, A: C](x: A)`. In the type arguments of a call, each one has to be of its kind (`'C' of 'map_both' stands for traits, and 'i64' is a type`, `'A' of 'map_both' stands for a type, and 'Show' is a trait`). A trait parameter takes no traits itself (`'C' stands for traits, so it takes none itself`), and a type parameter takes one trait parameter at most (`'A' can have only one trait parameter, with other traits joined by '+'`). A function type and a closure use the trait parameters around them (`a function type cannot declare a trait parameter of its own, so declare it on the function around it`).
+
+## ... needs ... to have every trait of ...
+
+```qdx
+fn start[trait C, R](f: fn[F: C](F) -> R) -> R { f(1) }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'fn[F: C](F) -> R' needs 'F' to have every trait of 'C', and 'i64' is not known to have them, since 'C' can be any traits
+```
+
+Only the call of `start` decides what `C` is. Take the value as a parameter whose type has `C`, as in `fn start[trait C, A: C, R](a: A, f: fn[F: C](F) -> R)`.
+
+## the traits of this closure are not known here
+
+```qdx
+fn on[trait C, A: C, R](a: A, f: fn[F: C](F) -> R) -> R { f(a) }
+
+fn main() -> i64 { on(1, |x| 2) }
+```
+
+```error
+the traits of this closure are not known here, so write its type parameters, as in fn[F: Show]|x| ...
+```
+
+The closure decides the traits of `on`, so it has to say which they are. Write `fn[F]|x| 2` for none. A name that stands for functions of several types cannot be passed there either (`'size' is declared for more than one type, so write a closure that calls it, as in fn[F: Show]|x| ...`).
 
 ## type parameter ... takes no type arguments
 
@@ -106,7 +148,7 @@ fn main() -> i64 { deeper(1) }
 'deeper' calls itself with type arguments that are not smaller. Pass its type parameters unchanged, or a part of them
 ```
 
-Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[seq[i64]]`, which would need `deeper[seq[seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: Show] Show for List[T]` does when it shows each item of a `List[List[i64]]` as a `List[i64]`.
+Each call to a generic function with new type arguments makes another copy of it. `deeper[i64]` would need `deeper[Seq[i64]]`, which would need `deeper[Seq[Seq[i64]]]`, without end. A generic function that calls itself, directly or through other generic functions, passes its own type parameters on as they are, or a part of them, as `impl[T: Show] Show for List[T]` does when it shows each item of a `List[List[i64]]` as a `List[i64]`.
 
 ## ... cannot put a constraint on a type parameter
 

@@ -31,7 +31,7 @@ fn queue_deferred(self: Solver@compiler/check/context, item: DeferredItem@compil
 fn fixed_int_kind(self: Itype@compiler/check/context) -> Option[IntKind@compiler/source] {
   match self {
     IvFixed(t) => t.int_kind_of(),
-    IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => None()
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => None()
   }
 }
 
@@ -48,6 +48,7 @@ pub fn to_itype(self: Ty@compiler/source) -> Itype@compiler/check/context {
       modes: modes),
     TVec(elem) => IvVec(elem: elem.to_itype()),
     TTuple(items) => IvTuple(items: items.all_to_itype()),
+    TTraits(traits) => IvTraits(needs: traits.traits_needed()),
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TParam(_) | TSimd(_) =>
       IvFixed(t: self)
   }
@@ -93,7 +94,8 @@ fn substitute_to_itype(self: Ty@compiler/source, bindings: OrderedMap@std/collec
     },
     TVec(elem) => IvVec(elem: elem.substitute_to_itype(bindings)),
     TTuple(items) => IvTuple(items: items.substitute_all_itypes(bindings)),
-    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TSimd(_) => IvFixed(t: self)
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TSimd(_) => IvFixed(t: self),
+    TTraits(traits) => IvTraits(needs: traits.traits_needed().substitute_needs(bindings))
   }
 }
 
@@ -118,6 +120,7 @@ fn substitute_itype(self: Itype@compiler/check/context, bindings: OrderedMap@std
         modes: modes)
     },
     IvVec(elem) => IvVec(elem: elem.substitute_itype(bindings)),
+    IvTraits(needs) => IvTraits(needs: needs.substitute_needs(bindings)),
     IvTuple(items) => IvTuple(items: items.map(|i| i.substitute_itype(bindings))),
     IvFixed(t) => t.substitute_to_itype(bindings)
   }
@@ -134,7 +137,7 @@ fn itype_base_name(self: Itype@compiler/check/context) -> string {
   match self {
     IvRecord(name, _) | IvUnion(name, _) => name,
     IvFixed(t) => t.base_name@compiler/check/context(),
-    IvVar(_) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => ""
+    IvVar(_) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => ""
   }
 }
 
@@ -142,7 +145,7 @@ fn itype_args_of(self: Itype@compiler/check/context) -> List[Itype@compiler/chec
   match self {
     IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args,
     IvVec(elem) => [elem],
-    IvFixed(_) | IvVar(_) | IvFn(..) | IvPolyFn(..) => []
+    IvFixed(_) | IvVar(_) | IvFn(..) | IvPolyFn(..) | IvTraits(_) => []
   }
 }
 
@@ -150,7 +153,7 @@ fn receiver_ty(self: Solver@compiler/check/context, raw: Itype@compiler/check/co
   match self.resolve(raw) {
     IvRecord(..) | IvUnion(..) | IvVec(_) =>
       if self.has_unresolved(raw) { head } else { self.concrete_ty(raw) },
-    IvVar(_) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvFixed(_) => head
+    IvVar(_) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => head
   }
 }
 
@@ -161,6 +164,7 @@ fn has_unresolved(self: Solver@compiler/check/context, raw: Itype@compiler/check
     IvFn(params, ret, _) => self.any_unresolved(params) or self.has_unresolved(ret),
     IvPolyFn(_, needs, params, ret, _) => self.any_unresolved(needs.need_args@compiler/check/context()) or self.any_unresolved(params) or self.has_unresolved(ret),
     IvVec(elem) => self.has_unresolved(elem),
+    IvTraits(needs) => self.any_unresolved(needs.need_args@compiler/check/context()),
     IvFixed(_) => false
   }
 }
@@ -180,6 +184,7 @@ fn head_ast_ty(self: Itype@compiler/check/context) -> Option[Ty@compiler/source]
     IvFn(..) | IvPolyFn(..) => Some(value: TFn(params: [], ret: TNever(), modes: [])),
     IvVec(_) => Some(value: TVec(elem: TNever())),
     IvTuple(_) => Some(value: TTuple(items: [])),
+    IvTraits(_) => None(),
     IvFixed(t) => Some(value: t)
   }
 }
@@ -195,11 +200,11 @@ pub fn require_int(self: Solver@compiler/check/context, at: Pos@compiler/source,
         match info.kind {
           VkInt() => self,
           VkFloat() => self.with_error@compiler/check/func/unify(at, what ++ " must be an integer type but is a float"),
-          VkText() => self.not_an_integer(at, what, resolved, ro.decided_at),
+          VkText() | VkTraits() => self.not_an_integer(at, what, resolved, ro.decided_at),
           VkGeneral() | VkNumber() | VkChar() => self.decide_as(id, VkInt(), at)
         }
       },
-      IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) =>
+      IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) =>
         self.not_an_integer(at, what, resolved, ro.decided_at)
     }
   }
@@ -218,10 +223,10 @@ fn require_number(self: Solver@compiler/check/context, at: Pos@compiler/source, 
     match t {
       IvVar(id) => match self.var_of(id).kind {
         VkGeneral() => self.decide_as(id, VkNumber(), at),
-        VkText() | VkChar() => self.require_int(at, what, raw),
+        VkText() | VkChar() | VkTraits() => self.require_int(at, what, raw),
         VkNumber() | VkInt() | VkFloat() => self
       },
-      IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => self.require_int(at, what, raw)
+      IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => self.require_int(at, what, raw)
     }
   }
 }
@@ -238,7 +243,7 @@ fn decide_as(self: Solver@compiler/check/context, id: i64, kind: VarKind@compile
 fn is_undecided_number(self: Solver@compiler/check/context, raw: Itype@compiler/check/context) -> bool {
   match self.resolve(raw) {
     IvVar(id) => self.var_of(id).kind == VkNumber@compiler/check/context(),
-    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => false
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => false
   }
 }
 
@@ -260,25 +265,25 @@ fn soft_extract(self: Solver@compiler/check/context, pattern: Ty@compiler/source
         if params.len() == ap.len() {
           self.soft_extract(ret, ar, self.soft_extract_all(params, ap, bindings), true)
         } else { bindings },
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => bindings
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => bindings
     },
     TPolyFn(tp, _, params, ret, _) => match actual {
       IvPolyFn(atp, _, ap, ar, _) =>
         if tp.len() == atp.len() and params.len() == ap.len() {
           self.soft_extract(ret, ar, self.soft_extract_all(params, ap, bindings), true)
         } else { bindings },
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => bindings
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => bindings
     },
     TVec(elem) => match actual {
       IvVec(ae) => self.soft_extract(elem, ae, bindings, true),
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvFixed(_) => bindings
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvTuple(_) | IvTraits(_) | IvFixed(_) => bindings
     },
     TTuple(items) => match actual {
       IvTuple(ai) =>
         if items.len() == ai.len() { self.soft_extract_all(items, ai, bindings) } else { bindings },
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvFixed(_) => bindings
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTraits(_) | IvFixed(_) => bindings
     },
-    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TSimd(_) => bindings
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TSimd(_) => bindings
   }
 }
 

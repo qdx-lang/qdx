@@ -36,16 +36,24 @@ fn bracket_names(self: List[Token@compiler/lex], depth: i64, expecting: bool) ->
       else if self.is_sym(",") { tail.bracket_names(depth, depth == 0) }
       else if depth == 0 and expecting and head.ident_of().len() > 0 {
         if self.is_word("explicit") { tail.bracket_names(depth, true) }
+        else if self.starts_trait_param() { Cons(head: tail.first().ident_of().as_trait_param@compiler/source(), tail: tail.after().bracket_names(depth, false)) }
         else { Cons(head: head.ident_of(), tail: tail.bracket_names(depth, false)) }
       }
       else { tail.bracket_names(depth, false) }
   }
 }
 
+fn starts_trait_param(self: List[Token@compiler/lex]) -> bool { self.is_word(trait_word) and self.after().first().ident_of().len() > 0 }
+
 fn type_params_loop(self: TypeNames, tokens: List[Token@compiler/lex]) -> GotTypeParams {
   let is_explicit = tokens.is_word("explicit");
   let after_kw = if is_explicit { tokens.after() } else { tokens };
-  let name = after_kw.expect_capital("a type parameter");
+  let is_trait = after_kw.starts_trait_param();
+  let written = (if is_trait { after_kw.after() } else { after_kw }).expect_capital("a type parameter");
+  if is_trait and written.rest.is_sym(":") {
+    fail@compiler/report(written.rest.first().at, "'" ++ written.value ++ "' stands for traits, so it takes none itself")
+  };
+  let name = if is_trait { Parsed(value: written.value.as_trait_param@compiler/source(), rest: written.rest) } else { written };
   let traits: Parsed[List[TypeConstraint@compiler/source]] = if name.rest.is_sym(":") { self.param_constraints(name.value, name.rest.after()) }
     else { Parsed(value: [], rest: name.rest) };
   let more = if traits.rest.is_sym(",") { self.type_params_loop(traits.rest.after()) }
@@ -57,6 +65,9 @@ fn type_params_loop(self: TypeNames, tokens: List[Token@compiler/lex]) -> GotTyp
 
 fn param_constraints(self: TypeNames, param: string, tokens: List[Token@compiler/lex]) -> Parsed[List[TypeConstraint@compiler/source]] {
   let own = if tokens.is_word(needs_word) { Parsed(value: [], rest: tokens) } else { self.join_traits(tokens) };
+  if own.value.filter(|r| r.name.is_set_name@compiler/source()).len() > 1 {
+    fail@compiler/report(tokens.first().at, "'" ++ param ++ "' can have only one trait parameter, with other traits joined by '+'")
+  };
   let on_fields = if own.rest.is_word(needs_word) { self.join_traits(own.rest.after()) } else { Parsed(value: [], rest: own.rest) };
   Parsed(value: own.value.constraints_on@compiler/source(param) ++ on_fields.value.constraints_on@compiler/source(param ++ fields_mark@compiler/source),
     rest: on_fields.rest)
@@ -66,14 +77,23 @@ fn join_traits(self: TypeNames, tokens: List[Token@compiler/lex]) -> Parsed[List
   let at = tokens.first().at;
   let one = tokens.expect_reference();
   let args = self.parse_type_args(one.rest);
-  let packed = TraitRef@compiler/source(name: pack_site@compiler/source(at, one.value), args: args.value);
+  let as_param = one.value.as_trait_param@compiler/source();
+  let packed = if self.params.contains(as_param) { TraitRef@compiler/source(name: trait_set_mark@compiler/source, args: [TParam(name: as_param)]) }
+    else { TraitRef@compiler/source(name: pack_site@compiler/source(at, one.value), args: args.value) };
   if args.rest.is_sym("+") {
     let more = self.join_traits(args.rest.after());
     Parsed(value: Cons(head: packed, tail: more.value), rest: more.rest)
   } else { Parsed(value: [packed], rest: args.rest) }
 }
 
+fn refuse_trait_params(self: GotTypeParams, at: Pos@compiler/source, what: string) -> () {
+  if self.values.any(|name| name.is_trait_param@compiler/source()) {
+    fail@compiler/report(at, what ++ " cannot declare a trait parameter of its own, so declare it on the function around it")
+  };
+}
+
 fn only_functions_constrain(at: Pos@compiler/source, name: string, params: GotTypeParams) -> i64 {
+  params.refuse_trait_params(at, "'" ++ name ++ "'");
   if params.constraints.len() > 0 {
     fail@compiler/report(at, "'" ++ name ++ "' cannot put a constraint on a type parameter. Only a function can")
   } else if params.explicit_types {

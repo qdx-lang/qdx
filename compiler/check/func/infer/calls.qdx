@@ -206,7 +206,7 @@ fn resolve_dot_call(self: Context@compiler/check/context, env: OrderedMap@std/co
                 Some(local_ty) => match st.resolve(local_ty) {
                   IvFn(..) | IvPolyFn(..) => fail@compiler/report(e.at, "'" ++ bare ++ "' is a function value, so call it plainly as "
                     ++ bare ++ arguments_shown(args.len() - 1) ++ " rather than with a dot"),
-                  IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvFixed(_) =>
+                  IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) =>
                     if self.is_family_name(name) { not_declared_for(e.at, bare, st, resolved) }
                     else { self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, true, expected, Some(value: head_typed), st) }
                 },
@@ -438,7 +438,7 @@ fn family_fn_choice(self: Context@compiler/check/context, e: Expr@compiler/sourc
           }
         }
       },
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => None()
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
     }
   };
   match expected_chosen {
@@ -606,7 +606,7 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
       } else {
         fail@compiler/report(e.at, "cannot call a value of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'")
       },
-    IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) =>
+    IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) =>
       fail@compiler/report(e.at, "cannot call a value of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'")
   }
 }
@@ -690,10 +690,11 @@ fn kinds_of_closed_params(self: List[string], constraints: List[TypeConstraint@c
   match self {
     Nil() => done,
     Cons(head, tail) => tail.kinds_of_closed_params(constraints, closed,
+      if head.is_trait_param@compiler/source() { done.with_entry(head, VkTraits()) } else {
       match constraints.members_for@compiler/check/context(head, closed, None()) {
         Some(members) => done.with_entry(head, members.kind_of_members()),
         None() => done
-      })
+      } })
   }
 }
 
@@ -725,6 +726,19 @@ fn call_bindings(self: Context@compiler/check/context, at: Pos@compiler/source, 
   self.sig_bindings(at, name, s, s.ret, explicit, expected, st)
 }
 
+fn check_arg_kinds(self: List[string], at: Pos@compiler/source, owner: string, args: List[Ty@compiler/source]) -> () {
+  match (self, args) {
+    (Cons(param, later), Cons(arg, more)) => {
+      if param.is_trait_param@compiler/source() != arg.stands_for_traits() {
+        fail@compiler/report(at, "'" ++ param.shown_param@compiler/source() ++ "' of '" ++ owner ++ "' stands for "
+          ++ (if param.is_trait_param@compiler/source() { "traits, and '" ++ arg.type_name() ++ "' is a type" } else { "a type, and '" ++ arg.type_name() ++ "' is a trait" }))
+      };
+      later.check_arg_kinds(at, owner, more)
+    },
+    (Nil(), _) | (_, Nil()) => ()
+  }
+}
+
 fn sig_bindings(self: Context@compiler/check/context, at: Pos@compiler/source, name: string, s: Signature@compiler/check/builtins,
   pattern: Ty@compiler/source, explicit: List[Ty@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> FilledBindings {
   if explicit.len() != 0 {
@@ -733,6 +747,7 @@ fn sig_bindings(self: Context@compiler/check/context, at: Pos@compiler/source, n
       fail@compiler/report(at, "'" ++ name ++ "' takes " ++ count.to_text()
         ++ " type argument(s) but was given " ++ explicit.len().to_text())
     } else {
+      s.type_params.check_arg_kinds(at, name, explicit);
       let next = { let mut updated = st; updated.errors = self.check_types_written(at, explicit, st.errors); updated };
       next.fill_unbound_params(at, name, s.type_params, empty_map(), s.type_params.bindings_of_itype(explicit.all_to_itype()))
     }
@@ -979,7 +994,7 @@ fn finish_update(self: Context@compiler/check/context, env: OrderedMap@std/colle
           stmts: [PsBind(name: fresh, value: b.value)], result: made), made: rt)), state: updated.state)
       }
     },
-    IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => base.no_fields_in(st, rt)
+    IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => base.no_fields_in(st, rt)
   }
 }
 
@@ -1003,7 +1018,7 @@ fn ifield_of(self: Context@compiler/check/context, at: Pos@compiler/source, targ
         None() => fail@compiler/report(at, "record '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' has no field '" ++ name ++ "'")
       }
     },
-    IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) =>
+    IvVar(_) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) =>
       target.no_fields_in(st, rt)
   }
 }
@@ -1034,7 +1049,7 @@ fn finish_field(self: Context@compiler/check/context, at: Pos@compiler/source, t
         None() => fail@compiler/report(at, "record '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' has no field '" ++ name ++ "'")
       }
     },
-    IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => target_expr.no_fields_in(st, rt)
+    IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => target_expr.no_fields_in(st, rt)
   }
 }
 
@@ -1055,10 +1070,10 @@ fn iunion_of(self: Context@compiler/check/context, scrutinee: Expr@compiler/sour
         self.check_representation_visible(scrutinee.at, "cases", name, decl.at, decl.hidden);
         Imatched(name: t.type_name(), cases: self.cases_of_itype(name, args.all_to_itype()))
       },
-      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TRecord(..)
+      TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TRecord(..)
         | TParam(_) | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => scrutinee.not_a_union(st, rt)
     },
-    IvVar(_) | IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => scrutinee.not_a_union(st, rt)
+    IvVar(_) | IvRecord(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) => scrutinee.not_a_union(st, rt)
   }
 }
 
@@ -1088,7 +1103,7 @@ fn finish_match(self: Context@compiler/check/context, env: OrderedMap@std/collec
       Typed@compiler/check/context(type: res_ty, value: e.p_rebuilt(PeHole(hole: hole_got.hole)),
         state: fv.state.queue_deferred(item))
     },
-    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => {
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => {
       if not arms.is_flat_arms@compiler/source() {
         self.finish_nested_match(env, e, scrutinee, s, rt, arms, expected, st)
       } else {

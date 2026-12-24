@@ -1,0 +1,198 @@
+record ParamNeeds { named: List[TraitNeed@compiler/check/context], open: Option[i64] }
+
+fn is_trait_set(self: Solver@compiler/check/context, t: Itype@compiler/check/context) -> bool {
+  match t {
+    IvTraits(_) => true,
+    IvFixed(fixed) => fixed.is_trait_param_type(),
+    IvVar(id) => self.var_of(id).kind == VkTraits@compiler/check/context(),
+    IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => false
+  }
+}
+
+fn as_needs(self: Itype@compiler/check/context) -> List[TraitNeed@compiler/check/context] {
+  match self {
+    IvTraits(needs) => needs,
+    IvVar(_) | IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => 
+      [TraitNeed@compiler/check/context(param: set_owner@compiler/source, trait: trait_set_mark@compiler/source, args: [self])]
+  }
+}
+
+fn moved_to(self: TraitNeed@compiler/check/context, param: string) -> TraitNeed@compiler/check/context {
+  let renames = empty_ordered_map@std/collections/ordered_map().with_entry(self.param, param);
+  TraitNeed(param: param, trait: self.trait, args: self.args.rename_all_itypes(renames))
+}
+
+fn held_set(self: TraitNeed@compiler/check/context) -> Option[Itype@compiler/check/context] {
+  if self.trait.is_set_name@compiler/source() { self.args.first_where(|_| true) } else { None() }
+}
+
+fn open_need(self: Solver@compiler/check/context, need: TraitNeed@compiler/check/context) -> List[TraitNeed@compiler/check/context] {
+  match need.held_set() {
+    None() => [need],
+    Some(set) => match self.resolve(set) {
+      IvTraits(needs) => self.open_needs(needs).map(|n| n.moved_to(need.param)),
+      IvVar(_) | IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => [need]
+    }
+  }
+}
+
+fn open_needs(self: Solver@compiler/check/context, needs: List[TraitNeed@compiler/check/context]) -> List[TraitNeed@compiler/check/context] {
+  match needs {
+    Nil() => [],
+    Cons(head, tail) => self.open_need(head) ++ self.open_needs(tail)
+  }
+}
+
+fn open_set_of(self: Solver@compiler/check/context, need: TraitNeed@compiler/check/context) -> Option[i64] {
+  match need.held_set() {
+    None() => None(),
+    Some(set) => match self.resolve(set) {
+      IvVar(id) => Some(value: id),
+      IvTraits(_) | IvFixed(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) => None()
+    }
+  }
+}
+
+fn split_needs(self: Solver@compiler/check/context, needs: List[TraitNeed@compiler/check/context]) -> ParamNeeds {
+  self.open_needs(needs).fold(ParamNeeds(named: [], open: None()), |split, need| match self.open_set_of(need) {
+    Some(id) => ParamNeeds(named: split.named, open: Some(value: id)),
+    None() => ParamNeeds(named: split.named ++ [need], open: split.open)
+  })
+}
+
+fn find_need(self: Solver@compiler/check/context, need: TraitNeed@compiler/check/context, given: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
+  match given {
+    Nil() => None(),
+    Cons(head, tail) =>
+      if head.trait != need.trait { self.find_need(need, tail, at) }
+      else {
+        match self.unify_lists(head.args, need.args, at) {
+          UOk(next) => Some(value: next),
+          UOccurs() | UMismatch(_) => self.find_need(need, tail, at)
+        }
+      }
+  }
+}
+
+fn find_needs(self: Solver@compiler/check/context, needs: List[TraitNeed@compiler/check/context], given: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
+  match needs {
+    Nil() => Some(value: self),
+    Cons(head, tail) => match self.find_need(head, given, at) {
+      Some(next) => next.find_needs(tail, given, at),
+      None() => None()
+    }
+  }
+}
+
+fn needs_beyond(self: Solver@compiler/check/context, needs: List[TraitNeed@compiler/check/context], given: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> List[TraitNeed@compiler/check/context] {
+  needs.filter(|n| match self.find_need(n, given, at) {
+    Some(_) => false,
+    None() => true
+  })
+}
+
+fn ask_need(self: Solver@compiler/check/context, id: i64, need: TraitNeed@compiler/check/context, at: Pos@compiler/source) -> Solver@compiler/check/context {
+  let wanted = need.moved_to(set_owner@compiler/source);
+  let asked = self.asked.value_of(id).unwrap_or([]);
+  match self.find_need(wanted, asked, at) {
+    Some(next) => next,
+    None() => { let mut updated = self; updated.asked = self.asked.with_entry(id, asked ++ [wanted]); updated }
+  }
+}
+
+fn settle_set(self: Solver@compiler/check/context, id: i64, needs: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  let set = needs.map(|n| n.moved_to(set_owner@compiler/source));
+  let asked = self.asked.value_of(id).unwrap_or([]);
+  let split = self.split_needs(set);
+  let settled = match split.open {
+    Some(other) => Some(value: self.needs_beyond(asked, split.named, at).fold(self, |state, n| state.ask_need(other, n, at))),
+    None() => self.find_needs(asked, set, at)
+  };
+  match settled {
+    None() => UMismatch(decided_at: self.var_of(id).bound_at),
+    Some(next) => next.bound_to(id, set.as_set(), at)
+  }
+}
+
+fn as_set(self: List[TraitNeed@compiler/check/context]) -> Itype@compiler/check/context {
+  match self {
+    Cons(only, rest) => if rest == [] { only.held_set().unwrap_or(IvTraits(needs: self)) } else { IvTraits(needs: self) },
+    Nil() => IvTraits(needs: [])
+  }
+}
+
+fn unify_split(self: Solver@compiler/check/context, a: ParamNeeds, b: ParamNeeds, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  let found: Option[Solver@compiler/check/context] = match self.find_needs(if b.open == None() or a.open == b.open { a.named } else { [] }, b.named, at) {
+    Some(next) => next.find_needs(if a.open == None() or a.open == b.open { b.named } else { [] }, a.named, at),
+    None() => None()
+  };
+  match found {
+    None() => UMismatch(decided_at: None()),
+    Some(next) =>
+      if a.open == b.open { UOk(state: next) }
+      else {
+        match (a.open, b.open) {
+          (Some(id), None()) => next.settle_set(id, next.needs_beyond(b.named, a.named, at), at),
+          (None(), Some(id)) => next.settle_set(id, next.needs_beyond(a.named, b.named, at), at),
+          (Some(id), Some(other)) => {
+            let ahead = next.needs_beyond(a.named, b.named, at);
+            let behind = next.needs_beyond(b.named, a.named, at);
+            if ahead == [] { next.settle_set(id, behind ++ IvVar@compiler/check/context(id: other).as_needs(), at) }
+            else if behind == [] { next.settle_set(other, ahead ++ IvVar@compiler/check/context(id: id).as_needs(), at) }
+            else { UMismatch(decided_at: None()) }
+          },
+          (None(), None()) => UOk(state: next)
+        }
+      }
+  }
+}
+
+fn unify_sets(self: Solver@compiler/check/context, a: Itype@compiler/check/context, b: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  if self.is_trait_set(a) and self.is_trait_set(b) { self.unify_split(self.split_needs(a.as_needs()), self.split_needs(b.as_needs()), at) }
+  else { UMismatch(decided_at: None()) }
+}
+
+fn unify_needs(self: Solver@compiler/check/context, params: List[string], a: List[TraitNeed@compiler/check/context], b: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  match params {
+    Nil() => UOk(state: self),
+    Cons(head, tail) => {
+      let of_head: fn(List[TraitNeed@compiler/check/context]) -> ParamNeeds = |needs| self.split_needs(needs.filter(|n| n.param == head));
+      match self.unify_split(of_head(a), of_head(b), at) {
+        UOk(next) => next.unify_needs(tail, a, b, at),
+        UOccurs() => UOccurs(),
+        UMismatch(d) => UMismatch(decided_at: d)
+      }
+    }
+  }
+}
+test unify_needs_takes_the_traits_in_any_order_and_gives_their_arguments {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let made = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OResult(at: at));
+  let need: fn(string, Itype@compiler/check/context) -> TraitNeed@compiler/check/context = |trait, arg| TraitNeed(param: "F", trait: trait, args: [arg]);
+  let whole = IvFixed@compiler/check/context(t: TBool());
+  let given = [need("Show", whole), need("Into", whole)];
+  let agreed = made.state.unify_needs(["F"], [need("Into", IvVar(id: made.id)), need("Show", whole)], given, at).state_or(made.state);
+  agreed.resolve(IvVar(id: made.id)) == whole and made.state.unify_needs(["F"], [need("Hash", whole)], given, at).is_mismatch()
+}
+test unify_needs_gives_an_open_set_the_traits_that_are_not_named {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let made = empty_solver@compiler/check/context().fresh_var(VkTraits(), OResult(at: at));
+  let need: fn(string) -> TraitNeed@compiler/check/context = |trait| TraitNeed(param: "F", trait: trait, args: []);
+  let wanted = Cons(head: need("Show"), tail: IvVar@compiler/check/context(id: made.id).as_needs().map(|n| n.moved_to("F")));
+  let agreed = made.state.unify_needs(["F"], wanted, [need("Hash"), need("Show")], at).state_or(made.state);
+  agreed.concrete_ty(IvVar(id: made.id)).type_name() == "Hash"
+}
+
+pub fn agree_need(self: Solver@compiler/check/context, need: TraitNeed@compiler/check/context, given: List[TraitNeed@compiler/check/context], at: Pos@compiler/source) -> Option[Solver@compiler/check/context] {
+  let split = self.split_needs(given.filter(|n| n.param == need.param));
+  match self.find_need(need, split.named, at) {
+    Some(next) => Some(value: next),
+    None() => split.open.map(|id| self.ask_need(id, need, at))
+  }
+}
+
+pub fn has_open_set(self: Solver@compiler/check/context, needs: List[TraitNeed@compiler/check/context]) -> bool { self.open_needs(needs).any(|n| self.open_set_of(n) != None()) }
+
+pub fn settle_asked(self: Solver@compiler/check/context, id: i64, at: Pos@compiler/source) -> Solver@compiler/check/context {
+  self.settle_set(id, self.asked.value_of(id).unwrap_or([]), at).state_or(self)
+}

@@ -55,6 +55,29 @@ fn pass_names_mut(self: List[string], modes: List[ParamMode@compiler/source], in
 
 record ClosureShape { params: List[string], constraints: List[TypeConstraint@compiler/source], takes: List[Itype@compiler/check/context], ret: Itype@compiler/check/context, modes: List[ParamMode@compiler/source] }
 
+record OpenedFunction { own: List[string], given: List[TraitNeed@compiler/check/context], shape: ClosureShape, state: Solver@compiler/check/context }
+
+record ClosureTraits { used: List[TypeConstraint@compiler/source], state: Solver@compiler/check/context }
+
+fn open_function_type(names: List[string], params: List[string], needs: List[TraitNeed@compiler/check/context], takes: List[Itype@compiler/check/context],
+  ret: Itype@compiler/check/context, modes: List[ParamMode@compiler/source], st: Solver@compiler/check/context) -> OpenedFunction {
+  let numbered = st.reserve_hole();
+  let own = names.map(|p| p.number_param@compiler/source(numbered.hole));
+  let renames = poly_param_renames@compiler/check/func/unify(params, own);
+  OpenedFunction(own: own, given: needs.rename_needs@compiler/check/func/unify(renames), state: numbered.state,
+    shape: ClosureShape(params: own, constraints: [], takes: takes.rename_all_itypes@compiler/check/func/unify(renames),
+      ret: ret.rename_itype@compiler/check/func/unify(renames), modes: modes))
+}
+
+fn type_opened_closure(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context],
+  e: Expr@compiler/source, params: List[string], body: Expr@compiler/source, named: List[string], want: Itype@compiler/check/context,
+  opened: OpenedFunction, traits: ClosureTraits) -> Typed@compiler/check/context {
+  let shape = { let mut updated = opened.shape; updated.constraints = traits.used; updated };
+  let typed = self.type_closure_as(env, e, params, body, named, want, shape, traits.state);
+  let scopes = opened.own.map(|p| TypeScope@compiler/check/context(at: e.at, type_param: p, first_var: traits.state.next, made: []));
+  { let mut updated = typed; updated.state.type_scopes = scopes ++ typed.state.type_scopes; updated }
+}
+
 fn type_closure(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
   types: ClosureTypes@compiler/source, params: List[string], body: Expr@compiler/source, named: List[string], expected: Option[Itype@compiler/check/context],
   st: Solver@compiler/check/context) -> Typed@compiler/check/context {
@@ -71,23 +94,19 @@ fn type_closure(self: Context@compiler/check/context, env: OrderedMap@std/collec
             ClosureShape(params: [], constraints: [], takes: takes, ret: ret, modes: modes), st)
         },
         IvPolyFn(tp, needs, takes, ret, modes) => {
-          let numbered = st.reserve_hole();
           let written = types.params != [];
           let shown = st.itype_name@compiler/check/func/unify(want);
           if written { self.check_written_types(e.at, types.params, tp.len(), shown) };
-          let own = (if written { types.params } else { tp }).map(|p| p.number_param@compiler/source(numbered.hole));
-          let renames = poly_param_renames@compiler/check/func/unify(tp, own);
-          let given = needs.rename_needs@compiler/check/func/unify(renames);
-          let inside = if written { self.with_written_types(types.params, own) } else { self };
-          let (used, agreed) = if written { inside.written_constraints(e.at, types, own, given, shown, numbered.state) }
-            else { (numbered.state.concrete_needs(given), numbered.state) };
-          let typed = inside.type_closure_as(env, e, params, body, named, want,
-            ClosureShape(params: own, constraints: used, takes: takes.rename_all_itypes@compiler/check/func/unify(renames),
-              ret: ret.rename_itype@compiler/check/func/unify(renames), modes: modes), agreed);
-          let scopes = own.map(|p| TypeScope@compiler/check/context(at: e.at, type_param: p, first_var: numbered.state.next, made: []));
-          { let mut updated = typed; updated.state.type_scopes = scopes ++ typed.state.type_scopes; updated }
+          let opened = open_function_type(if written { types.params } else { tp }, tp, needs, takes, ret, modes, st);
+          let inside = if written { self.with_written_types(types.params, opened.own) } else { self };
+          let used = if written { inside.written_constraints(e.at, types, opened, shown) }
+            else if opened.state.has_open_set@compiler/check/func/unify(opened.given) {
+              fail@compiler/report(e.at, "the traits of this closure are not known here, so write its type parameters, as in fn[F: Show]|x| ...")
+            }
+            else { ClosureTraits(used: opened.state.concrete_needs(opened.given), state: opened.state) };
+          inside.type_opened_closure(env, e, params, body, named, want, opened, used)
         },
-        IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => closure_needs_type(e.at)
+        IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => closure_needs_type(e.at)
       }
     }
   }
@@ -111,17 +130,25 @@ fn with_written_types(self: Context@compiler/check/context, params: List[string]
   updated
 }
 
-fn written_constraints(self: Context@compiler/check/context, at: Pos@compiler/source, types: ClosureTypes@compiler/source, own: List[string],
-  given: List[TraitNeed@compiler/check/context], want: string, st: Solver@compiler/check/context)
-  -> (List[TypeConstraint@compiler/source], Solver@compiler/check/context) {
-  let written = types.constraints.rename_constraints@compiler/source(types.params, own)
+fn written_constraints(self: Context@compiler/check/context, at: Pos@compiler/source, types: ClosureTypes@compiler/source, opened: OpenedFunction,
+  want: string) -> ClosureTraits {
+  let written = types.constraints.rename_constraints@compiler/source(types.params, opened.own)
     .map(|c| { let mut updated = c; updated.args = self.read_types(at, c.args); updated });
-  let agreed = written.fold(st, |state, c| match state.unify_needs@compiler/check/func/unify([c].traits_needed(), given, at) {
-    UOk(next) => next,
-    UOccurs() | UMismatch(_) => fail@compiler/report(at, "this closure needs '" ++ c.param.shown_param@compiler/source() ++ "' to have '"
-      ++ c.shown_trait() ++ "', but '" ++ want ++ "' does not say so")
+  opened.agree_traits(at, "this closure", want, written)
+}
+
+fn agree_traits(self: OpenedFunction, at: Pos@compiler/source, what: string, want: string, used: List[TypeConstraint@compiler/source]) -> ClosureTraits {
+  let needs = used.traits_needed();
+  let agreed = needs.fold(self.state, |state, need| match state.agree_need@compiler/check/func/unify(need, self.given, at) {
+    Some(next) => next,
+    None() => fail@compiler/report(at, what ++ " needs '" ++ need.param.shown_param@compiler/source() ++ "' to have '"
+      ++ used.item_like(need).shown_trait() ++ "', but '" ++ want ++ "' does not say so")
   });
-  (written, agreed)
+  ClosureTraits(used: used, state: agreed)
+}
+
+fn item_like(self: List[TypeConstraint@compiler/source], need: TraitNeed@compiler/check/context) -> TypeConstraint@compiler/source {
+  self.first_where(|c| [c].traits_needed() == [need]).unwrap()
 }
 
 fn type_closure_as(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
@@ -163,7 +190,7 @@ fn expects_generic(self: Solver@compiler/check/context, expected: Option[Itype@c
     None() => None(),
     Some(raw) => match self.resolve(raw) {
       IvPolyFn(_, _, takes, _, modes) => Some(value: takes.modes_of(modes, 0)),
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => None()
+      IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvTraits(_) | IvFixed(_) => None()
     }
   }
 }
@@ -216,5 +243,57 @@ fn type_generic_fn_value(self: Context@compiler/check/context, e: Expr@compiler/
   let lookup: CallLookup@compiler/source = if self.has_explicit_address(name) { ByAddress() } else if dotted { ByType() } else { ByName() };
   let call = Expr@compiler/source(at: e.at,
     kind: ECall(name: name, type_args: explicit, args: modes.passed_on(e.at, dotted, 0), dotted: dotted, lookup: lookup));
-  self.type_closure(empty_ordered_map@std/collections/ordered_map(), e, no_closure_types@compiler/source(), modes.passed_names(0), call, [], expected, st)
+  let env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] = empty_ordered_map@std/collections/ordered_map();
+  match st.resolve(expected.unwrap()) {
+    IvPolyFn(tp, needs, takes, ret, _) => if st.has_open_set@compiler/check/func/unify(needs) {
+      let want = st.resolve(expected.unwrap());
+      let opened = open_function_type(tp, tp, needs, takes, ret, modes, st);
+      let traits = match self.signature_for_any(name, found) {
+        Some(sig) => opened.agree_traits(e.at, "'" ++ name.unlabell@compiler/source() ++ "'", st.itype_name@compiler/check/func/unify(want),
+          self.traits_of_signature(e.at, name.unlabell@compiler/source(), sig, opened)),
+        None() => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
+          ++ "' is declared for more than one type, so write a closure that calls it, as in fn[F: Show]|x| ...")
+      };
+      self.type_opened_closure(env, e, modes.passed_names(0), call, [], want, opened, traits)
+    } else { self.type_closure(env, e, no_closure_types@compiler/source(), modes.passed_names(0), call, [], expected, st) },
+    IvVar(_) | IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) | IvTraits(_) => closure_needs_type(e.at)
+  }
+}
+
+fn signature_for_any(self: Context@compiler/check/context, name: string, found: Option[Signature@compiler/check/builtins]) -> Option[Signature@compiler/check/builtins] {
+  match found {
+    Some(_) => found,
+    None() => {
+      let of_traits = self.family_variants(name).fold([], |all, variant| match self.find_signature(variant) {
+        Some(sig) => if sig.is_trait_function@compiler/check/context() { all ++ [sig] } else { all },
+        None() => all
+      });
+      match of_traits {
+        Cons(only, rest) => if rest == [] { Some(value: only) } else { None() },
+        Nil() => None()
+      }
+    }
+  }
+}
+
+fn traits_of_signature(self: Context@compiler/check/context, at: Pos@compiler/source, shown: string, sig: Signature@compiler/check/builtins,
+  opened: OpenedFunction) -> List[TypeConstraint@compiler/source] {
+  let filled = opened.state.fill_unbound_params(at, shown, sig.type_params, sig.type_params.kinds_of_closed_params(sig.constraints, self.closed, empty_map()),
+    empty_ordered_map@std/collections/ordered_map());
+  let matched = match filled.state.unify_types@compiler/check/func/unify(
+    IvFn(params: sig.params.substitute_all_itypes(filled.bindings), ret: sig.ret.substitute_to_itype(filled.bindings), modes: opened.shape.modes),
+    IvFn(params: opened.shape.takes, ret: opened.shape.ret, modes: opened.shape.modes), at) {
+    UOk(state) => state,
+    UOccurs() | UMismatch(_) => filled.state
+  };
+  sig.constraints.fold([], |found, c| match filled.bindings.value_of(c.param) {
+    None() => found,
+    Some(of) => match opened.own.first_where(|p| matched.resolve(of) == IvFixed@compiler/check/context(t: TParam(name: p))) {
+      Some(own) => found ++ matched.concrete_needs([TraitNeed(param: own, trait: c.trait, args: c.args.substitute_all_itypes(filled.bindings))]),
+      None() => if opened.own.any(|p| matched.needs_type@compiler/check/func/unify(of, p)) {
+        fail@compiler/report(at, "'" ++ shown ++ "' needs a trait on '" ++ matched.itype_name@compiler/check/func/unify(of)
+          ++ "', so write a closure that calls it, as in fn[F: Show]|x| ...")
+      } else { found }
+    }
+  })
 }

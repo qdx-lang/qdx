@@ -1,0 +1,126 @@
+const trait_param_mark = "trait "
+
+pub const trait_set_mark = "#traits"
+
+pub const set_owner = "#"
+
+pub fn as_trait_param(self: string) -> string { trait_param_mark ++ self }
+
+pub fn is_trait_param(self: string) -> bool { self.starts_with(trait_param_mark) }
+
+pub fn without_trait_mark(self: string) -> string {
+  if self.is_trait_param() { self.slice(trait_param_mark.len(), self.len()) } else { self }
+}
+test without_trait_mark_gives_the_name_as_it_is_written {
+  "C".as_trait_param().is_trait_param() and not "C".is_trait_param()
+    and "C".as_trait_param().without_trait_mark() == "C" and "T".without_trait_mark() == "T"
+}
+
+fn needs_set(param: string, set: Ty) -> TypeConstraint { TypeConstraint(param: param, trait: trait_set_mark, args: [set]) }
+
+pub fn is_set_name(self: string) -> bool { self == trait_set_mark }
+
+pub fn in_set(self: TypeConstraint) -> TypeConstraint {
+  TypeConstraint(param: set_owner, trait: self.trait, args: self.args.substitute_all(empty_map().with_entry(self.param, TParam(name: set_owner))))
+}
+
+fn of_type(self: TypeConstraint, param: string, own: Ty) -> TypeConstraint {
+  TypeConstraint(param: param, trait: self.trait, args: self.args.substitute_all(empty_map().with_entry(set_owner, own)))
+}
+
+pub fn of_param(self: TypeConstraint, param: string) -> TypeConstraint { self.of_type(param, TParam(name: param)) }
+test of_param_gives_a_trait_of_a_set_to_a_type_parameter {
+  let on: fn(string) -> TypeConstraint = |param| TypeConstraint(param: param, trait: "Order", args: [TParam(name: param)]);
+  on("F").in_set() == on(set_owner) and on("F").in_set().of_param("G") == on("G")
+}
+
+pub fn is_trait_param_type(self: Ty) -> bool {
+  match self {
+    TParam(name) => name.is_trait_param(),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TRecord(..) | TUnion(..) | TTraits(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => false
+  }
+}
+
+pub fn stands_for_traits(self: Ty) -> bool { self.is_trait_param_type() or self.set_members() != None() }
+test stands_for_traits_tells_a_set_of_traits_from_a_type {
+  TParam(name: "trait C").stands_for_traits() and TTraits(traits: []).stands_for_traits() and not TParam(name: "T").stands_for_traits()
+}
+
+fn set_members(self: Ty) -> Option[List[TypeConstraint]] {
+  match self {
+    TTraits(traits) => Some(value: traits),
+    TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TRecord(..) | TUnion(..) | TParam(_)
+      | TFn(..) | TPolyFn(..) | TVec(_) | TSimd(_) | TTuple(_) => None()
+  }
+}
+
+pub fn given_args(self: List[TypeConstraint], bindings: Map[string, Ty]) -> List[TypeConstraint] {
+  self.fold([], |given, c| {
+    let bound = { let mut updated = c; updated.args = c.args.substitute_all(bindings); updated };
+    given ++ bound.open_set(bindings.value_of(c.param).unwrap_or(TParam(name: c.param)))
+  })
+}
+test given_args_puts_the_type_itself_where_a_trait_of_a_set_names_its_owner {
+  let set = TTraits(traits: [TypeConstraint(param: set_owner, trait: "Order", args: [TParam(name: set_owner)])]);
+  let bindings = empty_map().with_entry("trait C", set).with_entry("A", t_i64());
+  [needs_set("A", TParam(name: "trait C"))].given_args(bindings) == [TypeConstraint(param: "A", trait: "Order", args: [t_i64()])]
+}
+
+pub fn held_param(self: TypeConstraint) -> string {
+  match self.held_set() {
+    Some(set) => set.type_name(),
+    None() => ""
+  }
+}
+
+fn held_set(self: TypeConstraint) -> Option[Ty] {
+  if self.trait.is_set_name() { self.args.first_where(|_| true) } else { None() }
+}
+
+fn open_set(self: TypeConstraint, own: Ty) -> List[TypeConstraint] {
+  match self.held_set() {
+    None() => [self],
+    Some(set) => match set.set_members() {
+      None() => [self],
+      Some(traits) => traits.open_sets().map(|c| c.of_type(self.param, own))
+    }
+  }
+}
+
+pub fn open_sets(self: List[TypeConstraint]) -> List[TypeConstraint] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => {
+      let later = tail.open_sets();
+      head.open_set(TParam(name: head.param)).filter(|c| not later.contains(c)) ++ later
+    }
+  }
+}
+test open_sets_puts_the_traits_of_a_set_in_its_place_once {
+  let on: fn(string, string) -> TypeConstraint = |param, trait| TypeConstraint(param: param, trait: trait, args: []);
+  let set = TTraits(traits: [on(set_owner, "Hash"), on(set_owner, "Show")]);
+  [needs_set("F", set), on("F", "Show")].open_sets() == [on("F", "Hash"), on("F", "Show")]
+    and [needs_set("F", TParam(name: "trait C"))].open_sets() == [needs_set("F", TParam(name: "trait C"))]
+}
+
+pub fn make_trait_set(traits: List[TypeConstraint]) -> Ty {
+  let opened = traits.open_sets().sort_by(|c| c.shown_trait());
+  match opened {
+    Cons(only, rest) => if rest == [] { only.held_set().unwrap_or(TTraits(traits: opened)) } else { TTraits(traits: opened) },
+    Nil() => TTraits(traits: [])
+  }
+}
+test make_trait_set_does_not_depend_on_the_order_of_the_traits {
+  let on: fn(string) -> TypeConstraint = |trait| TypeConstraint(param: set_owner, trait: trait, args: []);
+  make_trait_set([on("Show"), on("Hash")]) == make_trait_set([on("Hash"), on("Show"), on("Hash")])
+    and make_trait_set([needs_set(set_owner, TParam(name: "trait C"))]) == TParam(name: "trait C")
+}
+
+pub fn mentions_param_in_set(self: List[TypeConstraint], bound: List[string]) -> bool {
+  self.any(|c| c.args.any_mentions_free_param(Cons(head: set_owner, tail: bound)))
+}
+
+pub fn trait_set_text(traits: List[TypeConstraint]) -> string {
+  if traits == [] { "no traits" } else { traits.map(|c| c.shown_trait()).join(" + ") }
+}
