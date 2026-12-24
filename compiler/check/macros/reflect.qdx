@@ -48,37 +48,50 @@ fn origin_in(self: Value) -> Origin {
 
 fn place_value(at: Pos@compiler/source) -> Value { record_value([text_value(at.file), VInt(value: at.line), VInt(value: at.col)]) }
 
-fn note_value(note: NoteDecl@compiler/source) -> Value {
+fn note_value(self: Running, note: NoteDecl@compiler/source) -> Value {
   let tagged: fn(i64, List[Value]) -> Value = |tag, fields| VBlock(tagged: true, tag: tag, fields: fields);
   record_value([text_value(note.name), match note.kind {
     NkFlag() => tagged(0, []),
     NkText(text) => tagged(1, [text_value(text)]),
     NkInt(number) => tagged(2, [VInt(value: number)]),
     NkBool(holds) => tagged(3, [VBool(value: holds)]),
-    NkExpr(_) => panic("a note reached a macro before it was worked out")
+    NkConstant(name) => self.read_constant(name),
+    NkExpr(_) => panic("a note without a constant reached a macro")
   }])
 }
 
-fn info_values(field: Param@compiler/source, index: i64) -> List[Value] {
-  [text_value(field.name), VInt(value: index), list_value(field.notes.map(|n| note_value(n))), place_value(field.at)]
-}
-
-fn field_value(field: Param@compiler/source, index: i64, from: Origin) -> Value { record_value(info_values(field, index) ++ [from.origin_value()]) }
-
-fn list_infos(fields: List[Param@compiler/source], index: i64) -> List[Value] {
-  match fields {
+fn note_values(self: Running, notes: List[NoteDecl@compiler/source]) -> List[Value] {
+  match notes {
     Nil() => [],
-    Cons(head, tail) => Cons(head: record_value(info_values(head, index)), tail: list_infos(tail, index + 1))
+    Cons(head, tail) => {
+      let first = self.note_value(head);
+      Cons(head: first, tail: self.note_values(tail))
+    }
   }
 }
 
-fn case_values(cases: List[CaseDecl@compiler/source], index: i64, views: i64) -> List[Value] {
+fn info_values(self: Running, field: Param@compiler/source, index: i64) -> List[Value] {
+  [text_value(field.name), VInt(value: index), list_value(self.note_values(field.notes)), place_value(field.at)]
+}
+
+fn field_value(self: Running, field: Param@compiler/source, index: i64, from: Origin) -> Value {
+  record_value(self.info_values(field, index) ++ [from.origin_value()])
+}
+
+fn list_infos(self: Running, fields: List[Param@compiler/source], index: i64) -> List[Value] {
+  match fields {
+    Nil() => [],
+    Cons(head, tail) => Cons(head: record_value(self.info_values(head, index)), tail: self.list_infos(tail, index + 1))
+  }
+}
+
+fn case_values(self: Running, cases: List[CaseDecl@compiler/source], index: i64, views: i64) -> List[Value] {
   match cases {
     Nil() => [],
     Cons(head, tail) => {
       let from = Origin(case: index, views: views);
-      Cons(head: record_value([text_value(head.name.bare_name@compiler/source()), VInt(value: index), list_value(head.notes.map(|n| note_value(n))),
-        place_value(head.at), list_value(list_infos(head.fields, 0)), from.origin_value()]), tail: case_values(tail, index + 1, views))
+      Cons(head: record_value([text_value(head.name.bare_name@compiler/source()), VInt(value: index), list_value(self.note_values(head.notes)),
+        place_value(head.at), list_value(self.list_infos(head.fields, 0)), from.origin_value()]), tail: self.case_values(tail, index + 1, views))
     }
   }
 }
@@ -294,7 +307,7 @@ fn open_next(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, left
       None() => ()
     };
     let rest = record_value([from.origin_value(), VInt(value: index + 1)]);
-    self.call_with_types(at, some, fn_type, [field.type], [field_value(field, index, from), rest])
+    self.call_with_types(at, some, fn_type, [field.type], [self.field_value(field, index, from), rest])
   }
 }
 
@@ -315,7 +328,7 @@ fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/sourc
   let what = given.field_at(0).text_of();
   if what == "cases" {
     let seen = self.see_type(SeenType(type: t, views: 0));
-    list_value(case_values(self.list_cases(seen.type), 0, seen.views))
+    list_value(self.case_values(self.list_cases(seen.type), 0, seen.views))
   }
   else if what == "is record" { VBool(value: self.see_type(SeenType(type: t, views: 0)).type.is_record_type()) }
   else if what == "next" { self.open_next(at, t, given.field_at(1), given.field_at(2), given.field_at(3)) }

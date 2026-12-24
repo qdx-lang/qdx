@@ -61,7 +61,7 @@ fn main() -> i64 { 0 }
 target os {
   linux => { },
   windows => {
-    const icon = embed("art/mosaic.ico")
+    const icon: bytes = embed("art/mosaic.ico")
   }
 }
 ```

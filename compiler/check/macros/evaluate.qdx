@@ -1,17 +1,19 @@
 record Running {
   funcs: Map[string, Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, place: Pos@compiler/source,
   owner: Func@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string], writes_for: string, asker: string,
-  called_at: Option[Pos@compiler/source], early: bool
+  called_at: Option[Pos@compiler/source], early: bool, constants: Map[string, Ty@compiler/source], constant: string,
+  read_file: fn(Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context
 }
 
 record Copies {
   growth: Growth@compiler/check/mono, added: OrderedMap@std/collections/ordered_map[string, Func@compiler/check/checked],
-  fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string], asked_by: Map[string, string]
+  fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string], asked_by: Map[string, string],
+  constants: Map[string, Value], embeds: List[string]
 }
 
 fn start_copying(growth: Growth@compiler/check/mono) -> Copies {
   Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: [], open: empty_map(), in_code: growth.copies_in_code(),
-    asked_by: empty_map())
+    asked_by: empty_map(), constants: empty_map(), embeds: [])
 }
 
 fn add_funcs(self: Copies, funcs: List[Func@compiler/check/checked]) -> Copies {
@@ -103,13 +105,23 @@ fn cannot_run(self: Running, at: Pos@compiler/source, reason: string) -> Value {
   if self.early { give_up() } else { self.cannot_go_on(at, reason) }
 }
 
-fn known(self: Running, at: Pos@compiler/source, found: Option[Value]) -> Value {
+fn known(self: Running, at: Pos@compiler/source, found: Option[Value]) -> Value { self.known_unless(at, no_result, found) }
+
+fn known_unless(self: Running, at: Pos@compiler/source, reason: string, found: Option[Value]) -> Value {
   match returned {
     Some(_) => unit_value(),
     None() => match found {
       Some(value) => value,
-      None() => self.cannot_run(at, no_result)
+      None() => self.cannot_run(at, reason)
     }
+  }
+}
+
+fn reason_for_no_result(op: ArithOp@compiler/check/checked) -> string {
+  match op {
+    ArithDiv() | ArithMod() => "division by zero",
+    ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => "shift count is negative",
+    ArithAdd() | ArithSub() | ArithMul() | ArithBitAnd() | ArithBitOr() | ArithBitXor() | ArithAppend() | ArithAnd() | ArithOr() => no_result
   }
 }
 
@@ -188,13 +200,13 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KBytes(text) => VBytes(text: text),
     KVar(name) => read_name(name, env),
     KNot(operand) => VBool(value: not self.evaluate(env, operand).is_true()),
-    KNeg(kind, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: keep_width(kind, 0 - n)))),
-    KCast(_, to, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: keep_width(to, n)))),
+    KNeg(kind, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: kind.keep_width(0 - n)))),
+    KCast(_, to, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: to.keep_width(n)))),
     KBinary(op, kind, shift_signed, left, right) => {
       let l = self.evaluate(env, left);
       if op == ArithAnd@compiler/check/checked() { if l.is_true() { self.evaluate(env, right) } else { l } }
       else if op == ArithOr@compiler/check/checked() { if l.is_true() { l } else { self.evaluate(env, right) } }
-      else { self.known(e.at, combine_values(op, kind, shift_signed, l, self.evaluate(env, right))) }
+      else { self.known_unless(e.at, reason_for_no_result(op), combine_values(op, kind, shift_signed, l, self.evaluate(env, right))) }
     },
     KCompare(op, compared, left, right) => {
       let l = self.evaluate(env, left);
@@ -256,7 +268,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
           }
       }
     },
-    KCall(name, type_args, args) => {
+    KCall(name, type_args, args) => if self.constants.contains(name) { self.read_constant(name) } else {
       let given = self.evaluate_all(env, args);
       let result = self.call_function(e.at, self.copy_func(e.at, name, type_args), given, empty_ordered_map@std/collections/ordered_map());
       give_back(args, given_back);
@@ -323,6 +335,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         None() =>
           if name == raw_reflect_shape@compiler/check/builtins { self.reflect(e.at, types, given) }
           else if name == case_index_shape@compiler/check/builtins { VInt(value: given.field_at(0).case_of_value()) }
+          else if name == embed_shape@compiler/check/builtins { self.read_embedded(e.at, given.field_at(0).text_of(), types.first_type@compiler/check/context()) }
           else { self.cannot_run(e.at, "'" ++ name ++ "' does not run in the compiler") }
       }
     },
@@ -330,9 +343,9 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
   }
 }
 
-const no_result = "this has no result for the values it is given"
+const no_result: string = "this has no result for the values it is given"
 
-const largest_early_buffer = 1048576
+const largest_early_buffer: i64 = 1048576
 
 fn stays_in_program(which: MachineOp@compiler/check/builtins, given: List[Value]) -> bool {
   match which {

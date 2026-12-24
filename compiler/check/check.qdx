@@ -1,7 +1,7 @@
 fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string, string],
   requested_root: string, program_module: string, layers: Layers@compiler/resolve,
-  embeds: List[string], wanted_test: string, icon: List[IconImage@compiler/binary/pe]) -> Program@compiler/check/checked {
-  let prog = self.close_impls@compiler/check/declare/closed();
+  read_file: fn(Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context, wanted_test: string, os: string) -> Program@compiler/check/checked {
+  let prog = self.notes_as_constants@compiler/check/declare/consts().close_impls@compiler/check/declare/closed();
   let with_libraries = builtin_symbols@compiler/check/declare().declare_library_funcs@compiler/check/declare(prog.library_funcs);
   let with_types = with_libraries.declare_records@compiler/check/declare(prog.records)
     .declare_unions@compiler/check/declare(prog.unions);
@@ -10,10 +10,10 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
     .declare_ambients@compiler/check/ambient(prog.ambients).declare_funcs@compiler/check/declare(prog.funcs);
   let declared = Context@compiler/check/context(symbols: symbols, constraints: [], impls: empty_map(), public: prog.public,
     suggestions: suggestions, module: "", derived: None(), layers: layers, returning: None(),
-    closed: prog.traits.closed_members_table@compiler/check/declare/closed(empty_map()), owner: no_owner@compiler/check/declare/consts(), mut_locals: empty_map(),
+    closed: prog.traits.closed_members_table@compiler/check/declare/closed(empty_map()), owner: OwnerFunc@compiler/check/context(name: "", type_params: [], consts: [], is_impl: false), mut_locals: empty_map(),
     instance_impls: prog.impls.any(|i| i.for_type.has_concrete_args()),
     language: prog.funcs.language_functions@compiler/check/context(prog.traits, program_module), stage: program_stage@compiler/check/context(),
-    known_types: empty_map());
+    known_types: empty_map(), constants: empty_map());
   let type_errors = region {
     symbols.check_record_params@compiler/check/declare(prog.records);
     symbols.check_union_params@compiler/check/declare(prog.unions);
@@ -23,7 +23,8 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
     let e3 = declared.check_trait_types@compiler/check/declare(prog.traits, e2);
     if e2 == [] { check_types_end@compiler/check/declare(prog.records, prog.unions) };
     let e4 = declared.check_ambient_types@compiler/check/ambient(prog.ambients, e3);
-    declared.check_func_types@compiler/check/declare(prog.funcs, e4)
+    let e5 = declared.check_const_types@compiler/check/declare/consts(prog.consts, e4);
+    declared.check_func_types@compiler/check/declare(prog.funcs, e5)
   };
   if type_errors != [] { fail_all@compiler/report(type_errors.reverse()) };
   declared.check_funcs_using@compiler/check/ambient(prog.funcs);
@@ -31,7 +32,12 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
   declared.check_traits_using@compiler/check/ambient(prog.traits);
   let written = declared.with_impls@compiler/check/declare(declared.impl_table@compiler/check/declare(prog.impls, prog.traits.member_impls@compiler/check/declare/closed(empty_map())));
   let others = written.with_others@compiler/check/derive(prog.funcs, prog.impls, OthersDone@compiler/check/derive(funcs: [], extra: [], seen: []));
-  let ctx = written.with_symbols@compiler/check/declare(symbols.declare_funcs@compiler/check/declare(others.extra));
+  let constants = written.constants_of@compiler/check/declare/consts(prog);
+  let ctx = {
+    let mut updated = written.with_symbols@compiler/check/declare(symbols.declare_funcs@compiler/check/declare(others.extra));
+    updated.constants = constants.types;
+    updated
+  };
   let views = ctx.union_views@compiler/check/declare(prog.unions, ctx.record_views@compiler/check/declare(prog.records, empty_map()));
   let shapes = prog.records.shapes_of@compiler/check/checked(prog.unions, views);
   let entry = ctx.check_root@compiler/check/declare(prog.funcs, requested_root, program_module);
@@ -39,7 +45,7 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
   let part = ctx.resolve_in_program(program_module, part_name@compiler/source);
   let base_written = ctx.unfold_funcs@compiler/check/derive(ctx.with_fn_impls@compiler/check/declare/closed(others.funcs ++ others.extra, prog.impls, fn_impls), prog.impls, part,
     program_module);
-  let all_written = match entry {
+  let all_written = constants.funcs ++ match entry {
     None() => base_written,
     Some(f) => Cons(head: f, tail: base_written)
   };
@@ -60,14 +66,34 @@ fn check_resolved_program(self: Program@compiler/source, suggestions: Map[string
     prog.traits.derive_templates@compiler/check/mono(TRecord(name: fn_type_name, args: []), empty_map()));
   let last = LastRound@compiler/check/mono(ctx: ctx, d: d, state: expanded, calls: calls, templates: templates, part: part,
     known: empty_map(), known_reaches: empty_map(), extra: []);
+  let parts = CompilerParts@compiler/check/macros(types: ctx.compiler_types(), passing: prog.passing_table@compiler/check/macros(),
+    constants: constants.types, wanted: prog.constants_checked_here(program_module), read_file: read_file);
+  let made = last.finish_program(expanded.checked, parts);
   let used_embeds = match expanded.tests {
     Nil() => [],
-    Cons(..) => embeds
+    Cons(..) => made.embeds
   };
-  let made = last.finish_program(expanded.checked, prog.passing_table@compiler/check/macros());
   Program(shapes: made.shapes, funcs: ctx.lower_ambients@compiler/check/ambient(prog, made.funcs, root_name),
     root: root_name, tests: expanded.tests, embeds: used_embeds,
-    package: self.main_notes.package_of@compiler/check/package(program_module), icon: icon)
+    package: prog.main_notes.read_main_notes(made.texts).package_of@compiler/check/package(program_module), icon: prog.program_icon(made.texts, os))
+}
+
+fn constants_checked_here(self: Program@compiler/source, program_module: string) -> List[string] {
+  self.consts.filter(|c| c.at.file.module_of@compiler/source().is_compiled_here@compiler/source(program_module)).map(|c| c.name)
+}
+
+fn read_main_notes(self: List[NoteDecl@compiler/source], texts: Map[string, bytes]) -> List[NoteDecl@compiler/source] {
+  self.map(|n| match n.kind {
+    NkConstant(name) => match texts.value_of(name) {
+      Some(text) => { let mut read = n; read.kind = NkText@compiler/source(value: check_text@compiler/report(n.at, text)); read },
+      None() => n
+    },
+    NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => n
+  })
+}
+
+fn no_files(at: Pos@compiler/source, path: string) -> EmbeddedFile@compiler/check/context {
+  fail@compiler/report(at, "a test of the checker reads no files, and this one asks for '" ++ path ++ "'")
 }
 
 test check_resolved_program_keeps_every_function_main_reaches {
@@ -78,7 +104,7 @@ test check_resolved_program_keeps_every_function_main_reaches {
     ++ "fn main() -> i64 { apply(Pair(a: 3).tagged(), |x| x + 1) }\n";
   let named = resolve_source(src);
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "", []);
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, no_files, "", linux_os@compiler/source);
   let names = checked.funcs.map(|f| f.name);
   names.contains("main") and names.contains("apply") and names.contains("tagged[Pair]")
 }
@@ -96,31 +122,33 @@ test check_resolved_program_keeps_which_functions_are_const {
     ++ "}\n";
   let named = resolve_source(src);
   let checked = named.program.check_resolved_program(
-    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, [], "", []);
+    named.program.program_suggestions@compiler/resolve(), "main", ".", named.layers, no_files, "", linux_os@compiler/source);
   checked.funcs.filter(|f| f.is_const).map(|f| f.name) == ["same[i64]", "tagged[Pair]", "counted[Pair]", "weight[Pair]"]
 }
 
-record FinishedProgram { shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked] }
+record FinishedProgram {
+  shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked], texts: Map[string, bytes], embeds: List[string]
+}
 
-fn finish_program(self: LastRound@compiler/check/mono, written: List[Generic@compiler/check/context], passing: Map[string, List[Passing@compiler/source]])
+fn finish_program(self: LastRound@compiler/check/mono, written: List[Generic@compiler/check/context], parts: CompilerParts@compiler/check/macros)
   -> FinishedProgram {
   let copied = self.funcs_with_instances(written);
-  let finished = copied.funcs.finish_funcs@compiler/check/macros(copied.shapes, self.ctx.compiler_types(), passing, copied.growth);
+  let finished = copied.funcs.finish_funcs@compiler/check/macros(copied.shapes, parts, copied.growth);
   match finished.growth {
-    None() => place_cases(copied.shapes, finished.funcs),
+    None() => finished.place_cases(copied.shapes, finished.funcs),
     Some(growth) => match growth.round_after(finished.funcs) {
       None() => {
         let matched = growth.match_closures(finished.funcs);
-        place_cases(matched.shapes, matched.funcs)
+        finished.place_cases(matched.shapes, matched.funcs)
       },
-      Some(next) => next.finish_program(written, passing)
+      Some(next) => next.finish_program(written, parts)
     }
   }
 }
 
-fn place_cases(shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked]) -> FinishedProgram {
+fn place_cases(self: Finished@compiler/check/macros, shapes: Shapes@compiler/check/checked, funcs: List[Func@compiler/check/checked]) -> FinishedProgram {
   let spaced = shapes.with_spaces(funcs);
-  FinishedProgram(shapes: spaced, funcs: funcs.resolve_case_shapes@compiler/check/mono(spaced))
+  FinishedProgram(shapes: spaced, funcs: funcs.resolve_case_shapes@compiler/check/mono(spaced), texts: self.texts, embeds: self.embeds)
 }
 
 fn resolve_source(src: string) -> Named@compiler/resolve {
@@ -133,21 +161,18 @@ pub fn check_program(self: Program@compiler/source, suggestions: Map[string, str
   self.check_program_for_test(suggestions, requested_root, program_module, layers, "", os)
 }
 
-fn program_icon(self: Program@compiler/source, os: string) -> List[IconImage@compiler/binary/pe] using (io) {
+fn program_icon(self: Program@compiler/source, texts: Map[string, bytes], os: string) -> List[IconImage@compiler/binary/pe] {
   match self.consts.first_where(|c| c.name == icon_name@compiler/check/package) {
     None() => [],
-    Some(c) => c.icon_from@compiler/check/package(self.consts.const_table@compiler/check/declare/consts(empty_map())
-      .const_value_of@compiler/check/declare/consts(c, [], |at, path| embedded_file@compiler/check/declare/consts(at, path)), os)
+    Some(c) => c.icon_from@compiler/check/package(texts.value_of(c.name), os)
   }
 }
 
 pub fn check_program_for_test(self: Program@compiler/source, suggestions: Map[string, string],
   requested_root: string, program_module: string, layers: Layers@compiler/resolve, wanted_test: string, os: string)
   -> Program@compiler/check/checked using (bundled_root@compiler/workspace, io) {
-  let resolved = self.resolve_constants@compiler/check/declare/consts(|at, path| embedded_file@compiler/check/declare/consts(at, path));
-  resolved.check_resolved_program(suggestions, requested_root, program_module, layers,
-    self.consts.collect_embed_paths@compiler/check/declare/consts(|at, path| embedded_file@compiler/check/declare/consts(at, path), |path| path.source_directory@compiler/check/declare/consts()), wanted_test,
-    self.program_icon(os))
+  self.check_resolved_program(suggestions, requested_root, program_module, layers,
+    |at, path| read_embedded@compiler/check/declare/consts(at, path), wanted_test, os)
 }
 
 pub fn check_and_hash(program_path: string, root: string, os: string) -> CheckedStage@compiler/check/context using (bundled_root@compiler/workspace, io) {

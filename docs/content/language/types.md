@@ -114,16 +114,16 @@ fn main() -> i64 { if 'a' == 97 and '\n' == 10 and '\'' == 39 and '"' == 34 { 1 
 
 ## Text
 
-A `string` holds text as UTF-8 and a `char` holds one character. A literal used as a `string` is checked when the program is compiled, and a [constant]({{< relref "/language/functions#constants" >}}) serves both types, as a number constant serves every width it fits.
+A `string` holds text as UTF-8 and a `char` holds one character. A literal used as a `string` is checked when the program is compiled.
 
 `++`, `==` and `<` work on two `string`s, and `==` and `<` on two `char`s, in the order of the characters' numbers. A `string` and `bytes` never mix. `s.to_bytes()` gives the bytes of `s` without copying, and `u32(c)` the number of `c`.
 
 ```qdx
-const greeting = "Zoë"
+const greeting: string = "Zoë"
 
 fn main() -> i64 {
   let text = greeting;
-  let data: bytes = greeting;
+  let data: bytes = "Zoë";
   let last = 'ë';
   if text.to_bytes() == data and u32(last) == 235 { data.len() } else { 0 }
 }

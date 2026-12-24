@@ -196,14 +196,14 @@ a(1, "x")b()
 
 ## Constants
 
-A constant names a value that the compiler works out once. It is made of literals, other constants and operators. A `bool` constant has that type, while a constant of text or a number is untyped, and each use gives it a type just like a literal written there. A whole number is computed with exact precision and no wrapping, so `const mask = 0xFFFFFFFF` is a `u32` where a `u32` is needed and must fit wherever it is used. A float constant is computed in the type of each use, rounding after every step as the program itself would, so `const sum = 0.1 + 0.2` gives the same bits as that sum at run time. A comparison of floats in a constant is made as `f64`. A constant is used by its name, without parentheses.
+A constant names a value that the compiler works out once and that never changes. It always writes its type, and it is used by its name, without parentheses.
 
 ```qdx
-const page = 4096
+const page: i64 = 4096
 
-const word = 8
+const word: i64 = 8
 
-const words_per_page = page / word
+const words_per_page: i64 = page / word
 
 fn main() -> i64 { words_per_page - 500 }
 ```
@@ -212,12 +212,33 @@ fn main() -> i64 { words_per_page - 500 }
 12
 ```
 
-Constants can appear in any order. A constant defined in terms of itself, or one that divides by zero, is a compile error.
+The value can be of any type a program can hold, such as a record, a `Vec`, a `Map` or a function. It is worked out from literals, other constants, operators and calls of [`const fn`]({{< relref "/language/macros" >}}).
 
-`embed(path)` in a constant is the contents of a file, read when the program is compiled, as a `string` or as `bytes` by how the constant is used. A file used as a `string` must be valid UTF-8. The path is made of literals and constants, and is relative to the directory of the source file that holds the constant. It may not start with `/` or contain `..`, so it stays inside that directory. A missing file is a compile error. `embed` cannot be used outside a constant.
+```qdx
+const ports: Map[string, i64] = empty_map().with_entry("http", 80).with_entry("https", 443)
+
+const primes: List[i64] = [2, 3, 5, 7]
+
+const fn total(items: List[i64]) -> i64 { items.fold(0, |sum, n| sum + n) }
+
+const sum: i64 = total(primes)
+
+fn main() -> i64 { ports.value_of("http").unwrap() + sum }
+```
+
+```status
+97
+```
+
+- **Order.** Constants can appear in any order. A constant defined in terms of itself is a compile error, and so is one whose calculation would stop a program, such as a division by zero.
+- **Operators** mean the same as in a function, so `+`, `-` and `*` on integers wrap. `count.checked_mul(width).unwrap()` refuses to compile instead. A float is rounded after every step, so `const sum: f64 = 0.1 + 0.2` has the same bits as that sum at run time.
+- **Changing a copy.** `let mut mine = limits;` makes a copy that can change, and `push` on a constant `Vec` gives a new `Vec`. The constant keeps its value.
+- **Cost.** A use of a constant takes no heap. The compiler puts a number into the code and stores a larger value once in the executable.
+
+`embed(path)` is the contents of a file, read when the program is compiled. It gives a `string` or `bytes`, whichever is needed, and a `string` must be valid UTF-8. The path starts at the root of the project and means the same file wherever it is written. It takes no `/` at its start and no `..`. A missing file is a compile error. `embed` runs only in the compiler, so it is called in a constant, a `const fn` or a `$`.
 
 ```text
-const greeting = embed("data/greeting.txt")
+const greeting: string = embed("data/greeting.txt")
 ```
 
 ## Blocks and let

@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 5 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. Of step 6, `refuse` and its evaluator are gone, and copies for `const` parameters are worked out by the evaluator for macros. Constants, notes and `embed` are left. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 6 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. One evaluator works out macros, constants, notes, `embed` and copies for `const` parameters, and values known when compiling are stored once. Next is step 7. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -57,7 +57,7 @@ fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
 
 - **`$` has two spellings.** `$name` puts in a name, and `$(...)` puts in the result of an expression. `$value.show()` is therefore a call in the program on the code that `value` holds.
 - **A name belongs to the stage that made it.** `n` above is a name of the program, so only `code { n }` can mention it. `exponent` is a name of the compiler, so the program sees it only through `$exponent`. Types, constants and the `const` parameters of an ordinary function belong to both and are written without `$`.
-- **What `$` takes.** A `Code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it, and costs what the same value written out costs.
+- **What `$` takes.** A `Code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, vectors and functions, and records, unions, tuples, lists, `Vec`s and maps of these. A value becomes the code that makes it, and costs what the same value written out costs.
 - **`$` in an ordinary function** uses only types, constants, `const` parameters, `code` blocks and calls of `const fn`. It runs once for each copy of the function, after its type and `const` parameters are known.
 - **`$` in a `const fn`** outside a `code` block makes the function an ordinary one that can also run in the compiler. Its names are names of the program, and its `code` blocks go inside the `$`. When it runs in the compiler, the code that the `$` gives runs there too. `panic` needed this in step 5, since the text it stops with is made by a `$`, and `equals` and `order` need it in step 7.
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
@@ -82,6 +82,34 @@ As in `const-fn.md`, `const fn` is part of a signature and makes the body part o
 - **Floats.** Every target is x86-64 today, so the compiler and the program calculate alike. A target of another family has to be checked for the bits of a NaN.
 
 An ordinary call of a `const fn` still runs in the program. It runs in the compiler when a `$`, a constant or a note calls it. A function that takes or returns a `Code[T]`, a `Case[T]` or a `Field[T]` can run only there.
+
+### Constants and notes
+
+A constant is a `const fn` without parameters, and each use of it stands for its value. So one evaluator works out constants, notes and macros.
+
+```qdx
+const mask: u32 = 0xFFFFFFFF
+
+const page: i64 = 4096
+
+const limits: Limits = limits_of(page)
+```
+
+- **A constant always writes its type.** Everything declared at the top level does, and types are worked out only inside a body. Constants had no type before, and each use gave them one. Of about 1,675 constants in `std`, the compiler and the benchmarks, at most 37 were used at more than one type.
+- **A constant promises its value and not a place.** The compiler can put it into the code, copy it or store it once, and a use of it never takes heap. A value that has to be in the binary is a `static` (`state.md`).
+- **A constant is worked out once,** and only when something uses it or when it is in the program's own directory, where a mistake in an unused one is still an error.
+- **An operator means the same in a constant as in a function.** `+`, `-` and `*` wrap in both. A constant that must not wrap says so, as in `count.checked_mul(width).unwrap()`, which fails the build.
+- **A note works like a constant** and holds a `string`, an `i64` or a `bool`. It writes no type, since no other code can name it.
+- **A constant holds a value of any type that exists in the program,** so everything but `Code[T]` and the other types of the compiler.
+
+### Values stored once
+
+A value known when compiling takes no heap, wherever it is written. That holds for a constant, for what a `$` gives and for a value written out in a function. Before this step it held only for a value without an address in it. A record of two numbers took nothing, a record with a text took 16 bytes at each use and a list of five numbers took 80.
+
+- **Where it is.** The value and everything it points to are written into the executable once, and equal parts share one copy.
+- **Its addresses.** The program can be loaded anywhere, so the addresses inside stored values are filled in when it starts. Windows does that from the `.reloc` section. On Linux the start routine does it and then makes the pages read-only. A program without such values does neither.
+- **Regions** leave an address outside their own memory as it is, so a stored value is neither copied nor given back.
+- **Updates in place.** A stored `Vec` is never owned, so `push` and `with_at` on it make a copy first. That copy is the only heap it can lead to.
 
 ## Types as data
 
@@ -531,7 +559,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only the types of fields in step 4 need copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
-6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
+6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one. (Built.)
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
 8. **Reading code,** when something needs it.
 

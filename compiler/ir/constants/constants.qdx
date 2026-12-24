@@ -12,29 +12,34 @@ fn number_of(self: KnownNumbers, a: Atom@compiler/ir/tree) -> Option[i64] {
   }
 }
 
-fn fold(self: ArithOp@compiler/check/checked, left: i64, right: i64) -> Option[i64] {
+fn fold(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source, left: i64, right: i64) -> Option[i64] {
   match self {
-    ArithAdd() => Some(value: left + right),
-    ArithSub() => Some(value: left - right),
-    ArithMul() => Some(value: left * right),
+    ArithAdd() => Some(value: kind.keep_width(left + right)),
+    ArithSub() => Some(value: kind.keep_width(left - right)),
+    ArithMul() => Some(value: kind.keep_width(left * right)),
     ArithDiv() | ArithMod() | ArithAppend() | ArithAnd() | ArithOr() | ArithBitAnd() | ArithBitOr()
       | ArithBitXor() | ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => None()
   }
+}
+test fold_wraps_to_the_type_of_the_operation {
+  ArithAdd@compiler/check/checked().fold(IkU8@compiler/source(), 255, 1) == Some(value: 0)
+    and ArithSub@compiler/check/checked().fold(IkU32@compiler/source(), 0, 1) == Some(value: 0xFFFFFFFF)
+    and ArithMul@compiler/check/checked().fold(IkI64@compiler/source(), 6, 7) == Some(value: 42)
+    and ArithDiv@compiler/check/checked().fold(IkI64@compiler/source(), 6, 0) == None()
 }
 
 fn number_made(self: KnownNumbers, v: Value@compiler/ir/tree) -> Option[i64] {
   match v.kind {
     VAtom(a) => self.number_of(a),
-    VBinary(op, kind, _, left, right) => if kind != IkI64@compiler/source() { None() } else {
-      match self.number_of(left) {
-        Some(l) => match self.number_of(right) {
-          Some(r) => op.fold(l, r),
-          None() => None()
-        },
+    VBinary(op, kind, _, left, right) => match self.number_of(left) {
+      Some(l) => match self.number_of(right) {
+        Some(r) => op.fold(kind, l, r),
         None() => None()
-      }
+      },
+      None() => None()
     },
-    VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..) | VIf(..)
+    VCast(_, to, operand) => self.number_of(operand).map(|n| to.keep_width(n)),
+    VNeg(..) | VNot(_) | VShort(..) | VCompare(..) | VIf(..)
       | VCall(..) | VCallIndirect(..) | VBuiltin(..) | VMake(..)
       | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
   }
@@ -82,6 +87,42 @@ fn splat_made_constant(self: KnownNumbers, which: MachineOp@compiler/check/built
   Some(value: MSimd@compiler/check/builtins(op: SoFloat@compiler/check/builtins(op: FvConstant@compiler/check/builtins(bits: bits), kind: kind)))
 }
 
+fn negated_kind(self: MachineOp@compiler/check/builtins) -> Option[FloatKind@compiler/source] {
+  float_kinds@compiler/source().first_where(|kind| self == MFloat@compiler/check/builtins(op: FoNeg@compiler/check/builtins(kind: kind)))
+}
+
+fn flip_sign(self: FloatKind@compiler/source, bits: i64) -> i64 { bits ^ self.format_of().sign_bit().exact_low_word() }
+test flip_sign_changes_the_top_bit_of_the_type {
+  FkF64@compiler/source().flip_sign(0x3FF0000000000000) == -0x4010000000000000 and FkF32@compiler/source().flip_sign(0xBF800000) == 0x3F800000
+    and FkF16@compiler/source().flip_sign(0x3C00) == 0xBC00
+}
+
+fn negation_made_constant(self: KnownNumbers, which: MachineOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree])
+  -> Option[MachineOp@compiler/check/builtins] {
+  let kind = which.negated_kind()?;
+  let bits = self.first_float_named(args)?;
+  Some(value: MFloat@compiler/check/builtins(op: FoConstant@compiler/check/builtins(kind: kind, bits: kind.flip_sign(bits))))
+}
+test negation_made_constant_needs_a_known_float {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let wide = FkF64@compiler/source();
+  let known = KnownNumbers(numbers: empty_ordered_map@std/collections/ordered_map(), once: empty_ordered_map@std/collections/ordered_map(),
+    floats: empty_ordered_map@std/collections/ordered_map().with_entry("half", 0x3FE0000000000000));
+  let minus = MFloat@compiler/check/builtins(op: FoNeg@compiler/check/builtins(kind: wide));
+  let named: fn(string) -> List[Atom@compiler/ir/tree] = |name| [Atom@compiler/ir/tree(at: at, kind: AVar@compiler/ir/tree(name: name))];
+  known.negation_made_constant(minus, named("half"))
+    == Some(value: MFloat@compiler/check/builtins(op: FoConstant@compiler/check/builtins(kind: wide, bits: wide.flip_sign(0x3FE0000000000000))))
+    and known.negation_made_constant(minus, named("other")) == None()
+}
+
+fn made_constant(self: KnownNumbers, which: MachineOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree])
+  -> Option[MachineOp@compiler/check/builtins] {
+  match self.splat_made_constant(which, args) {
+    Some(made) => Some(value: made),
+    None() => self.negation_made_constant(which, args)
+  }
+}
+
 fn first_float_named(self: KnownNumbers, args: List[Atom@compiler/ir/tree]) -> Option[i64] {
   match args {
     Cons(only, _) => match only.kind {
@@ -95,7 +136,7 @@ fn first_float_named(self: KnownNumbers, args: List[Atom@compiler/ir/tree]) -> O
 fn put_in(self: Value@compiler/ir/tree, k: KnownNumbers) -> Value@compiler/ir/tree {
   match self.kind {
     VBuiltin(which, args) => {
-      let made = k.splat_made_constant(which, args);
+      let made = k.made_constant(which, args);
       let mut updated = self;
       updated.kind = VBuiltin@compiler/ir/tree(which: made.unwrap_or(which), args: if made == None() { args.map(|a| a.put_in(k)) } else { [] });
       updated

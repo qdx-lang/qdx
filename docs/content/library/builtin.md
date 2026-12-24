@@ -38,7 +38,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `x.float_floor()`, `x.float_ceil()`, `x.float_trunc()` | the type of `x` | The nearest whole number at or below the float `x`, at or above it, or toward zero, so `-2.5` gives `-3.0`, `-2.0` and `-2.0`. | One instruction. |
 | `x.float_mul_add(y, z)` | the type of `x` | `x * y + z` on three floats of one type, `f32` or `f64`, rounded once. Stops if the result is too large for the type. | One instruction. |
 | `x.float_to_bits()` | `u16`, `u32` or `u64` | The bits of the float `x` as an unsigned integer of its size. `0.0` and `-0.0` both give 0. | Three to five instructions. |
-| `embed(path: string)` | `string` or `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "/language/functions#constants" >}}). | |
+| `embed(path: string)` | `string` or `bytes` | The contents of the file at `path`, read when the program is compiled. Only in a [constant]({{< relref "/language/functions#constants" >}}), a `const fn` or a `$`. | |
 | `u8x32_splat(v)` .. `i64x4_splat(v)` | `u8x32` .. `i64x4` | A 256-bit SIMD vector with every lane set to `v`. | One broadcast. |
 | `b.u8x32_le_at(offset: i64)` .. `b.i64x4_le_at(offset: i64)` | `u8x32` .. `i64x4` | 32 bytes loaded little-endian from `b` at `offset`. Stops if outside `b`. | One `vmovdqu` and bounds check. |
 | `v.to_bytes()` | `bytes` | A 32-byte `bytes` copy of `v` in little-endian lane order. | One 32-byte allocation. |

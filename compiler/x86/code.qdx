@@ -9,6 +9,7 @@ pub union Code[T] {
   CBranch(condition: bytes, to: T),
   CRip(prefix: bytes, to: T),
   CRel64(to: T),
+  CAddress(to: T),
   CRelative(prefix: bytes, distance: i64),
   CSite(prefix: bytes, site: string, counter: i64, suffix: bytes),
   CJumpToBodyStart(opcode: bytes),
@@ -17,11 +18,11 @@ pub union Code[T] {
 
 pub fn jump_to_body_start[T]() -> Code[T] { CJumpToBodyStart(opcode: jump_opcode) }
 
-pub const imm32_size = 4
+pub const imm32_size: i64 = 4
 
-pub const call_size = 1 + imm32_size
+pub const call_size: i64 = 1 + imm32_size
 
-pub const jump_size = 1 + imm32_size
+pub const jump_size: i64 = 1 + imm32_size
 
 pub fn size[T](self: Code[T]) -> i64 {
   match self {
@@ -30,7 +31,7 @@ pub fn size[T](self: Code[T]) -> i64 {
     CCall(_) => call_size,
     CBranch(condition, _) => condition.len() + imm32_size,
     CRip(prefix, _) | CRelative(prefix, _) => prefix.len() + imm32_size,
-    CRel64(_) => word_size@std/arch,
+    CRel64(_) | CAddress(_) => word_size@std/arch,
     CSite(prefix, _, _, suffix) => prefix.len() + imm32_size + suffix.len(),
     CJumpToBodyStart(opcode) => opcode.len() + imm32_size,
     CRaw(data) | CData(data) | CRepeat(data) | CWatched(data, _, _) => data.len()
@@ -77,7 +78,7 @@ pub trait Label {
 pub fn targets_in[T: Label](self: Code[T], acc: List[string]) -> List[string] {
   match self {
     CSeq(_, first, second) => second.targets_in(first.targets_in(acc)),
-    CCall(to) | CBranch(_, to) | CRip(_, to) | CRel64(to) =>
+    CCall(to) | CBranch(_, to) | CRip(_, to) | CRel64(to) | CAddress(to) =>
       Cons(head: to.key(), tail: acc),
     CWatched(_, too_large, invalid) => Cons(head: too_large.key(), tail: Cons(head: invalid.key(), tail: acc)),
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CRelative(..)
@@ -90,7 +91,7 @@ pub fn has_loop[T](self: Code[T]) -> bool {
     CSeq(_, first, second) => first.has_loop() or second.has_loop(),
     CJumpToBodyStart(_) => true,
     CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..)
-      | CRip(..) | CRel64(_) | CRelative(..) | CSite(..) | CFrameSlot(_) => false
+      | CRip(..) | CRel64(_) | CAddress(_) | CRelative(..) | CSite(..) | CFrameSlot(_) => false
   }
 }
 
@@ -104,7 +105,7 @@ pub fn watch_in[T](self: Code[T], addr: i64, later: List[Watched[T]]) -> List[Wa
   match self {
     CSeq(_, first, second) => first.watch_in(addr, second.watch_in(addr + first.size(), later)),
     CWatched(_, too_large, invalid) => Cons(head: Watched(at: addr, too_large: too_large, invalid: invalid), tail: later),
-    CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_)
+    CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_) | CAddress(_)
       | CRelative(..) | CSite(..) | CJumpToBodyStart(_) | CFrameSlot(_) => later
   }
 }
@@ -114,7 +115,7 @@ test watch_in_gives_each_watched_instruction_its_address_in_order {
   body.watch_in(100, []).map(|w| w.at) == [102, 105]
 }
 
-pub const watched_entry_size = 3 * imm32_size
+pub const watched_entry_size: i64 = 3 * imm32_size
 
 pub fn watch_table[T: Label](self: Layout, found: List[Watched[T]], table_at: i64) -> bytes {
   found.len().imm32() ++ found.map(|w| (w.at - table_at).imm32()
@@ -142,7 +143,20 @@ fn site_disp(self: Map[string, i64], wanted: string) -> i64 {
   }
 }
 
-pub record Layout { table: Map[string, i64], sites: Map[string, i64] }
+pub record Layout { table: Map[string, i64], sites: Map[string, i64], base: i64 }
+
+pub fn addresses_in[T](self: Code[T], addr: i64, later: List[i64]) -> List[i64] {
+  match self {
+    CSeq(_, first, second) => first.addresses_in(addr, second.addresses_in(addr + first.size(), later)),
+    CAddress(_) => Cons(head: addr, tail: later),
+    CEmpty() | CRaw(_) | CData(_) | CRepeat(_) | CWatched(..) | CCall(_) | CBranch(..) | CRip(..) | CRel64(_)
+      | CRelative(..) | CSite(..) | CJumpToBodyStart(_) | CFrameSlot(_) => later
+  }
+}
+test addresses_in_gives_the_place_of_each_address_in_order {
+  let first: Code[string] = CAddress(to: "a");
+  "xy".inline_data[string]().seq3(first, first).addresses_in(100, []) == [102, 110]
+}
 
 pub fn code_pieces[T: Label](self: Layout, body_start: i64, addr: i64, c: Code[T], later: List[bytes])
   -> List[bytes] {
@@ -157,6 +171,7 @@ pub fn code_pieces[T: Label](self: Layout, body_start: i64, addr: i64, c: Code[T
     CRip(prefix, to) => Cons(
       head: prefix ++ (self.table.address_of(to) - (addr + c.size())).imm32(), tail: later),
     CRel64(to) => Cons(head: (self.table.address_of(to) - addr).imm64(), tail: later),
+    CAddress(to) => Cons(head: (self.base + self.table.address_of(to)).imm64(), tail: later),
     CRelative(prefix, distance) => Cons(head: prefix ++ distance.imm32(), tail: later),
     CSite(prefix, site, counter, suffix) => Cons(
       head: prefix ++ (self.sites.site_disp(site) + word_size@std/arch * counter).imm32() ++ suffix,
@@ -171,7 +186,7 @@ fn raw_bytes_of[T](self: Code[T]) -> bytes {
   match self {
     CRaw(data) => data,
     CEmpty() | CData(_) | CRepeat(_) | CWatched(..) | CSeq(..) | CCall(_) | CBranch(..)
-      | CRip(..) | CRel64(_) | CRelative(..) | CSite(..)
+      | CRip(..) | CRel64(_) | CAddress(_) | CRelative(..) | CSite(..)
       | CJumpToBodyStart(_) | CFrameSlot(_) => ""
   }
 }

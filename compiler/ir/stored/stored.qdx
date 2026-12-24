@@ -1,0 +1,405 @@
+union Known { KnNumber(value: i64), KnFloat(bits: i64), KnWide(data: bytes), KnAddress(part: StoredPart@compiler/ir/tree) }
+
+record Seen { known: OrderedMap@std/collections/ordered_map[string, Option[Known]], written: Map[string, bool], gives_fields: bool }
+
+ambient mut stored_blocks: Map[string, StoredBlock@compiler/ir/tree]
+
+fn zeros(count: i64) -> bytes { if count <= 0 { "" } else { raw_alloc(count) } }
+
+fn bytes_in(value: i64, size: i64) -> bytes {
+  let word = value.to_le_bytes();
+  if size <= word.len() { word.slice(0, size) } else { word ++ zeros(size - word.len()) }
+}
+test bytes_in_fills_the_room_after_a_number_with_zeros {
+  bytes_in(258, 2) == "\x02\x01" and bytes_in(1, 16) == "\x01" ++ zeros(15)
+}
+
+fn part_in(self: Known, size: i64) -> StoredPart@compiler/ir/tree {
+  match self {
+    KnNumber(value) | KnFloat(value) => SpData@compiler/ir/tree(data: bytes_in(value, size)),
+    KnWide(data) => SpData@compiler/ir/tree(data: data ++ zeros(size - data.len())),
+    KnAddress(part) => part
+  }
+}
+
+fn size_of(self: StoredPart@compiler/ir/tree) -> i64 {
+  match self {
+    SpData(data) => data.len(),
+    SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => word_size@std/arch
+  }
+}
+
+record Filled { last_first: List[StoredPart@compiler/ir/tree], end: i64 }
+
+fn with_part(self: Filled, at: i64, part: StoredPart@compiler/ir/tree) -> Filled {
+  let gap = at - self.end;
+  let before = if gap == 0 { self.last_first } else { Cons(head: SpData@compiler/ir/tree(data: zeros(gap)), tail: self.last_first) };
+  Filled(last_first: Cons(head: part, tail: before), end: at + part.size_of())
+}
+
+fn join_data(self: List[StoredPart@compiler/ir/tree]) -> List[StoredPart@compiler/ir/tree] {
+  self.fold([], |later, part| match part {
+    SpData(data) => match later {
+      Cons(next, rest) => match next {
+        SpData(more) => Cons(head: SpData@compiler/ir/tree(data: data ++ more), tail: rest),
+        SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => Cons(head: part, tail: later)
+      },
+      Nil() => [part]
+    },
+    SpText(_) | SpBlock(_) | SpFunction(_) | SpClosure(_) => Cons(head: part, tail: later)
+  })
+}
+
+fn keep(self: Filled, size: i64) -> Known {
+  let block = block_of@compiler/ir/tree(self.with_part(size, SpData@compiler/ir/tree(data: "")).last_first.join_data());
+  if not stored_blocks.contains(block.id) { stored_blocks = stored_blocks.with_entry(block.id, block); };
+  KnAddress(part: SpBlock@compiler/ir/tree(id: block.id))
+}
+
+fn find_known(self: Seen, a: Atom@compiler/ir/tree) -> Option[Known] {
+  match a.kind {
+    AInt(value) => Some(value: KnNumber(value: value)),
+    ABool(value) => Some(value: KnNumber(value: if value { 1 } else { 0 })),
+    ABytes(text) => Some(value: KnAddress(part: SpText@compiler/ir/tree(text: text))),
+    AFn(name) => Some(value: KnAddress(part: SpFunction@compiler/ir/tree(name: name))),
+    AVar(name) => self.known.value_of(name).unwrap_or(None())
+  }
+}
+
+fn find_all(self: Seen, atoms: List[Atom@compiler/ir/tree]) -> Option[List[Known]] {
+  match atoms {
+    Nil() => Some(value: []),
+    Cons(head, tail) => {
+      let first = self.find_known(head)?;
+      Some(value: Cons(head: first, tail: self.find_all(tail)?))
+    }
+  }
+}
+
+fn as_number(self: Known) -> Option[i64] {
+  match self {
+    KnNumber(value) => Some(value: value),
+    KnFloat(_) | KnWide(_) | KnAddress(_) => None()
+  }
+}
+
+fn case_number(form: BlockForm@compiler/check/checked, case_index: i64, places: List[FieldPlace@compiler/check/checked], values: List[Known]) -> Option[Known] {
+  match values {
+    Nil() => Some(value: KnNumber(value: case_index)),
+    Cons(only, _) => if form.is_nested() and only.as_number() == None() { Some(value: only) } else {
+      let start: Option[i64] = Some(value: if form.is_nested() { 0 } else { case_index });
+      places.zip_known(values).fold(start, |sum, placed| match sum {
+        Some(done) => placed.value.as_number().map(|n| done + (n << placed.place.offset)),
+        None() => None()
+      }).map(|n| KnNumber(value: n))
+    }
+  }
+}
+
+record PlacedKnown { place: FieldPlace@compiler/check/checked, value: Known }
+
+fn zip_known(self: List[FieldPlace@compiler/check/checked], values: List[Known]) -> List[PlacedKnown] {
+  match self {
+    Nil() => [],
+    Cons(place, later) => match values {
+      Nil() => [],
+      Cons(value, more) => Cons(head: PlacedKnown(place: place, value: value), tail: later.zip_known(more))
+    }
+  }
+}
+
+fn fill_places(places: List[FieldPlace@compiler/check/checked], values: List[Known], start: Filled) -> Filled {
+  places.zip_known(values).sort_by(|p| p.place.offset)
+    .fold(start, |filled, p| filled.with_part(p.place.offset, p.value.part_in(p.place.stored.storage_size())))
+}
+test fill_places_puts_each_field_at_its_place {
+  let places = [FieldPlace@compiler/check/checked(offset: 8, stored: AsWord@compiler/check/checked()), FieldPlace@compiler/check/checked(offset: 6, stored: AsU8@compiler/check/checked())];
+  let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: "\x02"));
+  fill_places(places, [KnNumber(value: -1), KnNumber(value: 7)], start).last_first.join_data()
+    == [SpData@compiler/ir/tree(data: "\x02\x00\x00\x00\x00\x00\x07\x00\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF")]
+}
+
+fn store_make(self: Seen, form: BlockForm@compiler/check/checked, case_index: i64, fields: List[PlacedAtom@compiler/ir/tree]) -> Option[Known] {
+  let values = self.find_all(fields.map(|f| f.value))?;
+  let places = fields.map(|f| f.place);
+  if not form.has_block() { case_number(form, case_index, places, values) }
+  else if fields == [] and not form.is_case() { Some(value: KnNumber(value: 0)) }
+  else {
+    let tag = form.tag_bytes();
+    let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: bytes_in(case_index, tag)));
+    Some(value: fill_places(places, values, start).keep(places.place_size@compiler/check/checked(tag)))
+  }
+}
+
+fn store_vec(self: Seen, elem: Ty@compiler/source, items: List[Atom@compiler/ir/tree]) -> Option[Known] {
+  let values = self.find_all(items)?;
+  let size = elem.item_size@compiler/check/checked();
+  let count = values.len().to_le_bytes();
+  let start = Filled(last_first: [], end: 0).with_part(0, SpData@compiler/ir/tree(data: count ++ count));
+  let filled = values.fold(start, |done, value| done.with_part(done.end, value.part_in(size)));
+  Some(value: filled.keep(filled.end.align_up@compiler/check/checked(word_size@std/arch)))
+}
+
+fn is_vector(self: Known) -> bool {
+  match self {
+    KnFloat(_) | KnWide(_) => true,
+    KnNumber(_) | KnAddress(_) => false
+  }
+}
+
+fn store_closure(self: Seen, label: string, captures: List[Atom@compiler/ir/tree]) -> Option[Known] {
+  let values = self.find_all(captures)?;
+  let places = closure_kinds_places@compiler/check/checked(values.map(|v| v.is_vector()));
+  let start = Filled(last_first: [], end: 0).with_part(0, SpClosure@compiler/ir/tree(name: label));
+  Some(value: fill_places(places, values, start).keep(places.place_size@compiler/check/checked(closure_header_bytes@compiler/check/checked)))
+}
+
+fn lanes(bits: i64, size: i64, room: i64) -> bytes { if room <= 0 { "" } else { bytes_in(bits, size) ++ lanes(bits, size, room - size) } }
+
+fn vector_known(self: Seen, op: SimdOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree]) -> Option[Known] {
+  match op {
+    SoLoadLe(_) => match args {
+      Cons(text, rest) => match text.kind {
+        ABytes(data) => {
+          let at = self.find_all(rest)?.first_number()?;
+          if at >= 0 and at + vector_size <= data.len() { Some(value: KnWide(data: data.slice(at, at + vector_size))) } else { None() }
+        },
+        AInt(_) | ABool(_) | AVar(_) | AFn(_) => None()
+      },
+      Nil() => None()
+    },
+    SoFloat(float_op, kind) => match float_op {
+      FvConstant(bits) => Some(value: KnWide(data: lanes(bits, TFloat@compiler/source(kind: kind).item_size@compiler/check/checked(), vector_size))),
+      FvFromBits() => self.find_all(args)?.first_wide(),
+      FvSplat() | FvToBits() | FvToBytes() | FvLane() | FvAdd() | FvSub() | FvMul() | FvDiv() | FvNeg() | FvSqrt() | FvAbs() | FvMin() | FvMax()
+        | FvRounded(_) | FvMulAdd() | FvCmpeq() | FvCmpgt() | FvEq() | FvNe() => None()
+    },
+    SoSplat(_) | SoToBytes() | SoLane(_) | SoBitcast() | SoAdd(_) | SoSub(_) | SoMul(_) | SoAnd() | SoOr() | SoXor() | SoAndn() | SoNot()
+      | SoShl(_) | SoShr(_) | SoShrZero(_) | SoRor(_) | SoCmpeq(_) | SoCmpgt(_) | SoMovemask() | SoEq() | SoNe() | SoShuffleBytes()
+      | SoUnpackLo32() | SoUnpackHi32() | SoUnpackLo64() | SoUnpackHi64() | SoPermuteLo128() | SoPermuteHi128() => None()
+  }
+}
+
+const vector_size: i64 = 32
+
+fn first_number(self: List[Known]) -> Option[i64] {
+  match self {
+    Cons(head, _) => head.as_number(),
+    Nil() => None()
+  }
+}
+
+fn first_wide(self: List[Known]) -> Option[Known] {
+  match self {
+    Cons(head, _) => if head.is_vector() { Some(value: head) } else { None() },
+    Nil() => None()
+  }
+}
+
+fn joined_words(self: List[Known]) -> Option[Known] {
+  match self {
+    Cons(high, rest) => {
+      let top = high.as_number()?;
+      let low = rest.first_number()?;
+      Some(value: KnWide(data: low.to_le_bytes() ++ top.to_le_bytes()))
+    },
+    Nil() => None()
+  }
+}
+
+fn wide_float(self: Seen, words: List[Atom@compiler/ir/tree]) -> Option[Known] { self.find_all(words)?.joined_words() }
+
+fn store_builtin(self: Seen, which: MachineOp@compiler/check/builtins, args: List[Atom@compiler/ir/tree]) -> Option[Known] {
+  match which {
+    MRaw(op) => match op {
+      RoStoredVec(elem) => self.store_vec(elem, args),
+      RoStored(id) => Some(value: KnAddress(part: SpBlock@compiler/ir/tree(id: id))),
+      RoAlloc() | RoAddr() | RoPeek() | RoPoke() | RoWord() | RoKernelCall() | RoPages() | RoPagesFreed() | RoCounted() | RoArgs() | RoStore()
+        | RoCopy() | RoOffset() | RoNumberOf() | RoPointerAt() | RoStorePointer() | RoPointerWord() => None()
+    },
+    MClosure(label) => self.store_closure(label, args),
+    MFloat(_) =>
+      if which == MFloat@compiler/check/builtins(op: FoFromWords()) { self.wide_float(args) }
+      else { which.float_constant_bits().map(|bits| KnFloat(bits: bits)) },
+    MSimd(op) => self.vector_known(op, args),
+    MVec(op) => if op == VoEmpty@compiler/check/builtins() { self.store_vec(TInt@compiler/source(kind: IkI64@compiler/source()), []) } else { None() },
+    MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MByteAt() | MByteAtUnchecked()
+      | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
+      | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+      | MFunctionAt(..) | MFunctionHashAt(..) | MFnCaseOf(_) | MOpaque(_) => None()
+  }
+}
+
+fn know_value(self: Seen, v: Value@compiler/ir/tree) -> Option[Known] {
+  match v.kind {
+    VAtom(a) => self.find_known(a),
+    VMake(form, case_index, fields) => self.store_make(form, case_index, fields),
+    VBuiltin(which, args) => self.store_builtin(which, args),
+    VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => None()
+  }
+}
+
+fn with_known(self: Value@compiler/ir/tree, known: Known) -> Value@compiler/ir/tree {
+  match known {
+    KnAddress(part) => match part {
+      SpBlock(id) => {
+        let mut stored = self;
+        stored.kind = VBuiltin@compiler/ir/tree(which: MRaw@compiler/check/builtins(op: RoStored(id: id)), args: []);
+        stored
+      },
+      SpData(_) | SpText(_) | SpFunction(_) | SpClosure(_) => self
+    },
+    KnNumber(_) | KnFloat(_) | KnWide(_) => self
+  }
+}
+
+fn store_in(self, w: Seen) -> self using (stored_blocks) derived {
+  self.map_fields(|field| if type_holds[field.type, Value@compiler/ir/tree]() { field.value.store_in(w) } else { field.value })
+}
+
+fn store_in(self: Value@compiler/ir/tree, w: Seen) -> Value@compiler/ir/tree {
+  match self.kind {
+    VMake(..) | VAtom(_) => if w.gives_fields { self } else { self.store_whole(w) },
+    VRegion(body, kept, loose) => {
+      let mut stored = self;
+      stored.kind = VRegion@compiler/ir/tree(body: body.store_in(w.giving_fields(w.gives_fields and loose != [])), kept: kept, loose: loose);
+      stored
+    },
+    VBuiltin(..) => self.store_whole(w),
+    others => derived self.store_in(w)
+  }
+}
+
+fn store_whole(self: Value@compiler/ir/tree, w: Seen) -> Value@compiler/ir/tree { w.know_value(self).map(|known| self.with_known(known)).unwrap_or(self) }
+
+fn store_in(self: Term@compiler/ir/tree, w: Seen) -> Term@compiler/ir/tree { self.steps.store_steps(w, [], self.result) }
+
+fn store_in(self: IrArm@compiler/ir/tree, w: Seen) -> IrArm@compiler/ir/tree {
+  let mut stored = self;
+  stored.body = self.body.store_in(w.forget(self.bound_names()));
+  stored
+}
+
+fn giving_fields(self: Seen, gives: bool) -> Seen {
+  if self.gives_fields == gives { self } else { let mut changed = self; changed.gives_fields = gives; changed }
+}
+
+fn learn(self: Seen, name: string, known: Known) -> Seen {
+  let mut wiser = self;
+  wiser.known = self.known.with_entry(name, Some(value: known));
+  wiser
+}
+
+fn forget(self: Seen, names: List[string]) -> Seen {
+  let known = names.fold(self.known, |left, name| if left.contains(name) { left.with_entry(name, None()) } else { left });
+  let mut changed = self;
+  changed.known = known;
+  changed
+}
+
+fn is_filled_later(self: Value@compiler/ir/tree, name: string, w: Seen) -> bool {
+  match self.kind {
+    VMake(..) => w.written.contains(name),
+    VAtom(_) | VNeg(..) | VNot(_) | VBinary(..) | VCast(..) | VShort(..) | VCompare(..) | VIf(..) | VCall(..) | VCallIndirect(..)
+      | VBuiltin(..) | VBlock(_) | VGet(..) | VRegion(..) | VSwitch(..) => false
+  }
+}
+
+fn know_bound(self: Seen, name: string, bound: Value@compiler/ir/tree) -> Option[Known] {
+  if bound.is_filled_later(name, self) { None() } else { self.know_value(bound) }
+}
+
+fn store_steps(self: List[Step@compiler/ir/tree], w: Seen, done: List[Step@compiler/ir/tree], result: Value@compiler/ir/tree) -> Term@compiler/ir/tree {
+  match self {
+    Nil() => Term@compiler/ir/tree(steps: done.reverse(), result: result.store_in(w)),
+    Cons(head, tail) => match head {
+      StLet(name, made, bound) => match w.know_bound(name, bound) {
+        Some(known) => tail.store_steps(w.learn(name, known), Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: bound.with_known(known)), tail: done), result),
+        None() => {
+          let kept = if bound.is_filled_later(name, w) { bound } else { bound.store_in(w.giving_fields(false)) };
+          tail.store_steps(w.forget([name]), Cons(head: StLet@compiler/ir/tree(name: name, made: made, value: kept), tail: done), result)
+        }
+      },
+      StRun(ran) => tail.store_steps(w, Cons(head: StRun@compiler/ir/tree(value: ran.store_in(w.giving_fields(false))), tail: done), result),
+      StFields(names, vectors, bound) => tail.store_steps(w.forget(names),
+        Cons(head: StFields@compiler/ir/tree(names: names, vectors: vectors, value: bound.store_in(w.giving_fields(true))), tail: done), result)
+    }
+  }
+}
+
+fn names_written(self, found: Map[string, bool]) -> Map[string, bool] derived {
+  self.fold_fields(found, |seen, field| if type_holds[field.type, Value@compiler/ir/tree]() { field.value.names_written(seen) } else { seen })
+}
+
+fn writes_through(self: MachineOp@compiler/check/builtins) -> bool {
+  self == MRaw@compiler/check/builtins(op: RoStore()) or self == MRaw@compiler/check/builtins(op: RoPoke())
+}
+
+fn names_written(self: Value@compiler/ir/tree, found: Map[string, bool]) -> Map[string, bool] {
+  match self.kind {
+    VBinary(_, _, _, left, right) => found.with_name(left).with_name(right),
+    VBuiltin(which, args) => if which.writes_through() { args.fold(found, |seen, a| seen.with_name(a)) } else { found },
+    others => derived self.names_written(found)
+  }
+}
+
+fn with_name(self: Map[string, bool], a: Atom@compiler/ir/tree) -> Map[string, bool] {
+  match a.kind {
+    AVar(name) => self.with_entry(name, true),
+    AInt(_) | ABool(_) | ABytes(_) | AFn(_) => self
+  }
+}
+
+fn may_store(self) -> bool derived {
+  self.fold_fields(false, |seen, field| {
+    if seen { seen } else if type_holds[field.type, Value@compiler/ir/tree]() { field.value.may_store() } else { seen }
+  })
+}
+
+fn may_store(self: Value@compiler/ir/tree) -> bool {
+  match self.kind {
+    VMake(..) => true,
+    VBuiltin(which, _) => match which {
+      MRaw(op) => match op {
+        RoStoredVec(_) => true,
+        RoAlloc() | RoAddr() | RoPeek() | RoPoke() | RoWord() | RoKernelCall() | RoPages() | RoPagesFreed() | RoCounted() | RoArgs() | RoStore()
+          | RoCopy() | RoOffset() | RoNumberOf() | RoPointerAt() | RoStorePointer() | RoPointerWord() | RoStored(_) => false
+      },
+      MClosure(_) => true,
+      MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MFloat(_) | MByte() | MByteAt() | MByteAtUnchecked()
+        | MSlice() | MNoPointer() | MExpect() | MRotateRight(_) | MRotateLeft(_) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MLeadingZeros(_)
+        | MOverflows(..) | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+        | MFunctionAt(..) | MFunctionHashAt(..) | MFnCaseOf(_) | MVec(_) | MSimd(_) | MOpaque(_) => false
+    },
+    others => derived self.may_store()
+  }
+}
+
+fn store_func(self: IrFunc@compiler/ir/tree, gives_fields: bool) -> IrFunc@compiler/ir/tree {
+  if not self.body.may_store() { self }
+  else {
+    let seen = Seen(known: empty_ordered_map@std/collections/ordered_map(), written: self.body.names_written(empty_map()), gives_fields: gives_fields);
+    let mut kept = self;
+    kept.body = self.body.store_in(seen);
+    kept
+  }
+}
+
+fn store_funcs(self: List[IrFunc@compiler/ir/tree], fields: OrderedMap@std/collections/ordered_map[string, i64], done: List[IrFunc@compiler/ir/tree])
+  -> List[IrFunc@compiler/ir/tree] {
+  match self {
+    Nil() => done.reverse(),
+    Cons(head, tail) => {
+      let kept = head.store_func(fields.contains(head.name));
+      tail.store_funcs(fields, Cons(head: kept, tail: done))
+    }
+  }
+}
+
+pub fn store_known_values(self: IrProgram@compiler/ir/tree) -> IrProgram@compiler/ir/tree {
+  with mut stored_blocks = empty_map() {
+    let funcs = self.program_funcs().store_funcs(self.program_fields(), []);
+    self.with_program_stored(funcs, stored_blocks.entries().map(|entry| entry.value))
+  }
+}

@@ -1,11 +1,24 @@
 pub record BuiltImage {
-  code: bytes, symbols: List[Symbol@compiler/binary/symbol], imports: List[Imported@compiler/binary/pe]
+  code: bytes, symbols: List[Symbol@compiler/binary/symbol], imports: List[Imported@compiler/binary/pe], links: List[i64]
+}
+
+fn stored_edge(last: bool) -> CodePart@compiler/destination { CodePart@compiler/destination(to: ToStoredEdge(last: last), body: CEmpty()) }
+
+fn linked_parts(linked: List[CodePart@compiler/destination], links: i64, gap: i64) -> List[CodePart@compiler/destination] {
+  if linked == [] { [] } else {
+    let room = raw_alloc(links * imm32_size@compiler/x86 + gap);
+    Cons(head: CodePart@compiler/destination(to: ToStoredLinks(), body: room.inline_data@compiler/x86()),
+      tail: Cons(head: stored_edge(false), tail: linked ++ [stored_edge(true)]))
+  }
 }
 
 fn program_image(self: Shapes@compiler/check/checked, func_parts: List[CodePart@compiler/destination], root: string,
   target: Target@compiler/target, counting: bool, symbols: bool, layout_seed: Option[i64]) -> BuiltImage {
   let with_bytes = Cons(head: CodePart@compiler/destination(to: ToBytesOrder(), body: bytes_order_code@compiler/runtime/bytes()), tail: func_parts);
-  let funcs = self.region_parts@compiler/runtime/regions(with_bytes).reachable_parts@compiler/link/layout(ToFunction(name: root)).laid_out_funcs@compiler/link/layout(layout_seed);
+  let reached = self.region_parts@compiler/runtime/regions(with_bytes).reachable_parts@compiler/link/layout(ToFunction(name: root)).split_stored@compiler/link/layout();
+  let funcs = reached.code.laid_out_funcs@compiler/link/layout(layout_seed);
+  let link_count = reached.linked.addresses_at@compiler/link/layout(0, None()).len();
+  let gap = target.gap_before_links@compiler/runtime/memory();
   let profiled = funcs.profile_sites@compiler/runtime/profile();
   let runtime = [
     CodePart@compiler/destination(to: ToAlloc(), body: alloc_code@compiler/runtime/memory(target)),
@@ -13,24 +26,27 @@ fn program_image(self: Shapes@compiler/check/checked, func_parts: List[CodePart@
     CodePart(to: ToRuntimeError(), body: runtime_error_code@compiler/runtime/start(target))
   ];
   let stops = (runtime ++ funcs).stops_of@compiler/link/pools();
-  let consts = (runtime ++ funcs).consts_of@compiler/link/pools();
+  let consts = (runtime ++ funcs ++ reached.linked).consts_of@compiler/link/pools();
   let watched = funcs.watch_at@compiler/link/layout(0, None()).len();
   let watched_table = if watched == 0 { [] } else {
     [CodePart@compiler/destination(to: ToWatchedTable(), body: watch_room@compiler/x86(watched).inline_data@compiler/x86())]
   };
   let parts = Cons(head: CodePart@compiler/destination(to: ToEntry(),
-      body: root.entry_code@compiler/runtime(target, profiled.sites, counting, watched > 0)),
+      body: root.entry_code@compiler/runtime(target, profiled.sites, counting, watched > 0, link_count)),
     tail: count_if@compiler/link/count(counting, runtime)
       ++ report_parts@compiler/runtime/profile(target, profiled.count > 0 or counting,
-        count_if@compiler/link/count(counting, funcs ++ stops)) ++ watched_table ++ consts);
+        count_if@compiler/link/count(counting, funcs ++ stops)) ++ watched_table ++ consts
+      ++ reached.whole ++ linked_parts(reached.linked, link_count, gap));
   let imports = parts.imports_of@compiler/destination();
   let placed = import_addresses@compiler/binary(target, imports).entries().fold(empty_map(),
     |table, slot| table.with_entry(ToImport@compiler/destination(function: slot.key).key@compiler/x86(), slot.value));
-  let laid = Layout@compiler/x86(table: parts.addresses@compiler/link/layout(0, placed, layout_seed), sites: profiled.site_disps());
-  BuiltImage(
-    code: laid.parts_pieces@compiler/link/layout(laid.add_watch_table@compiler/link/layout(parts, layout_seed), 0, layout_seed).join(""),
+  let laid = Layout@compiler/x86(table: parts.addresses@compiler/link/layout(0, placed, layout_seed), sites: profiled.site_disps(),
+    base: code_base@compiler/binary(target, imports));
+  let links = parts.addresses_at@compiler/link/layout(0, layout_seed);
+  let filled = laid.add_watch_table@compiler/link/layout(parts, layout_seed).add_link_table@compiler/link/layout(links, gap);
+  BuiltImage(code: laid.parts_pieces@compiler/link/layout(filled, 0, layout_seed).join(""),
     symbols: if symbols { parts.symbols_of@compiler/link/layout(0, layout_seed) } else { [] },
-    imports: imports)
+    imports: imports, links: links)
 }
 
 pub fn emit_program(self: IrProgram@compiler/ir/tree, target: Target@compiler/target, profile: bool,

@@ -1,4 +1,4 @@
-const written_mark = "%code"
+const written_mark: string = "%code"
 
 ambient mut names_written: i64
 
@@ -85,7 +85,7 @@ fn write_open(self: OpenClosure, call: ClosureCall@compiler/check/mono) -> List[
 
 fn write(self, run: Running, env: OrderedMap@std/collections/ordered_map[string, Value]) -> self
   using (names_written, types_written, closures_written, copied, locals, returned, given_back, ambients_bound, saved_call, call_depth, next_saved_depth,
-    gave_up, calls_left) derived {
+    gave_up, calls_left, constants_open) derived {
   self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.write(run, env) } else { field.value })
 }
 
@@ -102,7 +102,7 @@ fn write(self: Expr@compiler/check/checked, run: Running, env: OrderedMap@std/co
       updated.kind = KMutArg(name: if is_ambient { name } else { run.name_here(name) }, is_ambient: is_ambient, type: type);
       updated
     },
-    KCall(name, type_args, args) => {
+    KCall(name, type_args, args) => if run.constants.contains(name) { run.put_constant(self.at, name) } else {
       run.copy_func(self.at, name, type_args);
       let mut updated = self;
       updated.kind = KCall(name: name, type_args: type_args, args: args.write(run, env));
@@ -191,18 +191,62 @@ fn put_fields(self: Running, at: Pos@compiler/source, values: List[Value], types
   }
 }
 
+fn put_items(self: Running, at: Pos@compiler/source, items: List[Value], elem: Ty@compiler/source) -> List[Expr@compiler/check/checked] {
+  match items {
+    Nil() => [],
+    Cons(head, tail) => {
+      let first = self.put_in(at, head, elem);
+      Cons(head: first, tail: self.put_items(at, tail, elem))
+    }
+  }
+}
+
 fn put_vec(self: Running, at: Pos@compiler/source, items: VecItems, made: Ty@compiler/source) -> ExprKind@compiler/check/checked {
   match made {
-    TVec(elem) => {
-      let call: fn(VecOp@compiler/check/builtins, List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked = |op, args|
-        Expr@compiler/check/checked(at: at, kind: KBuiltin(which: MVec@compiler/check/builtins(op: op), args: args));
-      let room = call(VoWithCapacity@compiler/check/builtins(elem: elem),
-        [Expr@compiler/check/checked(at: at, kind: KInt(value: items.length))]);
-      items.in_order().fold(room, |made_so_far, item| call(VoPushed@compiler/check/builtins(elem: elem), [made_so_far, self.put_in(at, item, elem)])).kind
-    },
+    TVec(elem) =>
+      if items.length == 0 { KBuiltin(which: MVec@compiler/check/builtins(op: VoEmpty()), args: []) }
+      else { KBuiltin(which: MRaw@compiler/check/builtins(op: RoStoredVec(elem: elem)), args: self.put_items(at, items.in_order(), elem)) },
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..) | TPolyFn(..)
       | TRecord(..) | TUnion(..) | TTuple(_) | TSimd(_) => panic("a vec is put where another type is needed")
   }
+}
+
+fn put_captures(self: Running, at: Pos@compiler/source, names: List[string], types: List[Ty@compiler/source], values: List[Value])
+  -> List[Captured@compiler/check/checked] {
+  match values {
+    Nil() => [],
+    Cons(value, later) => match names {
+      Nil() => panic("a function lost the name of a captured value"),
+      Cons(name, more_names) => match types {
+        Nil() => panic("a function lost the type of a captured value"),
+        Cons(type, more_types) => Cons(head: Captured@compiler/check/checked(name: name, type: type, value: self.put_in(at, value, type)),
+          tail: self.put_captures(at, more_names, more_types, later))
+      }
+    }
+  }
+}
+
+fn put_function(self: Running, at: Pos@compiler/source, label: string, type_args: List[Ty@compiler/source], captures: List[Value], made: Ty@compiler/source)
+  -> ExprKind@compiler/check/checked {
+  let held = if captures == [] { [] } else {
+    let called = match self.find_func(label) {
+      Some(found) => found,
+      None() => copied.growth.find_written(label).unwrap()
+    };
+    let own = called.params.len() - captures.len();
+    self.put_captures(at, called.params.items_after(own), called.concrete_param_types().items_after(own), captures)
+  };
+  KFn(name: label, type_args: type_args, fn_type: made, captures: held)
+}
+
+fn items_after[T](self: List[T], count: i64) -> List[T] {
+  match self {
+    Nil() => [],
+    Cons(_, tail) => if count == 0 { self } else { tail.items_after(count - 1) }
+  }
+}
+test items_after_leaves_out_the_first_ones {
+  [1, 2, 3].items_after(2) == [3] and [1].items_after(0) == [1] and [1].items_after(1) == []
 }
 
 fn put_in(self: Running, at: Pos@compiler/source, held: Value, made: Ty@compiler/source) -> Expr@compiler/check/checked {
@@ -222,7 +266,8 @@ fn put_in(self: Running, at: Pos@compiler/source, held: Value, made: Ty@compiler
       KBuiltin(which: MFloat@compiler/check/builtins(op: FoFromWords()),
         args: fields.map(|f| Expr@compiler/check/checked(at: at, kind: KInt(value: [f].number_at(0)))))
     } else { KMake(of: made, case_index: tag, fields: self.put_fields(at, fields, self.field_types(made, tag), 0)) },
-    VPointer(..) | VFunction(..) => self.cannot_go_on(at, "'$' was given a value that cannot be written out")
+    VFunction(label, type_args, captures, _) => self.put_function(at, label, type_args, captures, made),
+    VPointer(..) => self.cannot_go_on(at, "an address means nothing outside the compiler")
   };
   let place = match held {
     VCode(piece) => piece.at,

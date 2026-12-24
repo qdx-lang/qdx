@@ -33,7 +33,7 @@ fn main() -> i64 { cube(2) }
 
 Every name belongs to the stage that made it. In `power_code`, `exponent` is a name of the compiler, so the program sees it only through `$exponent`. In `cube`, `n` is a name of the program, so the compiler can only pass it on as `code { n }`. Types, constants and `const` parameters belong to both.
 
-- **What `$` takes** is code, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it.
+- **What `$` takes** is code, or a value made of numbers, `bool`, `char`, `string`, `bytes`, vectors and functions, and records, unions, tuples, lists, `Vec`s and maps of these. A value becomes the code that makes it, and is stored once in the executable where it would otherwise take heap. A `pointer` is refused, since an address in the compiler means nothing in the program.
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in. A name bound in a block never meets one of the caller.
 - **A `const fn` calls only `const fn`s**, and it has no `extern` functions, input or output. The same source therefore gives the same program on every machine.

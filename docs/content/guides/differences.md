@@ -67,7 +67,7 @@ fn main() -> i64 {
 qdx has no comment syntax (`//`, `#` or `/* */`). Use descriptive names instead, and turn any number that needs explaining into a [constant]({{< relref "/language/functions#constants" >}}) or a function.
 
 ```qdx
-const points_for_a_double = 2
+const points_for_a_double: i64 = 2
 
 fn main() -> i64 { 6 * points_for_a_double }
 ```
@@ -248,7 +248,7 @@ Return a [tuple]({{< relref "/language/types#tuples" >}}), as in `-> (i64, strin
 There are no global variables. A fixed value known when the program is compiled is declared with `const`, as described under [constants]({{< relref "/language/functions#constants" >}}). A value that changes during a run is passed as a parameter, or declared as an [ambient]({{< relref "/language/ambients" >}}) when many calls in a row need it, which the compiler then passes for you.
 
 ```qdx
-const dice_sides = 6
+const dice_sides: i64 = 6
 
 fn main() -> i64 { dice_sides * 2 }
 ```

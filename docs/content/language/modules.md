@@ -68,10 +68,10 @@ A `target os` block declares what differs between the operating systems the comp
 ```qdx
 target os {
   linux => {
-    const path_separator = "/"
+    const path_separator: string = "/"
   },
   windows => {
-    const path_separator = "\\"
+    const path_separator: string = "\\"
   }
 }
 
@@ -101,7 +101,7 @@ target os {
       fn NtClose(handle: i64) -> u32 using (io)
     }
 
-    const status_invalid_handle = 0xC0000008
+    const status_invalid_handle: i64 = 0xC0000008
 
     fn closes_nothing() -> bool using (io) { NtClose(0) == u32(status_invalid_handle) }
   }

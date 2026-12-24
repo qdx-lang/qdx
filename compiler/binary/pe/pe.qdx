@@ -4,15 +4,17 @@ pub fn import_addresses(self: List[Imported]) -> Map[Imported, i64] {
   libraries.slot_addresses(imports_address + layout.addresses_at - layout.code_address(), empty_map())
 }
 
-const entry_at = optional_header_at + 16
+pub fn code_base(self: List[Imported]) -> i64 { image_base + self.by_library().layout_of().code_address() }
 
-const os_version_at = optional_header_at + 40
+const entry_at: i64 = optional_header_at + 16
 
-const subsystem_version_at = optional_header_at + 48
+const os_version_at: i64 = optional_header_at + 40
 
-const first_thunk_at = 16
+const subsystem_version_at: i64 = optional_header_at + 48
 
-const read_only_data = contains_initialized_data | memory_read
+const first_thunk_at: i64 = 16
+
+const read_only_data: i64 = contains_initialized_data | memory_read
 
 fn exit_import() -> Imported { Imported(library: "ntdll.dll", name: "NtTerminateProcess") }
 
@@ -39,7 +41,7 @@ fn number_of(self: List[Section], name: string) -> i64 {
   }
 }
 
-pub fn pe_image(self: bytes, imports: List[Imported], resources: List[Resource],
+pub fn pe_image(self: bytes, links: List[i64], imports: List[Imported], resources: List[Resource],
   package: Option[string], database_name: Option[string]) -> PeFile {
   let libraries = imports.by_library();
   let layout = libraries.layout_of();
@@ -56,7 +58,8 @@ pub fn pe_image(self: bytes, imports: List[Imported], resources: List[Resource],
   let codeview_at = repro_at + repro_data_size;
   let config_section = resource_section.next_section(".rdata", codeview_at + codeview.len(), read_only_data);
   let data_section = config_section.next_section(".data", cookie_size, read_only_data | memory_write);
-  let relocation_section = data_section.next_section(".reloc", cookie_relocations_size, read_only_data | memory_discardable);
+  let relocations = links.map(|at| code_section.address + at).link_relocations() ++ cookie_relocations(config_section.address);
+  let relocation_section = data_section.next_section(".reloc", relocations.len(), read_only_data | memory_discardable);
   let package_text = match package {
     None() => "",
     Some(json) => json.to_bytes() ++ "\x00"
@@ -67,7 +70,7 @@ pub fn pe_image(self: bytes, imports: List[Imported], resources: List[Resource],
     ++ package_sections;
   let directories = [DataDirectory(index: import_directory, address: imports_address, size: layout.addresses_at),
     DataDirectory(index: resource_directory, address: resources_address, size: resource_table.len()),
-    DataDirectory(index: base_relocation_directory, address: relocation_section.address, size: cookie_relocations_size),
+    DataDirectory(index: base_relocation_directory, address: relocation_section.address, size: relocations.len()),
     DataDirectory(index: debug_directory, address: config_section.address + debug_entry_at,
       size: debug_entries * debug_entry_size),
     DataDirectory(index: load_config_directory, address: config_section.address, size: load_config_size),
@@ -83,7 +86,7 @@ pub fn pe_image(self: bytes, imports: List[Imported], resources: List[Resource],
       ++ debug_entry(repro_type, repro_data_size, config_section.address + repro_at, config_section.file_at + repro_at)
       ++ repro_data() ++ codeview).pad_to(file_alignment)
     ++ cookie_data().pad_to(file_alignment)
-    ++ cookie_relocations(config_section.address).pad_to(file_alignment)
+    ++ relocations.pad_to(file_alignment)
     ++ package_text.pad_to(file_alignment))
     .seal(SealPlaces(entries_at: config_section.file_at + debug_entry_at, entries: debug_entries,
       hash_at: config_section.file_at + repro_at + hash_length_size, guid_at: database_name.map(|_| guid_at)));
@@ -92,7 +95,7 @@ pub fn pe_image(self: bytes, imports: List[Imported], resources: List[Resource],
     code_section: sections.number_of(code_section.name))))
 }
 test pe_image_states_the_target_s_windows_release_where_windows_reads_it {
-  let img = "\xC3".pe_image([exit_import()], [], None(), None()).image;
+  let img = "\xC3".pe_image([], [exit_import()], [], None(), None()).image;
   let major = windows_minimum_major@compiler/target;
   let minor = windows_minimum_minor@compiler/target;
   i64(img.u16_le_at(os_version_at)) == major and i64(img.u16_le_at(os_version_at + 2)) == minor
@@ -102,7 +105,7 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
   let one = Imported(library: "a.dll", name: "One");
   let two = Imported(library: "a.dll", name: "Two");
   let functions = [one, two, exit_import()];
-  let img = "\xC3".pe_image(functions, [], None(), None()).image;
+  let img = "\xC3".pe_image([], functions, [], None(), None()).image;
   let code_at = i64(img.u32_le_at(entry_at));
   let directory_at = headers_size.round_up(file_alignment);
   let first_library_slots = i64(img.u32_le_at(directory_at + first_thunk_at));
@@ -114,8 +117,8 @@ test pe_image_starts_at_the_code_and_calls_through_the_slots_windows_fills {
     and slot_of(exit_import()) == second_library_slots
 }
 test pe_image_hands_the_database_the_guid_and_stamp_the_image_carries {
-  let file = "\xC3".pe_image([exit_import()], [], None(), Some(value: "app.pdb"));
-  let plain = "\xC3".pe_image([exit_import()], [], None(), None());
+  let file = "\xC3".pe_image([], [exit_import()], [], None(), Some(value: "app.pdb"));
+  let plain = "\xC3".pe_image([], [exit_import()], [], None(), None());
   let link = file.database.unwrap_or(DatabaseLink(guid: "", age: 0, stamp: 0, section_table: "", code_section: 1));
   let code_header_at = (link.code_section - 1) * section_header_size;
   file.database != None()

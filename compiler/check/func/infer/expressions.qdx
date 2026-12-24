@@ -1,4 +1,4 @@
-const shadowing_mark = "%m"
+const shadowing_mark: string = "%m"
 
 pub record TypedBlock { type: Itype@compiler/check/context, value: PBlock@compiler/check/context, state: Solver@compiler/check/context }
 
@@ -247,6 +247,24 @@ fn type_unary_op(self: Context@compiler/check/context, env: OrderedMap@std/colle
   }
 }
 
+fn type_constant(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, type: Ty@compiler/source, st: Solver@compiler/check/context)
+  -> Typed@compiler/check/context {
+  if not self.stage.in_compiler and self.holds_code(type) {
+    fail@compiler/report(e.at, name.shown_constant@compiler/check/context() ++ " has the type '" ++ type.type_name()
+      ++ "', which exists only in the compiler, so it is used inside a '$'")
+  };
+  Typed@compiler/check/context(type: type.to_itype(), value: e.p_rebuilt(PeConstant(name: name)), state: st)
+}
+
+fn value_declared(self: Context@compiler/check/context, e: Expr@compiler/source, name: string, st: Solver@compiler/check/context)
+  -> Option[Typed@compiler/check/context] {
+  match self.constants.value_of(name) {
+    Some(type) => Some(value: self.type_constant(e, name, type, st)),
+    None() => self.find_ambient(name).map(|decl|
+      Typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(PeAmbient(name: decl.name)), state: st))
+  }
+}
+
 pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source,
   expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   match e.kind {
@@ -265,8 +283,8 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
       ++ "' is written only as the argument of a call whose parameter is '&mut'"),
     EVar(name) => match env.value_of(name) {
       Some(value) => Typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(PeVar(name: self.written_local(name))), state: st),
-      None() => match self.find_ambient(name) {
-        Some(decl) => Typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(PeAmbient(name: decl.name)), state: st),
+      None() => match self.value_declared(e, name, st) {
+        Some(held) => held,
         None() => self.type_fn_value(e, name, [], expected, st)
       }
     },
@@ -321,16 +339,11 @@ pub fn type_expr(self: Context@compiler/check/context, env: OrderedMap@std/colle
                   Typed@compiler/check/context(type: st.resolve(local_ty), value: e.p_rebuilt(PeVar(name: name)), state: st),
                   args, st)
               },
-            None() => match self.find_ambient(name) {
-              Some(decl) =>
+            None() => match self.value_declared(e, name, st) {
+              Some(held) =>
                 if type_args.len() != 0 {
-                  fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
-                    ++ "' is an ambient value and takes no type arguments")
-                } else {
-                  self.finish_indirect_call(env, e,
-                    Typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(PeAmbient(name: decl.name)), state: st),
-                    args, st)
-                },
+                  fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source() ++ "' is a value and takes no type arguments")
+                } else { self.finish_indirect_call(env, e, held, args, st) },
               None() =>
                 if self.is_shape_call(name) { self.type_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st) }
                 else { self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, dotted, expected, None(), st) }
@@ -432,7 +445,9 @@ fn type_assign(self: Context@compiler/check/context, env: OrderedMap@std/collect
             ++ "'. Declare it with 'ambient mut'")
         },
       None() =>
-        st.type_error(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'")
+        if self.constants.contains(name) {
+          st.type_error(e.at, "cannot assign to " ++ name.shown_constant@compiler/check/context() ++ ", since a constant never changes")
+        } else { st.type_error(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'") }
     }
   }
 }
@@ -1002,7 +1017,7 @@ fn compare_alike(self: Typed@compiler/check/context) -> Option[ComparedSides] {
         }
       }
     },
-    PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeVar(_) | PeNeg(..) | PeComplement(..)
+    PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeVar(_) | PeConstant(_) | PeNeg(..) | PeComplement(..)
       | PeNot(_) | PeBinary(..) | PeCast(..) | PeCompare(..) | PeIf(..)
       | PeFn(..) | PeClosure(..) | PeCallIndirect(..) | PeCallPoly(..)
       | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
@@ -1188,7 +1203,7 @@ fn binds_name(self: LetPattern@compiler/source, target: string) -> bool {
 fn plain_var_name(self: PExprKind@compiler/check/context) -> Option[string] {
   match self {
     PeVar(name) => Some(value: name),
-    PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeFn(..)
+    PeInt(..) | PeFloat(..) | PeBool(_) | PeBytes(..) | PeChar(..) | PeConstant(_) | PeFn(..)
       | PeClosure(..) | PeNeg(..) | PeComplement(..) | PeNot(_) | PeBinary(..)
       | PeCast(..) | PeCompare(..) | PeIf(..) | PeCall(..)
       | PeCallIndirect(..) | PeCallPoly(..) | PeMake(..) | PeBlock(..) | PeGet(..) | PeRegion(..)
@@ -1331,8 +1346,6 @@ fn check_annotation_written(self: Context@compiler/check/context, at: Pos@compil
     Some(value) => { let mut updated = st; updated.errors = self.check_type_written(at, value, st.errors); updated }
   }
 }
-
-pub const embed_function = "embed"
 
 fn list_type(self: Map[string, Symbol@compiler/check/context], candidates: List[string]) -> string {
   match candidates {

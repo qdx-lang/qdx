@@ -1,17 +1,4 @@
-fn has_put(self) -> bool derived {
-  self.fold_fields(false, |seen, field| {
-    if seen { seen } else if type_holds[field.type, Expr@compiler/check/checked]() { field.value.has_put() } else { seen }
-  })
-}
-
-fn has_put(self: Expr@compiler/check/checked) -> bool {
-  match self.kind {
-    KPut(..) => true,
-    others => derived self.has_put()
-  }
-}
-
-fn run_puts(self, run: Running) -> self using (names_written, types_written, closures_written, copied) derived {
+fn run_puts(self, run: Running) -> self using (names_written, types_written, closures_written, copied, constants_open) derived {
   self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.run_puts(run) } else { field.value })
 }
 
@@ -25,40 +12,51 @@ fn run_puts(self: Expr@compiler/check/checked, run: Running) -> Expr@compiler/ch
         here.put_in(self.at, here.evaluate(empty_ordered_map@std/collections/ordered_map(), value), made)
       }
     },
+    KCall(name, type_args, args) =>
+      if run.constants.contains(name) { run.put_constant(self.at, name) }
+      else { self.with_kind(KCall(name: name, type_args: type_args, args: args.run_puts(run))) },
     others => derived self.run_puts(run)
   }
 }
 
-fn start_running(funcs: Map[string, Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, written: Func@compiler/check/checked,
-  called_at: Option[Pos@compiler/source]) -> Running {
-  Running(funcs: funcs, shapes: shapes, place: written.body.result.at, called_at: called_at, owner: written,
-    names: empty_ordered_map@std/collections/ordered_map(), writes_for: written.name, asker: written.name.module_of_label(), early: false)
+pub record CompilerParts {
+  types: List[string], passing: Map[string, List[Passing@compiler/source]], constants: Map[string, Ty@compiler/source], wanted: List[string],
+  read_file: fn(Pos@compiler/source, string) -> EmbeddedFile@compiler/check/context
 }
 
-fn run_macros(self: PlacedFunc, funcs: Map[string, Func@compiler/check/checked], shapes: Shapes@compiler/check/checked) -> List[PlacedFunc] {
-  let written = self.func;
-  let run = start_running(funcs, shapes, written, self.place);
+record Finishing {
+  funcs: Map[string, Func@compiler/check/checked], parts: CompilerParts, shapes: Shapes@compiler/check/checked,
+  compiler_only: Map[string, bool], labels: Map[string, string], done: List[Func@compiler/check/checked]
+}
+
+pub record Finished {
+  funcs: List[Func@compiler/check/checked], growth: Option[Growth@compiler/check/mono], texts: Map[string, bytes], embeds: List[string]
+}
+
+fn start_running(self: Finishing, written: Func@compiler/check/checked, called_at: Option[Pos@compiler/source]) -> Running {
+  Running(funcs: self.funcs, shapes: self.shapes, place: written.body.result.at, called_at: called_at, owner: written,
+    names: empty_ordered_map@std/collections/ordered_map(), writes_for: written.name, asker: written.name.module_of_label(), early: false,
+    constants: self.parts.constants, constant: "", read_file: self.parts.read_file)
+}
+
+fn run_macros(self: Finishing, placed: PlacedFunc) -> List[PlacedFunc] {
+  let written = placed.func;
+  let run = self.start_running(written, placed.place);
   with mut names_written = 0, mut types_written = written.assigned_types, mut closures_written = [] {
     let body = written.body.run_puts(run);
     body.check_scope(written.params, 0);
     let mut updated = written;
     updated.body = body;
     updated.assigned_types = types_written;
-    Cons(head: updated, tail: closures_written).map(|f| PlacedFunc(func: f, place: self.place))
+    Cons(head: updated, tail: closures_written).map(|f| PlacedFunc(func: f, place: placed.place))
   }
 }
-
-record Finishing {
-  funcs: Map[string, Func@compiler/check/checked], passing: Map[string, List[Passing@compiler/source]], shapes: Shapes@compiler/check/checked,
-  compiler_types: List[string], compiler_only: Map[string, bool], labels: Map[string, string], done: List[Func@compiler/check/checked]
-}
-
-pub record Finished { funcs: List[Func@compiler/check/checked], growth: Option[Growth@compiler/check/mono] }
 
 fn add_funcs(self: Finishing, funcs: List[Func@compiler/check/checked]) -> Finishing {
   let mut updated = self;
   updated.funcs = funcs.fold(self.funcs, |all, f| all.with_entry(f.name, f));
-  let working = funcs.filter(|f| f.handles_code(self.compiler_types)).fold(self.compiler_only, |names, f| names.with_entry(f.name, true));
+  let working = funcs.filter(|f| self.parts.constants.contains(f.name) or f.handles_code(self.parts.types))
+    .fold(self.compiler_only, |names, f| names.with_entry(f.name, true));
   updated.compiler_only = working.with_unfinished_closures(updated.funcs, funcs.fold(copied.in_code, |found, f| f.body.closures_in_code(false, found)));
   updated
 }
@@ -71,7 +69,7 @@ fn run_all(self: Finishing, waiting: List[PlacedFunc]) -> List[PlacedFunc] {
   match waiting {
     Nil() => [],
     Cons(head, tail) => {
-      let first = if head.func.body.has_put() { head.run_macros(self.funcs, self.shapes) } else { [head] };
+      let first = if head.func.body.has_work(self.parts.constants) { self.run_macros(head) } else { [head] };
       first ++ self.run_all(tail)
     }
   }
@@ -132,17 +130,35 @@ fn finish_round(self: Finishing, waiting: List[PlacedFunc]) -> Finishing {
   }
 }
 
-pub fn finish_funcs(self: List[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, compiler_types: List[string],
-  passing: Map[string, List[Passing@compiler/source]], growth: Growth@compiler/check/mono) -> Finished {
-  if passing.len() == 0 and not self.any(|f| f.body.has_put() or f.handles_code(compiler_types)) and not self.keeps_type_params@compiler/check/mono() {
-    Finished(funcs: self, growth: None())
+fn read_wanted(self: Finishing, wanted: List[string], texts: Map[string, bytes]) -> Map[string, bytes] {
+  match wanted {
+    Nil() => texts,
+    Cons(name, later) => {
+      let held = with mut names_written = 0, mut types_written = empty_map(), mut closures_written = [] {
+        self.start_running(self.funcs.value_of(name).unwrap(), None()).read_constant(name)
+      };
+      self.read_wanted(later, match held.as_bytes() {
+        Some(text) => texts.with_entry(name, text),
+        None() => texts
+      })
+    }
   }
+}
+
+fn needs_finishing(self: List[Func@compiler/check/checked], parts: CompilerParts) -> bool {
+  parts.passing.len() != 0 or parts.wanted != [] or self.any(|f| f.body.has_work(parts.constants) or f.handles_code(parts.types))
+    or self.keeps_type_params@compiler/check/mono()
+}
+
+pub fn finish_funcs(self: List[Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, parts: CompilerParts,
+  growth: Growth@compiler/check/mono) -> Finished {
+  if not self.needs_finishing(parts) { Finished(funcs: self, growth: None(), texts: empty_map(), embeds: []) }
   else {
-    with mut copied = start_copying(growth) {
-      let start = Finishing(funcs: empty_map(), passing: passing, shapes: shapes, compiler_types: compiler_types, compiler_only: empty_map(),
-        labels: empty_map(), done: []).add_funcs(self);
+    with mut copied = start_copying(growth), constants_open = [] {
+      let start = Finishing(funcs: empty_map(), parts: parts, shapes: shapes, compiler_only: empty_map(), labels: empty_map(), done: []).add_funcs(self);
       let last = start.finish_round(start.wait_for(self));
-      Finished(funcs: last.done.without_compiler_only(last.compiler_only), growth: Some(value: copied.growth))
+      let texts = last.read_wanted(parts.wanted, empty_map());
+      Finished(funcs: last.done.without_compiler_only(last.compiler_only), growth: Some(value: copied.growth), texts: texts, embeds: copied.embeds)
     }
   }
 }

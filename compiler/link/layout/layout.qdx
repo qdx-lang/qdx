@@ -49,7 +49,8 @@ pub fn seed_extra_padding(self: Destination@compiler/destination, layout_seed: O
 
 pub fn part_padding_before(self: CodePart@compiler/destination, addr: i64, layout_seed: Option[i64]) -> i64 {
   match self.to {
-    ToFnDesc(_) | ToFnTable(..) => (word_size@std/arch - addr % word_size@std/arch) % word_size@std/arch,
+    ToFnDesc(_) | ToFnTable(..) | ToStored(_) | ToStoredEdge(_) | ToStoredLinks() =>
+      (word_size@std/arch - addr % word_size@std/arch) % word_size@std/arch,
     ToConst(data) => {
       let align = if data.len() == 32 { 32 } else { word_size@std/arch };
       (align - addr % align) % align
@@ -66,7 +67,7 @@ pub fn part_padding_before(self: CodePart@compiler/destination, addr: i64, layou
   }
 }
 
-pub const padding_byte = "\xCC"
+pub const padding_byte: bytes = "\xCC"
 
 pub fn padding(count: i64) -> bytes { if count == 0 { "" } else { padding_byte ++ padding(count - 1) } }
 
@@ -101,6 +102,42 @@ pub fn add_watch_table(self: Layout@compiler/x86, parts: List[CodePart@compiler/
         else { part })
     }
   }
+}
+
+pub fn addresses_at(self: List[CodePart@compiler/destination], addr: i64, layout_seed: Option[i64]) -> List[i64] {
+  match self {
+    Nil() => [],
+    Cons(head, tail) => {
+      let start = addr + head.part_padding_before(addr, layout_seed);
+      head.body.addresses_in(start, tail.addresses_at(start + head.body.size(), layout_seed))
+    }
+  }
+}
+
+pub fn link_table(links: List[i64], gap: i64) -> bytes { links.map(|at| at.imm32@compiler/x86()).join("") ++ raw_alloc(gap) }
+
+pub fn add_link_table(self: List[CodePart@compiler/destination], links: List[i64], gap: i64) -> List[CodePart@compiler/destination] {
+  if links == [] { self } else {
+    self.map(|part| if part.to != ToStoredLinks@compiler/destination() { part }
+      else { let mut updated = part; updated.body = link_table(links, gap).inline_data@compiler/x86(); updated })
+  }
+}
+
+pub record SplitParts { code: List[CodePart@compiler/destination], whole: List[CodePart@compiler/destination], linked: List[CodePart@compiler/destination] }
+
+fn is_stored(self: Destination@compiler/destination) -> bool {
+  match self {
+    ToStored(_) => true,
+    ToEntry() | ToAlloc() | ToNewBytes() | ToRuntimeError() | ToFunction(_) | ToFnDesc(_) | ToFnEntry(_) | ToFnTable(..) | ToClosureScan(_)
+      | ToCopy(_) | ToScan(_) | ToEvacuate() | ToWriteText() | ToWriteNumber() | ToBytesOrder() | ToStop(_) | ToConst(_) | ToImport(_)
+      | ToWatchedTable() | ToStoredEdge(_) | ToStoredLinks() => false
+  }
+}
+
+pub fn split_stored(self: List[CodePart@compiler/destination]) -> SplitParts {
+  let stored = self.filter(|p| p.to.is_stored());
+  SplitParts(code: self.filter(|p| not p.to.is_stored()), whole: stored.filter(|p| p.body.addresses_in(0, []) == []),
+    linked: stored.filter(|p| p.body.addresses_in(0, []) != []))
 }
 
 pub fn symbols_of(self: List[CodePart@compiler/destination], addr: i64, layout_seed: Option[i64]) -> List[Symbol@compiler/binary/symbol] {

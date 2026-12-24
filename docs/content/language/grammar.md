@@ -40,7 +40,7 @@ address     = "@" segment { "/" segment } ;
 segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
 type-reference = type-name [ address ] ;
-constant    = "const" name "=" expression ;
+constant    = "const" name ":" type "=" expression ;
 ambient     = "ambient" [ "mut" ] name ":" type ;
 using       = "using" "(" reference { "," reference } ")" ;
 function    = [ "const" ] "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
