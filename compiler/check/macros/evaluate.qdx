@@ -61,7 +61,7 @@ fn is_true(self: value) -> bool {
       some(_) => false,
       none() => panic("a condition in a macro is not a bool")
     },
-    v_int(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a condition in a macro is not a bool")
+    v_int(_) | v_bytes(_) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a condition in a macro is not a bool")
   }
 }
 
@@ -160,7 +160,7 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
         none() =>
           if which == m_stop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
           else {
-            match self.evaluate_builtin(e.at, which, given) {
+            match evaluate_builtin(which, given) {
               some(result) => result,
               none() => self.cannot_go_on(e.at, if which.runs_in_compiler() { no_result } else { "this operation does not run in the compiler" })
             }
@@ -182,7 +182,7 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
           give_back(args, given_back);
           result
         },
-        v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_code(_) => unit_value()
+        v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_vec(_) | v_pointer(..) | v_code(_) => unit_value()
       }
     },
     k_fn(name, type_args, _, captures) =>
@@ -200,7 +200,7 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
             });
             unit_value()
           },
-        v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => unit_value()
+        v_int(_) | v_bool(_) | v_bytes(_) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => unit_value()
       }
     },
     k_code(body, made) => v_code(piece: self.write_code(env, e.at, body, made)),
@@ -223,18 +223,31 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
 
 const no_result = "this has no result for the values it is given"
 
-fn evaluate_builtin(self: running, at: pos@compiler/source, which: machine_op@compiler/check/builtins, given: list[value]) -> option[value] {
+fn evaluate_builtin(which: machine_op@compiler/check/builtins, given: list[value]) -> option[value] {
   match which {
     m_float(op) => evaluate_float(op, given),
+    m_vec(op) => evaluate_vec(op, given),
+    m_simd(op) => evaluate_vector(op, given),
+    m_opaque(_) => some(value: given.field_at(0)),
     m_rotate_right(width) | m_rotate_left(width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
     m_leading_zeros(width) => evaluate_whole(which, width, given.number_at(0), 0),
     m_overflows(_, width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
-    m_halt() | m_stop() | m_len() | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_byte() | m_no_pointer() | m_byte_at()
-      | m_byte_at_unchecked() | m_slice() | m_expect() | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_compared_int(_) | m_compared_bytes()
-      | m_function_hash() | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_closure(_)
-      | m_fn_case_of(_) | m_raw(_) | m_vec(_) | m_simd(_) | m_opaque(_) =>
-      value_of_rval(pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval())))
+    m_load_le(width) => read_whole(given.bytes_at_place(0), given.number_at(1), width).map(|n| v_int(value: n)),
+    m_swap_bytes(width) => some(value: v_int(value: swap_whole_bytes(width, given.number_at(0)))),
+    m_mul_high(width) => some(value: v_int(value: multiply_high(width, given.number_at(0), given.number_at(1)))),
+    m_len() => match given.field_at(0) {
+      v_vec(items) => some(value: v_int(value: items.length)),
+      v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_code(_) | v_function(..) => evaluate_shared_builtin(which, given)
+    },
+    m_halt() | m_stop() | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_byte() | m_no_pointer() | m_byte_at()
+      | m_byte_at_unchecked() | m_slice() | m_expect() | m_compared_int(_) | m_compared_bytes() | m_function_hash() | m_fn_case_index()
+      | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_closure(_) | m_fn_case_of(_) | m_raw(_) =>
+      evaluate_shared_builtin(which, given)
   }
+}
+
+fn evaluate_shared_builtin(which: machine_op@compiler/check/builtins, given: list[value]) -> option[value] {
+  value_of_rval(pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval())))
 }
 
 fn assign_name(name: string, is_ambient: bool, held: value) -> i64 {
@@ -291,7 +304,7 @@ fn changed_params(names: list[string], modes: list[param_mode@compiler/source], 
 fn block_fields(self: value) -> list[value] {
   match self {
     v_block(_, _, fields) => fields,
-    v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro reads a field of a value without fields")
+    v_int(_) | v_bool(_) | v_bytes(_) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro reads a field of a value without fields")
   }
 }
 
@@ -301,14 +314,14 @@ fn evaluate_arm(self: running, env: ordered_map@std/collections/ordered_map[stri
       some(taken) => self.evaluate(bind_values(taken.binders, fields, env), taken.body),
       none() => panic("a macro's match has no arm for a case")
     },
-    v_int(_) | v_bool(_) | v_bytes(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro matches on a value without cases")
+    v_int(_) | v_bool(_) | v_bytes(_) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro matches on a value without cases")
   }
 }
 
 fn stop_with(self: running, message: value) -> never {
   match message {
     v_bytes(text) => fail@compiler/report(self.place, text.to_string().unwrap().trim()),
-    v_int(_) | v_bool(_) | v_block(..) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro stops with a message that is not text")
+    v_int(_) | v_bool(_) | v_block(..) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro stops with a message that is not text")
   }
 }
 
@@ -316,7 +329,7 @@ fn refuse_a_repeated_call(self: running, at: pos@compiler/source, label: string,
   match saved_call {
     none() => 0,
     some(earlier) =>
-      if earlier.label == label and not args.any(|a| a.holds_pointer()) and earlier.args == args {
+      if earlier.label == label and look_alike(earlier.args, args) and earlier.args == args and not args.any(|a| a.holds_pointer()) {
         self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' calls itself with the same arguments and never ends")
       } else { 0 }
   }

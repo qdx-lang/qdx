@@ -1,0 +1,174 @@
+const vector_bytes = 32
+
+fn bytes_at_place(self: list[value], index: i64) -> bytes {
+  match self.field_at(index) {
+    v_bytes(text) => text,
+    v_int(_) | v_bool(_) | v_block(..) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro reads bytes from something else")
+  }
+}
+
+fn byte_size(self: int_kind@compiler/source) -> i64 { self.int_bits() / bits_per_byte@std/arch }
+
+fn read_bytes(data: bytes, at: i64, size: i64) -> option[bytes] {
+  if at < 0 or at > data.len() - size { none() } else { some(value: data.slice(at, at + size)) }
+}
+
+fn read_whole(data: bytes, at: i64, width: int_kind@compiler/source) -> option[i64] {
+  let filled = read_bytes(data, at, width.byte_size())? ++ "\x00\x00\x00\x00\x00\x00\x00";
+  some(value: pe_int_mask@compiler/check/refuse(width, i64(filled.u64_le_at(0))))
+}
+test read_whole_gives_nothing_past_the_end {
+  let data = "\x01\xFF\xFE";
+  read_whole(data, 1, ik_u16@compiler/source()) == some(value: 0xFEFF) and read_whole(data, 1, ik_i16@compiler/source()) == some(value: -257)
+    and read_whole(data, 2, ik_u16@compiler/source()) == none() and read_whole(data, -1, ik_u16@compiler/source()) == none()
+    and read_whole(data, 9223372036854775807, ik_u16@compiler/source()) == none()
+}
+
+fn read_lane(self: value, index: i64, width: int_kind@compiler/source) -> value {
+  match self {
+    v_bytes(text) => match read_whole(text, index * width.byte_size(), width) {
+      some(number) => v_int(value: number),
+      none() => panic("a macro reads a lane that its vector does not have")
+    },
+    v_int(_) => self,
+    v_bool(_) | v_block(..) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro calculates with something that is not a vector")
+  }
+}
+
+fn write_lane(self: value, width: int_kind@compiler/source) -> bytes {
+  let number = match self {
+    v_int(value) => value,
+    v_bool(holds) => if holds { -1 } else { 0 },
+    v_bytes(_) | v_block(..) | v_vec(_) | v_pointer(..) | v_code(_) | v_function(..) => panic("a lane of a vector is not a number")
+  };
+  number.to_le_bytes().slice(0, width.byte_size())
+}
+
+fn fill_lanes(width: int_kind@compiler/source, given: list[value], step: fn(list[value]) -> option[value], done: bytes) -> option[value] {
+  if done.len() == vector_bytes { some(value: v_bytes(text: done)) }
+  else {
+    let index = done.len() / width.byte_size();
+    match step(given.map(|v| v.read_lane(index, width))) {
+      none() => none(),
+      some(lane) => fill_lanes(width, given, step, done ++ lane.write_lane(width))
+    }
+  }
+}
+
+fn each_lane(width: int_kind@compiler/source, given: list[value], step: fn(list[value]) -> option[value]) -> option[value] {
+  fill_lanes(width, given, step, "")
+}
+test each_lane_gives_nothing_when_one_lane_has_no_result {
+  let lanes: value = v_bytes(text: u64x4_from@std/arch/simd(5, 0, 7, 9).to_bytes());
+  let ten: value = v_int(value: 10);
+  let wide = ik_u64@compiler/source();
+  let divide: fn(list[value]) -> option[value] = |l| calculate_lane(arith_div@compiler/check/checked(), wide, l);
+  let subtract: fn(list[value]) -> option[value] = |l| calculate_lane(arith_sub@compiler/check/checked(), wide, l);
+  each_lane(wide, [ten, lanes], divide) == none()
+    and each_lane(wide, [ten, lanes], subtract) == some(value: v_bytes(text: u64x4_from@std/arch/simd(5, 10, 3, 1).to_bytes()))
+}
+
+fn read_lane_at(width: int_kind@compiler/source, given: list[value]) -> option[value] {
+  let index = given.number_at(1);
+  if index < 0 or index >= width.simd_lanes() { none() } else { some(value: given.field_at(0).read_lane(index, width)) }
+}
+
+fn calculate_lane(op: arith_op@compiler/check/checked, width: int_kind@compiler/source, lane: list[value]) -> option[value] {
+  value_of_rval(pe_eval_binary@compiler/check/refuse(op, width, width.int_signed(), lane.field_at(0).to_rval(), lane.field_at(1).to_rval()))
+}
+
+fn compare_lane(op: compare_op@compiler/check/checked, width: int_kind@compiler/source, lane: list[value]) -> option[value] {
+  value_of_rval(pe_eval_compare@compiler/check/refuse(op, t_int@compiler/source(kind: width), lane.field_at(0).to_rval(), lane.field_at(1).to_rval()))
+}
+
+fn vector_at_place(self: list[value], index: i64) -> u8x32 { self.bytes_at_place(index).u8x32_le_at(0) }
+
+fn combine_vectors(given: list[value], step: fn(u8x32, u8x32) -> u8x32) -> option[value] {
+  some(value: v_bytes(text: step(given.vector_at_place(0), given.vector_at_place(1)).to_bytes()))
+}
+
+fn evaluate_vector(op: simd_op@compiler/check/builtins, given: list[value]) -> option[value] {
+  match op {
+    so_splat(elem) => each_lane(elem, given, |lane| some(value: lane.field_at(0))),
+    so_load_le(_) => read_bytes(given.bytes_at_place(0), given.number_at(1), vector_bytes).map(|text| v_bytes(text: text)),
+    so_to_bytes() | so_bitcast() => some(value: given.field_at(0)),
+    so_lane(elem) => read_lane_at(elem, given),
+    so_add(elem) => each_lane(elem, given, |lane| calculate_lane(arith_add@compiler/check/checked(), elem, lane)),
+    so_sub(elem) => each_lane(elem, given, |lane| calculate_lane(arith_sub@compiler/check/checked(), elem, lane)),
+    so_mul(elem) => each_lane(elem, given, |lane| calculate_lane(arith_mul@compiler/check/checked(), elem, lane)),
+    so_shl(elem) => each_lane(elem, given, |lane| calculate_lane(arith_shift_left@compiler/check/checked(), elem, lane)),
+    so_shr(elem) => each_lane(elem, given, |lane| calculate_lane(arith_shift_right@compiler/check/checked(), elem, lane)),
+    so_shr_zero(elem) => each_lane(elem, given, |lane| calculate_lane(arith_shift_right_zero@compiler/check/checked(), elem, lane)),
+    so_ror(elem) => each_lane(elem, given,
+      |lane| evaluate_whole(m_rotate_right@compiler/check/builtins(width: elem), elem, lane.number_at(0), lane.number_at(1))),
+    so_cmpeq(elem) => each_lane(elem, given, |lane| compare_lane(cmp_eq@compiler/check/checked(), elem, lane)),
+    so_cmpgt(elem) => each_lane(elem, given, |lane| compare_lane(cmp_gt@compiler/check/checked(), elem, lane)),
+    so_and() => combine_vectors(given, |a, b| a & b),
+    so_or() => combine_vectors(given, |a, b| a | b),
+    so_xor() => combine_vectors(given, |a, b| a ^ b),
+    so_andn() => combine_vectors(given, |a, b| a.andn(b)),
+    so_not() => some(value: v_bytes(text: (~given.vector_at_place(0)).to_bytes())),
+    so_movemask() => some(value: v_int(value: i64(given.vector_at_place(0).movemask()))),
+    so_eq() => some(value: v_bool(value: given.bytes_at_place(0) == given.bytes_at_place(1))),
+    so_ne() => some(value: v_bool(value: given.bytes_at_place(0) != given.bytes_at_place(1))),
+    so_shuffle_bytes() => combine_vectors(given, |a, b| a.shuffle_bytes(b)),
+    so_unpack_lo32() => combine_vectors(given, |a, b| a.unpack_lo32(b)),
+    so_unpack_hi32() => combine_vectors(given, |a, b| a.unpack_hi32(b)),
+    so_unpack_lo64() => combine_vectors(given, |a, b| a.unpack_lo64(b)),
+    so_unpack_hi64() => combine_vectors(given, |a, b| a.unpack_hi64(b)),
+    so_permute_lo128() => combine_vectors(given, |a, b| a.permute_lo128(b)),
+    so_permute_hi128() => combine_vectors(given, |a, b| a.permute_hi128(b)),
+    so_float(float_op, kind) => evaluate_float_vector(float_op, kind, given)
+  }
+}
+
+fn bits_kind(self: float_kind@compiler/source) -> int_kind@compiler/source {
+  if self == fk_f32@compiler/source() { ik_u32@compiler/source() } else { ik_u64@compiler/source() }
+}
+
+fn has_equal_lanes(kind: float_kind@compiler/source, given: list[value], index: i64) -> bool {
+  if index == kind.bits_kind().simd_lanes() { true }
+  else {
+    let lane = given.map(|v| v.read_lane(index, kind.bits_kind()));
+    compare_floats(fc_equal@compiler/check/builtins(), kind, lane.number_at(0), lane.number_at(1)) and has_equal_lanes(kind, given, index + 1)
+  }
+}
+
+fn evaluate_float_vector(op: float_vector_op@compiler/check/builtins, kind: float_kind@compiler/source, given: list[value]) -> option[value] {
+  let width = kind.bits_kind();
+  let in_lanes: fn(float_op@compiler/check/builtins) -> option[value] = |step| each_lane(width, given, |lane| evaluate_float(step, lane));
+  match op {
+    fv_splat() => each_lane(width, given, |lane| some(value: lane.field_at(0))),
+    fv_constant(bits) => each_lane(width, [], |_| some(value: v_int(value: bits))),
+    fv_from_bits() => some(value: given.field_at(0)),
+    fv_to_bits() | fv_to_bytes() => in_lanes(fo_to_bits@compiler/check/builtins(kind: kind)),
+    fv_lane() => read_lane_at(width, given),
+    fv_add() => in_lanes(fo_add@compiler/check/builtins(kind: kind)),
+    fv_sub() => in_lanes(fo_sub@compiler/check/builtins(kind: kind)),
+    fv_mul() => in_lanes(fo_mul@compiler/check/builtins(kind: kind)),
+    fv_div() => in_lanes(fo_div@compiler/check/builtins(kind: kind)),
+    fv_neg() => in_lanes(fo_neg@compiler/check/builtins(kind: kind)),
+    fv_sqrt() => in_lanes(fo_sqrt@compiler/check/builtins(kind: kind)),
+    fv_abs() => in_lanes(fo_abs@compiler/check/builtins(kind: kind)),
+    fv_min() => in_lanes(fo_min@compiler/check/builtins(kind: kind)),
+    fv_max() => in_lanes(fo_max@compiler/check/builtins(kind: kind)),
+    fv_rounded(to) => in_lanes(fo_rounded@compiler/check/builtins(to: to, kind: kind)),
+    fv_mul_add() => in_lanes(fo_mul_add@compiler/check/builtins(kind: kind)),
+    fv_cmpeq() => in_lanes(fo_compare@compiler/check/builtins(by: fc_equal(), kind: kind)),
+    fv_cmpgt() => in_lanes(fo_compare@compiler/check/builtins(by: fc_greater(), kind: kind)),
+    fv_eq() => some(value: v_bool(value: has_equal_lanes(kind, given, 0))),
+    fv_ne() => some(value: v_bool(value: not has_equal_lanes(kind, given, 0)))
+  }
+}
+
+fn put_vector(at: pos@compiler/source, text: bytes, elem: lane_kind@compiler/source) -> expr_kind@compiler/check/checked {
+  let load: fn(int_kind@compiler/source) -> expr_kind@compiler/check/checked = |width|
+    k_builtin(which: m_simd@compiler/check/builtins(op: so_load_le@compiler/check/builtins(elem: width)), args: [
+      expr@compiler/check/checked(at: at, kind: k_bytes(text: text)), expr@compiler/check/checked(at: at, kind: k_int(value: 0))
+    ]);
+  match elem {
+    lk_int(width) => load(width),
+    lk_float(kind) => k_builtin(which: m_simd@compiler/check/builtins(op: so_float@compiler/check/builtins(op: fv_from_bits(), kind: kind)),
+      args: [expr@compiler/check/checked(at: at, kind: load(kind.bits_kind()))])
+  }
+}
