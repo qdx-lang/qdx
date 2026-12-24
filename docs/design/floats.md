@@ -46,6 +46,26 @@ The exact path calculates e^x and its reciprocal, whose first guess comes from t
 
 **Types.** `f16`, `bf16`, `f32` and `f64` are built, and `f128` comes last, with fast methods of its own.
 
+**`f128`.** An `f128` is two 64-bit words, and the functions calculate with whole numbers of two and three words (`std/math/generic/words`), as CORE-MATH does. A processor multiplies two words and keeps all 128 bits, so a step of multiplying and adding took 2.1 ns with two words and 4.1 ns with three, against 10.4 ns with three `f64`, which hold fewer digits. There is one step, in which only the products that set the precision use three words, and what it leaves takes the exact path in `std/math/generic/exact/quad.qdx`. A shorter first step for `exp` was tried and saved nothing.
+
+A power is 2^n times three entries of `wide_power_table` (64 steps each, 5 KiB) times a series below 2^-18. A logarithm multiplies `x` by three short reciprocals from `wide_reciprocal_table` (11 KiB) without rounding, which leaves less than 2^-19 for the series, and adds their logarithms. Within 2^-19 of 1 the series alone gives it, so no digits cancel. A carry is calculated without a branch, because a function with one is not copied into its callers, which made `exp` four times as fast.
+
+The doubts are in units of 2^-64 of the last digit. `exp_doubt` is 2^38, `beside_one_doubt` and `small_growth_doubt` are 2^52, and the others grow with the digits that cancelled, from `ln_doubt_bits`, 20, and `less_one_doubt_bits`, 37. A result below the least normal `f128` always takes the exact path.
+
+Checked on 24 December 2026 against MPFR, all seven were right for 80.75 million inputs over their whole ranges and for 54.4 million more whose digits hold long runs of ones or zeros. The first version was wrong for one `ln_1p` in 14 million, just below a power of two, where a sum grew past its top word. Numbers with long runs of ones or zeros find such a mistake at once, so the tests use them.
+
+| Function | qdx | CORE-MATH | glibc |
+| --- | ---: | ---: | ---: |
+| `exp` | 60 | 21 | 523 |
+| `exp2` | 60 | 19 | |
+| `exp_m1` | 100 | 31 | 577 |
+| `ln` | 80 | 29 | 484 |
+| `log2` | 100 | | 551 |
+| `log10` | 100 | | 602 |
+| `ln_1p` | 120 | | 617 |
+
+The times are nanoseconds for one call. An `f128` still takes about 90 bytes of heap for each call, which the inline records of `O1` remove.
+
 **The small types.** A function checks its rounding unless trying every input has proved that the error of the calculation cannot change the result. `f16` and `bf16` have 65,536 values each. On 24 December 2026 the 20 functions of one argument were compared with MPFR on all of them, and the result nearest to the middle of two floats was 2^-29.3 of its size away from it, apart from one exact half of `exp2` for each type, which the table gives exactly. They calculate in `f64` and round once, with no doubt to add and no exact path. In a loop with a short series, the second rounding and the comparison doubled the time of a call. `hypot` rounds once too, because the squares of such short numbers fit in an `f64`. `pow` and `atan2` keep the doubt and the exact path, since `pow` can lie exactly halfway and a very flat angle lies next to a quotient that does.
 
 The calculation is one function for both types in `std/math/generic/series`, named `short_` and the function, and each type rounds it in its own file. The sums end two or three terms earlier than those of `f32`, and five functions read tables of their own. `short_ln_table` holds the logarithm for each of the 1,024 fractions of an `f16` and takes 8 KiB. `short_atan_table` (4 KiB), `short_asin_table` (2 KiB) and `short_tanh_table` (9 KiB) hold four terms of a curve around each step, with the fifth term spread over them, in steps of 1/128 and 1/64. `short_exp_table` (15 KiB) and `short_sinh_table` (12 KiB, which `cosh` reads too) cover the range of `f16`, so `bf16` uses the tables of the wider types there. A program holds only the tables of the functions it calls.
@@ -163,7 +183,7 @@ A function loses every `ymm` register at a call. Measured on 13 December 2026 on
 
 ## Order of work
 
-1. **All the functions for `f128`.**
+1. **The powers, the functions on angles and the hyperbolic functions for `f128`.** Its exponentials and logarithms are built.
 
 The step is its own set of commits, with the full suite run and the compiler reseeded at the end. The compiler's own source uses no floats until the seed knows them.
 
