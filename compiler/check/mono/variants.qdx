@@ -5,7 +5,8 @@ pub union fn_template {
 
 pub record last_round {
   ctx: context@compiler/check/context, d: demand@compiler/check/rounds, state: checking@compiler/check/rounds, calls: call_rules, templates: map[string, fn_template], part: string,
-  known: map[string, map[string, closure_site@compiler/check/mono/flow]], known_reaches: map[string, map[string, pos@compiler/source]]
+  known: map[string, map[string, closure_site@compiler/check/mono/flow]], known_reaches: map[string, map[string, pos@compiler/source]],
+  extra: list[asked_copy]
 }
 
 pub record reached_closure { site: closure_site@compiler/check/mono/flow, used: pos@compiler/source }
@@ -40,6 +41,7 @@ fn closures_made(self: expr@compiler/check/checked, acc: map[string, map[string,
         acc.with_closure(fn_type, closure_site@compiler/check/mono/flow(at: self.at, label: name.instance_label@compiler/source(type_args),
           names: captures.closure_names(), types: captures.capture_types@compiler/check/checked())))
     },
+    k_code(..) => acc,
     others => derived self.closures_made(acc)
   }
 }
@@ -353,15 +355,18 @@ fn collecting_from(self: instances_seen, generics: instancing, concrete: list[fu
 
 pub fn funcs_with_instances(self: last_round, written: list[generic@compiler/check/context]) -> mono_program {
   let shapes = self.d.shapes;
-  let funcs = written.resolve_trait_calls(self.calls, shapes);
+  let wanted = self.ctx.check_wants@compiler/check/rounds(self.d, self.ctx.want_at@compiler/check/rounds(self.extra.map(|e| e.written), self.d.by_func, []),
+    self.state);
+  if wanted.errors != [] { fail_all@compiler/report(wanted.errors) };
+  let funcs = (written ++ wanted.checked).resolve_trait_calls(self.calls, shapes);
   let generics = instancing(generics: funcs.generic_table(empty_map()), variants: empty_map(),
     templates: self.templates, calls: self.calls, shapes: shapes);
   let concrete = funcs.concrete_funcs();
   let start = if not written.captures_any() { none_seen() } else {
     let mut updated = none_seen(); updated.collecting = true; updated.closures = concrete.closures_in_funcs(empty_map()); updated
   };
-  self.variant_rounds(written, generics, self.state,
-    shapes.instances_needed(generics, funcs.calls_in_funcs([]), [], start), concrete, empty_map())
+  self.variant_rounds(written, generics, { let mut updated = wanted; updated.checked = []; updated },
+    shapes.instances_needed(generics, funcs.calls_in_funcs(self.extra.map(|e| e.copied).filter(|site| site.args != [])), [], start), concrete, empty_map())
 }
 
 fn variant_rounds(self: last_round, written: list[generic@compiler/check/context], generics: instancing, state: checking@compiler/check/rounds, seen: instances_seen,
@@ -370,13 +375,16 @@ fn variant_rounds(self: last_round, written: list[generic@compiler/check/context
     nil() => {
       let closures = self.known.merge_closures(seen.closures.entries());
       let all_funcs = generics.instance_funcs(seen.order, concrete);
-      if made.len() == 0 or closures.len() == 0 { defunctionalize_poly_fns(self, self.d.shapes, generics, state, seen, concrete) }
+      if made.len() == 0 or closures.len() == 0 { defunctionalize_poly_fns(self, self.d.shapes, generics, state, seen, concrete, made) }
       else {
         let reaches = self.known_reaches.merge_reaches(
           reachable_variant_closures(all_funcs, self.templates, self.calls.fn_type_name, closures).entries());
         if made.entries().variants_grew(closures, reaches) {
           ({ let mut updated = self; updated.known = closures; updated.known_reaches = reaches; updated }).funcs_with_instances(written)
-        } else { defunctionalize_poly_fns(self, self.d.shapes, generics, state, seen, concrete) }
+        } else {
+          defunctionalize_poly_fns({ let mut updated = self; updated.known = closures; updated.known_reaches = reaches; updated }, self.d.shapes, generics,
+            state, seen, concrete, made)
+        }
       }
     },
     cons(..) => {

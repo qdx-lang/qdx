@@ -477,6 +477,9 @@ fn type_fn_sig(self: context@compiler/check/context, e: expr@compiler/source, na
   };
   let shown = name.unlabell@compiler/source();
   s.check_is_a_plain_value(e.at, shown);
+  if s.field_params != [] {
+    fail@compiler/report(e.at, "'" ++ shown ++ "' uses the type of the field it is given, so it can only be called and is not a value")
+  };
   let fn_ast_ty = t_fn@compiler/source(params: s.params, ret: s.ret, modes: s.modes());
   let filled = self.sig_bindings(e.at, shown, s, fn_ast_ty, explicit, expected, st);
   let inst_fn_ty = fn_ast_ty.substitute_to_itype(filled.bindings);
@@ -562,8 +565,8 @@ fn type_closure(self: context@compiler/check/context, env: ordered_map@std/colle
           };
           self.check_no_mut_captures(e.at, captures);
           let held = captures.capture_types(env);
-          let typed_body = inside.type_expr(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())), body,
-            ret.i_expecting(), st);
+          let typed_body = inside.type_with_fields(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())),
+            params, body, ret.i_expecting(), st);
           let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
           let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
           let fn_type = iv_fn@compiler/check/context(params: param_types, ret: ret, modes: modes);
@@ -592,8 +595,8 @@ fn type_closure(self: context@compiler/check/context, env: ordered_map@std/colle
           };
           self.check_no_mut_captures(e.at, captures);
           let held = captures.capture_types(env);
-          let typed_body = inside.type_expr(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())), body,
-            ret.i_expecting(), st);
+          let typed_body = inside.type_with_fields(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())),
+            params, body, ret.i_expecting(), st);
           let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
           let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
           let fn_type = iv_poly_fn@compiler/check/context(type_params: tp, constraints: cs, params: param_types, ret: ret, modes: modes);
@@ -752,7 +755,8 @@ fn type_function_call(self: context@compiler/check/context, env: ordered_map@std
     some(value) => {
       let shown = name.unlabell@compiler/source();
       if not self.stage.in_compiler and self.holds_code(value.ret) {
-        fail@compiler/report(e.at, "'" ++ shown ++ "' gives code, so the program calls it inside a '$', as in $(" ++ shown ++ "(...))")
+        let given = if self.held_by_code(value.ret.to_itype()) != none() { "code" } else { "a value that exists only in the compiler" };
+        fail@compiler/report(e.at, "'" ++ shown ++ "' gives " ++ given ++ ", so the program calls it inside a '$', as in $(" ++ shown ++ "(...))")
       };
       let given = args.pack_rest(e.at, value);
       if given.len() != value.params.len() {
@@ -770,7 +774,7 @@ fn type_function_call(self: context@compiler/check/context, env: ordered_map@std
         };
         let targets = self.mut_targets(env, shown, given, value.modes(), dotted, 0);
         targets.check_passed_once(shown, given);
-        let filled = self.call_bindings(e.at, shown, value, explicit, expected, st);
+        let filled = self.bind_field_params(e.at, shown, value, given, self.call_bindings(e.at, shown, value, explicit, expected, st));
         let typed_args = self.type_args_after(env, shown, given.map(|a| a.without_mut()), value.params, filled.bindings, first, filled.state);
         let checked = { let mut updated = typed_args; updated.state = self.outputs_chosen(e.at, shown, value, filled.bindings, typed_args.state); updated };
         let type_args = itype_args_for(value.type_params, filled.bindings);
@@ -841,12 +845,13 @@ fn call_bindings(self: context@compiler/check/context, at: pos@compiler/source, 
 fn sig_bindings(self: context@compiler/check/context, at: pos@compiler/source, name: string, s: signature@compiler/check/builtins,
   pattern: ty@compiler/source, explicit: list[ty@compiler/source], expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> filled_bindings {
   if explicit.len() != 0 {
-    if explicit.len() != s.type_params.len() {
-      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ s.type_params.len().to_text()
+    let count = s.type_params.len() - s.field_params.len();
+    if explicit.len() != count {
+      fail@compiler/report(at, "'" ++ name ++ "' takes " ++ count.to_text()
         ++ " type argument(s) but was given " ++ explicit.len().to_text())
     } else {
       let next = { let mut updated = st; updated.errors = self.check_types_written(at, explicit, st.errors); updated };
-      filled_bindings(bindings: s.type_params.bindings_of_itype(explicit.all_to_itype()), state: next)
+      next.fill_unbound_params(at, name, s.type_params, empty_map(), s.type_params.bindings_of_itype(explicit.all_to_itype()))
     }
   } else {
     match s.type_params {
@@ -918,6 +923,7 @@ fn type_make(self: context@compiler/check/context, env: ordered_map@std/collecti
   let target = self.make_target(e.at, name);
   self.check_representation_visible(e.at, if target.is_case { "cases" } else { "fields" },
     target.type.base_name@compiler/check/context(), target.home, target.hidden);
+  self.refuse_making(e.at, target.type.base_name@compiler/check/context());
   let start = self.start_bindings(e.at, name, target, explicit, expected, st);
   let checked = self.type_inits(env, name, inits, target, [], start.bindings, start.state);
   check_all_given(e.at, name, target.fields, inits.init_names());
@@ -1072,6 +1078,7 @@ fn finish_update(self: context@compiler/check/context, env: ordered_map@std/coll
           self.check_representation_visible(e.at, "fields", record_name, decl.at, decl.hidden),
         none() => 0
       };
+      self.refuse_making(e.at, record_name);
       let fields = self.fields_of_itype(record_name, args);
       let label = st.itype_name@compiler/check/func/unify(rt);
       let updated = self.type_update_inits(env, label, inits, fields, [], st);
@@ -1399,7 +1406,7 @@ fn type_arm(self: context@compiler/check/context, env: ordered_map@std/collectio
   let empty = bound_pattern(names: [], types: empty_ordered_map@std/collections/ordered_map());
   let checked = check_arm_patterns(m, a.patterns, seen, "", empty, true, st);
   let arm_env = env.with_bound_pattern(checked.bindings.names, checked.bindings.types);
-  let body = self.shadow_locals(checked.bindings.names).type_expr(arm_env, a.body, expected, checked.state);
+  let body = self.shadow_locals(checked.bindings.names).type_with_fields(arm_env, checked.bindings.names, a.body, expected, checked.state);
   typed_arm(type: body.type, seen: checked.seen,
     value: p_arm@compiler/check/context(cases: checked.cases, body: body.value), state: body.state)
 }

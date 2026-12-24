@@ -1,6 +1,6 @@
 ---
 title: Regions
-weight: 11
+weight: 12
 ---
 
 `region` followed by a block runs the block, then gives back all the memory the block used except what its value needs. The value is moved down to where the heap ended when the region began, and the heap ends right after it.

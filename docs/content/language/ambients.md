@@ -1,6 +1,6 @@
 ---
 title: Ambients
-weight: 10
+weight: 11
 ---
 
 An `ambient` is a named value declared at the top of a file, as in `ambient depth: i64`, that every call below a `with` can read without it being passed. `with depth = 5 { ... }` gives it a value for the block and every call made from it, and a nested `with` gives a new value for its own block and leaves the outer one as it was afterwards. A function that reads an ambient no `with` above it has bound is refused. Ambients follow the [module]({{< relref "/language/modules#modules" >}}) rules, so one is private unless declared `pub ambient`, and another directory writes it with its address.

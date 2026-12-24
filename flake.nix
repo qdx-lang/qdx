@@ -40,6 +40,7 @@
         "language/modules"
         "language/tests"
         "language/generics"
+        "language/macros"
         "language/ambients"
         "language/regions"
         "language/builtins"

@@ -1,0 +1,77 @@
+record passed_param { at: pos@compiler/source, owner: string, from: string, to: string, grows: bool }
+
+fn param_node(owner: string, param: string) -> string { owner ++ " " ++ param }
+
+fn params_inside(t: ty@compiler/source) -> list[string] {
+  match t {
+    t_param(name) => [name],
+    t_record(_, args) | t_union(_, args) | t_tuple(args) => args.fold([], |found, a| found ++ params_inside(a)),
+    t_vec(elem) => params_inside(elem),
+    t_fn(params, ret, _) | t_poly_fn(_, _, params, ret, _) => params.fold(params_inside(ret), |found, p| found ++ params_inside(p)),
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_simd(_) => []
+  }
+}
+
+fn pass_args(at: pos@compiler/source, owner: string, to: string, params: list[string], args: list[ty@compiler/source]) -> list[passed_param] {
+  match params {
+    nil() => [],
+    cons(param, later) => match args {
+      nil() => [],
+      cons(arg, rest) => params_inside(arg).map(|name| passed_param(at: at, owner: owner, from: param_node(owner, name), to: param_node(to, param),
+        grows: arg != t_param@compiler/source(name: name))) ++ pass_args(at, owner, to, later, rest)
+    }
+  }
+}
+
+fn pass_params(at: pos@compiler/source, owner: string, t: ty@compiler/source, params: map[string, list[string]]) -> list[passed_param] {
+  match t {
+    t_record(name, args) | t_union(name, args) =>
+      pass_args(at, owner, name, params.value_of(name).unwrap_or([]), args) ++ pass_all_params(at, owner, args, params),
+    t_vec(elem) => pass_params(at, owner, elem, params),
+    t_tuple(items) => pass_all_params(at, owner, items, params),
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_param(_) | t_simd(_) | t_fn(..)
+      | t_poly_fn(..) => []
+  }
+}
+
+fn pass_all_params(at: pos@compiler/source, owner: string, types: list[ty@compiler/source], params: map[string, list[string]]) -> list[passed_param] {
+  types.fold([], |found, t| found ++ pass_params(at, owner, t, params))
+}
+
+fn reach_params(edges: map[string, list[string]], left: list[string], seen: map[string, bool]) -> map[string, bool] {
+  match left {
+    nil() => seen,
+    cons(head, tail) =>
+      if seen.contains(head) { reach_params(edges, tail, seen) }
+      else { reach_params(edges, edges.value_of(head).unwrap_or([]) ++ tail, seen.with_entry(head, true)) }
+  }
+}
+
+fn find_endless(passed: list[passed_param]) -> option[passed_param] {
+  let growing = passed.filter(|p| p.grows);
+  if growing == [] { none() }
+  else {
+    let edges = passed.fold(empty_map(), |all, p| all.with_entry(p.from, cons(head: p.to, tail: all.value_of(p.from).unwrap_or([]))));
+    growing.first_where(|p| reach_params(edges, [p.to], empty_map()).contains(p.from))
+  }
+}
+test find_endless_needs_a_parameter_to_come_back_larger {
+  let at = pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let pass: fn(string, string, bool) -> passed_param = |from, to, grows| passed_param(at: at, owner: from, from: from, to: to, grows: grows);
+  find_endless([pass("a", "b", true), pass("b", "a", false)]) == some(value: pass("a", "b", true))
+    and find_endless([pass("a", "b", true), pass("b", "c", false)]) == none()
+    and find_endless([pass("a", "b", false), pass("b", "a", false)]) == none()
+}
+
+pub fn check_types_end(records: list[record_decl@compiler/source], unions: list[union_decl@compiler/source]) -> () {
+  let of_records = records.fold(empty_map(), |all, r| if r.params == [] { all } else { all.with_entry(r.name, r.params) });
+  let params = unions.fold(of_records, |all, u| if u.params == [] { all } else { all.with_entry(u.name, u.params) });
+  let in_records = records.filter(|r| r.params != []).fold([], |found, r| found ++ pass_all_params(r.at, r.name, r.fields.param_types@compiler/source(), params));
+  let passed = unions.filter(|u| u.params != []).fold(in_records, |found, u|
+    u.cases.fold(found, |more, c| more ++ pass_all_params(u.at, u.name, c.fields.param_types@compiler/source(), params)));
+  match find_endless(passed) {
+    none() => (),
+    some(p) => fail@compiler/report(p.at, "'" ++ p.owner.bare_name@compiler/source()
+      ++ "' holds itself with larger type arguments each time, so its types would never end")
+  };
+}

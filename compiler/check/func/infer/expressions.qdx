@@ -6,6 +6,11 @@ pub record typed_stmt { env: ordered_map@std/collections/ordered_map[string, ity
 
 pub record typed_stmts { env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], mut_locals: map[string, local_kind@compiler/check/context], value: list[p_stmt@compiler/check/context], state: solver@compiler/check/context }
 
+pub record typed_run {
+  env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], ctx: context@compiler/check/context,
+  scopes: list[field_scope@compiler/check/context], value: list[p_stmt@compiler/check/context], state: solver@compiler/check/context
+}
+
 pub record typed_arm { type: itype@compiler/check/context, seen: list[string], value: p_arm@compiler/check/context, state: solver@compiler/check/context }
 
 pub record typed_arms {
@@ -267,7 +272,7 @@ pub fn type_expr(self: context@compiler/check/context, env: ordered_map@std/coll
     e_fn_ref(name, type_args) => match env.value_of(name) {
       some(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
         ++ "' is a local value and takes no type arguments"),
-      none() => self.type_fn_value(e, name, type_args, expected, st)
+      none() => self.type_fn_value(e, name, self.read_field_types(e.at, type_args), expected, st)
     },
     e_neg(operand) => match operand.kind {
       e_int(value, hex, text) =>
@@ -300,7 +305,9 @@ pub fn type_expr(self: context@compiler/check/context, env: ordered_map@std/coll
         | op_shift_right() | op_shift_right_zero() => self.type_binary(env, e, op, left, right, expected, st)
     },
     e_if(cond, then_block, else_block) => self.type_if(env, e, cond, then_block, else_block, expected, st),
-    e_call(name, type_args, args, dotted, lookup) => match lookup {
+    e_call(name, written, args, dotted, lookup) => {
+      let type_args = self.read_field_types(e.at, written);
+      match lookup {
       by_name() =>
         if not dotted {
           match env.value_of(name) {
@@ -337,6 +344,7 @@ pub fn type_expr(self: context@compiler/check/context, env: ordered_map@std/coll
       by_address() =>
         if dotted { self.type_addressed_dot_call(env, e, name, type_args, args, expected, st) }
         else { self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st) }
+      }
     },
     e_call_expr(callee, args) => {
       let c = self.type_expr(env, callee, none(), st);
@@ -344,7 +352,7 @@ pub fn type_expr(self: context@compiler/check/context, env: ordered_map@std/coll
     },
     e_closure(params, body, captures) => self.type_closure(env, e, params, body, captures, expected, st),
     e_make(name, type_args, inits) =>
-      self.type_make(env, e, self.name_as_expected(name, expected, st), type_args, inits, expected, st),
+      self.type_make(env, e, self.name_as_expected(name, expected, st), self.read_field_types(e.at, type_args), inits, expected, st),
     e_update(base, inits) => self.type_update(env, e, base, inits, expected, st),
     e_field(target, name) => match env.field_marker(target) {
       some(mark) => {
@@ -1122,8 +1130,9 @@ fn type_append(self: context@compiler/check/context, env: ordered_map@std/collec
 pub fn type_block_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], b: block@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed_block {
   let stmts = self.type_stmts_of(env, b.stmts, st);
-  let result = ({ let mut updated = self; updated.mut_locals = stmts.mut_locals; updated }).type_expr(stmts.env, b.result, expected, stmts.state);
-  typed_block(type: result.type, value: p_block@compiler/check/context(stmts: stmts.value, result: result.value), state: result.state)
+  let result = stmts.ctx.type_expr(stmts.env, b.result, expected, stmts.state);
+  typed_block(type: result.type, value: p_block@compiler/check/context(stmts: stmts.value, result: result.value),
+    state: result.state.close_fields(stmts.scopes, result.type))
 }
 
 pub record pat_type_got { type: itype@compiler/check/context, state: solver@compiler/check/context }
@@ -1230,13 +1239,13 @@ fn bind_let_pattern(self: context@compiler/check/context, at: pos@compiler/sourc
 }
 
 fn type_stmts_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], stmts: list[stmt@compiler/source], st: solver@compiler/check/context)
-  -> typed_stmts {
+  -> typed_run {
   match stmts {
-    nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
+    nil() => typed_run(env: env, ctx: self, scopes: [], value: [], state: st),
     cons(head, tail) => match head {
       s_let_tuple(at, pat, annotation, value) => {
         let st_ann = self.check_annotation_written(at, annotation, st);
-        let ann = annotation.option_to_itype();
+        let ann = self.read_annotation(at, annotation).option_to_itype();
         let shape = pat.let_pat_type(at, st_ann);
         let exp: option[itype@compiler/check/context] = match ann {
           some(_) => ann,
@@ -1246,16 +1255,21 @@ fn type_stmts_of(self: context@compiler/check/context, env: ordered_map@std/coll
         let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
         let st2 = st1.unify_assign@compiler/check/func/unify(value.at, "tuple binding", shape.type, v.type);
         let bound = self.bind_let_pattern(at, pat, shape.type, v.value, env, st2);
-        let rest = ({ let mut updated = self; updated.mut_locals = bound.mut_locals; updated }).type_stmts_of(bound.env, tail, bound.state);
-        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: bound.value ++ rest.value, state: rest.state)
+        self.type_after_binding(at, pat.let_pattern_names(), bound, tail)
       },
-      s_let(..) | s_let_mut(..) | s_expr(_) | s_block(_) => {
-        let first = self.type_stmt_of(env, head, st);
-        let rest = ({ let mut updated = self; updated.mut_locals = first.mut_locals; updated }).type_stmts_of(first.env, tail, first.state);
-        typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: cons(head: first.value, tail: rest.value), state: rest.state)
-      }
+      s_let(at, name, _, _) | s_let_mut(at, name, _, _) => self.type_after_binding(at, [name], self.type_stmt_of(env, head, st).as_run_of_one(), tail),
+      s_expr(value) | s_block(value) => self.type_after_binding(value.at, [], self.type_stmt_of(env, head, st).as_run_of_one(), tail)
     }
   }
+}
+
+fn as_run_of_one(self: typed_stmt) -> typed_stmts { typed_stmts(env: self.env, mut_locals: self.mut_locals, value: [self.value], state: self.state) }
+
+fn type_after_binding(self: context@compiler/check/context, at: pos@compiler/source, names: list[string], bound: typed_stmts, tail: list[stmt@compiler/source])
+  -> typed_run {
+  let opened = ({ let mut updated = self; updated.mut_locals = bound.mut_locals; updated }).open_fields(at, names, bound.env, bound.state);
+  let rest = opened.ctx.type_stmts_of(bound.env, tail, opened.state);
+  { let mut updated = rest; updated.scopes = opened.scopes ++ rest.scopes; updated.value = bound.value ++ opened.binds ++ rest.value; updated }
 }
 
 fn type_stmt_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], s: stmt@compiler/source, st: solver@compiler/check/context)
@@ -1264,7 +1278,7 @@ fn type_stmt_of(self: context@compiler/check/context, env: ordered_map@std/colle
     s_let(at, name, annotation, value) => {
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = annotation.option_to_itype();
+      let ann = self.read_annotation(at, annotation).option_to_itype();
       let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {
@@ -1277,7 +1291,7 @@ fn type_stmt_of(self: context@compiler/check/context, env: ordered_map@std/colle
     s_let_mut(at, name, annotation, value) => {
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
-      let ann = annotation.option_to_itype();
+      let ann = self.read_annotation(at, annotation).option_to_itype();
       let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {

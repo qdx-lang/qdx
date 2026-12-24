@@ -1,9 +1,15 @@
 record const_copy { label: string, target: string, name: string, values: list[rval], place: pos@compiler/source }
 
-record copying {
+pub record copying {
   funcs: map[string, func@compiler/check/checked], passing: map[string, list[passing@compiler/source]],
   place: option[pos@compiler/source]
 }
+
+pub record placed_func { func: func@compiler/check/checked, place: option[pos@compiler/source] }
+
+pub record copy_state { labels: map[string, string], calls_left: i64 }
+
+pub record copy_round { calling: list[func@compiler/check/checked], copies: list[placed_func], state: copy_state }
 
 ambient mut copy_labels: map[string, string]
 
@@ -89,12 +95,24 @@ fn split_by_passing(self: list[expr@compiler/check/checked], passing: list[passi
   }
 }
 
+const const_copy_mark = "[const "
+
+pub fn drop_const_mark(self: string) -> string {
+  match self.index_of(const_copy_mark, 0) {
+    some(end) => self.slice(0, end),
+    none() => self
+  }
+}
+test drop_const_mark_gives_the_function_a_const_copy_was_made_of {
+  "fill[pair][const 3]".drop_const_mark() == "fill[pair]" and "fill[pair]".drop_const_mark() == "fill[pair]"
+}
+
 fn copy_label(self: copying, at: pos@compiler/source, target: string, name: string, values: list[rval]) -> string {
   let key = values.fold(target, |text, v| text ++ "," ++ v.value_key());
   match copy_labels.value_of(key) {
     some(label) => label,
     none() => {
-      let label = target ++ "[const " ++ (copy_labels.len() + 1).to_text() ++ "]";
+      let label = target ++ const_copy_mark ++ (copy_labels.len() + 1).to_text() ++ "]";
       copy_labels = copy_labels.with_entry(key, label);
       copies_wanted = cons(head: const_copy(label: label, target: target, name: name, values: values, place: self.place.unwrap_or(at)),
         tail: copies_wanted);
@@ -152,6 +170,16 @@ fn split_params(passing: list[passing@compiler/source], names: list[string], typ
 }
 
 fn copy_made(self: copying, wanted: const_copy) -> func@compiler/check/checked {
+  self.copy_calls_in(placed_func(func: self.copy_body(wanted), place: some(value: wanted.place)))
+}
+
+fn copy_calls_in(self: copying, placed: placed_func) -> func@compiler/check/checked {
+  let mut updated = placed.func;
+  updated.body = placed.func.body.call_copies({ let mut inside = self; inside.place = placed.place; inside });
+  updated
+}
+
+fn copy_body(self: copying, wanted: const_copy) -> func@compiler/check/checked {
   match self.funcs.value_of(wanted.target) {
     none() => panic("a const copy names no function: {}", wanted.target),
     some(written) => {
@@ -163,7 +191,7 @@ fn copy_made(self: copying, wanted: const_copy) -> func@compiler/check/checked {
         changed.name = wanted.label;
         changed.params = params.names;
         changed.param_types = params.types;
-        changed.body = body.call_copies({ let mut updated = self; updated.place = some(value: wanted.place); updated });
+        changed.body = body;
         changed
       }
     }
@@ -177,6 +205,38 @@ fn all_copies_made(self: copying, done: list[func@compiler/check/checked]) -> li
       copies_wanted = tail;
       let made = region { self.copy_made(head) };
       self.all_copies_made(cons(head: made, tail: done))
+    }
+  }
+}
+
+pub fn start_copies() -> copy_state { copy_state(labels: empty_map(), calls_left: most_calls_followed) }
+
+pub fn takes_const(self: copying, name: string) -> bool { self.const_passing(name) != [] }
+
+pub fn copy_calls(self: copying, funcs: list[placed_func], state: copy_state) -> copy_round {
+  with mut copy_labels = state.labels, mut copies_wanted = [], mut gave_up = false, mut calls_left = state.calls_left {
+    let calling = self.copy_calls_in_all(funcs);
+    let copies = self.copy_bodies(copies_wanted.reverse());
+    copy_round(calling: calling, copies: copies, state: copy_state(labels: copy_labels, calls_left: calls_left))
+  }
+}
+
+fn copy_calls_in_all(self: copying, funcs: list[placed_func]) -> list[func@compiler/check/checked] {
+  match funcs {
+    nil() => [],
+    cons(head, tail) => {
+      let now = if head.func.body.calls_a_const_func(self) { self.copy_calls_in(head) } else { head.func };
+      cons(head: now, tail: self.copy_calls_in_all(tail))
+    }
+  }
+}
+
+fn copy_bodies(self: copying, wanted: list[const_copy]) -> list[placed_func] {
+  match wanted {
+    nil() => [],
+    cons(head, tail) => {
+      let made = placed_func(func: self.copy_body(head), place: some(value: head.place));
+      cons(head: made, tail: self.copy_bodies(tail))
     }
   }
 }

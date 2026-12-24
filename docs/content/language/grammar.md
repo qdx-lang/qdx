@@ -1,6 +1,6 @@
 ---
 title: Grammar
-weight: 13
+weight: 14
 ---
 
 Square brackets mean optional, braces mean repeated zero or more times, a bar separates alternatives, and text in quotes is written as shown.
@@ -30,7 +30,7 @@ extern-fn   = [ "pub" ] "fn" name "(" [ typed-names ] ")" [ "->" type ] using ;
 notes       = { "#[" note-item { "," note-item } "]" } ;
 note-item   = name [ "=" expression ] ;
 trait       = "trait" name ( "{" { trait-function } "}" | "=" type { "|" type } ) ;
-trait-function = "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ "derived" [ "needs" reference { "+" reference } ] block ] ;
+trait-function = [ "const" ] "fn" name [ fn-type-params ] "(" [ trait-params ] ")" "->" type [ using ] [ [ "const" ] "derived" [ "needs" reference { "+" reference } ] block ] ;
 trait-params   = ( "self" | param ) { "," param } ;
 impl        = "impl" [ fn-type-params ] reference "for" type "{" { function } "}" ;
 address     = "@" segment { "/" segment } ;
@@ -39,15 +39,16 @@ reference   = name [ address ] ;
 constant    = "const" name "=" expression ;
 ambient     = "ambient" [ "mut" ] name ":" type ;
 using       = "using" "(" reference { "," reference } ")" ;
-function    = "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
-            | "fn" name "(" "self" { "," param } ")" "->" type [ using ] "derived" [ "needs" reference { "+" reference } ] block ;
+function    = [ "const" ] "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
+            | [ "const" ] "fn" name "(" "self" { "," param } ")" "->" type [ using ] "derived" [ "needs" reference { "+" reference } ] block ;
 test        = "test" name [ "stops" bytes ] block ;
 record      = "record" name [ type-params ] [ view ] "{" [ noted-fields ] "}" ;
 union       = "union" name [ type-params ] [ view ] "{" case { "," case } "}" ;
 view        = ( "compared" | "ordered" ) "as" name ;
 type-params = "[" name { "," name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
-fn-type-param  = [ "explicit" ] name [ ":" reference { "+" reference } ] ;
+fn-type-param  = [ "explicit" ] name [ ":" ( traits [ "needs" traits ] | "needs" traits ) ] ;
+traits         = reference { "+" reference } ;
 type-args   = "[" type { "," type } "]" ;
 case        = notes name "(" [ noted-fields ] ")" ;
 typed-names = name ":" type { "," name ":" type } ;
@@ -81,7 +82,7 @@ field-assign   = reference "." name { "." name } "=" expression ;
 access         = primary { "." ( call | name | integer ) | "(" [ expression { "," expression } ] ")" | "?" } ;
 primary        = integer | float | bytes | character | "true" | "false" | reference [ type-args ]
                | assign | call | make | closure | if | match | with-expr | region | block | list | tuple | fold | build
-               | "(" expression ")" ;
+               | "code" block | "$" name | "$" "(" expression ")" | "(" expression ")" ;
 assign         = reference "=" expression ;
 with-expr      = "with" [ "mut" ] reference "=" expression { "," [ "mut" ] reference "=" expression } block ;
 tuple          = "(" ")" | "(" expression "," [ expression { "," expression } ] ")" ;
@@ -106,5 +107,6 @@ region         = "region" block ;
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type name can be used before, or in a different file from, its declaration.
 - `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
-- `derived` and `needs` are contextual words only after a trait function's result type. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `field.type` names the type of a field inside a reflection closure.
+- `code` is a contextual word only right before a `{`.
+- `derived` is a contextual word only after a trait function's result type, and `needs` only after `derived` or in the traits of a type parameter. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `f.type` names the type of the field `f`, in a [macro]({{< relref "/language/macros#going-through-a-type" >}}) or a reflection closure.
 - An address is one token: no space comes between the name, the `@` and the path.

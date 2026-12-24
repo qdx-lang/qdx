@@ -95,6 +95,29 @@ pub record note { name: string, value: note_value }
 | `notes.note_int_of(name: string)` | `option[i64]` | `some` with the `i64` value of the first `note_int` named `name`, or `none()`. | Grows with the length. |
 | `notes.note_bool_of(name: string)` | `option[bool]` | `some` with the `bool` value of the first `note_bool` named `name`, or `none()`. | Grows with the length. |
 
+## Types in the compiler
+
+In `std/reflect/`, for [macros]({{< relref "/language/macros#going-through-a-type" >}}). These run only in the compiler and cost nothing in the program.
+
+```text
+pub record place { file: string, line: i64, column: i64 }
+pub record case[T] { name: string, index: i64, notes: list[note], at: place, fields: list[field[T]], ... }
+pub record field[T] { name: string, index: i64, notes: list[note], at: place, ... }
+```
+
+Only the compiler makes a `case` or a `field`. The code for the fields of one case is a `held_case[T]`, and the code for one field of a new value is a `made[T]`.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `cases_of[T]()` | `list[case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. |
+| `by_case(value: code[T], arm: fn(case[T], held_case[T]) -> code[R])` | `code[R]` | A `match` on `value` with the code `arm` gives for each case. |
+| `if_case(value: code[T], c: case[T], then: fn(held_case[T]) -> code[R], other: code[R])` | `code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
+| `by_index(index: code[i64], arm: fn(case[T]) -> code[R], other: code[R])` | `code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
+| `held.get(f: field[T])` | `code[f.type]` | The code that reads the field `f`. |
+| `f.with(piece: code[f.type])` | `made[T]` | The field `f` with the code for its value. |
+| `c.make(pieces: list[made[T]])` | `code[T]` | A value of the case `c`, with one piece for each field. |
+| `fail_at(at: place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
+
 ## Maps
 
 A map holds values by key. There are two kinds, and neither ever changes: `with_entry` returns a new map and leaves the old one as it was.

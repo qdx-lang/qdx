@@ -162,6 +162,7 @@ fn substitute_shape(self: substitution, at: pos@compiler/source, name: string, w
   };
   let args = raw_args.instantiate(self);
   if name == refuse_shape@compiler/check/builtins { k_shape(name: refuse_shape@compiler/check/builtins, types: [t_never()], args: args) }
+  else if name == raw_reflect_shape@compiler/check/builtins or name == field_type_shape@compiler/check/builtins { k_shape(name: name, types: types, args: args) }
   else if name == closure_case_shape@compiler/check/context { k_builtin(which: m_fn_case_of@compiler/check/builtins(label: args.written_label()), args: []) }
   else if name == type_holds_shape@compiler/check/builtins {
     if types.any(|each| each.mentions_param()) { k_shape(name: name, types: types, args: args) }
@@ -341,7 +342,8 @@ fn resolve_call_target(self: substitution, name: string, type_args: list[ty@comp
         let later = after_own.items_after(params.len());
         let inputs = params.input_args@compiler/source(trait_args)
           .map(|t| if t.is_fn_type() { t_record@compiler/source(name: self.calls.fn_type_name, args: []) } else { t });
-        if own.is_fn_type() {
+        if own.mentions_param() { resolved_target(name: name, type_args: now) }
+        else if own.is_fn_type() {
           resolved_target(name: name.impl_label@compiler/source(t_record(name: self.calls.fn_type_name, args: [])).with_inputs@compiler/source(inputs),
             type_args: cons(head: own, tail: later))
         } else if self.calls.has_instances and self.calls.instance_owners.contains(name) and own.has_concrete_args()
@@ -489,12 +491,12 @@ fn instance_of(self: instancing, site: instance@compiler/check/context) -> func@
 }
 
 pub record instances_seen {
-  labels: map[string, bool], order: list[instance@compiler/check/context], waiting: list[instance@compiler/check/context], wanted: map[string, instance@compiler/check/context],
+  labels: ordered_map@std/collections/ordered_map[string, bool], order: list[instance@compiler/check/context], waiting: list[instance@compiler/check/context], wanted: map[string, instance@compiler/check/context],
   closures: map[string, map[string, closure_site@compiler/check/mono/flow]], collecting: bool
 }
 
 fn none_seen() -> instances_seen {
-  instances_seen(labels: empty_map(), order: [], waiting: [], wanted: empty_map(), closures: empty_map(), collecting: false)
+  instances_seen(labels: empty_ordered_map@std/collections/ordered_map(), order: [], waiting: [], wanted: empty_map(), closures: empty_map(), collecting: false)
 }
 
 fn with_closures_of(self: instances_seen, body: block@compiler/check/checked) -> instances_seen {
@@ -554,8 +556,28 @@ fn has_instance_not_larger(self: list[instance@compiler/check/context], site: in
   match self {
     nil() => false,
     cons(head, tail) =>
-      (head.name == site.name and head.args.types_size() <= site.args.types_size())
+      (head.name == site.name and head.args.types_size() <= site.args.types_size() and head.args.have_same_heads(site.args))
         or tail.has_instance_not_larger(site)
+  }
+}
+
+fn have_same_heads(self: list[ty@compiler/source], other: list[ty@compiler/source]) -> bool {
+  self.map(|t| t.name_head()) == other.map(|t| t.name_head())
+}
+test have_same_heads_looks_past_the_type_arguments {
+  let of: fn(string, ty@compiler/source) -> ty@compiler/source = |name, arg| t_record@compiler/source(name: name, args: [arg]);
+  let held = [of("box", t_bool())];
+  let pair: fn(ty@compiler/source) -> ty@compiler/source = |item| t_tuple@compiler/source(items: [item, item]);
+  held.have_same_heads([of("box", t_string())]) and not held.have_same_heads([of("bag", t_bool())])
+    and [pair(t_bool())].have_same_heads([pair(pair(t_bool()))])
+}
+
+fn name_head(self: ty@compiler/source) -> string {
+  match self {
+    t_tuple(items) => "(" ++ items.len().to_text() ++ ")",
+    t_fn(params, _, _) | t_poly_fn(_, _, params, _, _) => "fn(" ++ params.len().to_text() ++ ")",
+    t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_record(..) | t_union(..) | t_param(_) | t_vec(_)
+      | t_simd(_) => self.without_type_args().type_name()
   }
 }
 
@@ -581,7 +603,7 @@ fn one_instance(self: shapes@compiler/check/checked, generics: instancing, site:
             ++ "' calls itself with type arguments that are not smaller. Pass its type parameters unchanged, or a part of them")
         } else {
           let body = t.made.instance_func(t.args, site.label(), generics.calls, generics.shapes).body;
-          self.instances_needed(generics, body.generic_calls@compiler/check/rounds([]),
+          self.instances_needed(generics, body.generic_calls@compiler/check/rounds([]).known_sites(),
             cons(head: copied, tail: path), done.with_instance(site).with_closures_of(body))
         }
       }
@@ -592,8 +614,12 @@ fn one_instance(self: shapes@compiler/check/checked, generics: instancing, site:
 fn calls_in_funcs(self: list[generic@compiler/check/context], acc: list[instance@compiler/check/context]) -> list[instance@compiler/check/context] {
   match self {
     nil() => acc,
-    cons(head, tail) => tail.calls_in_funcs(if head.is_generic() { acc } else { head.value.body.generic_calls@compiler/check/rounds(acc) })
+    cons(head, tail) => tail.calls_in_funcs(if head.is_generic() { acc } else { head.value.body.generic_calls@compiler/check/rounds([]).known_sites() ++ acc })
   }
+}
+
+fn known_sites(self: list[instance@compiler/check/context]) -> list[instance@compiler/check/context] {
+  self.filter(|site| not site.args.any(|t| t.mentions_param()))
 }
 
 fn concrete_funcs(self: list[generic@compiler/check/context]) -> list[func@compiler/check/checked] {

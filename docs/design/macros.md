@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 3 are built, and macros run. The evaluator runs every number type, vectors, `vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 4 are built, so macros run and go through the fields and cases of a type. The evaluator runs every number type, vectors, `vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -111,23 +111,23 @@ const fn hash_code[T: needs hashed](value: code[T], state: code[i64]) -> code[i6
 }
 ```
 
-- **`T: needs hashed`** lets the body use `hashed` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter.
+- **`T: needs hashed`** lets the body use `hashed` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter. `T: spelled needs hashed` asks for `spelled` on `T` as well.
 - **`held.get(f)`** has the type `code[f.type]`.
 - **A field needs the trait only where the generated code uses it.** This is today's rule for derived bodies. When a field lacks one, the error names the field, its type and the trait, at the call that needs it.
-- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A helper that handles one field takes a type parameter of its own, as `hole_code` does below.
+- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A value whose type mentions `f.type` cannot leave the closure, arm or block that binds `f`. A helper that handles one field takes a type parameter of its own, as `hole_code` does below, or a parameter `f: field[T]`, whose signature can then mention `f.type`. `get` and `with` are written that way.
 
 ### Going through the cases of a union
 
 A list of `match` arms cannot be checked where it is written, because nobody knows yet whether it covers every case. So no macro builds one. Two functions write the `match` instead.
 
 ```qdx
-by_case[T, R](value: code[T], arm: fn(case[T], held[T]) -> code[R]) -> code[R]
-if_case[T, R](value: code[T], c: case[T], then: fn(held[T]) -> code[R], other: code[R]) -> code[R]
+by_case[T, R](value: code[T], arm: fn(case[T], held_case[T]) -> code[R]) -> code[R]
+if_case[T, R](value: code[T], c: case[T], then: fn(held_case[T]) -> code[R], other: code[R]) -> code[R]
 ```
 
 - **`by_case`** calls `arm` once for each case and writes a `match` with those arms. It covers every case because the compiler wrote it. For a record or a tuple there is one case and no `match`.
 - **`if_case`** tests for one case. Two values side by side are a `by_case` on the left and an `if_case` on the right, which gives one arm for each case where two `by_case` would give the square of that.
-- **`held[T]`** holds the fields of the case the value has.
+- **`held_case[T]`** holds the fields of the case the value has.
 
 ### Making a value
 
@@ -513,7 +513,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 - **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `case[T]` can describe a closure is not worked out.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
-- **Names.** `case`, `field`, `held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
+- **Names.** `case`, `field`, `held_case`, `made`, `by_case` and `fail_at` are first choices. The plain `held` is taken by the test reports. The compiler has functions called `case` and `cases_of` already.
 - **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
 
 ## Order of work
