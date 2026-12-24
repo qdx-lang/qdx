@@ -59,7 +59,7 @@ fn main() -> i64 { $(digit_code(12)) }
 a digit is at most 9, and this one is 12
 ```
 
-`fail_at(place, message)` puts the error at another place in the source, such as `f.at` for a field.
+`fail_at(place, message)` puts the error at another place in the source, such as `f.at` for a field. When the `$` is in a library, both name the call in the program that led to it.
 
 ## Going through a type
 

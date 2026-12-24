@@ -1,0 +1,68 @@
+record Use { by: string, at: Pos@compiler/source }
+
+fn project_of(file: string) -> string {
+  match file.index_of("/", 0) {
+    Some(end) => file.slice(0, end),
+    None() => ""
+  }
+}
+test project_of_is_the_first_directory_of_a_file {
+  project_of("std/encoding/json/json.qdx") == "std" and project_of("main.qdx") == "" and project_of("/home/a/main.qdx") == ""
+}
+
+fn first_use(self, labels: List[string], found: Option[Pos@compiler/source]) -> Option[Pos@compiler/source] derived {
+  self.fold_fields(found, |place, field| {
+    if place != None() { place }
+    else if type_holds[field.type, Expr@compiler/check/checked]() { field.value.first_use(labels, place) }
+    else { place }
+  })
+}
+
+fn first_use(self: Expr@compiler/check/checked, labels: List[string], found: Option[Pos@compiler/source]) -> Option[Pos@compiler/source] {
+  match self.kind {
+    KCall(name, type_args, args) =>
+      if labels.contains(name.instance_label@compiler/source(type_args)) { Some(value: self.at) } else { args.first_use(labels, found) },
+    KFn(name, type_args, _, captures) =>
+      if labels.contains(name.instance_label@compiler/source(type_args)) { Some(value: self.at) } else { captures.first_use(labels, found) },
+    others => derived self.first_use(labels, found)
+  }
+}
+
+fn uses_of(self: List[Func@compiler/check/checked], labels: List[string]) -> List[Use] {
+  self.fold([], |found, f| match f.body.first_use(labels, None()) {
+    Some(at) => Cons(head: Use(by: f.name, at: at), tail: found),
+    None() => found
+  })
+}
+
+fn use_outside(self: List[Func@compiler/check/checked], project: string, labels: List[string], passed: List[string]) -> Option[Pos@compiler/source] {
+  if labels == [] { None() }
+  else {
+    let uses = self.uses_of(labels);
+    match uses.filter(|u| project_of(u.at.file) != project).sort_by(|u| (u.at.file, u.at.line, u.at.col)) {
+      Cons(first, _) => Some(value: first.at),
+      Nil() => {
+        let seen = labels ++ passed;
+        let asking = labels.fold(uses.map(|u| u.by), |names, label| match copied.asked_by.value_of(label) {
+          Some(by) => Cons(head: by.drop_const_mark@compiler/check/refuse(), tail: names),
+          None() => names
+        });
+        self.use_outside(project, asking.filter(|name| not seen.contains(name)), seen)
+      }
+    }
+  }
+}
+
+fn find_use(self: Running) -> Pos@compiler/source {
+  if self.called_at != None() { self.place }
+  else {
+    let funcs = (self.funcs.entries() ++ copied.added.entries()).map(|entry| entry.value);
+    funcs.use_outside(project_of(self.place.file), [self.writes_for], []).unwrap_or(self.place)
+  }
+}
+
+fn refuse_use(self: Running, reason: string) -> never { fail@compiler/report(self.find_use(), reason) }
+
+fn cannot_go_on(self: Running, at: Pos@compiler/source, reason: string) -> never {
+  fail@compiler/report(at, reason ++ ", so the macro used at " ++ position_text@compiler/report(self.find_use()) ++ " cannot go on")
+}

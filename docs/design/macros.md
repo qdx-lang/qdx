@@ -185,7 +185,7 @@ The compiler checks the finished function once more, whatever the macro did. If 
 - **`panic`** in the compiler is an error at the call that ran the macro.
 - **`fail_at(place, message)`** is the same at another place, such as `f.at` for a field with a bad note.
 
-Both name the macro and the call. `std/fmt` cannot use `panic` in the macro behind `panic`, so it uses `raw_stop`, which `panic` is made of.
+Both name the macro and the call. A `$` in a derived body stands in a library, whose place tells the program's writer nothing, so the call is then the nearest one outside the library, found by going up through the callers. `std/fmt` cannot use `panic` in the macro behind `panic`, so it uses `raw_stop`, which `panic` is made of.
 
 ### Macros that never end
 
@@ -366,7 +366,9 @@ const fn case_code[T](key: Code[string]) -> Code[Result[T, Misfit]] {
 
 - `fields_code` shows how a macro stops at the first error without `?`. Each field's `match` holds the code for the fields after it, so `member` is in scope where the record is made.
 - `call_case`, which looks for a union's case while the program runs, is gone. The keys of a record are no longer collected while the program runs either.
-- `is_record[T]()` moves to `std/reflect`, since `std/cli` asks the same question.
+- `is_record[T]()` moves to `std/reflect`, since `std/cli` asks the same question. The compiler answers it, because comparing the names of a type and its case goes wrong for an opaque type seen through a view.
+- The bodies are written `derived needs FromJson` and `derived needs ToJson`, so a field without the trait is found at the call, as it was before. The keys follow the `rename_all` of the type, which the code above leaves out.
+- This part is built. Reading and writing run 0.1% faster, a program that does both compiles 5% faster, and it is 7% smaller, measured on 24 December 2026.
 
 ### `std/cli`
 
@@ -525,7 +527,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
 3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only the types of fields in step 4 need copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
-5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (`std/fmt` is built.) If one of them needs something this document does not have, the design is changed before the next.
+5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (`std/fmt` and JSON are built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
 8. **Reading code,** when something needs it.

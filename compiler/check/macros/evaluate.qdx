@@ -6,11 +6,12 @@ record Running {
 
 record Copies {
   growth: Growth@compiler/check/mono, added: OrderedMap@std/collections/ordered_map[string, Func@compiler/check/checked],
-  fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string]
+  fresh: List[Func@compiler/check/checked], open: Map[string, OpenClosure], in_code: List[string], asked_by: Map[string, string]
 }
 
 fn start_copying(growth: Growth@compiler/check/mono) -> Copies {
-  Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: [], open: empty_map(), in_code: growth.copies_in_code())
+  Copies(growth: growth, added: empty_ordered_map@std/collections/ordered_map(), fresh: [], open: empty_map(), in_code: growth.copies_in_code(),
+    asked_by: empty_map())
 }
 
 fn add_funcs(self: Copies, funcs: List[Func@compiler/check/checked]) -> Copies {
@@ -20,8 +21,11 @@ fn add_funcs(self: Copies, funcs: List[Func@compiler/check/checked]) -> Copies {
   updated
 }
 
-fn add_grown(self: Copies, grown: Grown@compiler/check/mono) -> Copies {
-  let mut updated = self.add_funcs(grown.funcs); updated.growth = grown.growth; updated
+fn add_grown(self: Copies, grown: Grown@compiler/check/mono, by: string) -> Copies {
+  let mut updated = self.add_funcs(grown.funcs);
+  updated.growth = grown.growth;
+  updated.asked_by = grown.funcs.fold(self.asked_by, |all, f| all.with_entry(f.name, by));
+  updated
 }
 
 ambient mut copied: Copies
@@ -47,13 +51,13 @@ fn find_func(self: Running, label: string) -> Option[Func@compiler/check/checked
   }
 }
 
-fn copy_for_call(call: ClosureCall@compiler/check/mono, place: Pos@compiler/source, in_code: bool) -> () {
+fn copy_for_call(call: ClosureCall@compiler/check/mono, place: Pos@compiler/source, in_code: bool, by: string) -> () {
   match copied.open.value_of(call.name) {
     Some(held) => {
       let written = held.write_open(call);
       copied = copied.add_funcs(written);
     },
-    None() => { copied = copied.add_grown(copied.growth.grow_closure(place, call, in_code)); }
+    None() => { copied = copied.add_grown(copied.growth.grow_closure(place, call, in_code), by); }
   };
 }
 
@@ -61,14 +65,14 @@ fn copy_func(self: Running, at: Pos@compiler/source, name: string, type_args: Li
   let label = name.instance_label@compiler/source(type_args);
   if self.find_func(label) == None() {
     copied = copied.add_grown(copied.growth.grow(self.place, Instance@compiler/check/context(at: at, name: name, args: type_args),
-      self.owner.name.drop_const_mark@compiler/check/refuse()));
+      self.owner.name.drop_const_mark@compiler/check/refuse()), self.writes_for);
   };
   label
 }
 
 fn copy_closure(self: Running, call: ClosureCall@compiler/check/mono, in_code: bool) -> string {
   let label = call.copy_to_call().label();
-  if self.find_func(label) == None() { copy_for_call(call, self.place, in_code); };
+  if self.find_func(label) == None() { copy_for_call(call, self.place, in_code, self.writes_for); };
   if in_code { copied = { let mut updated = copied; updated.in_code = Cons(head: label, tail: copied.in_code); updated }; };
   label
 }
@@ -88,10 +92,6 @@ ambient saved_call: Option[EarlierCall]
 ambient call_depth: i64
 
 ambient next_saved_depth: i64
-
-fn cannot_go_on(self: Running, at: Pos@compiler/source, reason: string) -> never {
-  fail@compiler/report(at, reason ++ ", so the macro used at " ++ position_text@compiler/report(self.place) ++ " cannot go on")
-}
 
 fn known(self: Running, at: Pos@compiler/source, found: Rval@compiler/check/refuse) -> Value {
   match returned {
@@ -425,7 +425,7 @@ fn evaluate_arm(self: Running, env: OrderedMap@std/collections/ordered_map[strin
 
 fn stop_with(self: Running, message: Value) -> never {
   match message {
-    VBytes(text) => fail@compiler/report(self.place, text.to_string().unwrap().trim()),
+    VBytes(text) => self.refuse_use(text.to_string().unwrap().trim()),
     VInt(_) | VBool(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => panic("a macro stops with a message that is not text")
   }
 }

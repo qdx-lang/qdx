@@ -131,6 +131,7 @@ Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of typ
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `cases_of[T]()` | `List[Case[T]]` | The cases of `T`, which is a union, a record or a tuple. The last two have one case. |
+| `is_record[T]()` | `bool` | Whether `T` is a record, and not a union or a tuple. |
 | `by_case(value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R])` | `Code[R]` | A `match` on `value` with the code `arm` gives for each case. |
 | `if_case(value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
 | `by_index(index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |

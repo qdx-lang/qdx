@@ -102,7 +102,7 @@ fn see_type(self: Running, seen: SeenType) -> SeenType {
   if not self.shapes.is_opaque(seen.type) or seen.type.type_home() == self.asker { seen }
   else {
     match self.shapes.view_of(seen.type) {
-      None() => fail@compiler/report(self.place, "'" ++ seen.type.type_name() ++ "' is opaque and gives no 'compared as' or 'ordered as' view, so the macro used here cannot look inside it"),
+      None() => self.refuse_use("'" ++ seen.type.type_name() ++ "' is opaque and gives no 'compared as' or 'ordered as' view, so the macro used here cannot look inside it"),
       Some(view) => self.see_type(SeenType(type: view.view_result(seen.type), views: seen.views + 1))
     }
   }
@@ -132,7 +132,7 @@ fn list_cases(self: Running, t: Ty@compiler/source) -> List[CaseDecl@compiler/so
     TTuple(items) => [CaseDecl@compiler/source(at: self.place, name: "", fields: tuple_params(items, 0), notes: [])],
     TInt(_) | TFloat(_) | TBool() | TBytes() | TString() | TChar() | TNever() | TPointer() | TTraits(_) | TParam(_) | TFn(..) | TPolyFn(..)
       | TVec(_) | TSimd(_) =>
-      fail@compiler/report(self.place, "'" ++ t.type_name() ++ "' is not a record, a union or a tuple, so the macro used here cannot look inside it")
+      self.refuse_use("'" ++ t.type_name() ++ "' is not a record, a union or a tuple, so the macro used here cannot look inside it")
   }
 }
 
@@ -196,7 +196,7 @@ fn read_held(self: Value) -> HeldCase {
 fn read_piece(self: Running, held: HeldCase, field: Value) -> Value {
   let parts = field.block_fields();
   if parts.field_at(4).origin_in() != held.origin {
-    fail@compiler/report(self.place, "the macro used here reads the field '" ++ parts.field_at(0).text_of() ++ "' from another case than the one it belongs to")
+    self.refuse_use("the macro used here reads the field '" ++ parts.field_at(0).text_of() ++ "' from another case than the one it belongs to")
   };
   held.pieces.field_at(parts.number_at(1))
 }
@@ -251,10 +251,10 @@ fn read_made(self: Value) -> MadeField {
 fn make_case(self: Running, t: Ty@compiler/source, case: Value, given: List[MadeField]) -> Value {
   let from = case.block_fields().field_at(5).origin_in();
   if from.views > 0 {
-    fail@compiler/report(self.place, "'" ++ t.type_name() ++ "' is opaque, so the macro used here cannot make one")
+    self.refuse_use("'" ++ t.type_name() ++ "' is opaque, so the macro used here cannot make one")
   };
   given.map(|m| if m.origin != from {
-    fail@compiler/report(self.place, "the macro used here gives the field '" ++ m.name ++ "' to a case it does not belong to")
+    self.refuse_use("the macro used here gives the field '" ++ m.name ++ "' to a case it does not belong to")
   } else { 0 });
   VCode(piece: Expr@compiler/check/checked(at: self.place,
     kind: KMake(of: t, case_index: from.case, fields: self.place_made(t, self.case_of(t, from).fields, 0, given))))
@@ -264,10 +264,10 @@ fn place_made(self: Running, t: Ty@compiler/source, fields: List[Param@compiler/
   match fields {
     Nil() => [],
     Cons(head, tail) => match given.filter(|m| m.index == index) {
-      Nil() => fail@compiler/report(self.place, "the macro used here makes a '" ++ t.type_name() ++ "' without its field '" ++ head.name ++ "'"),
+      Nil() => self.refuse_use("the macro used here makes a '" ++ t.type_name() ++ "' without its field '" ++ head.name ++ "'"),
       Cons(only, more) =>
         if more.len() > 0 {
-          fail@compiler/report(self.place, "the macro used here gives the field '" ++ head.name ++ "' of '" ++ t.type_name() ++ "' more than once")
+          self.refuse_use("the macro used here gives the field '" ++ head.name ++ "' of '" ++ t.type_name() ++ "' more than once")
         } else {
           Cons(head: Placed@compiler/check/checked(slot: index, value: only.piece), tail: self.place_made(t, tail, index + 1, given))
         }
@@ -277,8 +277,7 @@ fn place_made(self: Running, t: Ty@compiler/source, fields: List[Param@compiler/
 
 fn fail_at_place(self: Running, place: Value, message: string) -> never {
   let parts = place.block_fields();
-  fail@compiler/report(Pos@compiler/source(file: parts.field_at(0).text_of(), line: parts.number_at(1), col: parts.number_at(2)),
-    message ++ ", so the macro used at " ++ position_text@compiler/report(self.place) ++ " cannot go on")
+  self.cannot_go_on(Pos@compiler/source(file: parts.field_at(0).text_of(), line: parts.number_at(1), col: parts.number_at(2)), message)
 }
 
 fn open_next(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, left: Value, none: Value, some: Value) -> Value {
@@ -290,7 +289,10 @@ fn open_next(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, left
   else {
     let field = fields.param_at(index);
     let fn_type = self.owner.concrete_param_types().type_at(2);
-    copied.growth.check_field(self.place, field, fn_type);
+    match copied.growth.field_problem(field, fn_type) {
+      Some(problem) => self.refuse_use(problem),
+      None() => ()
+    };
     let rest = record_value([from.origin_value(), VInt(value: index + 1)]);
     self.call_with_types(at, some, fn_type, [field.type], [field_value(field, index, from), rest])
   }
@@ -315,6 +317,7 @@ fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/sourc
     let seen = self.see_type(SeenType(type: t, views: 0));
     list_value(case_values(self.list_cases(seen.type), 0, seen.views))
   }
+  else if what == "is record" { VBool(value: self.see_type(SeenType(type: t, views: 0)).type.is_record_type()) }
   else if what == "next" { self.open_next(at, t, given.field_at(1), given.field_at(2), given.field_at(3)) }
   else if what == "hold" { self.hold_case(t, given.field_at(1)) }
   else if what == "read" { self.read_piece(given.field_at(1).read_held(), given.field_at(2)) }

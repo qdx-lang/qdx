@@ -16,7 +16,7 @@ fn below[T](self: Result[T, Misfit], step: string) -> Result[T, Misfit] {
   self.map_err(|inner| { let mut updated = inner; updated.path = join_path(step, inner.path); updated })
 }
 
-fn note_problem(name: string, notes: List[Note], of_type: List[Note], taken: List[string]) -> string {
+const fn note_problem(name: string, notes: List[Note], of_type: List[Note], taken: List[string]) -> string {
   let problem = rename_problem(name, notes, of_type);
   let key = written_name(name, notes, of_type);
   if problem != "" { problem }
@@ -32,10 +32,18 @@ const fields_in_a_union = "a union whose cases have fields has no one form in JS
 
 const no_names_in_a_tuple = "a tuple has no names for its values in JSON, so declare a record for it"
 
-fn call_case[T](key: string, index: i64) -> Option[i64] {
-  if index >= case_count[T]() { None() }
-  else if written_name(case_name_at[T](index), case_notes_at[T](index), type_notes[T]()) == key { Some(value: index) }
-  else { call_case[T](key, index + 1) }
+const fn check_shape[T]() -> () {
+  cases_of[T]().fold((), |done, c| {
+    if c.name == "" { panic(no_names_in_a_tuple) };
+    if not is_record[T]() and c.fields.len() > 0 { fail_at(c.at, fields_in_a_union) };
+    let nothing: List[string] = [];
+    c.fields.fold(nothing, |taken, f| {
+      let problem = note_problem(f.name, f.notes, type_notes[T](), taken);
+      if problem != "" { fail_at(f.at, problem) };
+      Cons(head: written_name(f.name, f.notes, type_notes[T]()), tail: taken)
+    });
+    done
+  })
 }
 
 fn known_only(members: Map[string, Json@std/encoding/json/value], keys: List[string]) -> Result[(), Misfit] {
@@ -55,43 +63,87 @@ fn read_member[explicit T: FromJson](members: Map[string, Json@std/encoding/json
 pub trait FromJson {
   fn when_missing() -> Option[self] derived { None() }
 
-  fn read_value(value: Json@std/encoding/json/value) -> Result[self, Misfit] derived {
-    if case_name_at[self](0) == "" { refuse(no_names_in_a_tuple) };
-    let is_record = case_name_at[self](0) == type_name[self]();
-    let members = if is_record { place_here(value.as_object())? } else { empty_map() };
-    let index = if is_record { 0 } else {
-      let key = place_here(value.as_string())?;
-      call_case[self](key, 0).ok_or(Misfit(path: "", problem: UnknownCase@std/encoding/json/value(found: key)))?
-    };
-    let keys: List[string] = [];
-    let built = build_case[self](index, keys, |taken, field| {
-      if not is_record { refuse(fields_in_a_union) };
-      let problem = note_problem(field.name, field.notes, type_notes[self](), taken);
-      if problem != "" { refuse(problem) };
-      let key = written_name(field.name, field.notes, type_notes[self]());
-      Part(value: read_member[field.type](members, key)?, state: Cons(head: key, tail: taken))
-    }, || { panic("a case of a union was lost") });
-    known_only(members, built.state)?;
-    Ok(value: built.value)
-  }
+  fn read_value(value: Json@std/encoding/json/value) -> Result[self, Misfit] derived needs FromJson { $(read_code[self](code { value })) }
 }
 
 pub trait ToJson {
-  fn to_value(self) -> Json@std/encoding/json/value derived {
-    if case_name_at[self](0) == "" { refuse(no_names_in_a_tuple) };
-    let is_record = case_name_at[self](0) == type_name[self]();
-    let nothing: Map[string, Json@std/encoding/json/value] = empty_map();
-    let keys: List[string] = [];
-    let written = self.fold_fields(Part(value: nothing, state: keys), |done, field| {
-      if not is_record { refuse(fields_in_a_union) };
-      let problem = note_problem(field.name, field.notes, type_notes[self](), done.state);
-      if problem != "" { refuse(problem) };
-      let key = written_name(field.name, field.notes, type_notes[self]());
-      Part(value: done.value.with_entry(key, field.value.to_value()), state: Cons(head: key, tail: done.state))
-    });
-    if is_record { JsonObject(members: written.value) }
-    else { JsonString(value: written_name(self.case_name(), self.case_notes(), type_notes[self]())) }
+  fn to_value(self) -> Json@std/encoding/json/value derived needs ToJson { $(write_code(code { self })) }
+}
+
+const fn write_code[T](value: Code[T]) -> Code[Json@std/encoding/json/value] {
+  check_shape[T]();
+  by_case(value, |c, held| {
+    if is_record[T]() {
+      let members = c.fold(code { empty_map[string, Json@std/encoding/json/value]() }, fn[F: ToJson]|done, f| {
+        let key = written_name(f.name, f.notes, type_notes[T]());
+        let member = held.get(f);
+        code { $done.with_entry($key, $member.to_value()) }
+      });
+      code { JsonObject(members: $members) }
+    } else {
+      let key = written_name(c.name, c.notes, type_notes[T]());
+      code { JsonString(value: $key) }
+    }
+  })
+}
+
+const fn read_code[T](value: Code[Json@std/encoding/json/value]) -> Code[Result[T, Misfit]] {
+  check_shape[T]();
+  if is_record[T]() {
+    code {
+      match place_here($value.as_object()) {
+        Ok(members) => $(record_code[T](code { members })),
+        Err(problem) => Err(error: problem)
+      }
+    }
+  } else {
+    code {
+      match place_here($value.as_string()) {
+        Ok(key) => $(case_code[T](code { key })),
+        Err(problem) => Err(error: problem)
+      }
+    }
   }
+}
+
+const fn record_code[T](members: Code[Map[string, Json@std/encoding/json/value]]) -> Code[Result[T, Misfit]] {
+  match cases_of[T]() {
+    Nil() => panic("a record has one case"),
+    Cons(c, _) => fields_code(c, members, c.left(), [])
+  }
+}
+
+const fn fields_code[T](c: Case[T], members: Code[Map[string, Json@std/encoding/json/value]], left: FieldsLeft[T], done: List[Made[T]])
+  -> Code[Result[T, Misfit]] {
+  left.next(|| whole_code(c, members, done), fn[F: FromJson]|f, rest| {
+    let key = written_name(f.name, f.notes, type_notes[T]());
+    code {
+      match read_member[F]($members, $key) {
+        Ok(member) => $(fields_code(c, members, rest, Cons(head: f.with(code { member }), tail: done))),
+        Err(problem) => Err(error: problem)
+      }
+    }
+  })
+}
+
+const fn whole_code[T](c: Case[T], members: Code[Map[string, Json@std/encoding/json/value]], done: List[Made[T]]) -> Code[Result[T, Misfit]] {
+  let keys = c.fields.map(|f| written_name(f.name, f.notes, type_notes[T]()));
+  let whole = c.make(done);
+  code {
+    match known_only($members, $keys) {
+      Ok(_) => Ok(value: $whole),
+      Err(problem) => Err(error: problem)
+    }
+  }
+}
+
+const fn case_code[T](key: Code[string]) -> Code[Result[T, Misfit]] {
+  let unknown: Code[Result[T, Misfit]] = code { Err(error: Misfit(path: "", problem: UnknownCase@std/encoding/json/value(found: $key))) };
+  cases_of[T]().reverse().fold(unknown, |other, c| {
+    let name = written_name(c.name, c.notes, type_notes[T]());
+    let whole = c.make([]);
+    code { if $key == $name { Ok(value: $whole) } else { $other } }
+  })
 }
 
 impl FromJson for Json@std/encoding/json/value {
