@@ -1,7 +1,7 @@
 record scheduling {
   steps: ordered_map@std/collections/ordered_map[string, staged], reads: ordered_map@std/collections/ordered_map[string, list[string]], rank: ordered_map@std/collections/ordered_map[string, i64], readers: ordered_map@std/collections/ordered_map[string, list[string]],
   last_fixed_reader: ordered_map@std/collections/ordered_map[string, i64], fixed_seen: i64, placed_fixed: i64, placed: list[staged], done: ordered_map@std/collections/ordered_map[string, bool],
-  fresh: string, last: string, passed_back: ordered_map@std/collections/ordered_map[string, string]
+  readers_left: ordered_map@std/collections/ordered_map[string, i64], fresh: string, last: string, passed_back: ordered_map@std/collections/ordered_map[string, string]
 }
 
 record priority { fresh: bool, late: bool, continues: bool, height: i64, kills: i64, rank: i64 }
@@ -22,23 +22,30 @@ fn readers_of(self: scheduling, name: string) -> list[string] {
   }
 }
 
-fn ends(self: scheduling, read: string, reader: string) -> bool {
-  self.last_fixed_reader.index_of(read) < self.placed_fixed
-    and self.readers_of(read).all(|other| other == reader or self.done.contains(other))
+fn has_one_reader_left(self: scheduling, read: string) -> bool {
+  self.last_fixed_reader.index_of(read) < self.placed_fixed and self.readers_left.index_of(read) == 1
 }
 
-fn priority_of(self: scheduling, name: string, heights: ordered_map@std/collections/ordered_map[string, i64]) -> priority {
+fn lasting_priority(self: scheduling, name: string, heights: ordered_map@std/collections/ordered_map[string, i64]) -> priority {
   let reads = self.reads_of(name);
   priority(
-    fresh: self.fresh != "" and reads.contains(self.fresh),
+    fresh: false,
     late: match self.passed_back.value_of(name) {
       some(param) => reads.contains(param),
       none() => false
     },
-    continues: self.last != "" and reads.contains(self.last),
+    continues: false,
     height: heights.index_of(name),
-    kills: reads.fold(0, |count, read| if self.ends(read, name) { count + 1 } else { count }),
+    kills: reads.fold(0, |count, read| if self.has_one_reader_left(read) { count + 1 } else { count }),
     rank: self.rank.index_of(name))
+}
+
+fn priority_of(self: scheduling, name: string, heights: ordered_map@std/collections/ordered_map[string, i64]) -> priority {
+  let reads = self.reads_of(name);
+  let mut updated = self.lasting_priority(name, heights);
+  updated.fresh = self.fresh != "" and reads.contains(self.fresh);
+  updated.continues = self.last != "" and reads.contains(self.last);
+  updated
 }
 
 fn before(self: priority, other: priority) -> bool {
@@ -62,25 +69,79 @@ fn best_of(self: scheduling, ready: list[string], heights: ordered_map@std/colle
   }
 }
 
-fn without_name(self: list[string], name: string) -> list[string] {
+union ready_heap { rh_empty(), rh_node(best: choice, below: list[ready_heap]) }
+
+fn merge(self: ready_heap, other: ready_heap) -> ready_heap {
   match self {
-    nil() => [],
-    cons(head, tail) => if head == name { tail } else { cons(head: head, tail: tail.without_name(name)) }
+    rh_empty() => other,
+    rh_node(best, below) => match other {
+      rh_empty() => self,
+      rh_node(other_best, other_below) =>
+        if other_best.key.before(best.key) { rh_node(best: other_best, below: cons(head: self, tail: other_below)) }
+        else { rh_node(best: best, below: cons(head: other, tail: below)) }
+    }
   }
 }
 
-record segment { waiting: ordered_map@std/collections/ordered_map[string, i64], ready: list[string] }
+fn merge_pairs(self: list[ready_heap]) -> ready_heap {
+  match self {
+    nil() => rh_empty(),
+    cons(first, rest) => match rest {
+      nil() => first,
+      cons(second, later) => first.merge(second).merge(later.merge_pairs())
+    }
+  }
+}
 
-fn release(self: segment, readers: list[string]) -> segment {
+fn without_done(self: ready_heap, done: ordered_map@std/collections/ordered_map[string, bool]) -> ready_heap {
+  match self {
+    rh_empty() => self,
+    rh_node(best, below) => if done.contains(best.name) { below.merge_pairs().without_done(done) } else { self }
+  }
+}
+test without_done_gives_the_best_choice_that_is_left {
+  let at_height: fn(string, i64) -> ready_heap = |name, height|
+    rh_node(best: choice(name: name, key: priority(fresh: false, late: false, continues: false, height: height, kills: 0, rank: 0)), below: []);
+  let all = [at_height("low", 1), at_height("top", 9), at_height("mid", 5), at_height("next", 8)].merge_pairs();
+  let done = ["top", "next"].mark(empty_ordered_map@std/collections/ordered_map());
+  let left = match all.without_done(done) {
+    rh_node(best, _) => best.name,
+    rh_empty() => "nothing"
+  };
+  left == "mid"
+}
+
+record segment { waiting: ordered_map@std/collections/ordered_map[string, i64], ready: ready_heap, heights: ordered_map@std/collections/ordered_map[string, i64] }
+
+fn add_ready(self: segment, s: scheduling, name: string) -> segment {
+  let mut updated = self;
+  updated.ready = self.ready.merge(rh_node(best: choice(name: name, key: s.lasting_priority(name, self.heights)), below: []));
+  updated
+}
+
+fn is_ready(self: segment, s: scheduling, name: string) -> bool { self.waiting.index_of(name) == 0 and not s.done.contains(name) }
+
+fn release(self: segment, s: scheduling, readers: list[string]) -> segment {
   match readers {
     nil() => self,
     cons(head, tail) => (match self.waiting.value_of(head) {
-      some(count) => if count == 1 {
-        segment(waiting: self.waiting.with_entry(head, 0), ready: cons(head: head, tail: self.ready))
-      } else { let mut updated = self; updated.waiting = self.waiting.with_entry(head, count - 1); updated },
+      some(count) => {
+        let counted = { let mut updated = self; updated.waiting = self.waiting.with_entry(head, count - 1); updated };
+        if count == 1 { counted.add_ready(s, head) } else { counted }
+      },
       none() => self
-    }).release(tail)
+    }).release(s, tail)
   }
+}
+
+fn raise_last_readers(self: segment, s: scheduling, reads: list[string]) -> segment {
+  reads.fold(self, |seg, read|
+    if not s.has_one_reader_left(read) { seg } else {
+      match s.readers_of(read).first_where(|reader| not s.done.contains(reader)) {
+        some(reader) => if seg.is_ready(s, reader) { seg.add_ready(s, reader) } else { seg },
+        none() => seg
+      }
+    })
 }
 
 fn made_name(self: step@compiler/ir/tree) -> string {
@@ -96,6 +157,7 @@ fn with_place(self: scheduling, name: string) -> scheduling {
       let mut updated = self;
       updated.placed = cons(head: s, tail: self.placed);
       updated.done = self.done.with_entry(name, true);
+      updated.readers_left = self.reads_of(name).fold(self.readers_left, |left, read| left.with_entry(read, left.index_of(read) - 1));
       updated.fresh = s.step.made_name();
       updated.last = name;
       updated
@@ -104,12 +166,16 @@ fn with_place(self: scheduling, name: string) -> scheduling {
   }
 }
 
-fn run_placed(self: scheduling, seg: segment, heights: ordered_map@std/collections/ordered_map[string, i64]) -> scheduling {
-  match seg.ready {
-    nil() => self,
-    cons(first, rest) => {
-      let best = self.best_of(rest, heights, choice(name: first, key: self.priority_of(first, heights)));
-      self.with_place(best).run_placed(segment(waiting: seg.waiting, ready: seg.ready.without_name(best)).release(self.readers_of(best)), heights)
+fn run_placed(self: scheduling, seg: segment) -> scheduling {
+  let ready = seg.ready.without_done(self.done);
+  match ready {
+    rh_empty() => self,
+    rh_node(top, _) => {
+      let near = (self.readers_of(self.fresh) ++ self.readers_of(self.last)).filter(|name| seg.is_ready(self, name));
+      let best = self.best_of(near, seg.heights, choice(name: top.name, key: self.priority_of(top.name, seg.heights)));
+      let placed = self.with_place(best);
+      let left = { let mut updated = seg; updated.ready = ready; updated };
+      placed.run_placed(left.release(placed, self.readers_of(best)).raise_last_readers(placed, self.reads_of(best)))
     }
   }
 }
@@ -127,12 +193,13 @@ fn segment_heights(self: list[string], s: scheduling, heights: ordered_map@std/c
   }
 }
 
-fn segment_counts(self: list[string], s: scheduling, members: ordered_map@std/collections/ordered_map[string, bool], waiting: ordered_map@std/collections/ordered_map[string, i64], ready: list[string]) -> segment {
+fn segment_counts(self: list[string], s: scheduling, members: ordered_map@std/collections/ordered_map[string, bool], seg: segment) -> segment {
   match self {
-    nil() => segment(waiting: waiting, ready: ready.reverse()),
+    nil() => seg,
     cons(head, tail) => {
       let count = s.reads_of(head).fold(0, |n, read| if members.contains(read) { n + 1 } else { n });
-      tail.segment_counts(s, members, waiting.with_entry(head, count), if count == 0 { cons(head: head, tail: ready) } else { ready })
+      let counted = { let mut updated = seg; updated.waiting = seg.waiting.with_entry(head, count); updated };
+      tail.segment_counts(s, members, if count == 0 { counted.add_ready(s, head) } else { counted })
     }
   }
 }
@@ -143,7 +210,8 @@ fn place_segment(self: scheduling, reversed_members: list[string]) -> scheduling
     cons(only, rest) => if rest == [] { self.with_place(only) } else {
       let heights = reversed_members.segment_heights(self, empty_ordered_map@std/collections/ordered_map());
       let members = reversed_members.reverse();
-      self.run_placed(members.segment_counts(self, members.mark(empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map(), []), heights)
+      self.run_placed(members.segment_counts(self, members.mark(empty_ordered_map@std/collections/ordered_map()),
+        segment(waiting: empty_ordered_map@std/collections/ordered_map(), ready: rh_empty(), heights: heights)))
     }
   }
 }
@@ -190,6 +258,7 @@ fn index_steps(self: list[staged], once: ordered_map@std/collections/ordered_map
           updated.reads = s.reads.with_entry(name, reads);
           updated.rank = s.rank.with_entry(name, index);
           updated.readers = s.readers.with_reader(reads, name);
+          updated.readers_left = reads.fold(s.readers_left, |left, read| left.with_entry(read, left.value_of(read).unwrap_or(0) + 1));
           updated
         }
       },
@@ -201,7 +270,8 @@ fn index_steps(self: list[staged], once: ordered_map@std/collections/ordered_map
 pub fn schedule_pressure(self: list[staged], result_reads: list[string], once: ordered_map@std/collections/ordered_map[string, bool], passed_back: ordered_map@std/collections/ordered_map[string, string])
   -> list[staged] {
   let empty = scheduling(steps: empty_ordered_map@std/collections/ordered_map(), reads: empty_ordered_map@std/collections/ordered_map(), rank: empty_ordered_map@std/collections/ordered_map(), readers: empty_ordered_map@std/collections/ordered_map(), last_fixed_reader: empty_ordered_map@std/collections/ordered_map(),
-    fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_ordered_map@std/collections/ordered_map(), fresh: "", last: "", passed_back: passed_back);
+    fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_ordered_map@std/collections/ordered_map(),
+    readers_left: empty_ordered_map@std/collections/ordered_map(), fresh: "", last: "", passed_back: passed_back);
   let known = self.index_steps(once, 0, empty);
   let start = { let mut updated = known; updated.last_fixed_reader = known.last_fixed_reader.with_last_reader(result_reads, known.fixed_seen); updated };
   self.walk(start, []).placed.reverse()
