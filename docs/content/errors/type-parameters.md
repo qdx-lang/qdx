@@ -62,7 +62,7 @@ fn main() -> i64 { 0 }
 'C' stands for traits and not for a type, so it goes after a ':', as in F: C
 ```
 
-A [trait parameter]({{< relref "/language/generics#trait-parameters" >}}) is used where a trait goes, as in `fn same[trait C, A: C](x: A)`. In the type arguments of a call, each one has to be of its kind (`'C' of 'map_both' stands for traits, and 'i64' is a type`, `'A' of 'map_both' stands for a type, and 'Show' is a trait`). A trait parameter takes no traits itself (`'C' stands for traits, so it takes none itself`), and a type parameter takes one trait parameter at most (`'A' can have only one trait parameter, with other traits joined by '+'`). A function type and a closure use the trait parameters around them (`a function type cannot declare a trait parameter of its own, so declare it on the function around it`).
+A [trait parameter]({{< relref "/language/generics#trait-parameters" >}}) is used where a trait goes, as in `fn same[trait C, A: C](x: A)`. In the type arguments of a call, each one has to be of its kind (`'C' of 'map_both' stands for traits, and 'i64' is a type`, `'T' of 'List' stands for a type, and 'Show' is a trait`). A trait parameter takes no traits itself (`'C' stands for traits, so it takes none itself`), and a type parameter takes one trait parameter at most (`'A' can have only one trait parameter, with other traits joined by '+'`). A function type and a closure use the trait parameters around them (`a function type cannot declare a trait parameter of its own, so declare it on the function around it`).
 
 ## ... needs ... to have every trait of ...
 

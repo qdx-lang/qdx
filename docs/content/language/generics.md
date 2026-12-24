@@ -104,7 +104,30 @@ fn main() -> i64 {
 - **The function knows nothing about `C`.** A value declared `A: C` can go to something that asks for `C`, and nothing more can be done with it. `A: C + Show` allows `show` as well, and `C` is then the traits beside `Show`.
 - **It costs nothing.** `C` is gone once the function is copied for a call.
 
-A function, and a function of a trait, can have trait parameters. A function type and a closure use the ones around them.
+Records, unions, traits and impls can have trait parameters too. A record then holds functions for the traits its type names.
+
+```qdx
+record Rule[trait C] { name: string, run: fn[F: C](F) -> string }
+
+fn apply[trait C, A: C](r: Rule[C], value: A) -> string {
+  let run = r.run;
+  r.name ++ " " ++ run(value)
+}
+
+fn main() -> i64 {
+  let plain = Rule(name: "plain", run: fn[F: Show]|x| x.show());
+  print("{} {}", apply(plain, 1), apply(plain, true));
+  0
+}
+```
+
+```output
+plain 1 plain true
+```
+
+- **`C` is part of the type.** `plain` is a `Rule[Show]`, which is not a `Rule[Hash]`, and `Rule[Show + Hash]` is the same type as `Rule[Hash + Show]`.
+- **An impl names the traits it is for**, as in `impl Visitor[Show] for Printer` for a `trait Visitor[trait C]`. An impl for a type with a trait parameter takes it as any other, as in `impl[trait C] Named for Rule[C]`.
+- **A function type and a closure** declare none of their own and use the ones around them.
 
 ## Traits
 
