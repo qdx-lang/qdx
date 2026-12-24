@@ -48,7 +48,11 @@ The exact path calculates e^x and its reciprocal, whose first guess comes from t
 
 **The small types.** A function checks its rounding unless trying every input has proved that the error of the calculation cannot change the result. `f16` and `bf16` have 65,536 values each. On 24 December 2026 the 20 functions of one argument were compared with MPFR on all of them, and the result nearest to the middle of two floats was 2^-29.3 of its size away from it, apart from one exact half of `exp2` for each type, which the table gives exactly. They calculate in `f64` and round once, with no doubt to add and no exact path. In a loop with a short series, the second rounding and the comparison doubled the time of a call. `hypot` rounds once too, because the squares of such short numbers fit in an `f64`. `pow` and `atan2` keep the doubt and the exact path, since `pow` can lie exactly halfway and a very flat angle lies next to a quotient that does.
 
-The calculation is one function for both types in `std/math/generic/series`, named `short_` and the function, and each type rounds it in its own file. The sums end two or three terms earlier than those of `f32`. `zero_short_exp`, -94, and `zero_short_exp2`, -135, lie below the smallest `bf16`. `all_lost_short_exp_m1` is -10, since `tanh` doubles an `f16` up to 4.51 before it. `all_one_short_tanh` is 4.6, past the last `f16` whose `tanh` is not 1. Below `own_short_result_below`, 2^-6, `asinh` and `atanh` give `x` itself, since the next term is less than half a unit.
+The calculation is one function for both types in `std/math/generic/series`, named `short_` and the function, and each type rounds it in its own file. The sums end two or three terms earlier than those of `f32`, and five functions read tables of their own. `short_ln_table` holds the logarithm for each of the 1,024 fractions of an `f16` and takes 8 KiB. `short_atan_table` (4 KiB), `short_asin_table` (2 KiB) and `short_tanh_table` (9 KiB) hold four terms of a curve around each step, with the fifth term spread over them, in steps of 1/128 and 1/64. `short_exp_table` (15 KiB) and `short_sinh_table` (12 KiB, which `cosh` reads too) cover the range of `f16`, so `bf16` uses the tables of the wider types there. A program holds only the tables of the functions it calls.
+
+A table was kept only when it was faster both in a loop of calls and beside reads from a 64 KiB buffer with inputs in random order. There `ln` took 0.65 of its time without the table, `atan` 0.86, `sinh` 0.89, `asin` 0.90, `exp` 0.96 and `tanh` 0.97. A table of sines and cosines side by side gained nothing there for `sin`, and `tan` gained as much by reading each value of `circle_table` once, so neither has one.
+
+`rounded_f16` and `rounded_bf16` round to `f32` first, which is cheaper than rounding an `f64` at once. That is right unless the `f32` lies exactly on a small float or in the middle of two, where its low bits are zero (`f16_middle_bits`, `bf16_middle_bits`), and then the `f64` is rounded instead. It made nine functions 2% to 14% faster. `zero_short_exp`, -94, and `zero_short_exp2`, -135, lie below the smallest `bf16`. `all_lost_short_exp_m1` is -10, since `tanh` doubles an `f16` up to 4.51 before it. `all_one_short_tanh` is 4.6, past the last `f16` whose `tanh` is not 1. Below `own_short_result_below`, 2^-6, `asinh` and `atanh` give `x` itself, since the next term is less than half a unit.
 
 `largest_exp_f16`, 11.09, `largest_exp_bf16`, 88.72, `largest_sinh_f16`, 11.783, and `largest_sinh_bf16`, 89.41, lie between the last input whose result fits and the next one. `pow` tests for its limits only when the logarithm of the result passes `quick_narrow_power`, 9 for `f16` and 87 for `bf16`, inside which every result fits and none is near zero. `cbrt` leaves out the last step of the `f32` form, since two steps of Halley's method already give 2^-46.
 
@@ -85,20 +89,20 @@ For `f16`, measured the same way over 20 million calls on 4,096 inputs from 2^-4
 
 | Function | CORE-MATH `f16` | qdx `f16` | Ratio |
 | --- | ---: | ---: | ---: |
-| `exp` | 2.7 | 4.7 | 1.77 |
-| `ln` | 2.4 | 5.1 | 2.04 |
-| `sin` | 2.9 | 6.1 | 2.13 |
-| `tan` | 3.4 | 9.8 | 2.85 |
-| `asin` | 3.1 | 6.9 | 2.23 |
-| `atan` | 3.4 | 7.6 | 2.23 |
-| `sinh` | 2.7 | 6.1 | 2.29 |
-| `tanh` | 3.3 | 5.9 | 1.75 |
-| `cbrt` | 8.0 | 6.4 | 0.80 |
+| `exp` | 2.7 | 3.9 | 1.46 |
+| `ln` | 2.5 | 2.9 | 1.15 |
+| `sin` | 2.9 | 5.7 | 1.95 |
+| `tan` | 3.5 | 7.5 | 2.18 |
+| `asin` | 3.2 | 5.8 | 1.85 |
+| `atan` | 3.5 | 6.4 | 1.83 |
+| `sinh` | 2.6 | 4.9 | 1.85 |
+| `tanh` | 3.4 | 4.8 | 1.43 |
+| `cbrt` | 8.0 | 6.0 | 0.75 |
 | `pow` | 18.4 | 15.3 | 0.84 |
 | `atan2` | 13.4 | 13.2 | 0.99 |
 | `hypot` | 9.1 | 3.9 | 0.43 |
 
-CORE-MATH reads most of a result for one argument from tables made for that function alone, and calculates in `f32`. qdx uses the tables it has for the wider types, so a program that calls several functions loads each table once.
+CORE-MATH reads most of a result for one argument from tables and calculates in `f32`, with a few entries and inputs corrected by hand. qdx calculates in `f64`, which needs no corrections.
 
 The other exponentials and logarithms are in `docs/bench/exponentials.md`. The arithmetic is what gcc emits for the same steps, and `lir.md` holds the rules for the instructions around it. An `f32` `pow` with a base above zero and a result between e^-87 and e^87 (`quick_narrow_power`) skips every other test, since such a result can neither overflow nor lose digits near zero. The exact path takes 8 to 10 microseconds, and about 30 for `pow`. An `x` whose `exp` is near the largest or the smallest `f64` always takes the exact path. A fast path for them waits for a program that needs it.
 
