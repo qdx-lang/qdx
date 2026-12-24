@@ -13,7 +13,7 @@ fn main() -> i64 { 1 # 2 }
 unexpected character '#'
 ```
 
-The character is not part of the language. Common causes are `!`, `#` and `$`. See [coming from other languages]({{< relref "/guides/differences" >}}).
+The character is not part of the language. Common causes are `!` and `#`. See [coming from other languages]({{< relref "/guides/differences" >}}).
 
 ## '&&' is written 'and'
 

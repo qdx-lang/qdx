@@ -119,7 +119,7 @@ fn top_op(self: expr@compiler/source) -> binop@compiler/source {
       | e_complement(_) | e_not(_) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..)
       | e_make(..) | e_update(..) | e_field(..) | e_match(..) | e_block(_)
       | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..)
-      | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) =>
+      | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) | e_code(_) | e_put(_) =>
       panic("arithmetic without an operator")
   }
 }
@@ -203,7 +203,7 @@ fn field_target_of(self: expr@compiler/source, path: list[string]) -> option[fie
     e_var(name) => if path == [] { none() } else { some(value: field_target(at: self.at, name: name, path: path)) },
     e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
       | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..) | e_make(..) | e_update(..) | e_match(..)
-      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => none()
+      | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..) | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) | e_code(_) | e_put(_) => none()
   }
 }
 
@@ -302,11 +302,55 @@ fn parse_primary(self: type_names, tokens: list[token@compiler/lex]) -> parsed[e
     tk_char(text, value) => parsed(value: expr(at: at, kind: e_char(value: value, written: text)), rest: tokens.after()),
     tk_ident(name) =>
       if name == "with" and tokens.starts_ambient_with() { self.parse_with(tokens) }
+      else if name == code_word and tokens.after().is_sym("{") { self.parse_code(tokens) }
       else { self.parse_named(tokens) },
     tk_keyword(word) => self.parse_keyword_expr(tokens, word),
     tk_symbol(text) => self.parse_symbol_expr(tokens, text),
     tk_address(_) | tk_end() => tokens.expect_token("an expression")
   }
+}
+
+const code_word = "code"
+
+const put_mark = "$"
+
+fn parse_code(self: type_names, tokens: list[token@compiler/lex]) -> parsed[expr@compiler/source] {
+  let body = self.parse_block(tokens.after());
+  parsed(value: expr(at: tokens.first().at, kind: e_code(body: body.value)), rest: body.rest)
+}
+
+test parse_code_takes_a_whole_block {
+  let tokens = tokenize@compiler/lex("a.qdx", "code { let v = $value; v * v } + 1");
+  no_type_names().parse_code(tokens).rest.is_sym("+")
+}
+
+fn parse_put(self: type_names, tokens: list[token@compiler/lex]) -> parsed[expr@compiler/source] {
+  let at = tokens.first().at;
+  let after = tokens.after();
+  if after.is_sym("(") {
+    let inner = self.parse_expr(after.after());
+    parsed(value: expr(at: at, kind: e_put(value: inner.value)), rest: inner.rest.expect_sym(")"))
+  }
+  else if after.first().ident_of() == "" {
+    fail@compiler/report(at, "'$' is followed by a name or by an expression in parentheses, as in $value or $(value_code(1))")
+  }
+  else {
+    let name = expr@compiler/source(at: after.first().at, kind: e_var(name: after.first().ident_of()));
+    parsed(value: expr(at: at, kind: e_put(value: name)), rest: after.after())
+  }
+}
+test parse_put_takes_only_the_name_before_a_dot {
+  let tokens = tokenize@compiler/lex("a.qdx", "$value.show()");
+  let put = no_type_names().parse_put(tokens);
+  put.rest.is_sym(".") and put.value.kind == e_put@compiler/source(
+    value: expr@compiler/source(at: tokens.after().first().at, kind: e_var(name: "value")))
+}
+test parse_put_takes_an_expression_in_parentheses {
+  no_type_names().parse_put(tokenize@compiler/lex("a.qdx", "$(f(1)).show()")).rest.is_sym(".")
+}
+test parse_put_refuses_anything_else
+  stops "'$' is followed by a name or by an expression in parentheses, as in $value or $(value_code(1))" {
+  no_type_names().parse_put(tokenize@compiler/lex("a.qdx", "$1"))
 }
 
 fn starts_ambient_with(self: list[token@compiler/lex]) -> bool {
@@ -411,6 +455,7 @@ fn parse_symbol_expr(self: type_names, tokens: list[token@compiler/lex], text: s
     self.closure_from(tokens.first().at, params.value, params.rest)
   }
   else if text == no_closure_params@compiler/lex { self.closure_from(tokens.first().at, [], tokens.after()) }
+  else if text == put_mark { self.parse_put(tokens) }
   else { tokens.expect_token("an expression") }
 }
 
