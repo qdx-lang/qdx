@@ -59,6 +59,7 @@ fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
 - **A name belongs to the stage that made it.** `n` above is a name of the program, so only `code { n }` can mention it. `exponent` is a name of the compiler, so the program sees it only through `$exponent`. Types, constants and the `const` parameters of an ordinary function belong to both and are written without `$`.
 - **What `$` takes.** A `Code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it, and costs what the same value written out costs.
 - **`$` in an ordinary function** uses only types, constants, `const` parameters, `code` blocks and calls of `const fn`. It runs once for each copy of the function, after its type and `const` parameters are known.
+- **`$` in a `const fn`** outside a `code` block makes the function an ordinary one that can also run in the compiler. Its names are names of the program, and its `code` blocks go inside the `$`. When it runs in the compiler, the code that the `$` gives runs there too. `panic` needed this in step 5, since the text it stops with is made by a `$`, and `equals` and `order` need it in step 7.
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in, so it can be a private function of the library. A name bound in a block never meets one of the caller.
 - **`code {` always starts a block.** A variable called `code` just before a `{` is written in parentheses. No source in the repository has that today.
@@ -203,7 +204,7 @@ These are the test of the design. They were written before `trait-parameters.md`
 
 ```qdx
 pub trait Format {
-  fn fill(self, const template: string, const ending: string) -> string derived needs Display + Show + Spell {
+  fn fill(self, const template: string, const ending: string) -> string const derived needs Display + Show + Spell {
     $(fill_code(code { self }, template, ending))
   }
 }
@@ -259,7 +260,9 @@ const fn pad_code(text: Code[string], options: string, spelling: string) -> Code
 }
 ```
 
-`format`, `print` and `panic` keep their signatures. Every test on `options` runs in the compiler and is visibly there. In `fill` today the same tests look like code of the program, and the evaluator removes them.
+`format`, `print` and `panic` keep their signatures. Every test on `options` runs in the compiler and is visibly there. In `fill` before, the same tests looked like code of the program, and the evaluator removed them.
+
+This part is built. Programs run as fast as before and are slightly smaller. Compiling takes 3% longer for a program with one `print`, 7% for `tasks` and 1% for the compiler, measured on 24 December 2026.
 
 ### JSON
 
@@ -508,6 +511,7 @@ The evaluator runs the checked tree. It knows every value it meets, so the unkno
 
 ## Open
 
+- **Pieces inside closures.** A closure in a `code` block cannot take in a piece that names a variable of the program, as `|x| x * $n` does with `code { n }`. The closure would have to hold the variable, whose type the evaluator does not know. Binding the piece first works, as in `let by = $n;` before the closure.
 - **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `Case[T]` can describe a closure is not worked out.
 - **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
 - **Names.** `case`, `Field`, `Held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
@@ -521,7 +525,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
 3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only the types of fields in step 4 need copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
-5. **`std/fmt`, then JSON, then `std/cli`,** as written above. If one of them needs something this document does not have, the design is changed before the next.
+5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (`std/fmt` is built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
 8. **Reading code,** when something needs it.

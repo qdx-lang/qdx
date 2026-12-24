@@ -37,9 +37,29 @@ Every name belongs to the stage that made it. In `power_code`, `exponent` is a n
 - **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
 - **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in. A name bound in a block never meets one of the caller.
 - **A `const fn` calls only `const fn`s**, and it has no `extern` functions, input or output. The same source therefore gives the same program on every machine.
+- **A `const fn` can have a `$` of its own**, outside any `code` block. It is then written like a function that is not `const`, with names of the program and with its `code` blocks inside the `$`. When it runs in the compiler, the code that the `$` gives runs there too.
 - **A `const fn` cannot use `case_number`**, because how a value is stored is known only once the program is finished. `case_index` gives the case of a value in both stages.
 
 A mistake in a `code` block is found where the macro is written, even when nothing uses the macro.
+
+## Refusing a use
+
+A macro refuses to go on with `panic`, as any function does. In the compiler that is an error at the call that ran the macro.
+
+```qdx
+const fn digit_code(n: i64) -> Code[i64] {
+  if n > 9 { panic("a digit is at most 9, and this one is {}", n) };
+  code { $n }
+}
+
+fn main() -> i64 { $(digit_code(12)) }
+```
+
+```error
+a digit is at most 9, and this one is 12
+```
+
+`fail_at(place, message)` puts the error at another place in the source, such as `f.at` for a field.
 
 ## Going through a type
 
