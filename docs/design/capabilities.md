@@ -13,17 +13,19 @@ A permission says what a function touches. It is there so that a reader sees it 
 A function that uses anything outside, directly or through what it calls, says so above itself. Private functions and `main` do the same.
 
 ```qdx
-#[fs.read, net.connect]
+#[uses(fs.read, net.connect)]
 pub fn sync(path: &string) -> Result[(), sync_error]
 
 fn total(prices: &Vec[i64]) -> i64
 ```
 
+- Permissions are written only inside `uses(...)`. A bare word in a note is a flag, as `positional` is for `std/cli`, so the two are never mixed up.
 - A missing word and one that is not needed are both refused. The error lists every function to change, each with its finished line.
 - Tests, `const fn` and `join` branches have no permission.
 - `main` lists what the whole program may do.
 - Names form a tree with dots, and a name includes everything below it, so `fs` is `fs.read` and `fs.write`.
-- `ambient` and `using` stay for values. A permission holds no value, so the rules that treat `io` as an ambient of type `()` go away.
+- A `static mut` names a permission too, and a function that uses it says so in the same way (`state.md`).
+- A permission holds no value, so the rules that treat `io` as an ambient of type `()` go away. `ambient` and `using` leave the language after that (`state.md`).
 
 About 500 of the 6,730 functions in the repository need a line, by a count on 23 December 2026. About 410 of them write `io` or `arguments` today, so writing it on private functions too adds about 90.
 
@@ -32,7 +34,7 @@ About 500 of the 6,730 functions in the repository need a line, by a count on 23
 A closure's permission counts for the function that writes the closure, so `fold` and `Map` need no line. Of about 5,100 closures in the repository 32 use anything outside.
 
 - `join` refuses a closure that uses a permission. A function that passes a closure on to `join` has to say so in its own signature, and how that is written is open.
-- A stored `dyn` closure that uses one says it in its type, so it cannot be hidden in a record. How that is written is open.
+- A stored `dyn` closure that uses one says it in its type, so it cannot be hidden in a record. The note goes right before the type, as in `job: #[uses(clock)] dyn fn(i64) -> i64`.
 
 ## `extern`
 
@@ -40,22 +42,22 @@ Everything outside starts in an `extern` block, which says exactly what a functi
 
 ```qdx
 extern linux {
-  #[call = 0, fs.read]
+  #[call = 0, uses(fs.read)]
   fn read(file: i64, into: &mut bytes) -> i64
 }
 
 extern windows {
-  #[call = "NtReadFile", fs.read]
+  #[call = "NtReadFile", uses(fs.read)]
   fn read_file(...) -> u32
 }
 
 extern x86 {
-  #[call = "rdtsc", clock]
+  #[call = "rdtsc", uses(clock)]
   fn cycles() -> u64
 }
 
 extern "sqlite3" {
-  #[call = "sqlite3_open", sqlite]
+  #[call = "sqlite3_open", uses(sqlite)]
   fn sqlite_open(path: &c_string, db: &mut pointer) -> i32
 }
 ```
@@ -80,7 +82,7 @@ The compiler knows no permission by name. A project lists its own in `qdx.json` 
 ```
 
 - A word that no project lists is an error, which catches typing mistakes.
-- A library may make a completely new word, and its word covers what it uses. `#[payments]` need not say that it uses the network. Only the project that lists a word can cover something with it.
+- A library may make a completely new word, and its word covers what it uses. `#[uses(payments)]` need not say that it uses the network. Only the project that lists a word can cover something with it.
 - **`std` is a library like any other.** It lists the basic words.
 
 ```text
@@ -149,11 +151,12 @@ The full classification of all 37 raw functions, 76 Linux calls and 31 Windows f
 
 - **Limits in the compiler, such as `fs.read = "data"`.** The folder is often known only at run time, each open would be checked, and a library cannot know its caller's folder. A library can make a word of its own instead.
 - **Approving each library's `extern` in the program's own manifest**, and treating every `extern` outside `std` as able to do anything. Both guard a writer against their own choice.
-- **`needs (...)`** beside `using`. `#[...]` is the form qdx already has.
+- **A list after the result type,** as `needs (...)`, `using (...)` or `uses fs.read + net.connect`. `const`, `derived` and `needs` already stand there, and the signature gets hard to read.
+- **Bare words, as in `#[fs.read]`.** A library's flag looks the same, so a reader could not tell the two apart.
 
 ## Order of work
 
 1. After ownership, typed `extern` with `call`, and a separate type for each kind of handle.
-2. After the manifest, `permissions` and `extern` in `qdx.json`, and `#[...]` in place of `io` and `arguments` everywhere in one change.
+2. After the manifest, `permissions` and `extern` in `qdx.json`, and `#[uses(...)]` in place of `io` and `arguments` everywhere in one change.
 3. `Buffer[T]` in `Vec` and `Map`.
 4. `volatile[T]`, with the first library that needs it.
