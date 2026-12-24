@@ -24,7 +24,7 @@ character-escape = "\n" | "\t" | "\\" | "\'" | "\x" hex hex | number-escape ;
 hex     = digit | "a" ... "f" | "A" ... "F" ;
 
 program     = { declaration | target-os | extern } ;
-declaration = notes [ "pub" ] ( function | constant | ambient | record | union | trait )
+declaration = notes [ "pub" ] ( function | constant | static | ambient | record | union | trait )
             | notes "pub" "opaque" ( record | union ) | impl ;
 target-os   = "target" "os" "{" [ os-branch { "," os-branch } ] "}" ;
 os-branch   = name "=>" "{" { declaration | extern } "}" ;
@@ -41,6 +41,7 @@ segment     = "a" ... "z" { "a" ... "z" | digit | "_" } ;
 reference   = name [ address ] ;
 type-reference = type-name [ address ] ;
 constant    = "const" name ":" type "=" expression ;
+static      = "static" name ":" type "=" expression ;
 ambient     = "ambient" [ "mut" ] name ":" type ;
 using       = "using" "(" reference { "," reference } ")" ;
 function    = [ "const" ] "fn" name [ fn-type-params ] "(" [ params ] ")" "->" type [ using ] block { test }
@@ -111,7 +112,7 @@ region         = "region" block ;
 - A name in an `extern` block, and a call of it, can start with a capital letter, since a library chose it. With nothing between the parentheses, `NtYieldExecution()` is therefore a call if such a function is declared, and otherwise a record or union case.
 - After a dot, a name followed by an address, type arguments or `(` is a call, and a name alone reads a field.
 - A type can be used before, or in a different file from, its declaration.
-- `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
+- `static`, `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
 - `code` is a contextual word only right before a `{`.
 - `derived` is a contextual word only after a trait function's result type, and `needs` only after `derived`. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `f.type` names the type of the field `f` in a reflection closure of a derived body.
 - An address is one token: no space comes between the name, the `@` and the path.

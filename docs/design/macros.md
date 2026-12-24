@@ -100,7 +100,7 @@ const limits: Limits = limits_of(page)
 - **A constant is worked out once,** and only when something uses it or when it is in the program's own directory, where a mistake in an unused one is still an error.
 - **An operator means the same in a constant as in a function.** `+`, `-` and `*` wrap in both. A constant that must not wrap says so, as in `count.checked_mul(width).unwrap()`, which fails the build.
 - **A note works like a constant** and holds a `string`, an `i64` or a `bool`. It writes no type, since no other code can name it.
-- **A constant holds a value of any type that exists in the program,** so everything but `Code[T]` and the other types of the compiler.
+- **A constant holds a value of any type.** One whose type exists only in the compiler, such as `Code[T]`, is used inside a `$`.
 
 ### Values stored once
 

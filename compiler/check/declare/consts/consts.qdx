@@ -1,4 +1,4 @@
-pub record Constants { types: Map[string, Ty@compiler/source], funcs: List[Func@compiler/source] }
+pub record Constants { types: Map[string, Ty@compiler/source], statics: Map[string, string], funcs: List[Func@compiler/source] }
 
 fn literal_note(self: NoteDecl@compiler/source, value: Expr@compiler/source) -> NoteKind@compiler/source {
   match value.kind {
@@ -31,7 +31,7 @@ fn note_constants(self, found: List[ConstDecl@compiler/source]) -> List[ConstDec
 fn note_constants(self: NoteDecl@compiler/source, found: List[ConstDecl@compiler/source]) -> List[ConstDecl@compiler/source] {
   match self.kind {
     NkExpr(value) => match self.literal_note(value) {
-      NkConstant(name) => Cons(head: ConstDecl@compiler/source(at: self.at, name: name, type: None(), value: value), tail: found),
+      NkConstant(name) => Cons(head: ConstDecl@compiler/source(at: self.at, name: name, type: None(), value: value, is_static: false, is_kept: false), tail: found),
       NkFlag() | NkExpr(_) | NkText(_) | NkInt(_) | NkBool(_) => found
     },
     NkFlag() | NkConstant(_) | NkText(_) | NkInt(_) | NkBool(_) => found
@@ -84,7 +84,7 @@ fn note_case(self: ConstDecl@compiler/source, type: Ty@compiler/source) -> strin
   else if type == t_i64@compiler/source() { note_int_name@compiler/source }
   else if type == TBool@compiler/source() { note_bool_name@compiler/source }
   else {
-    fail@compiler/report(self.at, self.name.shown_constant@compiler/check/context() ++ " has the type '" ++ type.type_name()
+    fail@compiler/report(self.at, self.name.shown_constant@compiler/check/context(empty_map()) ++ " has the type '" ++ type.type_name()
       ++ "', but a note holds a string, an i64 or a bool")
   }
 }
@@ -122,6 +122,21 @@ fn as_function(self: ConstDecl@compiler/source, held: TypedValue) -> Func@compil
     body: Block@compiler/source(stmts: [], result: held.value), test: None(), impl_of: None(), is_const: true, is_derived: false)
 }
 
+fn as_place(self: ConstDecl@compiler/source, type: Ty@compiler/source) -> Func@compiler/source {
+  let read = Expr@compiler/source(at: self.value.at, kind: EVar@compiler/source(name: self.name));
+  let whole = TypedValue(type: TTuple@compiler/source(items: [type]), value: Expr@compiler/source(at: self.value.at, kind: ETuple@compiler/source(items: [read])));
+  let mut place = self.as_function(whole);
+  place.name = self.static_function();
+  place.is_const = false;
+  place
+}
+
+pub fn static_functions(self: List[ConstDecl@compiler/source]) -> Map[string, string] {
+  self.filter(|c| c.is_static).fold(empty_map(), |found, c| found.with_entry(c.name, c.static_function()))
+}
+
+pub fn kept_functions(self: List[ConstDecl@compiler/source]) -> List[string] { self.filter(|c| c.is_kept).map(|c| c.static_function()) }
+
 pub fn constants_named(self: List[NoteDecl@compiler/source]) -> List[string] {
   self.fold([], |names, n| match n.kind {
     NkConstant(name) => Cons(head: name, tail: names),
@@ -133,9 +148,10 @@ pub fn constants_of(self: Context@compiler/check/context, prog: Program@compiler
   let types = prog.consts.written_types();
   let ctx = { let mut updated = self; updated.constants = types; updated };
   let on_main = prog.main_notes.constants_named();
-  prog.consts.fold(Constants(types: types, funcs: []), |made, c| {
+  prog.consts.fold(Constants(types: types, statics: prog.consts.static_functions(), funcs: []), |made, c| {
     let held = ctx.typed_value(c, on_main);
-    Constants(types: made.types.with_entry(c.name, held.type), funcs: Cons(head: c.as_function(held), tail: made.funcs))
+    let places = if c.is_static { Cons(head: c.as_place(held.type), tail: made.funcs) } else { made.funcs };
+    Constants(types: made.types.with_entry(c.name, held.type), statics: made.statics, funcs: Cons(head: c.as_function(held), tail: places))
   })
 }
 

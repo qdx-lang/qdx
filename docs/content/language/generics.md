@@ -302,7 +302,7 @@ The shape functions inspect a type and work in any function, not only a derived 
 
 A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `List[Note]` (`std/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
 
-The one exception is `main`, whose notes the compiler reads to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both strings and given together.
+There are two exceptions. A [`static`]({{< relref "/language/functions#statics" >}}) takes `#[keep]` and no other note. The compiler reads the notes of `main` to name the program in its executable. In the program's own directory, `main` can carry `name` and `version`, both strings and given together.
 
 ```qdx
 #[name = "mosaic", version = "1.2.0"]

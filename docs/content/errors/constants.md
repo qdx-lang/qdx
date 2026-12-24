@@ -32,7 +32,50 @@ fn main() -> i64 {
 cannot assign to constant 'page', since a constant never changes
 ```
 
-Copy it into a `let mut` and change the copy, as in `let mut size = page;`. The constant keeps its value.
+Copy it into a `let mut` and change the copy, as in `let mut size = page;`. The constant keeps its value. A static gives the same message with its own name.
+
+## 'static mut' is not built yet
+
+```qdx
+static mut calls: i64 = 0
+
+fn main() -> i64 { calls }
+```
+
+```error
+'static mut' is not built yet, so a static holds a value that never changes
+```
+
+Use an [`ambient mut`]({{< relref "/language/ambients" >}}) or a parameter for a value that changes.
+
+## a constant has no place in the executable
+
+```qdx
+#[keep]
+const page: i64 = 4096
+
+fn main() -> i64 { page }
+```
+
+```error
+a constant has no place in the executable, so '#[keep]' goes on a static
+```
+
+A [static]({{< relref "/language/functions#statics" >}}) has a place, and `#[keep]` is the only note it takes. Any other says `a static takes no note but '#[keep]'`.
+
+## static ... exists only in the compiler
+
+```qdx
+static one: Code[i64] = code { 1 }
+
+fn main() -> i64 { $one }
+```
+
+```error
+static 'one' has the type 'Code[i64]', which exists only in the compiler, so it cannot be in the executable
+```
+
+Make it a constant, which can hold code for use inside a `$`.
 
 ## constant ... is worked out in the compiler but calls ...
 

@@ -241,6 +241,28 @@ fn main() -> i64 { ports.value_of("http").unwrap() + sum }
 const greeting: string = embed("data/greeting.txt")
 ```
 
+## Statics
+
+A `static` is a value that never changes and that has a place in the executable. It is written as a constant is, with its type, and is private to its directory unless `pub` comes before it. A program reads one exactly as it reads a constant, at the same cost.
+
+```qdx
+static limit: i64 = 40
+
+#[keep]
+static build: string = "qdx-build 1.2.0"
+
+fn main() -> i64 { limit + 2 }
+```
+
+```status
+42
+```
+
+- **Use a constant** unless something outside the program has to find the value in the file. A constant promises only its value, and the compiler decides whether and where to store it.
+- **What stays.** A static that the program reaches is in the executable, and one it does not reach is left out, as with a function. `#[keep]` keeps it even then, as for a build stamp that a tool searches the file for. It holds in every directory the program loads, so a library that uses it makes every program that loads that directory larger.
+- **Its value** is worked out when compiling, by the rules of a constant. Code that runs in the compiler can read a static, and that alone does not put it in the executable.
+- **`static mut`** is not built yet, so a value that changes is an [`ambient mut`]({{< relref "/language/ambients" >}}) or a parameter.
+
 ## Blocks and let
 
 A block is a sequence in braces. Every line but the last ends with a semicolon and is either a `let` or an expression whose value is dropped. The last line has no semicolon and is the value of the block. A block that is empty or ends with a semicolon produces `()`.

@@ -1,6 +1,6 @@
 # Constants, statics and ambients (`C4`)
 
-Status: decided 24 December 2026. `const` is built as part of step 6 of `macros.md`. Plain `static` comes right after it, on the same storage. The rest is not built.
+Status: decided 24 December 2026. `const` and plain `static` with `#[keep]` are built, on the same storage. The rest is not built.
 
 ## `const`, `static` and `static mut`
 

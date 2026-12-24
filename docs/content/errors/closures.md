@@ -76,7 +76,7 @@ fn main() -> i64 { helper() }
 ```
 
 ```error
-notes can only be attached to main, a record, a union, a union case or a field
+notes can only be attached to main, a static, a record, a union, a union case or a field
 ```
 
 `#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`.

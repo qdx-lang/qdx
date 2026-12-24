@@ -4,7 +4,7 @@ weight: 1
 ---
 
 - A program is a directory, or one source file. It is made of every `.qdx` file in that directory, the [prelude]({{< relref "/language/modules#modules" >}})'s modules, and every other directory its code [addresses]({{< relref "/language/modules#modules" >}}).
-- A file contains declarations of functions (each optionally followed by its tests), constants, ambients, records, unions, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
+- A file contains declarations of functions (each optionally followed by its tests), constants, statics, ambients, records, unions, traits and impls, along with [`target os` blocks]({{< relref "/language/modules#code-for-each-os" >}}) and [`extern qdx` blocks]({{< relref "/language/ambients" >}}). They can appear in any order and in any file.
 - Execution starts at `main`, declared in the program's own directory as `fn main() -> i64` or `fn main() -> Result[i64, E]` where `E` has `Show` (or is `never`). When `main` returns `i64` or `Ok(value: status)`, that number is the exit status. When it returns `Err(error)`, the program writes `error: ` and the shown error to standard error and exits with status 1. The operating system keeps the lowest eight bits.
 - There are no comments.
 
@@ -23,7 +23,7 @@ The first letter of a name says what it is, and the compiler refuses a name that
 | Starts with | Names | Examples |
 | --- | --- | --- |
 | A capital letter | Records, unions and their cases, traits, type parameters | `Point`, `Some`, `Show`, `T` |
-| A small letter or `_` | Functions, tests, parameters, variables, fields, constants, ambients, notes | `len`, `first_name`, `io` |
+| A small letter or `_` | Functions, tests, parameters, variables, fields, constants, statics, ambients, notes | `len`, `first_name`, `io` |
 
 The types built into the language are small, such as `i64`, `bool`, `string`, `bytes`, `char`, `pointer`, `never` and `f32x8`. A function in an [`extern`]({{< relref "/language/ambients" >}}) block keeps the name its library gives it, as `NtClose` does. The library writes `FirstName` for types and `first_name` for the rest, which the compiler does not check.
 
