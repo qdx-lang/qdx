@@ -1,0 +1,540 @@
+# Code that writes code (`K2`)
+
+Status: approved, 24 December 2026. Step 1 is built, and so is step 2 apart from the list of what a `const fn` may use. Macros are checked and do not run yet. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+
+## Problem
+
+qdx has no single model of code that runs in the compiler. It has a piece for each need that came up.
+
+| Need | Piece today | Size |
+| --- | --- | --- |
+| Constants and notes | An evaluator in `compiler/check/declare/consts` | 550 lines |
+| `refuse` and `const` parameters | A second evaluator in `compiler/check/refuse`, which works out what it can and leaves the rest | 1,139 lines |
+| Going through the fields of a type | Five forms, unrolled by `compiler/check/derive` | 2,083 lines |
+| Asking about a type | 15 built-in functions, `refuse` among them | |
+
+- **The compiler guesses.** A `refuse` sits in code that also runs in the program, so the evaluator has to work out which conditions around it are known. `K1` tried to write that down as a rule and needed an exception for a loop's running result, for `?` and for the choice of a union case.
+- **Libraries work around it.** `std/cli` has three trait functions that only make placeholder values, because `build_case` must build something even when the library only wants to check the fields.
+- **More pieces are planned.** Array lengths in types (`A1`), a list of the program's declarations (`R2`) and claims about known values (`V1`) each need code that runs in the compiler.
+
+## Requirements
+
+In order of importance.
+
+1. **The source shows what runs where.** Whether code runs in the compiler or in the program is read from the text, and never depends on what the compiler manages to work out.
+2. **Generated code costs what the same code written by hand would.**
+3. **A macro is checked where it is written**, even when nothing uses it.
+4. **A macro can never put a badly typed program through.**
+5. **Libraries depend on the language and not on the compiler.** The lexer, the parser and the trees can change without breaking them.
+6. **One form.** Simple and complex macros are written the same way.
+7. **A call to a macro looks like any other call.** There is no syntax defined by a library.
+
+## Form
+
+### Two stages
+
+Code runs either in the compiler or in the program.
+
+- The body of a **`const fn`** can run in the compiler.
+- **`code { ... }`** is code for the program, written inside a `const fn` or a `$`. Its type is `code[T]`, where `T` is the type of the value the code gives.
+- **`$`** goes the other way. It runs something in the compiler and puts the result in the code around it.
+
+```qdx
+const fn power_code(base: code[i64], exponent: i64) -> code[i64] {
+  if exponent == 0 { code { 1 } }
+  else {
+    let rest = power_code(base, exponent - 1);
+    code { $base * $rest }
+  }
+}
+
+fn cube(n: i64) -> i64 { $(power_code(code { n }, 3)) }
+```
+
+`cube` is compiled as `n * (n * (n * 1))`. The `if` and the recursion are gone before the program exists.
+
+### Rules
+
+- **`$` has two spellings.** `$name` puts in a name, and `$(...)` puts in the result of an expression. `$value.show()` is therefore a call in the program on the code that `value` holds.
+- **A name belongs to the stage that made it.** `n` above is a name of the program, so only `code { n }` can mention it. `exponent` is a name of the compiler, so the program sees it only through `$exponent`. Types, constants and the `const` parameters of an ordinary function belong to both and are written without `$`.
+- **What `$` takes.** A `code[T]`, or a value made of numbers, `bool`, `char`, `string`, `bytes`, and records, unions, tuples and lists of these. A value becomes the code that makes it, and costs what the same value written out costs.
+- **`$` in an ordinary function** uses only types, constants, `const` parameters, `code` blocks and calls of `const fn`. It runs once for each copy of the function, after its type and `const` parameters are known.
+- **A piece runs each time it is put in.** A macro that needs a value twice binds it first, as in `code { let v = $value; v * v }`.
+- **Names keep their meaning.** A name in a `code` block is looked up in the file the block is written in, so it can be a private function of the library. A name bound in a block never meets one of the caller.
+- **`code {` always starts a block.** A variable called `code` just before a `{` is written in parentheses. No source in the repository has that today.
+- **No `code` inside `code`** except within a `$`, so there are two stages and never three.
+- **No `?` in a `code` block.** It would return from a function the block cannot see. A `match` on the result says the same.
+
+### `const fn`
+
+As in `const-fn.md`, `const fn` is part of a signature and makes the body part of the interface. A trait function can be one, and every `impl` then writes it too. The body uses only other `const fn` and the built-ins the evaluator can run.
+
+One rule is wider than in `K1`. Closures and `let mut` are allowed, since macros go through lists of fields and pass closures to do it. Ambients, `using`, `extern` functions, system calls and floats stay out.
+
+An ordinary call of a `const fn` still runs in the program. It runs in the compiler when a `$`, a constant or a note calls it. A function that takes or returns a `code[T]`, a `case[T]` or a `field[T]` can run only there.
+
+## Types as data
+
+`std/reflect` gives a type's shape as ordinary values. The compiler fills them in, and everything else is library code.
+
+```qdx
+cases_of[T]() -> list[case[T]]
+type_name[T]() -> string
+type_notes[T]() -> list[note]
+```
+
+- **`case[T]`** has `name`, `index`, `notes`, `at` and `fields`. A record or a tuple is one case. A tuple's case has the name `""`, as today.
+- **`field[T]`** has `name`, `index`, `notes`, `at` and `type`. For a `f` of this type, `f.type` is written where a type goes.
+- **`at`** is the place in the source, used by errors.
+
+An opaque type shows its fields only in its own directory. Elsewhere a macro works on the value its view gives, as derived bodies do today.
+
+### Fields of different types
+
+The fields of a type have different types, so no single `code[T]` fits all of them. Each name of type `field[T]` therefore has its own `f.type`, which the checker treats like a type parameter. All it knows about `f.type` is the traits the function asks for.
+
+```qdx
+const fn hash_code[T: needs hashed](value: code[T], state: code[i64]) -> code[i64] {
+  by_case(value, |c, held| c.fields.fold(state, |so_far, f| {
+    let part = held.get(f);
+    code { $part.hash($so_far) }
+  }))
+}
+```
+
+- **`T: needs hashed`** lets the body use `hashed` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter.
+- **`held.get(f)`** has the type `code[f.type]`.
+- **A field needs the trait only where the generated code uses it.** This is today's rule for derived bodies. When a field lacks one, the error names the field, its type and the trait, at the call that needs it.
+- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A helper that handles one field takes a type parameter of its own, as `hole_code` does below.
+
+### Going through the cases of a union
+
+A list of `match` arms cannot be checked where it is written, because nobody knows yet whether it covers every case. So no macro builds one. Two functions write the `match` instead.
+
+```qdx
+by_case[T, R](value: code[T], arm: fn(case[T], held[T]) -> code[R]) -> code[R]
+if_case[T, R](value: code[T], c: case[T], then: fn(held[T]) -> code[R], other: code[R]) -> code[R]
+```
+
+- **`by_case`** calls `arm` once for each case and writes a `match` with those arms. It covers every case because the compiler wrote it. For a record or a tuple there is one case and no `match`.
+- **`if_case`** tests for one case. Two values side by side are a `by_case` on the left and an `if_case` on the right, which gives one arm for each case where two `by_case` would give the square of that.
+- **`held[T]`** holds the fields of the case the value has.
+
+### Making a value
+
+`f.with(piece)` pairs a field with a `code[f.type]` and gives a `made[T]`. `c.make(pieces)` takes one `made[T]` for each field, in any order, and gives a `code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
+
+## With ownership
+
+`O1` (`ownership.md`) gives every value one owner, and macros come before it. `&T` does not exist until then, so the macros written first take `code[T]` everywhere, and `O1` adds the modes with the rest of `std`.
+
+**The type of a piece says how it holds its value**, in the spelling used everywhere else. `by_case` and `held.get` follow from it and need no other versions.
+
+| A macro takes | Its fields are | Used for |
+| --- | --- | --- |
+| `code[&T]` | `code[&f.type]` | Showing, comparing, hashing, writing JSON |
+| `code[&mut T]` | `code[&mut f.type]` | Changing fields in place |
+| `code[T]` | `code[f.type]`, moved out of the value | Making a new value from an old one |
+
+**Mistakes are found in two places.**
+
+- Within one block, a move or a borrow is checked where the macro is written, with each `$` standing for a value of its type.
+- Across blocks it is checked when the macro runs, in the finished function. Two blocks that each move the variable `v`, or one owned piece put in twice, are found there. The error names the macro and the call, and the program is never built.
+
+**Lifetimes.** A piece names none, because a block or a `region` never does. The borrows in it are checked in the finished function.
+
+**Fields a macro does not use** are dropped with the value, and a `linear` one is refused, as in any other function.
+
+## What is checked when
+
+qdx already checks generic code that nothing uses. On 24 December 2026 `fn add_one[T](x: T) -> T { x + 1 }` and a derived body with `sum + field.value` were both refused in programs that never called them. A `code` block is checked the same way, with each `$` standing for a variable of a known type.
+
+| Mistake | Found |
+| --- | --- |
+| A wrong type, an unknown name or a missing trait in a `code` block | Where the macro is written |
+| A piece of the wrong type put in a block | Where the macro is written |
+| A name used in the wrong stage | Where the macro is written |
+| A wrong move or borrow within one block, once `O1` is built | Where the macro is written |
+| A wrong move or borrow across blocks, once `O1` is built | When the macro runs |
+| A type whose field lacks a trait | At the call, naming the field |
+| A field missing from `make`, or a piece used outside the block that bound its names | When the macro runs |
+| A template that does not fit its values, or any other `panic` of the macro | When the macro runs |
+| Valid code that does the wrong thing | By tests |
+
+The compiler checks the finished function once more, whatever the macro did. If that check ever finds a wrong type, the compiler has a bug, and the message says so.
+
+### Promises
+
+1. A macro can fail to compile. It can never make a badly typed program compile.
+2. The same source gives the same program on every machine. A macro cannot read files, the clock or the environment, apart from `embed`.
+3. A macro reaches only the names and fields its own directory can reach.
+4. What a build depends on is in signatures, since only a `const fn` runs in the compiler.
+5. A library that uses `code` breaks only when the language it is written in changes.
+
+### Errors
+
+`refuse` goes away. Code in the compiler fails the build the way code in the program stops it.
+
+- **`panic`** in the compiler is an error at the call that ran the macro.
+- **`fail_at(place, message)`** is the same at another place, such as `f.at` for a field with a bad note.
+
+Both name the macro and the call. `std/fmt` cannot use `panic` in the macro behind `panic`, so it uses `raw_stop`, which `panic` is made of.
+
+### Macros that never end
+
+There is no limit on steps, since any number would be picked by feel, and a large but honest table would hit it. Two things stand in its place.
+
+- **A repeated call is an error.** A `const fn` depends only on its arguments, so a call inside a call with the same arguments can never end. The compiler compares each call with a saved earlier one and moves the saved one forward at doubling distances, which finds any repetition while keeping one call. A buffer made with `raw_alloc` counts by what it held at the time of the call. The message is "'spelled_code' calls itself with the same arguments, so it never ends".
+- **A macro that grows forever** is not found this way, as a function calling itself with `n + 1` is not. It runs until it is interrupted or memory runs out, and the compiler then names the macro that was running and the call that ran it.
+
+`most_calls_followed` stays only where it is about speed, for a call with known arguments that is worked out early and is otherwise left for run time.
+
+## The three libraries
+
+These are the test of the design. Each is written in full where it changes, with addresses left out. Functions that are not shown stay as they are, and those a macro calls get `const`, such as `template_problem` and the trait function `spelling`.
+
+### `format`
+
+```qdx
+pub trait formatted {
+  fn fill(self, const template: string, const ending: string) -> string derived needs displayed + shown + spelled {
+    $(fill_code(code { self }, template, ending))
+  }
+}
+
+const fn fill_code[T: needs displayed + shown + spelled](values: code[T], template: string, ending: string) -> code[string] {
+  by_case(values, |c, held| {
+    let given = c.fields.len();
+    let problem = template_problem(template, 0, 0, given);
+    if problem != "" { raw_stop(problem) };
+    let before = text_after(template, -1, given, ending);
+    c.fields.fold(code { $before }, |text, f| {
+      let hole = hole_code(held.get(f), options_in(template, f.index));
+      let after = text_after(template, f.index, given, ending);
+      code { $text ++ $hole ++ $after }
+    })
+  })
+}
+
+const fn hole_code[F: displayed + shown + spelled](value: code[F], options: string) -> code[string] {
+  if options == "" { code { $value.display() } }
+  else if options == "?" { code { $value.show() } }
+  else {
+    let problem = options_problem(options, spelling[F]());
+    if problem != "" { raw_stop(problem) };
+    pad_code(sign_code(plain_code(value, options), options), options, spelling[F]())
+  }
+}
+
+const fn plain_code[F: displayed + shown + spelled](value: code[F], options: string) -> code[string] {
+  let kind = kind_of(options);
+  let base = base_of(kind);
+  let digits = digits_of(options);
+  let upper = kind == "X";
+  if base != 0 { code { $value.spell($base, $upper) } }
+  else if digits >= 0 { code { $value.spell($digits, false) } }
+  else if kind == "?" { code { $value.show() } }
+  else { code { $value.display() } }
+}
+
+const fn sign_code(text: code[string], options: string) -> code[string] {
+  let prefix = prefix_of(kind_of(options));
+  let prefixed = if writes_prefix(options) { code { $prefix ++ $text } } else { text };
+  if writes_plus(options) { code { with_plus($prefixed) } } else { prefixed }
+}
+
+const fn pad_code(text: code[string], options: string, spelling: string) -> code[string] {
+  let width = width_of(options);
+  let fill = fill_of(options);
+  let align = align_for(options, spelling);
+  if width == 0 { text }
+  else if fills_with_zeros(options) { code { fill_with_zeros($text, $width) } }
+  else { code { pad($text, $fill, $align, $width) } }
+}
+```
+
+`format`, `print` and `panic` keep their signatures. Every test on `options` runs in the compiler and is visibly there. In `fill` today the same tests look like code of the program, and the evaluator removes them.
+
+### JSON
+
+```qdx
+pub trait json_readable {
+  fn when_missing() -> option[self] derived { none() }
+  fn read_value(value: json) -> result[self, misfit] derived { $(read_code[self](code { value })) }
+}
+
+pub trait json_writable {
+  fn to_value(self) -> json derived { $(write_code(code { self })) }
+}
+
+const fn check_shape[T]() -> () {
+  cases_of[T]().fold((), |done, c| {
+    if c.name == "" { panic(no_names_in_a_tuple) };
+    if not is_record[T]() and c.fields.len() > 0 { fail_at(c.at, fields_in_a_union) };
+    let nothing: list[string] = [];
+    c.fields.fold(nothing, |taken, f| {
+      let problem = note_problem(f.name, f.notes, taken);
+      if problem != "" { fail_at(f.at, problem) };
+      cons(head: key_of(f.name, f.notes), tail: taken)
+    });
+    done
+  })
+}
+
+const fn write_code[T: needs json_writable](value: code[T]) -> code[json] {
+  check_shape[T]();
+  by_case(value, |c, held| {
+    if is_record[T]() {
+      let members = c.fields.fold(code { empty_map[string, json]() }, |done, f| {
+        let key = key_of(f.name, f.notes);
+        let member = held.get(f);
+        code { $done.with_entry($key, $member.to_value()) }
+      });
+      code { json_object(members: $members) }
+    } else {
+      let key = key_of(c.name, c.notes);
+      code { json_string(value: $key) }
+    }
+  })
+}
+
+const fn read_code[T: needs json_readable](value: code[json]) -> code[result[T, misfit]] {
+  check_shape[T]();
+  if is_record[T]() {
+    match cases_of[T]() {
+      nil() => panic("a record has one case"),
+      cons(c, _) => code {
+        match place_here($value.as_object()) {
+          ok(members) => $(fields_code(c, code { members }, c.fields, [])),
+          err(problem) => err(error: problem)
+        }
+      }
+    }
+  } else {
+    code {
+      match place_here($value.as_string()) {
+        ok(key) => $(case_code[T](code { key })),
+        err(problem) => err(error: problem)
+      }
+    }
+  }
+}
+
+const fn fields_code[T: needs json_readable](c: case[T], members: code[map[string, json]], left: list[field[T]],
+  done: list[made[T]]) -> code[result[T, misfit]] {
+  match left {
+    nil() => {
+      let keys = c.fields.map(|f| key_of(f.name, f.notes));
+      let whole = c.make(done);
+      code {
+        match known_only($members, $keys) {
+          ok(_) => ok(value: $whole),
+          err(problem) => err(error: problem)
+        }
+      }
+    },
+    cons(f, rest) => {
+      let key = key_of(f.name, f.notes);
+      code {
+        match read_member[f.type]($members, $key) {
+          ok(member) => $(fields_code(c, members, rest, cons(head: f.with(code { member }), tail: done))),
+          err(problem) => err(error: problem)
+        }
+      }
+    }
+  }
+}
+
+const fn case_code[T](key: code[string]) -> code[result[T, misfit]] {
+  let unknown: code[result[T, misfit]] = code { err(error: misfit(path: "", problem: unknown_case(found: $key))) };
+  cases_of[T]().reverse().fold(unknown, |other, c| {
+    let name = key_of(c.name, c.notes);
+    let whole = c.make([]);
+    code { if $key == $name { ok(value: $whole) } else { $other } }
+  })
+}
+```
+
+- `fields_code` shows how a macro stops at the first error without `?`. Each field's `match` holds the code for the fields after it, so `member` is in scope where the record is made.
+- `call_case`, which looks for a union's case while the program runs, is gone. The keys of a record are no longer collected while the program runs either.
+- `is_record[T]()` moves to `std/reflect`, since `std/cli` asks the same question.
+
+### `std/cli`
+
+```qdx
+pub trait command_line {
+  fn commands() -> list[command_spec] derived needs cli_field { $(command_specs[self]()) }
+  fn build(index: i64, items: list[item_spec], tokens: parsed_tokens) -> self derived needs cli_field {
+    $(build_code[self](code { index }, code { items }, code { tokens }))
+  }
+}
+
+const fn command_specs[T: needs cli_field]() -> list[command_spec] {
+  if about_in(type_notes[T]()) == "" {
+    panic("command_line type '{}' needs an #[about = \"...\"] note", type_name[T]())
+  };
+  cases_of[T]().map(|c| command_spec_of(c))
+}
+
+const fn command_spec_of[T: needs cli_field](c: case[T]) -> command_spec {
+  let checked = c.fields.fold(empty_check_acc(), |acc, f| {
+    let spec = cli_field_spec[f.type](f.name, f.notes);
+    stop_on(f.at, spec.error);
+    let added = acc_with_items(acc, spec.items);
+    stop_on(f.at, added.error);
+    added.acc
+  });
+  if is_record[T]() { command_spec(name: "", about: about_in(type_notes[T]()), items: checked.items) }
+  else {
+    let name = c.name.cli_spelling();
+    if name == "help" { fail_at(c.at, "'help' is reserved. Use '--help' instead") };
+    if about_in(c.notes) == "" { fail_at(c.at, "subcommand '" ++ name ++ "' needs an #[about = \"...\"] note") };
+    command_spec(name: name, about: about_in(c.notes), items: checked.items)
+  }
+}
+
+const fn stop_on(at: place, problem: option[string]) -> () {
+  match problem {
+    some(message) => fail_at(at, message),
+    none() => ()
+  }
+}
+
+const fn about_in(notes: list[note]) -> string { notes.note_text_of("about").unwrap_or("") }
+
+const fn build_code[T: needs cli_field](index: code[i64], items: code[list[item_spec]], tokens: code[parsed_tokens]) -> code[T] {
+  by_index[T, T](index, |c| c.make(c.fields.map(|f| {
+    let name = f.name;
+    let notes = f.notes;
+    f.with(code { cli_field_parse[f.type]($name, $notes, $items, $tokens) })
+  })), code { panic("invalid command index") })
+}
+
+pub trait cli_option_value {
+  const fn cli_opt_spec() -> choice_spec derived {
+    choice_spec(is_group: true, value_kind: "", flags: group_flags[self](), error: none())
+  }
+  fn cli_opt_parse(name: string, notes: list[note], items: list[item_spec], tokens: parsed_tokens) -> option[self] derived {
+    $(group_code[self](code { tokens }))
+  }
+}
+
+const fn group_flags[T]() -> list[group_flag] {
+  cases_of[T]().map(|c| {
+    let spelling = flag_spelling(c.name, c.notes);
+    let help = c.notes.note_text_of("help").unwrap_or("");
+    if c.fields.len() > 0 { fail_at(c.at, "flag-group union case '" ++ c.name ++ "' cannot have fields") };
+    if spelling == "--help" or spelling == "--help-all" { fail_at(c.at, "'" ++ spelling ++ "' is reserved for help") };
+    if help == "" { fail_at(c.at, "flag '" ++ spelling ++ "' needs a #[help = \"...\"] note") };
+    group_flag(name: c.name, spelling: spelling, help: help)
+  })
+}
+
+const fn flag_spelling(name: string, notes: list[note]) -> string {
+  "--" ++ notes.note_text_of("long").unwrap_or(name.cli_spelling())
+}
+
+const fn group_code[T](tokens: code[parsed_tokens]) -> code[option[T]] {
+  let nothing: code[option[T]] = code { none() };
+  cases_of[T]().reverse().fold(nothing, |other, c| {
+    let spelling = flag_spelling(c.name, c.notes);
+    let whole = c.make([]);
+    code { if $tokens.flags.contains($spelling) { some(value: $whole) } else { $other } }
+  })
+}
+```
+
+- The list of commands is worked out by ordinary code and put in the program as a value.
+- `cli_scalar_placeholder`, `cli_opt_placeholder` and `cli_field_placeholder` are gone from their traits and every `impl`, and so are `collect_commands`, `check_cases_about` and `find_active_flag`.
+- `cli_field_spec`, `cli_opt_spec` and `cli_scalar_kind` become `const fn` in their traits. `cli_field_parse` stays code of the program.
+- `by_index[T, R](index: code[i64], arm: fn(case[T]) -> code[R], other: code[R]) -> code[R]` is a library function of `std/reflect` that writes a search over `index` with `if`.
+
+### What writing them showed
+
+- None of the three needs a list of `match` arms, a name made from text or a new declaration.
+- `needs` on a type parameter, `held.get`, `f.with` and `c.make` are the only new things the checker has to understand about fields.
+- They are longer than bodies with `fold_fields`, since a `$` takes only a name without parentheses and values are often bound first.
+
+## Reading code
+
+A macro can take apart the code it is given with the form that writes it.
+
+```qdx
+match piece {
+  code { $left + $right } => ...,
+  _ => ...
+}
+```
+
+This `match` needs the `_` that others do not have, since code has no fixed list of cases. The three libraries do not need it, so it is built when something does. It also lets a call mean something else when its argument is written another way, so a library should use it for speed or for messages.
+
+## Inside the compiler
+
+1. **Parsing.** A `code` block is parsed as ordinary source, with `$` as one more kind of expression.
+2. **Checking.** Every body is checked, `const fn` and `code` blocks included. A stage is kept with each name.
+3. **Copying and running.** When a copy of a function is made for its types and `const` arguments, its `$` are run and their code is put in. The new code can call functions that have no copy yet, so copying goes on until nothing new is needed. Type arguments may only shrink on the way, as for generic functions today.
+4. **Finishing.** The function is checked once more, neighbouring literals of a `++` chain are joined as `folding.qdx` does now, and the function goes on to `compiler/ir`.
+
+A macro has to be complete before it runs. One that needs its own result to be compiled is refused, as "'fill_code' is needed to compile itself".
+
+The evaluator runs the checked tree. It knows every value it meets, so the unknown value of today's evaluator is gone, and with it the evaluation of both branches of an `if`.
+
+## What goes and what stays
+
+| Today | After |
+| --- | --- |
+| `refuse` | `panic` and `fail_at` in the compiler |
+| `case_name`, `case_notes`, `case_count`, `case_name_at`, `case_notes_at` | Fields of `case[T]` |
+| `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` | `by_case`, `if_case` and `make` |
+| `type_name`, `type_notes`, `type_holds` | Stay, and run in the compiler |
+| `case_index`, `case_number` | Stay, since they read a value while the program runs |
+| `function_hash`, `function_at`, `function_hash_at`, `program_tests` | Stay for now, see Open |
+| The evaluator for constants and the one for refusals | One evaluator |
+
+`derived`, `needs`, `others` and `const` parameters stay as they are for the writer.
+
+## Costs
+
+- **A large move.** The five forms are written 163 times in 68 files of `std` and `compiler`, and 54 cases in `tasks/cases` use them.
+- **Time to compile.** Each copy of `format` runs a macro. Today's evaluator already works through the same bodies, so the difference has to be measured and is not known.
+- **More to write** for a simple derived body, as noted above.
+- **None at run time**, which each step has to show.
+
+## Open
+
+- **Functions.** `std/function` goes through the values a closure holds and finds a function by its hash. Whether a `case[T]` can describe a closure is not worked out.
+- **Testing a macro.** A test runs in the program and cannot call a function that takes `code`. A library can test the functions around it, but not that a bad use is refused. A form for that is missing.
+- **Names.** `case`, `field`, `held`, `made`, `by_case` and `fail_at` are first choices. The compiler has functions called `case` and `cases_of` already.
+- **Declarations.** A macro that makes functions or types needs names made from text. Nothing planned needs it. `R2` can give a list of declarations without it.
+- **Floats in the compiler.** `K1` leaves them out, and this keeps that.
+
+## Order of work
+
+Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/ --compare` against the step before. The time to build the compiler is compared with `command time compare`.
+
+1. **Syntax.** `const fn`, `code { ... }` and `$`.
+2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `code[T]`.
+3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places.
+4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and `needs` on a type parameter.
+5. **`std/fmt`, then JSON, then `std/cli`,** as written above. If one of them needs something this document does not have, the design is changed before the next.
+6. **Removing `refuse`** and its evaluator, with constants and notes moved to the new one.
+7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
+8. **Reading code,** when something needs it.
+
+`docs/content` and `bootstrap/qdx` follow with each step that changes the language.
+
+## Rejected
+
+- **Exceptions in the rule for `refuse`**, a `const { ... }` block and a `refuses` clause in the signature. Each makes `refuse` better and leaves the other pieces.
+- **Macros over tokens**, as Rust's procedural macros. They run before types are known, and templates, JSON and command lines all depend on the types of fields.
+- **Tokens or a syntax tree as a second way to write code.** Tokens change less than the tree, and what a library writes in `code` changes less than both. A second way would also be the one place where nothing is checked.
+- **Only ordinary code with types as values**, as Zig's `comptime`. It covers the same uses, but a mistake in generic code shows when someone uses it.
+- **A limit on steps**, for the reason under Macros that never end.
+
+## Sources
+
+- Scala 3, whose typed quotes give the rule that well typed quotes make well typed code, and whose reflection API gives it up: <https://docs.scala-lang.org/scala3/reference/metaprogramming/macros.html>, <https://docs.scala-lang.org/scala3/reference/metaprogramming/reflection.html>
+- Rust's procedural macros over tokens: <https://doc.rust-lang.org/reference/procedural-macros.html>
+- Zig, whose `print` checks its template with `comptime` code: <https://ziglang.org/documentation/master/>
+- C++26 `consteval` blocks: <https://wg21.link/p3289>
+- D, whose `format` checks its template with a function run at compile time: <https://github.com/dlang/phobos/blob/master/std/format/package.d>

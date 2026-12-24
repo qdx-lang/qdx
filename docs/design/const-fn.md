@@ -1,6 +1,6 @@
 # Functions run at compile time (`K1`)
 
-Status: approved, 22 December 2026. Settles the open proposal on compile-time refusals that read other directories' bodies.
+Status: replaced by `macros.md` (`K2`) on 24 December 2026, because its rule for guards needed exceptions for code already in `std`. `K2` keeps `const fn` and the list of what its body may use. Approved 22 December 2026. Settles the open proposal on compile-time refusals that read other directories' bodies.
 
 ## Problem
 
