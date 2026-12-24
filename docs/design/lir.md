@@ -86,7 +86,9 @@ The baseline was taken on 24 December 2026 by stepping through 60,000 instructio
 | `exp` for `f64` | 130 | 59 | 31 and 31 |
 | `sin` for `f64` | 262 | 112 | 67 and 67 |
 
-In time, `exp` takes 1.15 times as long as the C version and `sin` about 1.4 times.
+In time, `exp` takes 1.15 times as long as the C version and `sin` about 1.4 times. The `sin` counted is the one of commit `cd98729c`. A finer table has since brought its float arithmetic down to 47.
+
+A name bound in more than one branch lives in a stack slot today, so a small function copied into several branches keeps nearly every value there. It made `atan` twice as slow, and `std/math` avoids it by choosing the arguments first and calling once. SSA ends it.
 
 ## Order of work
 
