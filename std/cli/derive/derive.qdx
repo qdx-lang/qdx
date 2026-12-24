@@ -1,85 +1,67 @@
 pub trait CliScalar {
-  fn cli_scalar_kind() -> string
+  const fn cli_scalar_kind() -> string
   fn cli_scalar_parse(text: string) -> self
-  fn cli_scalar_placeholder() -> self
 }
 
 impl CliScalar for string {
-  fn cli_scalar_kind() -> string { "text" }
+  const fn cli_scalar_kind() -> string { "text" }
   fn cli_scalar_parse(text: string) -> string { text }
-  fn cli_scalar_placeholder() -> string { "" }
 }
 
 impl CliScalar for i64 {
-  fn cli_scalar_kind() -> string { "int" }
+  const fn cli_scalar_kind() -> string { "int" }
   fn cli_scalar_parse(text: string) -> i64 { text.parse().unwrap() }
-  fn cli_scalar_placeholder() -> i64 { 0 }
 }
 
-fn collect_group_flags[T](index: i64, count: i64) -> ChoiceSpec@std/cli/types {
-  if index >= count { ChoiceSpec@std/cli/types(is_group: true, value_kind: "", flags: [], error: None()) }
-  else {
-    let cname = case_name_at[T](index);
-    let cnotes = case_notes_at[T](index);
-    let spelling = "--" ++ written_name(cname, cnotes, type_notes[T]());
-    let help = cnotes.note_text_of("help").unwrap_or("");
-    let problem = rename_problem(cname, cnotes, type_notes[T]());
-    if problem != "" {
-      ChoiceSpec@std/cli/types(is_group: true, value_kind: "", flags: [], error: Some(value: problem))
-    } else if spelling == "--help" or spelling == "--help-all" {
-      ChoiceSpec@std/cli/types(is_group: true, value_kind: "", flags: [], error: Some(value: "'" ++ spelling ++ "' is reserved for help"))
-    } else if help == "" {
-      ChoiceSpec@std/cli/types(is_group: true, value_kind: "", flags: [],
-        error: Some(value: "flag '" ++ spelling ++ "' needs a #[help = \"...\"] note"))
-    } else {
-      let rest = collect_group_flags[T](index + 1, count);
-      match rest.error {
-        Some(_) => rest,
-        None() => {
-          let mut updated = rest;
-          updated.flags = Cons(head: GroupFlag@std/cli/types(name: cname, spelling: spelling, help: help), tail: rest.flags);
-          updated
-        }
-      }
-    }
+const fn stop_on(at: Place, problem: Option[string]) -> () {
+  match problem {
+    Some(message) => fail_at(at, message),
+    None() => ()
   }
+}
+
+const fn stop_on_rename[T](at: Place, name: string, notes: List[Note]) -> () {
+  let problem = rename_problem(name, notes, type_notes[T]());
+  if problem != "" { fail_at(at, problem) };
+}
+
+const fn about_in(notes: List[Note]) -> string { notes.note_text_of("about").unwrap_or("") }
+
+const fn flag_spelling[T](c: Case[T]) -> string { "--" ++ written_name(c.name, c.notes, type_notes[T]()) }
+
+const fn group_flags[T]() -> List[GroupFlag@std/cli/types] {
+  cases_of[T]().map(|c| {
+    if c.fields.len() > 0 { fail_at(c.at, "flag-group union case '" ++ c.name ++ "' cannot have fields") };
+    stop_on_rename[T](c.at, c.name, c.notes);
+    let spelling = flag_spelling(c);
+    let help = c.notes.note_text_of("help").unwrap_or("");
+    if spelling == "--help" or spelling == "--help-all" { fail_at(c.at, "'" ++ spelling ++ "' is reserved for help") };
+    if help == "" { fail_at(c.at, "flag '" ++ spelling ++ "' needs a #[help = \"...\"] note") };
+    GroupFlag@std/cli/types(name: c.name, spelling: spelling, help: help)
+  })
+}
+
+const fn group_code[T](tokens: Code[ParsedTokens@std/cli/types]) -> Code[Option[T]] {
+  let nothing: Code[Option[T]] = code { None() };
+  cases_of[T]().reverse().fold(nothing, |other, c| {
+    let spelling = flag_spelling(c);
+    let whole = c.make([]);
+    code { if $tokens.flags.contains($spelling) { Some(value: $whole) } else { $other } }
+  })
 }
 
 pub trait CliOptionValue {
-  fn cli_opt_spec() -> ChoiceSpec@std/cli/types derived {
-    let count = case_count[self]();
-    build_case[self](0, 0, |n, field| {
-      refuse("flag-group union case '" ++ case_name_at[self](0) ++ "' cannot have fields");
-      Part(value: cli_opt_placeholder[field.type](), state: n + 1)
-    }, || { panic("empty union") });
-    collect_group_flags[self](0, count)
+  const fn cli_opt_spec() -> ChoiceSpec@std/cli/types derived {
+    ChoiceSpec@std/cli/types(is_group: true, value_kind: "", flags: group_flags[self]())
   }
 
   fn cli_opt_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> Option[self] derived {
-    let spec = collect_group_flags[self](0, case_count[self]());
-    let chosen = find_active_flag@std/cli/spec(spec.flags, tokens.flags, 0);
-    if chosen < 0 { None() }
-    else {
-      let built = build_case[self](chosen, 0, |s, field| {
-        refuse("flag-group union case cannot have fields");
-        Part(value: cli_opt_placeholder[field.type](), state: s)
-      }, || { panic("invalid flag-group index") });
-      Some(value: built.value)
-    }
-  }
-
-  fn cli_opt_placeholder() -> self derived {
-    let built = build_case[self](0, 0, |s, field| {
-      Part(value: cli_opt_placeholder[field.type](), state: s)
-    }, || { panic("empty union") });
-    built.value
+    $(group_code[self](code { tokens }))
   }
 }
 
 impl CliOptionValue for string {
-  fn cli_opt_spec() -> ChoiceSpec@std/cli/types {
-    ChoiceSpec@std/cli/types(is_group: false, value_kind: "text", flags: [], error: None())
-  }
+  const fn cli_opt_spec() -> ChoiceSpec@std/cli/types { ChoiceSpec@std/cli/types(is_group: false, value_kind: "text", flags: []) }
   fn cli_opt_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> Option[string] {
     if notes.has_note("positional") {
       tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0))
@@ -87,13 +69,10 @@ impl CliOptionValue for string {
       tokens.options.value_of(option_label@std/cli/types(name, short_of@std/cli/types(notes)))
     }
   }
-  fn cli_opt_placeholder() -> string { "" }
 }
 
 impl CliOptionValue for i64 {
-  fn cli_opt_spec() -> ChoiceSpec@std/cli/types {
-    ChoiceSpec@std/cli/types(is_group: false, value_kind: "int", flags: [], error: None())
-  }
+  const fn cli_opt_spec() -> ChoiceSpec@std/cli/types { ChoiceSpec@std/cli/types(is_group: false, value_kind: "int", flags: []) }
   fn cli_opt_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> Option[i64] {
     let raw = if notes.has_note("positional") {
       tokens.positionals.list_at@std/cli/types(positional_index_of@std/cli/types(items, name, 0))
@@ -102,17 +81,15 @@ impl CliOptionValue for i64 {
     };
     raw.map(|t| t.parse().unwrap())
   }
-  fn cli_opt_placeholder() -> i64 { 0 }
 }
 
 pub trait CliField {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> self
-  fn cli_field_placeholder() -> self
 }
 
 impl CliField for string {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
     check_scalar_field@std/cli/spec(name, notes, "text", false)
   }
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> string {
@@ -126,11 +103,10 @@ impl CliField for string {
       }
     }
   }
-  fn cli_field_placeholder() -> string { "" }
 }
 
 impl CliField for i64 {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
     check_scalar_field@std/cli/spec(name, notes, "int", true)
   }
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> i64 {
@@ -144,31 +120,28 @@ impl CliField for i64 {
       }
     }
   }
-  fn cli_field_placeholder() -> i64 { 0 }
 }
 
 impl CliField for bool {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
     check_bool_field@std/cli/spec(name, notes)
   }
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> bool {
     tokens.flags.contains(option_label@std/cli/types(name, short_of@std/cli/types(notes)))
   }
-  fn cli_field_placeholder() -> bool { false }
 }
 
 impl[T: CliOptionValue] CliField for Option[T] {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
     check_option_field@std/cli/spec(name, notes, cli_opt_spec[T]())
   }
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> Option[T] {
     cli_opt_parse[T](name, notes, items, tokens)
   }
-  fn cli_field_placeholder() -> Option[T] { None() }
 }
 
 impl[T: CliScalar] CliField for List[T] {
-  fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
+  const fn cli_field_spec(name: string, notes: List[Note]) -> FieldSpecResult@std/cli/types {
     check_list_field@std/cli/spec(name, notes, cli_scalar_kind[T]())
   }
   fn cli_field_parse(name: string, notes: List[Note], items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> List[T] {
@@ -179,94 +152,59 @@ impl[T: CliScalar] CliField for List[T] {
     };
     raw.map(|t| cli_scalar_parse[T](t))
   }
-  fn cli_field_placeholder() -> List[T] { [] }
 }
 
-fn check_cases_about[T](index: i64, count: i64) -> Option[string] {
-  if index >= count { None() }
+const fn command_specs[T]() -> List[CommandSpec@std/cli/types] {
+  if about_in(type_notes[T]()) == "" { panic("CommandLine type '{}' needs an #[about = \"...\"] note", type_name[T]()) };
+  cases_of[T]().map(|c| command_spec_of(c))
+}
+
+const fn command_spec_of[T](c: Case[T]) -> CommandSpec@std/cli/types {
+  let checked = c.fold(empty_check_acc@std/cli/spec(), fn[F: CliField]|acc, f| {
+    stop_on_rename[T](f.at, f.name, f.notes);
+    let spec = cli_field_spec[F](written_name(f.name, f.notes, type_notes[T]()), f.notes);
+    stop_on(f.at, spec.error);
+    let added = acc_with_items@std/cli/spec(acc, spec.items);
+    stop_on(f.at, added.error);
+    added.acc
+  });
+  if is_record[T]() { CommandSpec@std/cli/types(name: "", about: about_in(type_notes[T]()), items: checked.items) }
   else {
-    let cname = written_name(case_name_at[T](index), case_notes_at[T](index), type_notes[T]());
-    let about = case_notes_at[T](index).note_text_of("about").unwrap_or("");
-    let problem = rename_problem(case_name_at[T](index), case_notes_at[T](index), type_notes[T]());
-    if problem != "" { Some(value: problem) }
-    else if cname == "help" {
-      Some(value: "'help' is reserved. Use '--help' instead")
-    } else if about == "" {
-      Some(value: "subcommand '" ++ cname ++ "' needs an #[about = \"...\"] note")
-    } else {
-      check_cases_about[T](index + 1, count)
-    }
+    stop_on_rename[T](c.at, c.name, c.notes);
+    let name = written_name(c.name, c.notes, type_notes[T]());
+    if name == "help" { fail_at(c.at, "'help' is reserved. Use '--help' instead") };
+    if about_in(c.notes) == "" { fail_at(c.at, "subcommand '" ++ name ++ "' needs an #[about = \"...\"] note") };
+    CommandSpec@std/cli/types(name: name, about: about_in(c.notes), items: checked.items)
   }
+}
+
+const fn build_code[T](index: Code[i64], items: Code[List[ItemSpec@std/cli/types]], tokens: Code[ParsedTokens@std/cli/types]) -> Code[T] {
+  by_index[T, T](index, |c| c.make(c.map(fn[F: CliField]|f| {
+    let name = written_name(f.name, f.notes, type_notes[T]());
+    let notes = f.notes;
+    f.with(code { cli_field_parse[F]($name, $notes, $items, $tokens) })
+  })), code { panic("invalid command index") })
 }
 
 pub trait CommandLine {
-  fn cli_case_items(case_idx: i64) -> List[ItemSpec@std/cli/types] derived needs CliField {
-    let top_about = type_notes[self]().note_text_of("about").unwrap_or("");
-    if top_about == "" {
-      refuse("CommandLine type '" ++ type_name[self]() ++ "' needs an #[about = \"...\"] note")
-    };
-    let single = case_count[self]() == 1 and case_name_at[self](0) == type_name[self]();
-    if not single {
-      match check_cases_about[self](0, case_count[self]()) {
-        Some(msg) => refuse(msg),
-        None() => ()
-      }
-    };
-    let built = build_case[self](case_idx, empty_check_acc@std/cli/spec(), |acc, field| {
-      let problem = rename_problem(field.name, field.notes, type_notes[self]());
-      if problem != "" { refuse(problem) };
-      let spec = cli_field_spec[field.type](written_name(field.name, field.notes, type_notes[self]()), field.notes);
-      let next = match spec.error {
-        Some(msg) => refuse(msg),
-        None() => {
-          let added = acc_with_items@std/cli/spec(acc, spec.items);
-          match added.error {
-            Some(msg) => refuse(msg),
-            None() => added.acc
-          }
-        }
-      };
-      Part(value: cli_field_placeholder[field.type](), state: next)
-    }, || {
-      panic("invalid command index")
-    });
-    built.state.items
-  }
+  fn commands() -> List[CommandSpec@std/cli/types] derived needs CliField { $(command_specs[self]()) }
 
-  fn cli_build(case_idx: i64, items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> self derived needs CliField {
-    let built = build_case[self](case_idx, 0, |s, field| {
-      Part(value: cli_field_parse[field.type](written_name(field.name, field.notes, type_notes[self]()), field.notes, items, tokens), state: s)
-    }, || {
-      panic("invalid command index")
-    });
-    built.value
+  fn build(index: i64, items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> self derived needs CliField {
+    $(build_code[self](code { index }, code { items }, code { tokens }))
   }
 }
 
 impl[T: CliScalar] CommandLine for List[T] {
-  fn cli_case_items(case_idx: i64) -> List[ItemSpec@std/cli/types] { [] }
-  fn cli_build(case_idx: i64, items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> List[T] { [] }
+  fn commands() -> List[CommandSpec@std/cli/types] { [] }
+  fn build(index: i64, items: List[ItemSpec@std/cli/types], tokens: ParsedTokens@std/cli/types) -> List[T] { [] }
 }
 
-pub fn is_single_command[T: CommandLine]() -> bool {
-  case_count[T]() == 1 and case_name_at[T](0) == type_name[T]()
+pub fn single_command(commands: List[CommandSpec@std/cli/types]) -> Option[CommandSpec@std/cli/types] {
+  commands.first_where(|c| c.name == "")
+}
+test single_command_is_the_one_of_a_record {
+  let of: fn(string) -> CommandSpec@std/cli/types = |name| CommandSpec@std/cli/types(name: name, about: "A.", items: []);
+  single_command([of("")]) == Some(value: of("")) and single_command([of("add"), of("list")]) == None()
 }
 
-pub fn collect_commands[T: CommandLine](index: i64, count: i64) -> List[CommandSpec@std/cli/types] {
-  if index >= count { [] }
-  else {
-    let cname = written_name(case_name_at[T](index), case_notes_at[T](index), type_notes[T]());
-    let about = case_notes_at[T](index).note_text_of("about").unwrap_or("");
-    let items = cli_case_items[T](index);
-    Cons(head: CommandSpec@std/cli/types(name: cname, about: about, items: items),
-      tail: collect_commands[T](index + 1, count))
-  }
-}
-
-pub fn top_about[T: CommandLine]() -> string {
-  type_notes[T]().note_text_of("about").unwrap_or("")
-}
-
-pub fn single_command_spec[T: CommandLine]() -> CommandSpec@std/cli/types {
-  CommandSpec@std/cli/types(name: "", about: top_about[T](), items: cli_case_items[T](0))
-}
+pub fn top_about[T: CommandLine]() -> string { $(about_in(type_notes[T]())) }

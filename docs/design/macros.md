@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 4 are built, so macros run and go through the fields and cases of a type. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 5 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. Nothing in `std` uses `refuse` any more. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -458,12 +458,15 @@ const fn group_code[T](tokens: Code[ParsedTokens]) -> Code[Option[T]] {
 - The list of commands is worked out by ordinary code and put in the program as a value.
 - `cli_scalar_placeholder`, `cli_opt_placeholder` and `cli_field_placeholder` are gone from their traits and every `impl`, and so are `collect_commands`, `check_cases_about` and `find_active_flag`.
 - `cli_field_spec`, `cli_opt_spec` and `cli_scalar_kind` become `const fn` in their traits. `cli_field_parse` stays code of the program.
+- The names and the notes of fields and cases are checked for `rename` too, which the code above leaves out, and `ChoiceSpec` has no `error`, since a flag group stops at the case with the mistake.
+- This part is built. The program of the `std/cli` case that parses commands runs 54% fewer instructions, is 33% smaller and compiles 10% faster, measured on 24 December 2026.
 - `by_index[T, R](index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R]) -> Code[R]` is a library function of `std/reflect` that writes a search over `index` with `if`.
 
 ### What writing them showed
 
 - None of the three needs a list of `match` arms, a name made from text or a new declaration.
-- `needs` on a type parameter, `held.get`, `f.with` and `c.make` are the only new things the checker has to understand about fields.
+- Trait parameters, `held.get`, `f.with` and `c.make` are the only new things the checker has to understand about fields.
+- A `$` in a `const fn` was missing, and is now under Rules.
 - They are longer than bodies with `fold_fields`, since a `$` takes only a name without parentheses and values are often bound first.
 
 ## Reading code
@@ -527,7 +530,7 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
 3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only the types of fields in step 4 need copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
 4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
-5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (`std/fmt` and JSON are built.) If one of them needs something this document does not have, the design is changed before the next.
+5. **`std/fmt`, then JSON, then `std/cli`,** as written above. (Built.) If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.
 8. **Reading code,** when something needs it.
