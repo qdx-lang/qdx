@@ -51,7 +51,7 @@ union       = "union" type-name [ type-params ] [ view ] "{" case { "," case } "
 view        = ( "compared" | "ordered" ) "as" name ;
 type-params = "[" [ "trait" ] type-name { "," [ "trait" ] type-name } "]" ;
 fn-type-params = "[" fn-type-param { "," fn-type-param } "]" ;
-fn-type-param  = [ "explicit" ] type-name [ ":" ( traits [ "needs" traits ] | "needs" traits ) ] | "trait" type-name ;
+fn-type-param  = [ "explicit" ] type-name [ ":" traits ] | "trait" type-name ;
 traits         = type-reference { "+" type-reference } ;
 type-args   = "[" type-arg { "," type-arg } "]" ;
 type-arg    = type | traits ;
@@ -113,5 +113,5 @@ region         = "region" block ;
 - A type can be used before, or in a different file from, its declaration.
 - `trait`, `impl`, `for`, `target`, `os` and `extern` are contextual words only where an item starts, so they can still name a variable or a field. Inside a trait, `self` is also a type.
 - `code` is a contextual word only right before a `{`.
-- `derived` is a contextual word only after a trait function's result type, and `needs` only after `derived` or in the traits of a type parameter. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `f.type` names the type of the field `f`, in a [macro]({{< relref "/language/macros#going-through-a-type" >}}) or a reflection closure.
+- `derived` is a contextual word only after a trait function's result type, and `needs` only after `derived`. `mut` after `&` and in `let mut`, `ambient mut` and `with mut` is a contextual word, so it can still name a variable. A `&mut` reference is accepted only as the argument of a call whose parameter is `&mut`. In a type, `f.type` names the type of the field `f` in a reflection closure of a derived body.
 - An address is one token: no space comes between the name, the `@` and the path.

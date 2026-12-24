@@ -1,12 +1,12 @@
 # Traits as parameters (`G1`)
 
-Status: approved, 24 December 2026. Steps 1 to 3 of the order of work are built. The rest replaces `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`, before step 5 builds on them.
+Status: approved, 24 December 2026. Steps 1 to 4 of the order of work are built, and replaced `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`. Next is step 5 of `macros.md`.
 
 ## Problem
 
 Going through the fields of a type means running one function on values of different types. Step 4 of `macros.md` made that possible with rules that exist only for macros.
 
-| Rule today | Why it exists |
+| Rule before step 4 | Why it existed |
 | --- | --- |
 | `f.type` is a type that belongs to the name `f` | The type of a field has no other name |
 | `f` is named before its type is used, and cannot be `let mut` | So that `f.type` always means one type |
@@ -230,12 +230,12 @@ On the compiler of 24 December 2026, with step 4 built.
 | Can a named generic function be passed as one? | It could not. Step 1 added it |
 | Does checking every field cost `std/fmt` anything? | No. `print` already refuses a value that lacks any of the three traits |
 
-`next` has not been compiled. Stored closures are a union with a `match` today, so the tables are new as well.
+`next` was compiled in step 4, and the reader of records above runs on it. Stored closures are a union with a `match` today, so the tables are new.
 
 ## Costs
 
 - **Run time.** None in macros, whose closures are gone before the program exists. In a program, a static one costs what the code written by hand would, and a `dyn` one costs one read more than an ordinary `dyn` call. Until ownership is built, both cost what they cost today.
-- **Time to compile.** One copy of the closure for each type of field, as with `f.type` today. It has to be measured.
+- **Time to compile.** One copy of the closure for each type of field, as with `f.type` before. On 20 records of 40 fields each, step 4 takes 91.5 ms where `f.type` took 78.8 ms, and 36.6 MiB instead of 26.4 MiB, for the same program. That is about 16 µs for each field.
 - **Learning.** Few languages have this, and Rust is not one of them. A writer of macros meets `fn[F: Hash]|...|`, and only a writer of libraries meets `trait C`.
 
 ## Order of work
@@ -245,8 +245,8 @@ Each step ends with the whole suite, coverage and the benchmarks, and with its p
 1. **Closures that write their type parameters**, and named generic functions passed as values. `language/functions.md` has a section on functions that work for every type. (Built.)
 2. **`trait C` in functions**, tested by ordinary programs. `language/generics.md` describes it. (Built.)
 3. **`trait C` in records, unions, traits and impls**, in the same section. (Built.)
-4. **`std/reflect` on top of it**, and the removal of `f.type`, of `needs` on a type parameter and of their rules. `language/macros.md` is rewritten.
-   Before `next` can work, the compiler has to turn stored generic functions into a `match` after macros run, and not before as it does now. A macro learns the type of a field while it runs, and it then calls `some` with that type, which no `match` made earlier can hold. The evaluator therefore calls such a function itself, by copying it for the type. Functions copied for the program after that can use macros too, so running macros and copying repeat until nothing new is needed. (This part is built.)
+4. **`std/reflect` on top of it**, and the removal of `f.type`, of `needs` on a type parameter and of their rules. `language/macros.md` is rewritten. (Built.)
+   Before `next` can work, the compiler has to turn stored generic functions into a `match` after macros run, and not before as it does now. A macro learns the type of a field while it runs, and it then calls `some` with that type, which no `match` made earlier can hold. The evaluator therefore calls such a function itself, by copying it for the type. Functions copied for the program after that can use macros too, so running macros and copying repeat until nothing new is needed.
 5. **Step 5 of `macros.md`.**
 
 The static and `dyn` forms, with the tables, are built with the closures of `O1`.

@@ -93,28 +93,25 @@ type_notes[T]() -> List[Note]
 ```
 
 - **`Case[T]`** has `name`, `index`, `notes`, `at` and `fields`. A record or a tuple is one case. A tuple's case has the name `""`, as today.
-- **`Field[T]`** has `name`, `index`, `notes`, `at` and `type`. For a `f` of this type, `f.type` is written where a type goes.
+- **`Field[T, F]`** is a field of type `F`, with `name`, `index`, `notes` and `at`. `fields` lists a `FieldInfo` for each field, which has the same parts and no type.
 - **`at`** is the place in the source, used by errors.
 
 An opaque type shows its fields only in its own directory. Elsewhere a macro works on the value its view gives, as derived bodies do today.
 
 ### Fields of different types
 
-The fields of a type have different types, so no single `Code[T]` fits all of them. Each name of type `Field[T]` therefore has its own `f.type`, which the checker treats like a type parameter. All it knows about `f.type` is the traits the function asks for.
+The fields of a type have different types, so no single `Code[T]` fits all of them. A macro goes through them with a closure that has a type parameter of its own, which stands for the type of the field.
 
 ```qdx
-const fn hash_code[T: needs Hash](value: Code[T], state: Code[i64]) -> Code[i64] {
-  by_case(value, |c, held| c.fields.fold(state, |so_far, f| {
+const fn hash_code[T](value: Code[T], state: Code[i64]) -> Code[i64] {
+  by_case(value, |c, held| c.fold(state, fn[F: Hash]|so_far, f| {
     let part = held.get(f);
     code { $part.hash($so_far) }
   }))
 }
 ```
 
-- **`T: needs Hash`** lets the body use `Hash` on every `f.type`. It is the `needs` of a derived function, which `reasons.md` already explains, written on a type parameter. `T: Spell needs Hash` asks for `Spell` on `T` as well.
-- **`held.get(f)`** has the type `Code[f.type]`.
-- **A field needs the trait only where the generated code uses it.** This is today's rule for derived bodies. When a field lacks one, the error names the field, its type and the trait, at the call that needs it.
-- **`f.type` belongs to one name.** After `let g = f`, `g.type` is another type. A value whose type mentions `f.type` cannot leave the closure, arm or block that binds `f`. A helper that handles one field takes a type parameter of its own, as `hole_code` does below, or a parameter `f: Field[T]`, whose signature can then mention `f.type`. `get` and `with` are written that way.
+`trait-parameters.md` has the design. Step 4 was first built with a type `f.type` for each field and a `needs` on type parameters, and both are gone.
 
 ### Going through the cases of a union
 
@@ -131,7 +128,7 @@ if_case[T, R](value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: C
 
 ### Making a value
 
-`f.with(piece)` pairs a field with a `Code[f.type]` and gives a `Made[T]`. `c.make(pieces)` takes one `Made[T]` for each field, in any order, and gives a `Code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
+`f.with(piece)` pairs a field with a `Code[F]` and gives a `Made[T]`. `c.make(pieces)` takes one `Made[T]` for each field, in any order, and gives a `Code[T]`. The pieces run in the order of the fields. A piece of the wrong type is an error where the macro is written, and a missing or repeated field is one when it runs.
 
 ## With ownership
 
@@ -141,9 +138,9 @@ if_case[T, R](value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: C
 
 | A macro takes | Its fields are | Used for |
 | --- | --- | --- |
-| `Code[&T]` | `Code[&f.type]` | Showing, comparing, hashing, writing JSON |
-| `Code[&mut T]` | `Code[&mut f.type]` | Changing fields in place |
-| `Code[T]` | `Code[f.type]`, moved out of the value | Making a new value from an old one |
+| `Code[&T]` | `Code[&F]` | Showing, comparing, hashing, writing JSON |
+| `Code[&mut T]` | `Code[&mut F]` | Changing fields in place |
+| `Code[T]` | `Code[F]`, moved out of the value | Making a new value from an old one |
 
 **Mistakes are found in two places.**
 
@@ -200,7 +197,7 @@ There is no limit on steps, since any number would be picked by feel, and a larg
 
 ## The three libraries
 
-These are the test of the design. Each is written in full where it changes, with addresses left out. Functions that are not shown stay as they are, and those a macro calls get `const`, such as `template_problem` and the trait function `spelling`.
+These are the test of the design. They were written before `trait-parameters.md`, which has the parts of each that go through fields as they are written now. Each is written in full where it changes, with addresses left out. Functions that are not shown stay as they are, and those a macro calls get `const`, such as `template_problem` and the trait function `spelling`.
 
 ### `format`
 
@@ -522,8 +519,8 @@ Each step ends with the whole suite, coverage, and `bootstrap/qdx bench benches/
 
 1. **Syntax.** `const fn`, `code { ... }` and `$`.
 2. **Checking.** The list of what a `const fn` may use, the stage of each name, and `Code[T]`.
-3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only `f.type` in step 4 needs copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
-4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and `needs` on a type parameter.
+3. **The evaluator.** Running `const fn`, putting code in, and the errors with both places. It runs after the copies for types are made. The code in a `const fn` is copied with it, so the functions that code calls already have their copies, and only the types of fields in step 4 need copying and running to take turns. What a `const fn` may use grows with what the evaluator runs.
+4. **Types as data.** `cases_of`, `by_case`, `if_case`, `make`, and the fields of `trait-parameters.md`.
 5. **`std/fmt`, then JSON, then `std/cli`,** as written above. If one of them needs something this document does not have, the design is changed before the next.
 6. **Removing `refuse`** and its evaluator, with constants, notes and `embed` moved to the new one.
 7. **The other uses of the five forms,** then removing the forms and the built-ins they need.

@@ -52,8 +52,8 @@ impl Measured for i64 { fn size(self: i64) -> i64 { 8 } }
 
 impl Measured for string { fn size(self: string) -> i64 { self.len() } }
 
-const fn size_code[T: needs Measured](value: Code[T]) -> Code[i64] {
-  by_case(value, |c, held| c.fields.fold(code { 0 }, |so_far, f| {
+const fn size_code[T](value: Code[T]) -> Code[i64] {
+  by_case(value, |c, held| c.fold(code { 0 }, fn[F: Measured]|so_far, f| {
     let part = held.get(f);
     code { $so_far + $part.size() }
   }))
@@ -72,17 +72,19 @@ fn main() -> i64 {
 ```
 
 - **A case** has `name`, `index`, `notes`, `at` and `fields`. The name of a tuple's case is `""`.
-- **A field** has `name`, `index`, `notes`, `at` and a type, which is written `f.type` where a type goes. The items of a tuple are named `0`, `1` and so on.
-- **`held.get(f)`** is the code that reads the field `f`, and its type is `Code[f.type]`.
-- **`T: needs Measured`** lets the body use `Measured` on every `f.type`. A type can lack the trait on a field as long as the macro writes no code that needs it, and otherwise the error names the field.
+- **`c.fold`** calls a function once for each field, and hands on what it gave for the field before. `c.map` puts what it gives for each field in a list.
+- **The fields have different types**, so the function [works for every type]({{< relref "/language/functions#functions-that-work-for-every-type" >}}). In the closure above, `F` is the type of the field `f`, and `F: Measured` lets the body use `size` on it.
+- **A field** is a `Field[T, F]`, the field of type `F` of a `T`. It has `name`, `index`, `notes` and `at`. The items of a tuple are named `0`, `1` and so on.
+- **`held.get(f)`** is the code that reads the field `f`, and its type is `Code[F]`.
+- **Every field has the traits the closure asks for.** Otherwise the program that uses the macro does not compile, and the error names the field, its type and the trait. A trait that the closure uses without asking for it is an error where the macro is written.
 
-The type of a field belongs to one name. A value of type `f.type` or `Code[f.type]` cannot leave the closure, the `match` arm or the block where `f` is bound, and `let g = f` makes `g.type` another type. A parameter can be a field too, and the signature can then use its type, as in `fn read[T](held: Held[T], f: Field[T]) -> Code[f.type]`.
+`c.fields` lists the names, places and notes of the fields without their types, for a macro that needs only those.
 
 `if_case` tests for one case. A macro compares two values with `by_case` on the first and `if_case` on the second.
 
 ```qdx
-const fn same_code[T: needs Equal](left: Code[T], right: Code[T]) -> Code[bool] {
-  by_case(left, |c, mine| if_case(right, c, |theirs| c.fields.fold(code { true }, |so_far, f| {
+const fn same_code[T](left: Code[T], right: Code[T]) -> Code[bool] {
+  by_case(left, |c, mine| if_case(right, c, |theirs| c.fold(code { true }, fn[F: Equal]|so_far, f| {
     let a = mine.get(f);
     let b = theirs.get(f);
     code { $so_far and $a == $b }
@@ -111,8 +113,8 @@ impl Start for i64 { fn first() -> i64 { 1 } }
 
 impl Start for bool { fn first() -> bool { true } }
 
-const fn start_code[T: needs Start](index: Code[i64], other: Code[T]) -> Code[T] {
-  by_index(index, |c| c.make(c.fields.map(|f| f.with(code { first[f.type]() }))), other)
+const fn start_code[T](index: Code[i64], other: Code[T]) -> Code[T] {
+  by_index(index, |c| c.make(c.map(fn[F: Start]|f| f.with(code { first[F]() }))), other)
 }
 
 union Choice { Nothing(), Number(value: i64), Both(yes: bool, count: i64) }
@@ -127,6 +129,46 @@ Number(value: 1) Both(yes: true, count: 1)
 ```
 
 A piece of the wrong type is an error where the macro is written. A missing or repeated field is an error where the macro is used.
+
+## One field at a time
+
+`c.left()` stands for the fields of `c`, and `next` opens the first of them. It calls its second function with that field and with the fields after it, or its first function when no field is left. A macro that calls itself with the rest can put the code for the later fields inside the code for this one, which is how it stops at the first problem.
+
+```qdx
+trait Checked { fn problem(self) -> string }
+
+impl Checked for i64 { fn problem(self: i64) -> string { if self < 0 { "is negative" } else { "" } } }
+
+impl Checked for string { fn problem(self: string) -> string { if self == "" { "is empty" } else { "" } } }
+
+const fn check_code[T](held: Held[T], left: FieldsLeft[T]) -> Code[string] {
+  left.next(|| code { "fine" }, fn[F: Checked]|f, rest| {
+    let name = f.name;
+    let part = held.get(f);
+    code {
+      let found = $part.problem();
+      if found != "" { $name ++ " " ++ found } else { $(check_code(held, rest)) }
+    }
+  })
+}
+
+record User { age: i64, name: string }
+
+fn check_user(u: User) -> string { $(by_case(code { u }, |c, held| check_code(held, c.left()))) }
+
+fn main() -> i64 {
+  print("{}", check_user(User(age: 31, name: "ann")));
+  print("{}", check_user(User(age: -1, name: "")));
+  0
+}
+```
+
+```output
+fine
+age is negative
+```
+
+`fold` and `map` are ordinary functions of `std/reflect` over `next`. A library writes its own in the same way, with a [trait parameter]({{< relref "/language/generics#trait-parameters" >}}) for the traits that its callers choose.
 
 ## Opaque types
 

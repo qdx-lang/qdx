@@ -121,11 +121,12 @@ In `std/reflect/`, for [macros]({{< relref "/language/macros#going-through-a-typ
 
 ```text
 pub record Place { file: string, line: i64, column: i64 }
-pub record Case[T] { name: string, index: i64, notes: List[Note], at: Place, fields: List[Field[T]], ... }
-pub record Field[T] { name: string, index: i64, notes: List[Note], at: Place, ... }
+pub record Case[T] { name: string, index: i64, notes: List[Note], at: Place, fields: List[FieldInfo], ... }
+pub record FieldInfo { name: string, index: i64, notes: List[Note], at: Place }
+pub record Field[T, F] { name: string, index: i64, notes: List[Note], at: Place, ... }
 ```
 
-Only the compiler makes a `Case` or a `Field`. The code for the fields of one case is a `Held[T]`, and the code for one field of a new value is a `Made[T]`.
+Only the compiler makes a `Case` or a `Field`. A `Field[T, F]` is a field of type `F` in a `T`, and a `FieldInfo` tells the same about a field without its type. The code for the fields of one case is a `Held[T]`, the code for one field of a new value is a `Made[T]`, and the fields a macro has not opened yet are a `FieldsLeft[T]`.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -133,10 +134,16 @@ Only the compiler makes a `Case` or a `Field`. The code for the fields of one ca
 | `by_case(value: Code[T], arm: fn(Case[T], Held[T]) -> Code[R])` | `Code[R]` | A `match` on `value` with the code `arm` gives for each case. |
 | `if_case(value: Code[T], c: Case[T], then: fn(Held[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `then` gives when `value` is of the case `c`, and `other` when it is not. |
 | `by_index(index: Code[i64], arm: fn(Case[T]) -> Code[R], other: Code[R])` | `Code[R]` | The code `arm` gives for the case numbered `index`, or `other` when there is none. |
-| `held.get(f: Field[T])` | `Code[f.type]` | The code that reads the field `f`. |
-| `f.with(piece: Code[f.type])` | `Made[T]` | The field `f` with the code for its value. |
+| `c.fold(start: S, step: fn[F: C](S, Field[T, F]) -> S)` | `S` | What `step` gives for the last field, where each call gets what the one before gave, and the first gets `start`. |
+| `c.map(step: fn[F: C](Field[T, F]) -> R)` | `List[R]` | What `step` gives for each field. |
+| `c.left()` | `FieldsLeft[T]` | All the fields of the case `c`, with none opened. |
+| `left.next(none: fn() -> R, some: fn[F: C](Field[T, F], FieldsLeft[T]) -> R)` | `R` | What `some` gives for the first field and the ones after it, or what `none` gives when no field is left. |
+| `held.get(f: Field[T, F])` | `Code[F]` | The code that reads the field `f`. |
+| `f.with(piece: Code[F])` | `Made[T]` | The field `f` with the code for its value. |
 | `c.make(pieces: List[Made[T]])` | `Code[T]` | A value of the case `c`, with one piece for each field. |
 | `fail_at(at: Place, message: string)` | `never` | Fails the build with `message` at a place in the source, such as `f.at`. |
+
+`C` is a [trait parameter]({{< relref "/language/generics#trait-parameters" >}}), so the closure decides which traits every field has to have.
 
 ## Maps
 

@@ -59,11 +59,16 @@ fn note_value(note: NoteDecl@compiler/source) -> Value {
   }])
 }
 
-fn field_values(fields: List[Param@compiler/source], index: i64, from: Origin) -> List[Value] {
+fn info_values(field: Param@compiler/source, index: i64) -> List[Value] {
+  [text_value(field.name), VInt(value: index), list_value(field.notes.map(|n| note_value(n))), place_value(field.at)]
+}
+
+fn field_value(field: Param@compiler/source, index: i64, from: Origin) -> Value { record_value(info_values(field, index) ++ [from.origin_value()]) }
+
+fn list_infos(fields: List[Param@compiler/source], index: i64) -> List[Value] {
   match fields {
     Nil() => [],
-    Cons(head, tail) => Cons(head: record_value([text_value(head.name), VInt(value: index), list_value(head.notes.map(|n| note_value(n))), place_value(head.at),
-      from.origin_value()]), tail: field_values(tail, index + 1, from))
+    Cons(head, tail) => Cons(head: record_value(info_values(head, index)), tail: list_infos(tail, index + 1))
   }
 }
 
@@ -73,7 +78,7 @@ fn case_values(cases: List[CaseDecl@compiler/source], index: i64, views: i64) ->
     Cons(head, tail) => {
       let from = Origin(case: index, views: views);
       Cons(head: record_value([text_value(head.name.bare_name@compiler/source()), VInt(value: index), list_value(head.notes.map(|n| note_value(n))),
-        place_value(head.at), list_value(field_values(head.fields, 0, from)), from.origin_value()]), tail: case_values(tail, index + 1, views))
+        place_value(head.at), list_value(list_infos(head.fields, 0)), from.origin_value()]), tail: case_values(tail, index + 1, views))
     }
   }
 }
@@ -147,11 +152,6 @@ fn param_at(self: List[Param@compiler/source], index: i64) -> Param@compiler/sou
     Nil() => panic("a macro reads a field its case does not have"),
     Cons(head, tail) => if index == 0 { head } else { tail.param_at(index - 1) }
   }
-}
-
-fn find_field(self: Running, t: Ty@compiler/source, field: Value) -> Param@compiler/source {
-  let parts = field.block_fields();
-  self.case_of(t, parts.field_at(4).origin_in()).fields.param_at(parts.number_at(1))
 }
 
 fn write_name(name: string) -> string {
@@ -281,7 +281,29 @@ fn fail_at_place(self: Running, place: Value, message: string) -> never {
     message ++ ", so the macro used at " ++ position_text@compiler/report(self.place) ++ " cannot go on")
 }
 
-fn reflect(self: Running, types: List[Ty@compiler/source], given: List[Value]) -> Value {
+fn open_next(self: Running, at: Pos@compiler/source, t: Ty@compiler/source, left: Value, none: Value, some: Value) -> Value {
+  let parts = left.block_fields();
+  let from = parts.field_at(0).origin_in();
+  let index = parts.number_at(1);
+  let fields = self.case_of(t, from).fields;
+  if index == fields.len() { self.call_value(at, none, []) }
+  else {
+    let field = fields.param_at(index);
+    let fn_type = self.owner.concrete_param_types().type_at(2);
+    copied.growth.check_field(self.place, field, fn_type);
+    let rest = record_value([from.origin_value(), VInt(value: index + 1)]);
+    self.call_with_types(at, some, fn_type, [field.type], [field_value(field, index, from), rest])
+  }
+}
+
+fn type_at(self: List[Ty@compiler/source], index: i64) -> Ty@compiler/source {
+  match self {
+    Nil() => panic("a function of std/reflect has too few parameters"),
+    Cons(head, tail) => if index == 0 { head } else { tail.type_at(index - 1) }
+  }
+}
+
+fn reflect(self: Running, at: Pos@compiler/source, types: List[Ty@compiler/source], given: List[Value]) -> Value {
   let t = types.first_type@compiler/check/context();
   let made = match types.type_after_first() {
     TRecord(_, args) => args.first_type@compiler/check/context(),
@@ -293,6 +315,7 @@ fn reflect(self: Running, types: List[Ty@compiler/source], given: List[Value]) -
     let seen = self.see_type(SeenType(type: t, views: 0));
     list_value(case_values(self.list_cases(seen.type), 0, seen.views))
   }
+  else if what == "next" { self.open_next(at, t, given.field_at(1), given.field_at(2), given.field_at(3)) }
   else if what == "hold" { self.hold_case(t, given.field_at(1)) }
   else if what == "read" { self.read_piece(given.field_at(1).read_held(), given.field_at(2)) }
   else if what == "match" { self.write_cases(t, made, given.field_at(1).code_in(), given.field_at(2).read_list(), []) }

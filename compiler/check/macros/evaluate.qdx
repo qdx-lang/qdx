@@ -60,31 +60,6 @@ fn copy_closure(self: Running, call: ClosureCall@compiler/check/mono, in_code: b
   label
 }
 
-fn find_field_type(self: Expr@compiler/check/checked) -> Option[Expr@compiler/check/checked] {
-  match self.kind {
-    KShape(name, _, _) => if name == field_type_shape@compiler/check/builtins { Some(value: self) } else { None() },
-    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..)
-      | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..)
-      | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => None()
-  }
-}
-
-fn open_field_type(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], field_type: string, asked: Expr@compiler/check/checked,
-  rest: Block@compiler/check/checked) -> Block@compiler/check/checked {
-  match asked.kind {
-    KShape(_, types, args) => {
-      let field = self.evaluate_all(env, args).field_at(0);
-      let declared = self.find_field(types.first_type@compiler/check/context(), field);
-      let opened = copied.growth.open_type(rest, field_type, declared.type, declared.name);
-      copied = { let mut updated = copied; updated.growth = opened.growth; updated };
-      opened.body
-    },
-    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..)
-      | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..)
-      | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => rest
-  }
-}
-
 ambient mut locals: OrderedMap@std/collections/ordered_map[string, Value]
 
 ambient mut returned: Option[Value]
@@ -163,15 +138,9 @@ fn evaluate_block(self: Running, env: OrderedMap@std/collections/ordered_map[str
     Cons(head, tail) => {
       let rest = { let mut updated = b; updated.stmts = tail; updated };
       match head {
-        SBind(name, value) => match value.find_field_type() {
-          Some(asked) => match returned {
-            Some(_) => unit_value(),
-            None() => self.evaluate_block(env, self.open_field_type(env, name, asked, rest))
-          },
-          None() => {
-            let bound = self.evaluate(env, value);
-            self.evaluate_block(env.with_entry(name, bound), rest)
-          }
+        SBind(name, value) => {
+          let bound = self.evaluate(env, value);
+          self.evaluate_block(env.with_entry(name, bound), rest)
         },
         SRun(value) => {
           self.evaluate(env, value);
@@ -271,14 +240,9 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KCallIndirect(callee, args, _) => {
       let called = self.evaluate(env, callee);
       let given = self.evaluate_all(env, args);
-      match called {
-        VFunction(label, _, captures, names) => {
-          let result = self.call_function(e.at, label, given ++ captures, names);
-          give_back(args, given_back);
-          result
-        },
-        VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
-      }
+      let result = self.call_value(e.at, called, given);
+      give_back(args, given_back);
+      result
     },
     KFn(name, type_args, fn_type, captures) => {
       let held = self.evaluate_all(env, captures.map(|c| c.value));
@@ -317,23 +281,16 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KCallPoly(callee, fn_type, types, args, _) => {
       let called = self.evaluate(env, callee);
       let given = self.evaluate_all(env, args);
-      match called {
-        VFunction(name, type_args, captures, names) => {
-          let call = ClosureCall@compiler/check/mono(at: e.at, name: name, type_args: type_args, fn_type: fn_type, types: types,
-            from: self.owner.name.drop_const_mark@compiler/check/refuse());
-          let result = self.call_function(e.at, self.copy_closure(call, false), given ++ captures, names);
-          give_back(args, given_back);
-          result
-        },
-        VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
-      }
+      let result = self.call_with_types(e.at, called, fn_type, types, given);
+      give_back(args, given_back);
+      result
     },
     KShape(name, types, args) => {
       let given = self.evaluate_all(env, args);
       match returned {
         Some(_) => unit_value(),
         None() =>
-          if name == raw_reflect_shape@compiler/check/builtins { self.reflect(types, given) }
+          if name == raw_reflect_shape@compiler/check/builtins { self.reflect(e.at, types, given) }
           else if name == refuse_shape@compiler/check/builtins { self.stop_with(given.field_at(0)) }
           else if name == case_index_shape@compiler/check/builtins { VInt(value: given.field_at(0).case_of_value()) }
           else { panic("the shape '{}' reached a macro", name) }
@@ -496,6 +453,25 @@ fn call_function(self: Running, at: Pos@compiler/source, label: string, args: Li
         } else { with call_depth = here { inside.run_body(env, callee) } }
       }
     }
+  }
+}
+
+fn call_value(self: Running, at: Pos@compiler/source, called: Value, given: List[Value]) -> Value {
+  match called {
+    VFunction(label, _, captures, names) => self.call_function(at, label, given ++ captures, names),
+    VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
+  }
+}
+
+fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_type: Ty@compiler/source, types: List[Ty@compiler/source], given: List[Value])
+  -> Value {
+  match called {
+    VFunction(name, type_args, captures, names) => {
+      let call = ClosureCall@compiler/check/mono(at: at, name: name, type_args: type_args, fn_type: fn_type, types: types,
+        from: self.owner.name.drop_const_mark@compiler/check/refuse());
+      self.call_function(at, self.copy_closure(call, false), given ++ captures, names)
+    },
+    VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
   }
 }
 

@@ -586,6 +586,20 @@ fn main() -> i64 { 0 }
 
 `field.type` names the type of the field a reflection closure is walking or building, so it goes only in type brackets or annotations, not as a value.
 
+## '...' is known only in the closure of a form like 'fold_fields'
+
+```qdx
+record Pair { a: i64, b: f.type }
+
+fn main() -> i64 { 0 }
+```
+
+```error
+'f.type' is known only in the closure of a form like 'fold_fields', where 'f' is the field it is given
+```
+
+A type such as `f.type` exists only where a reflection closure of a derived body has the field `f`. A macro names the type of a field with a [type parameter]({{< relref "/language/macros#going-through-a-type" >}}) of its closure.
+
 ## 'others' is only the last arm of a match in an impl
 
 ```qdx
