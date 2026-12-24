@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 and 2 are built, and macros run. Step 3 still has to let a `const fn` use floats, vectors, `&mut`, ambients and the trait functions described below. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 3 are built, and macros run. The evaluator does not run vectors, `vec`, calculations with `f16`, `bf16` and `f128`, and a few whole-number built-ins yet, and a `const fn` that uses one is refused. They are added when a macro needs them. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -76,7 +76,7 @@ As in `const-fn.md`, `const fn` is part of a signature and makes the body part o
 | Allowed | Closures, `let mut`, `&mut`, floats, vectors, every built-in that always gives the same result, raw memory in a buffer the function made, and an ambient that is bound while the compiler runs |
 | Refused | System calls, `extern` functions, `io` and `arguments`, addresses as numbers, the size of the heap, a call of an ordinary `fn`, and `function_hash` and `program_tests`, which ask about the finished program |
 
-- **Trait functions.** A trait function can be a `const fn`, and every `impl` then writes it too. A `const fn` can also call a trait function that is not one, such as `equals` on a `T`. The `impl` it reaches when it runs in the compiler has to be a `const fn`, or the build fails and names that `impl`. So only the types that macros use need one.
+- **Trait functions.** A trait function can be a `const fn`, and every `impl` then writes it too. A `const fn` can also call a trait function that is not one, such as `equals` on a `T`. The `impl` it reaches when it runs in the compiler has to be a `const fn`, or the build fails and names that `impl`. So only the types that macros use need one. A derived body that is a `const fn` in a trait function that is not one is written `const derived`, as `equals` and `order` are.
 - **`embed`** is a function any `const fn` can call, so a library can read a file as `std` can. Its path starts at the root of the project and means the same file wherever it is written. It takes no absolute path and no `..`. A `const fn` that calls it runs only in the compiler.
 - **Floats.** Every target is x86-64 today, so the compiler and the program calculate alike. A target of another family has to be checked for the bits of a NaN.
 

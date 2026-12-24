@@ -7,6 +7,10 @@ ambient mut locals: ordered_map@std/collections/ordered_map[string, value]
 
 ambient mut returned: option[value]
 
+ambient mut given_back: list[value]
+
+ambient mut ambients_bound: ordered_map@std/collections/ordered_map[string, option[value]]
+
 record earlier_call { label: string, args: list[value] }
 
 ambient saved_call: option[earlier_call]
@@ -24,7 +28,7 @@ fn known(self: running, at: pos@compiler/source, found: rval@compiler/check/refu
     some(_) => unit_value(),
     none() => match value_of_rval(found) {
       some(value) => value,
-      none() => self.cannot_go_on(at, "this has no result for the values it is given")
+      none() => self.cannot_go_on(at, no_result)
     }
   }
 }
@@ -145,9 +149,8 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
     },
     k_block(body, _) | k_region(body, _) => self.evaluate_block(env, body),
     k_set(name, is_ambient, value) => {
-      if is_ambient { self.cannot_go_on(e.at, "this changes an ambient") };
       let assigned = self.evaluate(env, value);
-      locals = locals.with_entry(name, assigned);
+      assign_name(name, is_ambient, assigned);
       unit_value()
     },
     k_builtin(which, args) => {
@@ -156,18 +159,29 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
         some(_) => unit_value(),
         none() =>
           if which == m_stop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
-          else { self.known(e.at, pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval()))) }
+          else {
+            match self.evaluate_builtin(e.at, which, given) {
+              some(result) => result,
+              none() => self.cannot_go_on(e.at, no_result)
+            }
+          }
       }
     },
     k_call(name, type_args, args) => {
       let given = self.evaluate_all(env, args);
-      self.call_function(e.at, name.instance_label@compiler/source(type_args), given, empty_ordered_map@std/collections/ordered_map())
+      let result = self.call_function(e.at, name.instance_label@compiler/source(type_args), given, empty_ordered_map@std/collections/ordered_map());
+      give_back(args, given_back);
+      result
     },
     k_call_indirect(callee, args, _) => {
       let called = self.evaluate(env, callee);
       let given = self.evaluate_all(env, args);
       match called {
-        v_function(label, captures, names) => self.call_function(e.at, label, given ++ captures, names),
+        v_function(label, captures, names) => {
+          let result = self.call_function(e.at, label, given ++ captures, names);
+          give_back(args, given_back);
+          result
+        },
         v_int(_) | v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_code(_) => unit_value()
       }
     },
@@ -191,10 +205,86 @@ fn evaluate_now(self: running, env: ordered_map@std/collections/ordered_map[stri
     },
     k_code(body, made) => v_code(piece: self.write_code(env, e.at, body, made)),
     k_put(..) => panic("a '$' is run where code runs in the compiler"),
-    k_ambient(_) | k_with(..) => self.cannot_go_on(e.at, "this uses an ambient"),
-    k_mut_arg(..) => self.cannot_go_on(e.at, "this passes something as '&mut'"),
+    k_ambient(name) => self.read_ambient(e.at, name),
+    k_with(bindings, body) => {
+      let values = self.evaluate_all(env, bindings.ambient_bind_values@compiler/check/checked());
+      let names = bindings.map(|b| b.name);
+      let outer = names.map(|name| ambients_bound.value_of(name).unwrap_or(none()));
+      ambients_bound = bind_ambients(names, values.map(|v| some(value: v)), ambients_bound);
+      let result = self.evaluate_block(env, body);
+      ambients_bound = bind_ambients(names, outer, ambients_bound);
+      result
+    },
+    k_mut_arg(name, is_ambient, _) => if is_ambient { self.read_ambient(e.at, name) } else { read_name(name, env) },
     k_call_poly(..) => self.cannot_go_on(e.at, "this calls a function value that keeps its type parameters"),
     k_shape(..) | k_by_type(..) => panic("a shape or a comparison by type reached a macro")
+  }
+}
+
+const no_result = "this has no result for the values it is given"
+
+fn evaluate_builtin(self: running, at: pos@compiler/source, which: machine_op@compiler/check/builtins, given: list[value]) -> option[value] {
+  match which {
+    m_float(op) => evaluate_float(op, given),
+    m_rotate_right(width) | m_rotate_left(width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
+    m_leading_zeros(width) => evaluate_whole(which, width, given.number_at(0), 0),
+    m_overflows(_, width) => evaluate_whole(which, width, given.number_at(0), given.number_at(1)),
+    m_halt() | m_stop() | m_len() | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_byte() | m_no_pointer() | m_byte_at()
+      | m_byte_at_unchecked() | m_slice() | m_expect() | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_compared_int(_) | m_compared_bytes()
+      | m_function_hash() | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_closure(_)
+      | m_fn_case_of(_) | m_raw(_) | m_vec(_) | m_simd(_) | m_opaque(_) =>
+      value_of_rval(pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval())))
+  }
+}
+
+fn assign_name(name: string, is_ambient: bool, held: value) -> i64 {
+  if is_ambient { ambients_bound = ambients_bound.with_entry(name, some(value: held)) } else { locals = locals.with_entry(name, held) };
+  0
+}
+
+fn give_back(args: list[expr@compiler/check/checked], results: list[value]) -> i64 {
+  match args {
+    nil() => 0,
+    cons(head, tail) => match head.kind {
+      k_mut_arg(name, is_ambient, _) => match results {
+        nil() => 0,
+        cons(first, later) => { assign_name(name, is_ambient, first); give_back(tail, later) }
+      },
+      k_int(_) | k_bool(_) | k_bytes(_) | k_var(_) | k_fn(..) | k_neg(..) | k_not(_) | k_binary(..) | k_cast(..) | k_compare(..) | k_if(..)
+        | k_call(..) | k_call_indirect(..) | k_call_poly(..) | k_builtin(..) | k_make(..) | k_block(..) | k_get(..) | k_region(..) | k_switch(..)
+        | k_shape(..) | k_by_type(..) | k_try(..) | k_ambient(_) | k_with(..) | k_set(..) | k_code(..) | k_put(..) => give_back(tail, results)
+    }
+  }
+}
+
+fn read_ambient(self: running, at: pos@compiler/source, name: string) -> value {
+  match ambients_bound.value_of(name).unwrap_or(none()) {
+    some(value) => value,
+    none() => self.cannot_go_on(at, "the ambient '" ++ name.bare_name@compiler/source() ++ "' is not bound while this runs in the compiler")
+  }
+}
+
+fn bind_ambients(names: list[string], values: list[option[value]], bound: ordered_map@std/collections/ordered_map[string, option[value]])
+  -> ordered_map@std/collections/ordered_map[string, option[value]] {
+  match names {
+    nil() => bound,
+    cons(name, later) => match values {
+      nil() => bound,
+      cons(first, rest) => bind_ambients(later, rest, bound.with_entry(name, first))
+    }
+  }
+}
+
+fn changed_params(names: list[string], modes: list[param_mode@compiler/source], env: ordered_map@std/collections/ordered_map[string, value]) -> list[value] {
+  match names {
+    nil() => [],
+    cons(name, later) => match modes {
+      nil() => [],
+      cons(mode, rest) => {
+        let more = changed_params(later, rest, env);
+        if mode == mode_mut@compiler/source() { cons(head: read_name(name, env), tail: more) } else { more }
+      }
+    }
   }
 }
 
@@ -240,7 +330,11 @@ fn call_function(self: running, at: pos@compiler/source, label: string, args: li
       none() => panic("a macro calls '{}', which does not exist", label),
       some(callee) => {
         if not callee.is_const and not label.contains(closure_mark@compiler/check/context) {
-          self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' is not a 'const fn'")
+          let owner = match callee.concrete_param_types() {
+            cons(first, _) => if callee.params.contains(self_param@compiler/source) { "' for '" ++ first.type_name() } else { "" },
+            nil() => ""
+          };
+          self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ owner ++ "' is not a 'const fn'")
         };
         self.refuse_a_repeated_call(at, label, args);
         let inside = { let mut updated = self; updated.owner = callee; updated.names = names; updated };
@@ -248,17 +342,18 @@ fn call_function(self: running, at: pos@compiler/source, label: string, args: li
         let here = call_depth + 1;
         if here == next_saved_depth {
           with saved_call = some(value: earlier_call(label: label, args: args)), next_saved_depth = here * 2, call_depth = here {
-            inside.run_body(env, callee.body)
+            inside.run_body(env, callee)
           }
-        } else { with call_depth = here { inside.run_body(env, callee.body) } }
+        } else { with call_depth = here { inside.run_body(env, callee) } }
       }
     }
   }
 }
 
-fn run_body(self: running, env: ordered_map@std/collections/ordered_map[string, value], body: block@compiler/check/checked) -> value {
+fn run_body(self: running, env: ordered_map@std/collections/ordered_map[string, value], callee: func@compiler/check/checked) -> value {
   with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = none() {
-    let result = self.evaluate_block(env, body);
+    let result = self.evaluate_block(env, callee.body);
+    given_back = changed_params(callee.params, callee.modes, env);
     returned.unwrap_or(result)
   }
 }

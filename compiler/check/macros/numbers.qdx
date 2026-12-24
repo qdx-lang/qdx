@@ -1,0 +1,214 @@
+trait full_float = f32 | f64
+
+fn as_bits[F: full_float](self: F) -> i64 { i64(self.float_to_bits()) }
+
+fn finite[F: full_float](self: F) -> option[i64] {
+  let one: F = 1.0;
+  let exponent = one.raw_div(0.0).as_bits();
+  if self.as_bits() & exponent == exponent { none() } else { some(value: self.as_bits()) }
+}
+
+fn float_order[F: machine_float@std/math/generic/number](by: float_comparison@compiler/check/builtins, a: F, b: F) -> bool {
+  match by {
+    fc_equal() => a == b,
+    fc_not_equal() => a != b,
+    fc_less() => a < b,
+    fc_less_or_equal() => a <= b,
+    fc_greater() => a > b,
+    fc_greater_or_equal() => a >= b
+  }
+}
+
+fn compare_floats(by: float_comparison@compiler/check/builtins, kind: float_kind@compiler/source, a: i64, b: i64) -> option[value] {
+  match kind {
+    fk_f16() => some(value: v_bool(value: float_order(by, raw_f16_from_bits(u16(a)), raw_f16_from_bits(u16(b))))),
+    fk_bf16() => some(value: v_bool(value: float_order(by, raw_bf16_from_bits(u16(a)), raw_bf16_from_bits(u16(b))))),
+    fk_f32() => some(value: v_bool(value: float_order(by, raw_f32_from_bits(u32(a)), raw_f32_from_bits(u32(b))))),
+    fk_f64() => some(value: v_bool(value: float_order(by, raw_f64_from_bits(u64(a)), raw_f64_from_bits(u64(b))))),
+    fk_f128() => none()
+  }
+}
+
+fn kept_in_kind[F: machine_float@std/math/generic/number](op: float_op@compiler/check/builtins, a: F, b: F) -> option[i64] {
+  let result = match op {
+    fo_neg(_) => some(value: -a),
+    fo_abs(_) => some(value: a.float_abs()),
+    fo_min(_) => some(value: a.float_min(b)),
+    fo_max(_) => some(value: a.float_max(b)),
+    fo_rounded(to, _) => some(value: match to {
+      fr_floor() => a.float_floor(),
+      fr_ceil() => a.float_ceil(),
+      fr_trunc() => a.float_trunc()
+    }),
+    fo_constant(..) | fo_add(_) | fo_sub(_) | fo_mul(_) | fo_div(_) | fo_compare(..) | fo_from_int(..) | fo_to_int(..) | fo_resized(..) | fo_sqrt(_)
+      | fo_mul_add(_) | fo_to_bits(_) | fo_from_bits(_) | fo_unstopped(..) | fo_from_words() | fo_word(_) => none()
+  };
+  result.map(|r| i64(r.float_to_bits()))
+}
+
+fn calculated[F: full_float](op: float_op@compiler/check/builtins, a: F, b: F) -> option[i64] {
+  match op {
+    fo_add(_) => a.raw_add(b).finite(),
+    fo_sub(_) => a.raw_sub(b).finite(),
+    fo_mul(_) => a.raw_mul(b).finite(),
+    fo_div(_) => a.raw_div(b).finite(),
+    fo_sqrt(_) => a.raw_sqrt().finite(),
+    fo_unstopped(which, _) => match which {
+      uo_add() => some(value: a.raw_add(b).as_bits()),
+      uo_sub() => some(value: a.raw_sub(b).as_bits()),
+      uo_mul() => some(value: a.raw_mul(b).as_bits()),
+      uo_div() => some(value: a.raw_div(b).as_bits()),
+      uo_sqrt() => some(value: a.raw_sqrt().as_bits()),
+      uo_to_f32() => none()
+    },
+    fo_constant(..) | fo_neg(_) | fo_compare(..) | fo_from_int(..) | fo_to_int(..) | fo_resized(..) | fo_abs(_) | fo_min(_) | fo_max(_)
+      | fo_rounded(..) | fo_mul_add(_) | fo_to_bits(_) | fo_from_bits(_) | fo_from_words() | fo_word(_) => none()
+  }
+}
+
+fn calculate(op: float_op@compiler/check/builtins, kind: float_kind@compiler/source, a: i64, b: i64) -> option[i64] {
+  match kind {
+    fk_f16() => kept_in_kind(op, raw_f16_from_bits(u16(a)), raw_f16_from_bits(u16(b))),
+    fk_bf16() => kept_in_kind(op, raw_bf16_from_bits(u16(a)), raw_bf16_from_bits(u16(b))),
+    fk_f32() => {
+      let (x, y) = (raw_f32_from_bits(u32(a)), raw_f32_from_bits(u32(b)));
+      match kept_in_kind(op, x, y) { some(bits) => some(value: bits), none() => calculated(op, x, y) }
+    },
+    fk_f64() => {
+      let (x, y) = (raw_f64_from_bits(u64(a)), raw_f64_from_bits(u64(b)));
+      match kept_in_kind(op, x, y) { some(bits) => some(value: bits), none() => calculated(op, x, y) }
+    },
+    fk_f128() => none()
+  }
+}
+test calculate_gives_nothing_for_a_result_that_is_not_a_number {
+  let one = 1.0.as_bits();
+  let nothing = 0.0.as_bits();
+  let wide = fk_f64@compiler/source();
+  calculate(fo_div@compiler/check/builtins(kind: wide), wide, one, nothing) == none()
+    and calculate(fo_div@compiler/check/builtins(kind: wide), wide, one, 4.0.as_bits()) == some(value: 0.25.as_bits())
+    and calculate(fo_neg@compiler/check/builtins(kind: wide), wide, one, one) == some(value: (-1.0).as_bits())
+}
+
+fn widen(kind: float_kind@compiler/source, bits: i64) -> option[f64] {
+  match kind {
+    fk_f16() => some(value: f64(raw_f16_from_bits(u16(bits)))),
+    fk_bf16() => some(value: f64(raw_bf16_from_bits(u16(bits)))),
+    fk_f32() => some(value: f64(raw_f32_from_bits(u32(bits)))),
+    fk_f64() => some(value: raw_f64_from_bits(u64(bits))),
+    fk_f128() => none()
+  }
+}
+
+const past_i64 = 9223372036854775808.0
+
+const past_u64 = 18446744073709551616.0
+
+fn whole_part(number: f64, to: int_kind@compiler/source) -> option[i64] {
+  let part = number.float_trunc();
+  if to == ik_u64@compiler/source() { if part >= 0.0 and part < past_u64 { some(value: i64(u64(part))) } else { none() } }
+  else if part < -past_i64 or part >= past_i64 { none() }
+  else {
+    let whole = i64(part);
+    if pe_int_mask@compiler/check/refuse(to, whole) == whole { some(value: whole) } else { none() }
+  }
+}
+test whole_part_gives_nothing_when_the_type_cannot_hold_it {
+  whole_part(-2.7, ik_i64@compiler/source()) == some(value: -2) and whole_part(300.0, ik_u8@compiler/source()) == none()
+    and whole_part(-1.0, ik_u64@compiler/source()) == none() and whole_part(past_i64, ik_i64@compiler/source()) == none()
+}
+
+fn from_whole(from: int_kind@compiler/source, to: float_kind@compiler/source, number: i64) -> option[i64] {
+  let unsigned = from == ik_u64@compiler/source();
+  match to {
+    fk_f32() => some(value: (if unsigned { f32(u64(number)) } else { f32(number) }).as_bits()),
+    fk_f64() => some(value: (if unsigned { f64(u64(number)) } else { f64(number) }).as_bits()),
+    fk_f16() | fk_bf16() | fk_f128() => none()
+  }
+}
+
+fn resize(number: f64, to: float_kind@compiler/source) -> option[i64] {
+  match to {
+    fk_f32() => number.raw_f32().finite(),
+    fk_f64() => some(value: number.as_bits()),
+    fk_f16() | fk_bf16() | fk_f128() => none()
+  }
+}
+
+fn number_at(self: list[value], index: i64) -> i64 {
+  match self {
+    nil() => 0,
+    cons(head, tail) => if index > 0 { tail.number_at(index - 1) } else {
+      match head {
+        v_int(value) => value,
+        v_bool(_) | v_bytes(_) | v_block(..) | v_pointer(..) | v_code(_) | v_function(..) => panic("a macro calculates with something that is not a number")
+      }
+    }
+  }
+}
+
+fn evaluate_float(op: float_op@compiler/check/builtins, given: list[value]) -> option[value] {
+  let a = if op == fo_word@compiler/check/builtins(high: true) or op == fo_word@compiler/check/builtins(high: false) { 0 } else { given.number_at(0) };
+  let number: option[i64] = match op {
+    fo_constant(_, bits) => some(value: bits),
+    fo_to_bits(_) | fo_from_bits(_) => some(value: a),
+    fo_to_int(from, to) => match widen(from, a) {
+      some(wide) => whole_part(wide, to),
+      none() => none()
+    },
+    fo_from_int(from, to) => from_whole(from, to, a),
+    fo_resized(from, to) => match widen(from, a) {
+      some(wide) => resize(wide, to),
+      none() => none()
+    },
+    fo_unstopped(which, kind) =>
+      if which == uo_to_f32@compiler/check/builtins() { some(value: raw_f64_from_bits(u64(a)).raw_f32().as_bits()) }
+      else { calculate(op, kind, a, given.number_at(1)) },
+    fo_add(kind) | fo_sub(kind) | fo_mul(kind) | fo_div(kind) | fo_neg(kind) | fo_sqrt(kind) | fo_abs(kind) | fo_min(kind) | fo_max(kind)
+      | fo_rounded(_, kind) | fo_mul_add(kind) => calculate(op, kind, a, given.number_at(1)),
+    fo_compare(..) | fo_from_words() | fo_word(_) => none()
+  };
+  match op {
+    fo_compare(by, kind) => compare_floats(by, kind, a, given.number_at(1)),
+    fo_from_words() => some(value: v_block(tagged: false, tag: 0, fields: given)),
+    fo_word(high) => some(value: given.field_at(0).block_fields().field_at(if high { 0 } else { 1 })),
+    fo_constant(..) | fo_add(_) | fo_sub(_) | fo_mul(_) | fo_div(_) | fo_neg(_) | fo_from_int(..) | fo_to_int(..) | fo_resized(..) | fo_sqrt(_)
+      | fo_abs(_) | fo_min(_) | fo_max(_) | fo_rounded(..) | fo_mul_add(_) | fo_to_bits(_) | fo_from_bits(_) | fo_unstopped(..) =>
+      number.map(|n| v_int(value: n))
+  }
+}
+
+fn whole_result[T: integer](which: machine_op@compiler/check/builtins, a: T, b: T, count: i64) -> option[value] {
+  match which {
+    m_rotate_right(_) => some(value: v_int(value: i64(a.rotate_right(count)))),
+    m_rotate_left(_) => some(value: v_int(value: i64(a.rotate_left(count)))),
+    m_leading_zeros(_) => some(value: v_int(value: a.leading_zeros())),
+    m_overflows(op, _) => some(value: v_bool(value: match op {
+      ov_add() => a.add_overflows(b),
+      ov_sub() => a.sub_overflows(b),
+      ov_mul() => a.mul_overflows(b)
+    })),
+    m_halt() | m_stop() | m_len() | m_heap_offset() | m_page_offset() | m_extern(_) | m_heap_size() | m_byte() | m_no_pointer() | m_byte_at()
+      | m_byte_at_unchecked() | m_slice() | m_expect() | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_compared_int(_) | m_compared_bytes()
+      | m_function_hash() | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_closure(_)
+      | m_fn_case_of(_) | m_raw(_) | m_vec(_) | m_simd(_) | m_opaque(_) | m_float(_) => none()
+  }
+}
+
+fn evaluate_whole(which: machine_op@compiler/check/builtins, width: int_kind@compiler/source, a: i64, b: i64) -> option[value] {
+  match width {
+    ik_u8() => whole_result(which, u8(a), u8(b), b),
+    ik_u16() => whole_result(which, u16(a), u16(b), b),
+    ik_u32() => whole_result(which, u32(a), u32(b), b),
+    ik_u64() => whole_result(which, u64(a), u64(b), b),
+    ik_i8() => whole_result(which, i8(a), i8(b), b),
+    ik_i16() => whole_result(which, i16(a), i16(b), b),
+    ik_i32() => whole_result(which, i32(a), i32(b), b),
+    ik_i64() => whole_result(which, a, b, b)
+  }
+}
+test evaluate_whole_keeps_to_the_width {
+  evaluate_whole(m_rotate_left@compiler/check/builtins(width: ik_u8@compiler/source()), ik_u8@compiler/source(), 129, 1) == some(value: v_int(value: 3))
+    and evaluate_whole(m_overflows@compiler/check/builtins(op: ov_add@compiler/check/builtins(), width: ik_u8@compiler/source()), ik_u8@compiler/source(), 200, 100)
+      == some(value: v_bool(value: true))
+}
