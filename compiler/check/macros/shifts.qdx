@@ -1,0 +1,72 @@
+fn is_shift(self: ArithOp@compiler/check/checked) -> bool {
+  self == ArithShiftLeft@compiler/check/checked() or self == ArithShiftRight@compiler/check/checked()
+    or self == ArithShiftRightZero@compiler/check/checked()
+}
+
+fn shifted_lane(self: MachineOp@compiler/check/builtins) -> Option[IntKind@compiler/source] {
+  match self {
+    MSimd(op) => match op {
+      SoShl(elem) | SoShr(elem) | SoShrZero(elem) => Some(value: elem),
+      SoSplat(_) | SoLoadLe(_) | SoToBytes() | SoLane(_) | SoBitcast() | SoAdd(_) | SoSub(_) | SoMul(_) | SoAnd() | SoOr() | SoXor() | SoAndn()
+        | SoNot() | SoRor(_) | SoCmpeq(_) | SoCmpgt(_) | SoMovemask() | SoEq() | SoNe() | SoShuffleBytes() | SoUnpackLo32() | SoUnpackHi32()
+        | SoUnpackLo64() | SoUnpackHi64() | SoPermuteLo128() | SoPermuteHi128() | SoFloat(..) => None()
+    },
+    MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MNoPointer() | MByteAt()
+      | MByteAtUnchecked() | MSlice() | MExpect() | MComparedInt(_) | MComparedBytes() | MRotateRight(_) | MRotateLeft(_) | MLeadingZeros(_)
+      | MOverflows(..) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+      | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MRaw(_) | MVec(_) | MFloat(_) | MOpaque(_) => None()
+  }
+}
+
+fn count_of_shift(self: List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
+  match self.reverse() {
+    Cons(count, _) => count,
+    Nil() => panic("a shift of a vector has no count")
+  }
+}
+
+fn is_written(self: Expr@compiler/check/checked, constants: Map[string, Ty@compiler/source]) -> bool {
+  match self.kind {
+    KInt(_) => true,
+    KNeg(_, operand) => operand.is_written(constants),
+    KCall(name, _, _) => constants.contains(name),
+    KBlock(body, _) => body.stmts.all(|s| s.mentions_static()) and body.result.is_written(constants),
+    KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNot(_) | KBinary(..) | KBuiltin(..) | KCast(..) | KCompare(..) | KIf(..) | KCallIndirect(..)
+      | KCallPoly(..) | KMake(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..)
+      | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => false
+  }
+}
+
+fn refuse_count(kind: IntKind@compiler/source, count: i64) -> Option[string] {
+  if count >= 0 and count < kind.int_bits() { None() }
+  else {
+    Some(value: "'" ++ kind.int_kind_name() ++ "' is shifted by 0 to " ++ (kind.int_bits() - 1).to_text() ++ ", but this count is " ++ count.to_text())
+  }
+}
+test refuse_count_allows_every_count_below_the_width {
+  refuse_count(IkU8@compiler/source(), 7) == None() and refuse_count(IkI64@compiler/source(), 0) == None()
+    and refuse_count(IkU8@compiler/source(), 8) == Some(value: "'u8' is shifted by 0 to 7, but this count is 8")
+    and refuse_count(IkI32@compiler/source(), -1) == Some(value: "'i32' is shifted by 0 to 31, but this count is -1")
+}
+
+fn refuse_written(self: Expr@compiler/check/checked, constants: Map[string, Ty@compiler/source], kind: IntKind@compiler/source, count: Option[Value]) -> Option[string] {
+  if not self.is_written(constants) { None() } else { refuse_count(kind, count?.as_whole()?) }
+}
+
+fn check_count(self: Expr@compiler/check/checked, constants: Map[string, Ty@compiler/source], at: Pos@compiler/source, kind: IntKind@compiler/source,
+  ready: Expr@compiler/check/checked) -> () {
+  match self.refuse_written(constants, kind, ready.as_literal().map(|literal| literal.literal_value()).unwrap_or(None())) {
+    Some(reason) => fail@compiler/report(at, reason),
+    None() => ()
+  };
+}
+
+fn has_wrong_count(self: Expr@compiler/check/checked, kind: IntKind@compiler/source) -> bool {
+  match self.kind {
+    KInt(count) => refuse_count(kind, count) != None(),
+    KNeg(..) => self.is_written(empty_map()),
+    KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNot(_) | KBinary(..) | KBuiltin(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..)
+      | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => false
+  }
+}

@@ -125,7 +125,7 @@ division by zero, so constant 'share' cannot be worked out
 
 What would stop the program stops the compiler. The first part of the message says why, and the place is where it happened, which may be inside a function the constant calls.
 
-- `shift count is negative` is a `<<`, `>>` or `>>>` by a count below 0.
+- `'i64' is shifted by 0 to 63, but this count is ...` is a shift by a written count that is [too large or below 0]({{< relref "/errors/source" >}}).
 - `this has no result for the values it is given` is a float divided by zero, a result too large for its type, or an index outside a `Vec`.
 - Any other text is the message of a `panic`.
 

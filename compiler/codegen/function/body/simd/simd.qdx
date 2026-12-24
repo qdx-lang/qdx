@@ -166,53 +166,40 @@ fn gen_simd_lane_dynamic(env: OrderedMap@std/collections/ordered_map[string, Pla
     .seq4("\x48\x01\xE1".raw@compiler/x86(), load_lane_from_rcx(elem), add_rsp_imm8@compiler/x86(simd_bytes))
 }
 
-fn gen_simd_shift(env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: Pos@compiler/source, elem: IntKind@compiler/source,
+fn gen_simd_shift(env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], elem: IntKind@compiler/source,
   kind: i64, dst: i64, vec_arg: Atom@compiler/ir/tree, count_arg: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   let src = env.ymm_src_reg@compiler/places(vec_arg, ymm_acc@compiler/places);
-  let bits = elem.int_bits();
-  let is_arith_i64 = kind == 2 and elem == IkI64@compiler/source();
   match count_arg.written_int@compiler/codegen/function/operators() {
-    Some(c) => if c >= 0 and not is_arith_i64 {
-      let clamped = if c >= bits { bits } else { c };
-      if c == 0 { src.load.seq(vmovdqa_ymm@compiler/x86(dst, src.reg)) }
-      else if kind == 0 { src.load.seq(vpsll_imm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, clamped)) }
-      else if kind == 1 { src.load.seq(vpsrl_imm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, clamped)) }
-      else { src.load.seq(vpsra_imm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, clamped)) }
-    } else if c >= 0 and is_arith_i64 {
-      if c == 0 { src.load.seq(vmovdqa_ymm@compiler/x86(dst, src.reg)) }
-      else if c >= 64 {
-        src.load.seq3(vpxor@compiler/x86(ymm_scratch@compiler/places, ymm_scratch@compiler/places, ymm_scratch@compiler/places), vpcmpgt@compiler/x86(W64(),dst, ymm_scratch@compiler/places, src.reg))
-      } else {
-        src.load.seq6(
-          vpxor@compiler/x86(ymm_scratch@compiler/places, ymm_scratch@compiler/places, ymm_scratch@compiler/places),
-          vpcmpgt@compiler/x86(W64(),ymm_scratch@compiler/places, ymm_scratch@compiler/places, src.reg),
-          vpsll_imm@compiler/x86(W64(),ymm_scratch@compiler/places, ymm_scratch@compiler/places, 64 - c),
-          vpsrl_imm@compiler/x86(W64(),dst, src.reg, c),
-          vpor@compiler/x86(dst, dst, ymm_scratch@compiler/places))
-      }
-    } else {
-      gen_simd_shift_dynamic(env, at, elem, kind, dst, src, count_arg)
-    },
-    None() => gen_simd_shift_dynamic(env, at, elem, kind, dst, src, count_arg)
+    Some(written) => src.load.seq(gen_simd_shift_by_number(elem, kind, dst, src.reg, written & (elem.int_bits() - 1))),
+    None() => gen_simd_shift_dynamic(env, elem, kind, dst, src, count_arg)
   }
 }
 
-fn gen_simd_shift_dynamic(env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: Pos@compiler/source, elem: IntKind@compiler/source,
+fn gen_simd_shift_by_number(elem: IntKind@compiler/source, kind: i64, dst: i64, src: i64, count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  let width = elem.width_of@compiler/codegen/function/operators();
+  if count == 0 { vmovdqa_ymm@compiler/x86(dst, src) }
+  else if kind == 0 { vpsll_imm@compiler/x86(width, dst, src, count) }
+  else if kind == 1 { vpsrl_imm@compiler/x86(width, dst, src, count) }
+  else if elem != IkI64@compiler/source() { vpsra_imm@compiler/x86(width, dst, src, count) }
+  else {
+    let sign = ymm_scratch@compiler/places;
+    vpxor@compiler/x86(sign, sign, sign).seq5(vpcmpgt@compiler/x86(W64(), sign, sign, src), vpsll_imm@compiler/x86(W64(), sign, sign, 64 - count),
+      vpsrl_imm@compiler/x86(W64(), dst, src, count), vpor@compiler/x86(dst, dst, sign))
+  }
+}
+
+fn gen_simd_shift_dynamic(env: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], elem: IntKind@compiler/source,
   kind: i64, dst: i64, src: YmmSrc@compiler/places, count_arg: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   let is_arith_i64 = kind == 2 and elem == IkI64@compiler/source();
-  let check = env.load_rcx@compiler/places(count_arg)
-    .seq3(test_rcx_rcx@compiler/x86(), stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(at, "shift: count is negative")));
+  let count = env.load_rcx@compiler/places(count_arg).seq(and_rcx_imm8@compiler/x86(elem.int_bits() - 1));
   if not is_arith_i64 {
     let op = if kind == 0 { vpsll_xmm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, ymm_scratch@compiler/places) }
       else if kind == 1 { vpsrl_xmm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, ymm_scratch@compiler/places) }
       else { vpsra_xmm@compiler/x86(elem.width_of@compiler/codegen/function/operators(),dst, src.reg, ymm_scratch@compiler/places) };
-    src.load.seq3(check, vmovq_xmm_from_gpr@compiler/x86(ymm_scratch@compiler/places, register_rcx@compiler/x86)).seq(op)
+    src.load.seq3(count, vmovq_xmm_from_gpr@compiler/x86(ymm_scratch@compiler/places, register_rcx@compiler/x86)).seq(op)
   } else {
-    let last_bit = elem.int_bits() - 1;
-    let use_last_bit = mov_ecx_imm32@compiler/x86[Destination@compiler/destination](last_bit);
-    let limit_count = cmp_rcx_imm8@compiler/x86(last_bit).seq3(jump_over@compiler/x86(if_below_or_equal@compiler/x86, use_last_bit.size()), use_last_bit);
     let sign = ymm_scratch@compiler/places;
-    src.load.seq5(check, limit_count, vmovq_xmm_from_gpr@compiler/x86(sign, register_rcx@compiler/x86),
+    src.load.seq4(count, vmovq_xmm_from_gpr@compiler/x86(sign, register_rcx@compiler/x86),
       vpsrl_xmm@compiler/x86(W64(), dst, src.reg, sign))
       .seq7(mov_register_number@compiler/x86(register_rax@compiler/x86, top_bit), rotate_rax_by_cl@compiler/x86(W64(), shift_right_zero_kind@compiler/x86),
         vmovq_xmm_from_gpr@compiler/x86(sign, register_rax@compiler/x86), vpbroadcast@compiler/x86(W64(), sign, sign),
@@ -317,9 +304,9 @@ pub fn emit_simd_builtin(self: OrderedMap@std/collections/ordered_map[string, Pl
         s.load.seq3(vpcmpeq@compiler/x86(W32(),ymm_scratch@compiler/places, ymm_scratch@compiler/places, ymm_scratch@compiler/places),
           vpxor@compiler/x86(dst, s.reg, ymm_scratch@compiler/places))
       },
-      SoShl(elem) => gen_simd_shift(self, at, elem, 0, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
-      SoShr(elem) => gen_simd_shift(self, at, elem, if elem.int_signed() { 2 } else { 1 }, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
-      SoShrZero(elem) => gen_simd_shift(self, at, elem, 1, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
+      SoShl(elem) => gen_simd_shift(self, elem, 0, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
+      SoShr(elem) => gen_simd_shift(self, elem, if elem.int_signed() { 2 } else { 1 }, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
+      SoShrZero(elem) => gen_simd_shift(self, elem, 1, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
       SoRor(elem) => gen_simd_ror(self, elem, dst, args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1)),
       SoCmpeq(elem) => {
         let p = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));

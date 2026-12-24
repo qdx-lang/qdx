@@ -31,7 +31,7 @@ The types built into the language are small, such as `i64`, `bool`, `string`, `b
 
 **Order.** Evaluation is strict and left to right, so operands, call arguments and record fields are evaluated in the order written, and the lines of a block run in order. A `match` evaluates its value once.
 
-**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero, or shifting by a negative count, stops the program with an error. The smallest `i64` divided by -1 gives the smallest `i64`. Floats are never wrapped, and a float result too large for its type stops the program, as [floating-point types]({{< relref "/language/types#floating-point-types" >}}) describes.
+**Numbers.** `+`, `-`, `*` and `<<` wrap around past either end of the range. `/` rounds toward zero and `%` is what remains, with the sign of the left side. Dividing by zero stops the program with an error. A shift takes its count modulo the width of the type. The smallest `i64` divided by -1 gives the smallest `i64`. Floats are never wrapped, and a float result too large for its type stops the program, as [floating-point types]({{< relref "/language/types#floating-point-types" >}}) describes.
 
 ```qdx
 fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
@@ -49,7 +49,7 @@ fn main() -> i64 {
 
 **Memory.** Blocks come from one heap, which grows as values are made. A [region]({{< relref "/language/regions" >}}) gives back what was made inside it, except its value. Nothing else is freed while a program runs. Bytes literals are stored in the executable and cannot be written to.
 
-**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `Result[i64, E]`, `Ok(value: status)` ends with `status`, and `Err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a negative shift count, a float that does not fit its type, running out of memory and `panic` end it with status 1 after writing a message to standard error.
+**Start and end.** A program starts by calling `main` and ends when it returns. `halt` ends it at once. When `main` returns `Result[i64, E]`, `Ok(value: status)` ends with `status`, and `Err(error)` writes `error: ` and `error.show()` to standard error and ends with status 1. A division by zero, a float that does not fit its type, running out of memory and `panic` end it with status 1 after writing a message to standard error.
 
 **The executable.** On `x86_64-linux`, the compiler writes one static, position-independent ELF executable with no shared libraries and no C library. It runs on an x86-64-v3 processor with Linux 5.14 or later. On an older machine, the first instruction or system call it lacks stops the program with `error: this program needs an x86-64-v3 processor and Linux 5.14 or later` and exit status 1. Nothing is checked in advance, so a program on a supported Linux machine pays nothing for the check. On `x86_64-windows`, the compiler writes a 64-bit PE executable that imports only `ntdll.dll` and requires an x86-64-v3 processor with Windows 10 version 1809 or later.
 

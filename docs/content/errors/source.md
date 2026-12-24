@@ -214,6 +214,21 @@ fn main() -> i64 { 1 << 2 << 3 }
 
 A shift takes one shift after another only with parentheses. Usually one shift by the sum is meant: `1 << (2 + 3)`.
 
+## ... is shifted by 0 to ..., but this count is ...
+
+```qdx
+fn main() -> i64 {
+  let flag: u8 = 1;
+  i64(flag << 8)
+}
+```
+
+```error
+'u8' is shifted by 0 to 7, but this count is 8
+```
+
+A count written as a number or a constant has to be below the width of the type on the left, since a larger one would wrap and give something nobody means. Convert the value to a wider type first, as in `u16(flag) << 8`. In a function with a type parameter the count has to fit each type the function is used with. A vector goes by the width of its lanes. A count known only when the program runs is not checked and takes its value modulo the width.
+
 ## expected ... but found ...
 
 The compiler expected one token and found another. The first part is what it expected.

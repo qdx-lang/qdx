@@ -120,7 +120,7 @@ pub fn operate_into(self: OrderedMap@std/collections/ordered_map[string, Place@c
 pub fn mask_into(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending, target: i64, a: Atom@compiler/ir/tree) -> Option[Code@compiler/x86[Destination@compiler/destination]] {
   match p.sum_of(a) {
     Some(sum) => match sum.kind {
-      VBinary(op, kind, _, left, right) =>
+      VBinary(op, kind, left, right) =>
         self.binary_into(p.narrow_now(true), target, op, kind, left, right),
       VAtom(_) | VNeg(..) | VNot(_) | VCast(..) | VShort(..) | VCompare(..)
         | VIf(..) | VCall(..) | VCallIndirect(..) | VBuiltin(..)
@@ -228,31 +228,52 @@ pub fn bitwise_and_into(self: OrderedMap@std/collections/ordered_map[string, Pla
 
 pub fn shift_into(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], target: i64, op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source,
   left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> Option[Code@compiler/x86[Destination@compiler/destination]] {
+  if left.is_text@compiler/places() { None() }
+  else {
+    match right.written_int() {
+      Some(count) => Some(value: self.shift_by_number(target, op, kind, left, count & (kind.int_bits() - 1))),
+      None() => self.shift_by_name(target, op, kind, left, right)
+    }
+  }
+}
+
+fn move_with_clear_top(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], target: i64, kind: IntKind@compiler/source, left: Atom@compiler/ir/tree)
+  -> Code@compiler/x86[Destination@compiler/destination] {
+  let unsigned_kind = if kind == IkI8@compiler/source() { IkU8@compiler/source() } else { IkU16@compiler/source() };
+  self.move_into(target, left).seq(extend_reg_into(target, target, unsigned_kind))
+}
+
+fn has_copied_sign(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source) -> bool {
+  self == ArithShiftRightZero@compiler/check/checked() and kind.int_signed() and kind.int_bits() < narrow_width
+}
+
+fn shift_by_number(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], target: i64, op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source,
+  left: Atom@compiler/ir/tree, count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  if count == 0 { self.move_into(target, left) }
+  else {
+    let how = op.shift_kind_of(kind);
+    let moved = if op.has_copied_sign(kind) { self.move_with_clear_top(target, kind, left) } else { self.move_into(target, left) };
+    moved.seq3(size_shifted_into@compiler/x86(target, how, count, how == shift_right_kind@compiler/x86 or kind.int_bits() == wide_width),
+      if op == ArithShiftLeft@compiler/check/checked() { canonicalize_32_into(target, kind) } else { CEmpty() })
+  }
+}
+
+fn shift_by_name(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], target: i64, op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source,
+  left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> Option[Code@compiler/x86[Destination@compiler/destination]] {
   let bits = kind.int_bits();
-  let max_shift = bits - 1;
-  let signed_value = kind.int_signed();
-  let count = right.written_int()?;
-  if count >= 0 and count <= max_shift and not left.is_text@compiler/places() {
-    if count == 0 { Some(value: self.move_into(target, left)) }
-    else { match op {
-      ArithShiftLeft() => Some(value: self.move_into(target, left)
-        .seq3(size_shifted_into@compiler/x86(target, shift_left_kind@compiler/x86, count, bits == wide_width), canonicalize_32_into(target, kind))),
-      ArithShiftRight() => Some(value: self.move_into(target, left).seq(size_shifted_into@compiler/x86(target,
-        if signed_value { shift_right_kind@compiler/x86 } else { shift_right_zero_kind@compiler/x86 }, count,
-        signed_value or bits == wide_width))),
-      ArithShiftRightZero() =>
-        if kind == IkI8@compiler/source() or kind == IkI16@compiler/source() {
-          let unsigned_kind = if kind == IkI8@compiler/source() { IkU8@compiler/source() } else { IkU16@compiler/source() };
-          Some(value: self.move_into(target, left).seq3(extend_reg_into(target, target, unsigned_kind),
-            size_shifted_into@compiler/x86(target, shift_right_zero_kind@compiler/x86, count, false)))
-        } else {
-          Some(value: self.move_into(target, left)
-            .seq(size_shifted_into@compiler/x86(target, shift_right_zero_kind@compiler/x86, count, bits == wide_width)))
-        },
-      ArithAdd() | ArithSub() | ArithMul() | ArithDiv() | ArithMod() | ArithBitAnd()
-        | ArithBitOr() | ArithBitXor() | ArithAppend() | ArithAnd() | ArithOr() => None()
-    } }
-  } else { None() }
+  let how = op.shift_kind_of(kind);
+  let wide = bits == wide_width or (how == shift_right_kind@compiler/x86 and bits < narrow_width);
+  let held = self.hold_count(right, bits, target);
+  let after = if op == ArithShiftLeft@compiler/check/checked() { canonicalize_32_into(target, kind) }
+    else if kind.int_signed() and not wide { canonicalize_into(target, kind) }
+    else { CEmpty() };
+  match if op.has_copied_sign(kind) { None() } else { self.rm_of(left) } {
+    Some(operand) => Some(value: held.code.seq3(operand.shift_operand(target, wide, how, held.register), after)),
+    None() => if target == held.register { None() } else {
+      let moved = if op.has_copied_sign(kind) { self.move_with_clear_top(target, kind, left) } else { self.move_into(target, left) };
+      Some(value: held.code.seq4(moved, target.register_operand().shift_operand(target, wide, how, held.register), after))
+    }
+  }
 }
 
 pub fn binary_into(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending, target: i64, op: ArithOp@compiler/check/checked,
@@ -291,7 +312,7 @@ pub fn emit_into(self: OrderedMap@std/collections/ordered_map[string, Place@comp
         None() => None()
       }
     },
-    VBinary(op, kind, _, left, right) => self.binary_into(p, target, op, kind, left, right),
+    VBinary(op, kind, left, right) => self.binary_into(p, target, op, kind, left, right),
     VBuiltin(which, args) => match which.rotation_of() {
       Some(r) => if not r.has_rorx() { None() } else {
         match args.atom_at(1).written_int() {

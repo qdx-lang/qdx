@@ -37,7 +37,7 @@ The bit operators work on the bits of their type's width:
 | `a >> n` | the bits moved right by `n`, with copies of the sign bit coming in: `a` divided by 2 to the `n`, rounded down |
 | `a >>> n` | the bits moved right by `n`, with zeros coming in |
 
-A shift by `n` is `n` shifts by one, so a count of the width or more gives 0, or -1 for a negative `a` under `>>`. `>>` brings in zeros for an unsigned type. A negative count stops the program with an error.
+`>>` brings in zeros for an unsigned type. A shift takes its count modulo the width of `a`, or of a lane of a vector, so on an `i64` a count of 64 shifts by 0 and one of 65 by 1. A count written as a number or a constant is refused when it is not from 0 to the width less one, since such a count is a mistake. Code that can reach the full width handles it on its own, as in `if n < 64 { x >> n } else { 0 }` for an unsigned `x`.
 
 A bit operator has no order with arithmetic or with a different bit operator, so mixing them needs parentheses: `(x >> 4) & 15`, not `x >> 4 & 15`. `&`, `|` and `^` chain with themselves, as in `a | b | c`, and group from the left. Shifts do not chain. Comparisons come after all of them, so `x & 1 == 0` is `(x & 1) == 0`.
 
@@ -46,7 +46,7 @@ fn count(holds: bool) -> i64 { if holds { 1 } else { 0 } }
 
 fn main() -> i64 {
   count((12 & 10) == 8) + count((12 | 10) == 14) + count((12 ^ 10) == 6) + count(~0 == -1)
-    + count(1 << 64 == 0) + count(-7 >> 1 == -4) + count(-1 >>> 60 == 15) + count(0xff == 255)
+    + count(1 << 63 < 0) + count(-7 >> 1 == -4) + count(-1 >>> 60 == 15) + count(0xff == 255)
 }
 ```
 

@@ -117,20 +117,6 @@ fn main() -> i64 { i64(whole(256.0)) }
 
 Raised by a conversion from a float to an integer type that cannot hold the part before the dot. Compare the value with the bounds of the type first.
 
-## shift count is negative
-
-```qdx
-fn moved(value: i64, by: i64) -> i64 { value << by }
-
-fn main() -> i64 { moved(1, 0 - 3) }
-```
-
-```stops
-1:46: error: shift count is negative
-```
-
-Raised by `<<`, `>>` and `>>>` when the count is below zero. The position is the operator in the source. A count of the left operand's bit width or more (8 for `u8`/`i8`, 16 for `u16`/`i16`, 32 for `u32`/`i32`, 64 for `u64`/`i64`) does not stop, and instead gives 0, or -1 for a negative signed value under `>>`.
-
 ## outside the bytes, outside the arguments
 
 ```qdx
@@ -160,7 +146,6 @@ Raised by the built-ins that take a position or a byte value. The position is th
 | `truncate: length is outside the vec` | `vec.truncate`, when the new length is negative or greater than the length |
 | `vec_with_capacity: capacity is negative` | `vec_with_capacity`, when the capacity is below zero |
 | `lane: index is outside the vector` | SIMD `lane`, when the lane index is negative or not less than the vector's lane count |
-| `shift: count is negative` | SIMD shifts, when the shift count is below zero |
 | `expect: the condition is false` | `expect`, when its argument is `false` |
 | `function_at` / `function_hash_at` bounds or closure error | `function_at` or `function_hash_at`, when the index is out of range or `function_at` points at a closure |
 

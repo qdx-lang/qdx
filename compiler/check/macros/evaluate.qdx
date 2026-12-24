@@ -120,8 +120,8 @@ fn known_unless(self: Running, at: Pos@compiler/source, reason: string, found: O
 fn reason_for_no_result(op: ArithOp@compiler/check/checked) -> string {
   match op {
     ArithDiv() | ArithMod() => "division by zero",
-    ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() => "shift count is negative",
-    ArithAdd() | ArithSub() | ArithMul() | ArithBitAnd() | ArithBitOr() | ArithBitXor() | ArithAppend() | ArithAnd() | ArithOr() => no_result
+    ArithAdd() | ArithSub() | ArithMul() | ArithBitAnd() | ArithBitOr() | ArithBitXor() | ArithShiftLeft() | ArithShiftRight()
+      | ArithShiftRightZero() | ArithAppend() | ArithAnd() | ArithOr() => no_result
   }
 }
 
@@ -202,11 +202,17 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KNot(operand) => VBool(value: not self.evaluate(env, operand).is_true()),
     KNeg(kind, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: kind.keep_width(0 - n)))),
     KCast(_, to, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: to.keep_width(n)))),
-    KBinary(op, kind, shift_signed, left, right) => {
+    KBinary(op, kind, left, right) => {
       let l = self.evaluate(env, left);
       if op == ArithAnd@compiler/check/checked() { if l.is_true() { self.evaluate(env, right) } else { l } }
       else if op == ArithOr@compiler/check/checked() { if l.is_true() { l } else { self.evaluate(env, right) } }
-      else { self.known_unless(e.at, reason_for_no_result(op), combine_values(op, kind, shift_signed, l, self.evaluate(env, right))) }
+      else {
+        let r = self.evaluate(env, right);
+        match if op.is_shift() { right.refuse_written(self.constants, kind, Some(value: r)) } else { None() } {
+          Some(reason) => self.cannot_run(e.at, reason),
+          None() => self.known_unless(e.at, reason_for_no_result(op), combine_values(op, kind, l, r))
+        }
+      }
     },
     KCompare(op, compared, left, right) => {
       let l = self.evaluate(env, left);
@@ -261,9 +267,16 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
           if self.early and stays_in_program(which, given) { give_up() }
           else if which == MStop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
           else {
-            match evaluate_builtin(which, given) {
-              Some(result) => result,
-              None() => self.cannot_run(e.at, if which.runs_in_compiler() { no_result } else { "this operation does not run in the compiler" })
+            let wrong_count = match which.shifted_lane() {
+              Some(kind) => args.count_of_shift().refuse_written(self.constants, kind, Some(value: given.field_at(1))),
+              None() => None()
+            };
+            match wrong_count {
+              Some(reason) => self.cannot_run(e.at, reason),
+              None() => match evaluate_builtin(which, given) {
+                Some(result) => result,
+                None() => self.cannot_run(e.at, if which.runs_in_compiler() { no_result } else { "this operation does not run in the compiler" })
+              }
             }
           }
       }

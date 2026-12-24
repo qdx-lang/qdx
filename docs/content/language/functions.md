@@ -74,7 +74,7 @@ fn main() -> i64 {
 ```
 
 ```output
-Rule(name: "a", apply: fn#332ae74088cee6e2) true 42
+Rule(name: "a", apply: fn#76d1a0bc40c364d1) true 42
 ```
 
 - **Naming one.** A generic function takes its type arguments, written as `first[i64]` or worked out from the type expected where it is used. A `self` function is named the same way, and when its name belongs to several types the expected type's first parameter chooses, so `let size_of: fn(box) -> i64 = size` picks the `size` for `box`. A name that still matches more than one function is refused. A test cannot be taken as a value.
@@ -112,7 +112,7 @@ fn main() -> i64 {
 ```
 
 ```output
-15 true false closure#e3a69cfa5d4a341e(5)
+15 true false closure#0ad543ed26ed83b7(5)
 ```
 
 A closure's contents are its code and its captured values, so two closures made apart are equal when both match. `show` gives `closure#`, the first 16 hex digits of the code's hash, and the captured values in the order the body first uses them, never their names. Ordering, hashing and encoding go through the captured values after the code, and decoding rebuilds the closure from them. A trait used on a function type is required on a closure's captured values only where that closure can reach the trait's use, or for every closure of the type when the trait constructs values from outside, as `decode` does. When a captured value lacks the trait, the closure is refused where it is written, naming the captured variable, its type and the place the trait is used. That way, a closure capturing a value with no `==` or `<`, such as an opaque type that gives no view, can still be called, passed and kept even in a program that compares or shows other closures of the same type.

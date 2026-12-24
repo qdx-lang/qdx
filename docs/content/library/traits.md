@@ -196,7 +196,7 @@ In `std/function/`. The record `Function` stands for every function type in an `
 | --- | --- |
 | `Equal`, `Order` | Compares the values' places among the program's functions and closures of their type, which follow the order of their hashes, then compares any captured values in order, so two values are equal when their code and captures are. |
 | `Hash` | Mixes the 32-byte hash of the code, then hashes any captured values in order. |
-| `Show` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#332ae74088cee6e2`, or `closure#` with the hash and captured values in parentheses for a closure. |
+| `Show` | `fn#` and the first 8 bytes of the hash in hex for a plain function, as `fn#76d1a0bc40c364d1`, or `closure#` with the hash and captured values in parentheses for a closure. |
 | `Encode`, `Decode` | Writes the 32-byte hash followed by any captured values. Reading finds the function or closure with that hash by a binary search over the program's functions of that type, rebuilds any captures, and gives `UnknownFunction(hash)` when there is none. |
 | `Report` | Reports differences by code hash and captured values, treating a plain function as flat and walking a closure's captures when they differ. |
 

@@ -107,7 +107,7 @@ pub fn keeps_low_half(self: ArithOp@compiler/check/checked) -> bool {
 
 pub fn mask_operand(self: Value@compiler/ir/tree) -> Option[Atom@compiler/ir/tree] {
   match self.kind {
-    VBinary(op, kind, _, left, right) =>
+    VBinary(op, kind, left, right) =>
       if op != ArithBitAnd@compiler/check/checked() or kind.int_bits() != wide_width { None() }
       else if right.written_int() == Some(value: low_half_mask) { Some(value: left) }
       else if left.written_int() == Some(value: low_half_mask) { Some(value: right) }
@@ -202,70 +202,43 @@ pub fn shift_prefix_of(kind: bytes) -> i64 {
   if kind == shift_left_kind@compiler/x86 { shlx_prefix } else if kind == shift_right_kind@compiler/x86 { sarx_prefix } else { shrx_prefix }
 }
 
-pub fn shift_operand_by_rcx(self: RmOperand@compiler/x86, wide: bool, kind: bytes) -> Code@compiler/x86[Destination@compiler/destination] {
-  (vex_three_bytes@compiler/x86 ++ u8(self.vex_rm_bits(register_rax@compiler/x86) | vex_map_0f38@compiler/x86).byte()
-    ++ u8((if wide { vex_wide@compiler/x86 } else { 0 }) | ((~register_rcx@compiler/x86 & vex_register_bits@compiler/x86) << vex_register_shift@compiler/x86)
+pub fn shift_operand(self: RmOperand@compiler/x86, target: i64, wide: bool, kind: bytes, count: i64) -> Code@compiler/x86[Destination@compiler/destination] {
+  (vex_three_bytes@compiler/x86 ++ u8(self.vex_rm_bits(target) | vex_map_0f38@compiler/x86).byte()
+    ++ u8((if wide { vex_wide@compiler/x86 } else { 0 }) | ((~count & vex_register_bits@compiler/x86) << vex_register_shift@compiler/x86)
       | shift_prefix_of(kind)).byte()
-    ++ shift_by_register_opcode ++ u8(self.modrm_low).byte() ++ self.disp).raw@compiler/x86()
+    ++ shift_by_register_opcode ++ u8(self.modrm_low | reg_bits@compiler/x86(target)).byte() ++ self.disp).raw@compiler/x86()
+}
+test shift_operand_names_its_target_its_value_and_its_count {
+  let r9 = RmOperand@compiler/x86(modrm_low: register_direct@compiler/x86 | 1, extended: true, disp: "");
+  r9.shift_operand(register_rbx@compiler/x86, true, shift_left_kind@compiler/x86, register_rcx@compiler/x86) == "\xC4\xC2\xF1\xF7\xD9".raw@compiler/x86()
 }
 
-pub fn shift_by_rcx(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], left: Atom@compiler/ir/tree, wide: bool, kind: bytes) -> Code@compiler/x86[Destination@compiler/destination] {
-  match self.rm_of(left) {
-    Some(operand) => operand.shift_operand_by_rcx(wide, kind),
-    None() => self.load_rax@compiler/places(left).seq(RmOperand(modrm_low: register_direct_rax@compiler/x86, extended: false, disp: "")
-      .shift_operand_by_rcx(wide, kind))
-  }
+pub fn shift_kind_of(self: ArithOp@compiler/check/checked, kind: IntKind@compiler/source) -> bytes {
+  if self == ArithShiftLeft@compiler/check/checked() { shift_left_kind@compiler/x86 }
+  else if self == ArithShiftRight@compiler/check/checked() and kind.int_signed() { shift_right_kind@compiler/x86 }
+  else { shift_right_zero_kind@compiler/x86 }
 }
 
-pub fn emit_shift(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], at: Pos@compiler/source, op: ArithOp@compiler/check/checked,
-  kind: IntKind@compiler/source, shift_signed: bool, left: Atom@compiler/ir/tree, right: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
-  let bits = kind.int_bits();
-  let max_shift = bits - 1;
-  let signed_value = kind.int_signed();
-  let x86_kind = match op {
-    ArithShiftLeft() => shift_left_kind@compiler/x86,
-    ArithShiftRight() => if signed_value { shift_right_kind@compiler/x86 } else { shift_right_zero_kind@compiler/x86 },
-    ArithShiftRightZero() => shift_right_zero_kind@compiler/x86,
-    ArithAdd() | ArithSub() | ArithMul() | ArithDiv() | ArithMod() | ArithBitAnd()
-      | ArithBitOr() | ArithBitXor() | ArithAppend() | ArithAnd() | ArithOr() => shift_left_kind@compiler/x86
+pub fn register_operand(self: i64) -> RmOperand@compiler/x86 {
+  RmOperand@compiler/x86(modrm_low: register_direct@compiler/x86 | (self & register_low_bits@compiler/x86), extended: self.is_extended@compiler/x86(), disp: "")
+}
+
+pub record CountHeld { code: Code@compiler/x86[Destination@compiler/destination], register: i64 }
+
+pub fn hold_count(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], count: Atom@compiler/ir/tree, bits: i64, target: i64) -> CountHeld {
+  let held = match count.atom_name@compiler/places() {
+    None() => None(),
+    Some(name) => match self.place_of@compiler/places(name) {
+      InRegister(number) => if number == target or bits < narrow_width { None() } else { Some(value: number) },
+      InFrame(_) | InRax() | InYmmFrame(_) | InYmm(_) | InYmm0() => None()
+    }
   };
-  let op_wide = x86_kind == shift_right_kind@compiler/x86 or bits == wide_width;
-  let past_width = if x86_kind == shift_right_kind@compiler/x86 { sar_rax_to_sign@compiler/x86() } else { xor_eax_eax@compiler/x86() };
-  let needs_pre_zero = op == ArithShiftRightZero@compiler/check/checked()
-    and (kind == IkI8@compiler/source() or kind == IkI16@compiler/source());
-  let post_canon = if op == ArithShiftLeft@compiler/check/checked() { canonicalize_32_into(register_rax@compiler/x86, kind) }
-    else if op == ArithShiftRightZero@compiler/check/checked() and signed_value and bits < wide_width {
-      canonicalize_into(register_rax@compiler/x86, kind)
-    } else { CEmpty() };
-  let shift = if needs_pre_zero {
-    let unsigned_kind = if kind == IkI8@compiler/source() { IkU8@compiler/source() } else { IkU16@compiler/source() };
-    self.load_rax@compiler/places(left).seq4(extend_reg_into(register_rax@compiler/x86, register_rax@compiler/x86, unsigned_kind),
-      RmOperand(modrm_low: register_direct_rax@compiler/x86, extended: false, disp: "").shift_operand_by_rcx(false, shift_right_zero_kind@compiler/x86),
-      post_canon)
-  } else {
-    self.shift_by_rcx(left, op_wide, x86_kind).seq(post_canon)
-  };
-  let neg_check = if shift_signed { test_rcx_rcx@compiler/x86().seq(stop_when@compiler/runtime/start(if_negative@compiler/x86, stop_message@compiler/runtime/start(at, "shift count is negative"))) }
-    else { CEmpty() };
-  let outside = neg_check.seq4(self.load_rax@compiler/places(left), past_width, jmp_over@compiler/x86(shift.size()));
-  let checked = self.load_rcx@compiler/places(right)
-    .seq3(cmp_rcx_imm8@compiler/x86(max_shift).seq3(jump_over@compiler/x86(if_below_or_equal@compiler/x86, outside.size()), outside), shift);
-  match right.written_int() {
-    Some(count) =>
-      if count == 0 { self.load_rax@compiler/places(left) }
-      else if count > 0 and count <= max_shift {
-        let single_shift = if op_wide { shift_rax_by@compiler/x86(x86_kind, count) } else { shift_eax_by@compiler/x86(x86_kind, count) };
-        if needs_pre_zero {
-          let unsigned_kind = if kind == IkI8@compiler/source() { IkU8@compiler/source() } else { IkU16@compiler/source() };
-          self.load_rax@compiler/places(left).seq3(extend_reg_into(register_rax@compiler/x86, register_rax@compiler/x86, unsigned_kind), single_shift)
-        } else if op == ArithShiftRightZero@compiler/check/checked() {
-          self.load_rax@compiler/places(left).seq(single_shift)
-        } else {
-          self.load_rax@compiler/places(left).seq3(single_shift, post_canon)
-        }
-      } else if not shift_signed or count > max_shift { self.load_rax@compiler/places(left).seq(past_width) }
-      else { checked },
-    None() => checked
+  match held {
+    Some(number) => CountHeld(code: CEmpty(), register: number),
+    None() => {
+      let kept_low = if bits < narrow_width { and_rcx_imm8@compiler/x86(bits - 1) } else { CEmpty() };
+      CountHeld(code: self.load_rcx@compiler/places(count).seq(kept_low), register: register_rcx@compiler/x86)
+    }
   }
 }
 
@@ -295,7 +268,7 @@ pub fn operation_of(self: ArithOp@compiler/check/checked) -> Option[Operation@co
 
 pub fn narrow_sum_into_rax(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending, sum: Value@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   match sum.kind {
-    VBinary(op, kind, _, left, right) => match op.operation_of() {
+    VBinary(op, kind, left, right) => match op.operation_of() {
       Some(o) => self.combine(o.set_width(false), left, right),
       None() => if op == ArithBitAnd@compiler/check/checked() { self.mask(p, kind, left, right) }
         else { panic("a deferred sum is an operation that does not keep the low half") }
@@ -365,7 +338,7 @@ pub fn mask(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/
 }
 
 pub fn emit_binary(self: OrderedMap@std/collections/ordered_map[string, Place@compiler/places], p: Pending, at: Pos@compiler/source,
-  op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source, shift_signed: bool, left: Atom@compiler/ir/tree,
+  op: ArithOp@compiler/check/checked, kind: IntKind@compiler/source, left: Atom@compiler/ir/tree,
   right: Atom@compiler/ir/tree) -> Code@compiler/x86[Destination@compiler/destination] {
   match op {
     ArithAdd() => match self.add_into(p, register_rax@compiler/x86, kind, left, right) {
@@ -384,7 +357,7 @@ pub fn emit_binary(self: OrderedMap@std/collections/ordered_map[string, Place@co
     ArithDiv() => self.emit_division(at, kind, left, right, false),
     ArithMod() => self.emit_division(at, kind, left, right, true),
     ArithShiftLeft() | ArithShiftRight() | ArithShiftRightZero() =>
-      self.emit_shift(at, op, kind, shift_signed, left, right),
+      self.shift_into(register_rax@compiler/x86, op, kind, left, right).unwrap(),
     ArithAnd() => panic("'and' reached the emitter as an operator"),
     ArithOr() => panic("'or' reached the emitter as an operator")
   }

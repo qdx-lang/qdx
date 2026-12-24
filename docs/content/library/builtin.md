@@ -47,7 +47,7 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `a.andn(b)` | same vector | Bitwise `(~a) & b` across all 256 bits. | One `vpandn`. |
 | `a.cmpeq(b)`, `a.cmpgt(b)` | same vector | Lane-wise equality or greater-than mask (all 1s per true lane, 0 per false lane). | |
 | `v.movemask()` | `u32` | 32-bit mask built from the most significant bit of each byte of `v`. | One `vpmovmskb`. |
-| `v.simd_shl(n)`, `v.simd_shr(n)`, `v.simd_shr_zero(n)` | same vector | Lane-wise shifts on 16/32/64-bit SIMD vectors (also written `<<`, `>>`, `>>>`). | |
+| `v.simd_shl(n)`, `v.simd_shr(n)`, `v.simd_shr_zero(n)` | same vector | Lane-wise shifts on 16/32/64-bit SIMD vectors (also written `<<`, `>>`, `>>>`), by the count modulo the width of a lane. | |
 | `v.rotate_right(count: i64)` | same vector | Lane-wise right rotation on 32-bit and 64-bit SIMD vectors (`u32x8`, `i32x8`, `u64x4`, `i64x4`). | |
 | `v.shuffle_bytes(mask)` | same vector | In-lane 16-byte lookup/shuffle using `mask` (`vpshufb`). | One `vpshufb`. |
 | `a.unpack_lo32(b)`, `a.unpack_hi32(b)`, `a.unpack_lo64(b)`, `a.unpack_hi64(b)` | same vector | Interleave low or high 32-bit or 64-bit lanes within each 128-bit half. | One `vpunpck*`. |
