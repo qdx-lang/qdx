@@ -172,7 +172,7 @@ With no program, it runs the tests of every directory in the workspace that decl
 bootstrap/qdx bench <program-or-dir> [<filter>] [--size <int>] [--save <name>] [--compare <name>] [--fail-on-regression] [--time] [--layout-seeds <int>] [--pin-cpu <core>] [--target <target>]
 ```
 
-Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/test/bench` for the size to run, does its work through `measure@std/test/bench`, and gives back `verified@std/test/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
+Runs benchmark programs. A directory that holds `.qdx` files is one program, and any other directory runs each of its subdirectories that holds them, so `qdx bench benches/` runs every benchmark. A benchmark is an ordinary program. Its `main` asks `chosen_size@std/test/bench` for the size to run, does its work through `measure@std/test/bench`, and gives back `verify@std/test/bench(right)`, which is 0 when `right` holds and otherwise stops the program with `the benchmark's result is wrong`. `measure(label, unit, scale, f)` calls `f` and returns what it returns, and `unit` with `scale` give the rate, as `"bytes"` and the input's length.
 
 ```qdx
 fn sum_to(n: i64, total: i64) -> i64 {
@@ -182,7 +182,7 @@ fn sum_to(n: i64, total: i64) -> i64 {
 fn main() -> i64 {
   let n = chosen_size@std/test/bench([1_000, 10_000]);
   let total = measure@std/test/bench("sum", "ops", n, || sum_to(n, 0));
-  verified@std/test/bench(total == n * (n + 1) / 2)
+  verify@std/test/bench(total == n * (n + 1) / 2)
 }
 ```
 

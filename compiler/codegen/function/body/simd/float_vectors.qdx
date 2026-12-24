@@ -8,7 +8,7 @@ const f64_magnitudes = "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F\xFF\xFF\xFF\xFF\xFF\xFF
 
 const singles_per_half = 4
 
-pub fn emitted_float_vector(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+pub fn emit_float_vector(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
   op: float_vector_op@compiler/check/builtins, kind: float_kind@compiler/source, args: list[atom@compiler/ir/tree], dst: i64)
   -> code@compiler/x86[destination@compiler/destination] {
   let wide = kind.is_wide();
@@ -20,74 +20,74 @@ pub fn emitted_float_vector(self: ordered_map@std/collections/ordered_map[string
     },
     fv_constant(bits) => first_lane_broadcast_to@compiler/x86(wide, dst, to_const(data: bits.imm64@compiler/x86())),
     fv_from_bits() => self.load_ymm(dst, first()),
-    fv_to_bits() => self.zero_signs_cleared(kind, first(), dst),
-    fv_to_bytes() => self.zero_signs_cleared(kind, first(), ymm_acc@compiler/places).seq(acc_copied_into_bytes()),
+    fv_to_bits() => self.clear_zero_signs(kind, first(), dst),
+    fv_to_bytes() => self.clear_zero_signs(kind, first(), ymm_acc@compiler/places).seq(copy_acc_into_bytes()),
     fv_lane() => self.lane_of(at, kind, first(), args.atom_at@compiler/codegen/function/operators(1), dst),
-    fv_add() => self.lanes_calculated(at, kind, scalar_adding@compiler/x86, args, dst),
-    fv_sub() => self.lanes_calculated(at, kind, scalar_subtracting@compiler/x86, args, dst),
-    fv_mul() => self.lanes_calculated(at, kind, scalar_multiplying@compiler/x86, args, dst),
-    fv_div() => self.lanes_calculated(at, kind, scalar_dividing@compiler/x86, args, dst),
-    fv_neg() => self.lanes_masked(vpxor@compiler/x86, if wide { f64_signs } else { f32_signs }, first(), dst),
-    fv_abs() => self.lanes_masked(vpand@compiler/x86, if wide { f64_magnitudes } else { f32_magnitudes }, first(), dst),
+    fv_add() => self.calculate_lanes(at, kind, scalar_adding@compiler/x86, args, dst),
+    fv_sub() => self.calculate_lanes(at, kind, scalar_subtracting@compiler/x86, args, dst),
+    fv_mul() => self.calculate_lanes(at, kind, scalar_multiplying@compiler/x86, args, dst),
+    fv_div() => self.calculate_lanes(at, kind, scalar_dividing@compiler/x86, args, dst),
+    fv_neg() => self.mask_lanes(vpxor@compiler/x86, if wide { f64_signs } else { f32_signs }, first(), dst),
+    fv_abs() => self.mask_lanes(vpand@compiler/x86, if wide { f64_magnitudes } else { f32_magnitudes }, first(), dst),
     fv_sqrt() => {
       let source = self.ymm_src_reg@compiler/places(first(), ymm_acc@compiler/places);
       let negative = at.stop_for("the square root of a negative number");
-      source.load.seq(packed_square_root@compiler/x86(wide, dst, source.reg).watched_for(negative, negative))
+      source.load.seq(square_root_packed@compiler/x86(wide, dst, source.reg).watch_for(negative, negative))
     },
-    fv_min() => self.lanes_paired(|left, right| packed_applied@compiler/x86(scalar_smaller@compiler/x86, wide, dst, left, right), args),
-    fv_max() => self.lanes_paired(|left, right| packed_applied@compiler/x86(scalar_larger@compiler/x86, wide, dst, left, right), args),
+    fv_min() => self.pair_lanes(|left, right| apply_packed@compiler/x86(scalar_smaller@compiler/x86, wide, dst, left, right), args),
+    fv_max() => self.pair_lanes(|left, right| apply_packed@compiler/x86(scalar_larger@compiler/x86, wide, dst, left, right), args),
     fv_rounded(to) => {
       let source = self.ymm_src_reg@compiler/places(first(), ymm_acc@compiler/places);
-      source.load.seq(packed_rounded@compiler/x86(to.rounding_mode(), wide, dst, source.reg))
+      source.load.seq(round_packed@compiler/x86(to.rounding_mode(), wide, dst, source.reg))
     },
     fv_mul_add() => {
       let left = first();
       let right = args.atom_at@compiler/codegen/function/operators(1);
       let added = args.atom_at@compiler/codegen/function/operators(2);
       if dst == ymm_acc@compiler/places or self.is_in_ymm(left, dst) or self.is_in_ymm(right, dst) {
-        self.lanes_multiplied_and_added(at, kind, args).seq(vmovdqa_ymm@compiler/x86(dst, ymm_acc@compiler/places))
-      } else { self.load_ymm(dst, added).seq(self.product_added_into(at, kind, dst, left, right)) }
+        self.multiply_and_add_lanes(at, kind, args).seq(vmovdqa_ymm@compiler/x86(dst, ymm_acc@compiler/places))
+      } else { self.load_ymm(dst, added).seq(self.add_product_into(at, kind, dst, left, right)) }
     },
-    fv_cmpeq() => self.lanes_paired(|left, right| packed_compared@compiler/x86(lanes_equal@compiler/x86, wide, dst, left, right), args),
-    fv_cmpgt() => self.lanes_paired(|left, right| packed_compared@compiler/x86(lanes_greater@compiler/x86, wide, dst, left, right), args),
+    fv_cmpeq() => self.pair_lanes(|left, right| compare_packed@compiler/x86(lanes_equal@compiler/x86, wide, dst, left, right), args),
+    fv_cmpgt() => self.pair_lanes(|left, right| compare_packed@compiler/x86(lanes_greater@compiler/x86, wide, dst, left, right), args),
     fv_eq() => self.every_lane_equal(kind, args, if_equal@compiler/x86),
     fv_ne() => self.every_lane_equal(kind, args, if_not_equal@compiler/x86)
   }
 }
 
-fn lanes_paired(self: ordered_map@std/collections/ordered_map[string, place@compiler/places],
+fn pair_lanes(self: ordered_map@std/collections/ordered_map[string, place@compiler/places],
   step: fn(i64, i64) -> code@compiler/x86[destination@compiler/destination], args: list[atom@compiler/ir/tree])
   -> code@compiler/x86[destination@compiler/destination] {
   let two = self.ymm_pair(args.atom_at@compiler/codegen/function/operators(0), args.atom_at@compiler/codegen/function/operators(1));
   two.load.seq(step(two.r1, two.r2))
 }
 
-fn lanes_calculated(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+fn calculate_lanes(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
   kind: float_kind@compiler/source, opcode: bytes, args: list[atom@compiler/ir/tree], dst: i64) -> code@compiler/x86[destination@compiler/destination] {
   let too_large = kind.result_too_large(at);
-  self.lanes_paired(|left, right| packed_applied@compiler/x86(opcode, kind.is_wide(), dst, left, right)
-    .watched_for(too_large, at.stop_for("division by zero")), args)
+  self.pair_lanes(|left, right| apply_packed@compiler/x86(opcode, kind.is_wide(), dst, left, right)
+    .watch_for(too_large, at.stop_for("division by zero")), args)
 }
 
-fn lanes_masked(self: ordered_map@std/collections/ordered_map[string, place@compiler/places],
+fn mask_lanes(self: ordered_map@std/collections/ordered_map[string, place@compiler/places],
   step: fn(i64, i64, i64) -> code@compiler/x86[destination@compiler/destination], mask: bytes, vector: atom@compiler/ir/tree, dst: i64)
   -> code@compiler/x86[destination@compiler/destination] {
   let source = self.ymm_src_reg@compiler/places(vector, ymm_acc@compiler/places);
   source.load.seq3(simd_const_32(ymm_scratch@compiler/places, mask), step(dst, source.reg, ymm_scratch@compiler/places))
 }
 
-fn zero_signs_cleared(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], kind: float_kind@compiler/source,
+fn clear_zero_signs(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], kind: float_kind@compiler/source,
   vector: atom@compiler/ir/tree, dst: i64) -> code@compiler/x86[destination@compiler/destination] {
   let zero = ymm_scratch@compiler/places;
   let source = self.ymm_src_reg@compiler/places(vector, ymm_acc@compiler/places);
-  source.load.seq3(vpxor@compiler/x86(zero, zero, zero), packed_applied@compiler/x86(scalar_adding@compiler/x86, kind.is_wide(), dst, source.reg, zero))
+  source.load.seq3(vpxor@compiler/x86(zero, zero, zero), apply_packed@compiler/x86(scalar_adding@compiler/x86, kind.is_wide(), dst, source.reg, zero))
 }
 
 fn every_lane_equal(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], kind: float_kind@compiler/source,
   args: list[atom@compiler/ir/tree], flag: bytes) -> code@compiler/x86[destination@compiler/destination] {
   let differing = ymm_acc@compiler/places;
-  self.lanes_paired(|left, right| packed_compared@compiler/x86[destination@compiler/destination](lanes_not_equal@compiler/x86, kind.is_wide(), differing, left, right)
-    .seq4(packed_signs_into@compiler/x86(kind.is_wide(), register_rax@compiler/x86, differing), test_rax_rax@compiler/x86(),
+  self.pair_lanes(|left, right| compare_packed@compiler/x86[destination@compiler/destination](lanes_not_equal@compiler/x86, kind.is_wide(), differing, left, right)
+    .seq4(gather_signs_into@compiler/x86(kind.is_wide(), register_rax@compiler/x86, differing), test_rax_rax@compiler/x86(),
       flag_value@compiler/x86(flag)), args)
 }
 
@@ -96,21 +96,21 @@ fn lane_of(self: ordered_map@std/collections/ordered_map[string, place@compiler/
   let source = self.ymm_src_reg@compiler/places(vector, ymm_acc@compiler/places);
   match index.written_int@compiler/codegen/function/operators() {
     some(written) => if written >= 0 and written < kind.float_vector_lanes() {
-      source.load.seq(kind.lane_moved_down(written, dst, source.reg))
-    } else { self.lane_at_counted_index(at, kind, source, index, dst) },
-    none() => self.lane_at_counted_index(at, kind, source, index, dst)
+      source.load.seq(kind.move_lane_down(written, dst, source.reg))
+    } else { self.count_lane_at_index(at, kind, source, index, dst) },
+    none() => self.count_lane_at_index(at, kind, source, index, dst)
   }
 }
 
-fn lane_moved_down(self: float_kind@compiler/source, lane: i64, dst: i64, source: i64) -> code@compiler/x86[destination@compiler/destination] {
+fn move_lane_down(self: float_kind@compiler/source, lane: i64, dst: i64, source: i64) -> code@compiler/x86[destination@compiler/destination] {
   if lane == 0 { vmovdqa_ymm@compiler/x86(dst, source) }
-  else if self.is_wide() { quads_permuted@compiler/x86(dst, source, lane) }
-  else if lane < singles_per_half { singles_permuted_in_halves@compiler/x86(dst, source, lane) }
+  else if self.is_wide() { permute_quads@compiler/x86(dst, source, lane) }
+  else if lane < singles_per_half { permute_singles_in_halves@compiler/x86(dst, source, lane) }
   else if lane == singles_per_half { vextracti128@compiler/x86(dst, source, 1) }
-  else { vextracti128@compiler/x86(dst, source, 1).seq(singles_permuted_in_halves@compiler/x86(dst, dst, lane - singles_per_half)) }
+  else { vextracti128@compiler/x86(dst, source, 1).seq(permute_singles_in_halves@compiler/x86(dst, dst, lane - singles_per_half)) }
 }
 
-fn lane_at_counted_index(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+fn count_lane_at_index(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
   kind: float_kind@compiler/source, source: ymm_src@compiler/places, index: atom@compiler/ir/tree, dst: i64)
   -> code@compiler/x86[destination@compiler/destination] {
   let stack = register_rsp@compiler/x86;
@@ -118,11 +118,11 @@ fn lane_at_counted_index(self: ordered_map@std/collections/ordered_map[string, p
     .seq7(self.load_rcx@compiler/places(index), cmp_rcx_imm8@compiler/x86(kind.float_vector_lanes()),
       stop_unless@compiler/runtime/start(if_below@compiler/x86, at, "lane: index is outside the vector"),
       sub_rsp_imm32@compiler/x86(simd_bytes), vmovdqu_store_mem@compiler/x86(stack, 0, source.reg),
-      scalar_loaded_from_index@compiler/x86(kind.is_wide(), dst, stack, register_rcx@compiler/x86, 0))
+      load_scalar_from_index@compiler/x86(kind.is_wide(), dst, stack, register_rcx@compiler/x86, 0))
     .seq(add_rsp_imm8@compiler/x86(simd_bytes))
 }
 
-fn lanes_multiplied_and_added(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+fn multiply_and_add_lanes(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
   kind: float_kind@compiler/source, args: list[atom@compiler/ir/tree]) -> code@compiler/x86[destination@compiler/destination] {
   let acc = ymm_acc@compiler/places;
   let wide = kind.is_wide();
@@ -133,22 +133,22 @@ fn lanes_multiplied_and_added(self: ordered_map@std/collections/ordered_map[stri
   if self.is_in_ymm0(left) or self.is_in_ymm0(right) {
     let by = self.ymm_src_reg@compiler/places(if self.is_in_ymm0(left) { right } else { left }, ymm_scratch@compiler/places);
     by.load.seq((match self.ymm_frame_disp(added) {
-      some(disp) => packed_multiplied_then_plus_frame@compiler/x86(wide, acc, by.reg, disp),
-      none() => packed_multiplied_then_plus@compiler/x86(wide, acc, by.reg, self.ymm_src_reg@compiler/places(added, acc).reg)
-    }).watched_for(too_large, too_large))
-  } else { self.load_ymm(acc, added).seq(self.product_added_into(at, kind, acc, left, right)) }
+      some(disp) => multiply_packed_then_plus_frame@compiler/x86(wide, acc, by.reg, disp),
+      none() => multiply_packed_then_plus@compiler/x86(wide, acc, by.reg, self.ymm_src_reg@compiler/places(added, acc).reg)
+    }).watch_for(too_large, too_large))
+  } else { self.load_ymm(acc, added).seq(self.add_product_into(at, kind, acc, left, right)) }
 }
 
-fn product_added_into(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
+fn add_product_into(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], at: pos@compiler/source,
   kind: float_kind@compiler/source, sum: i64, left: atom@compiler/ir/tree, right: atom@compiler/ir/tree)
   -> code@compiler/x86[destination@compiler/destination] {
   let wide = kind.is_wide();
   let too_large = kind.result_too_large(at);
   let product_left = self.ymm_src_reg@compiler/places(left, ymm_scratch@compiler/places);
   product_left.load.seq((match self.ymm_frame_disp(right) {
-    some(disp) => packed_frame_product_added_to@compiler/x86(wide, sum, product_left.reg, disp),
-    none() => packed_product_added_to@compiler/x86(wide, sum, product_left.reg, self.ymm_src_reg@compiler/places(right, ymm_acc@compiler/places).reg)
-  }).watched_for(too_large, too_large))
+    some(disp) => add_packed_frame_product_to@compiler/x86(wide, sum, product_left.reg, disp),
+    none() => add_packed_product_to@compiler/x86(wide, sum, product_left.reg, self.ymm_src_reg@compiler/places(right, ymm_acc@compiler/places).reg)
+  }).watch_for(too_large, too_large))
 }
 
 fn is_in_ymm(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], a: atom@compiler/ir/tree, number: i64) -> bool {

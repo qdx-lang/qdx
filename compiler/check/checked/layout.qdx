@@ -4,7 +4,7 @@ pub const vec_header_bytes = 2 * word_size@std/arch
 
 pub const vec_cap_offset = word_size@std/arch
 
-pub fn number_stored(self: block_form) -> option[stored_as] {
+pub fn number_in_block(self: block_form) -> option[stored_as] {
   match self {
     record_form() | lone_case_form() | number_form() | packed_case_form(_) | nested_case_form(..) => none(),
     numbered_case_form() => some(value: as_u8()),
@@ -13,9 +13,9 @@ pub fn number_stored(self: block_form) -> option[stored_as] {
 }
 
 pub fn tag_bytes(self: block_form) -> i64 {
-  match self.number_stored() {
+  match self.number_in_block() {
     none() => 0,
-    some(stored) => stored.stored_size()
+    some(stored) => stored.storage_size()
   }
 }
 test tag_bytes_counts_the_number_only_where_a_block_has_one {
@@ -51,20 +51,20 @@ pub fn storage_from_ymm(self: ty@compiler/source) -> stored_as {
   }
 }
 test storage_from_ymm_gives_a_float_its_own_size {
-  t_float@compiler/source(kind: fk_f32@compiler/source()).storage_from_ymm().stored_size() == 4
-    and t_float@compiler/source(kind: fk_f64@compiler/source()).storage_from_ymm().stored_size() == 8
-    and t_simd@compiler/source(elem: lk_int@compiler/source(kind: ik_u8@compiler/source())).storage_from_ymm().stored_size() == 32
+  t_float@compiler/source(kind: fk_f32@compiler/source()).storage_from_ymm().storage_size() == 4
+    and t_float@compiler/source(kind: fk_f64@compiler/source()).storage_from_ymm().storage_size() == 8
+    and t_simd@compiler/source(elem: lk_int@compiler/source(kind: ik_u8@compiler/source())).storage_from_ymm().storage_size() == 32
 }
 
 pub fn storage_of(self: shapes, t: ty@compiler/source) -> stored_as {
-  if t.lives_in_ymm() { t.storage_from_ymm() } else { stored_number(self.stored_type(t).stored_kind()) }
+  if t.lives_in_ymm() { t.storage_from_ymm() } else { number_storage(self.storage_type(t).storage_kind()) }
 }
 test storage_of_keeps_a_vector_whole {
   no_shapes().storage_of(t_simd@compiler/source(elem: lk_int@compiler/source(kind: ik_u32@compiler/source()))) == as_vector()
     and no_shapes().storage_of(t_bool@compiler/source()) == as_u8()
 }
 
-pub fn stored_kind(self: ty@compiler/source) -> int_kind@compiler/source {
+pub fn storage_kind(self: ty@compiler/source) -> int_kind@compiler/source {
   match self {
     t_int(kind) => kind,
     t_bool() => ik_u8@compiler/source(),
@@ -77,7 +77,7 @@ pub fn stored_kind(self: ty@compiler/source) -> int_kind@compiler/source {
 }
 
 pub fn item_size(self: ty@compiler/source) -> i64 {
-  (if self.lives_in_ymm() { self.storage_from_ymm() } else { stored_number(self.stored_kind()) }).stored_size()
+  (if self.lives_in_ymm() { self.storage_from_ymm() } else { number_storage(self.storage_kind()) }).storage_size()
 }
 test item_size_is_the_size_of_the_type {
   t_int@compiler/source(kind: ik_u8@compiler/source()).item_size() == 1
@@ -106,7 +106,7 @@ pub fn is_case_number(self: shapes, t: ty@compiler/source) -> bool {
   }
 }
 
-pub fn stored_type(self: shapes, t: ty@compiler/source) -> ty@compiler/source {
+pub fn storage_type(self: shapes, t: ty@compiler/source) -> ty@compiler/source {
   match t {
     t_union(name, args) =>
       if self.is_case_number(t) and self.numbering_of(name, args).past_numbers() <= byte_values@std/arch {
@@ -117,8 +117,8 @@ pub fn stored_type(self: shapes, t: ty@compiler/source) -> ty@compiler/source {
   }
 }
 
-fn packed_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> block_layout {
-  types.laid_out(types.map(|t| self.storage_of(t)).packed_places(start), start)
+fn pack_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> block_layout {
+  types.laid_out(types.map(|t| self.storage_of(t)).pack_places(start), start)
 }
 
 fn word_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> block_layout {
@@ -126,7 +126,7 @@ fn word_layout(self: shapes, types: list[ty@compiler/source], start: i64) -> blo
 }
 
 fn laid_out(self: list[ty@compiler/source], places: list[field_place], start: i64) -> block_layout {
-  block_layout(size: places.placed_size(start), fields: self.with_places(places))
+  block_layout(size: places.place_size(start), fields: self.with_places(places))
 }
 
 fn with_places(self: list[ty@compiler/source], places: list[field_place]) -> list[field_layout] {
@@ -140,7 +140,7 @@ fn with_places(self: list[ty@compiler/source], places: list[field_place]) -> lis
 }
 
 pub fn record_block_layout(self: shapes, name: string, args: list[ty@compiler/source]) -> block_layout {
-  self.packed_layout(self.fields_of(name, args).param_types@compiler/source(), 0)
+  self.pack_layout(self.fields_of(name, args).param_types@compiler/source(), 0)
 }
 test record_block_layout_packs_a_record {
   let small = [t_bool@compiler/source(), t_i64@compiler/source(), t_bool@compiler/source()].fields_of_types();
@@ -149,10 +149,10 @@ test record_block_layout_packs_a_record {
     and plain.record_block_layout("r", []).size == 16
 }
 
-pub fn tuple_block_layout(self: shapes, items: list[ty@compiler/source]) -> block_layout { self.packed_layout(items, 0) }
+pub fn tuple_block_layout(self: shapes, items: list[ty@compiler/source]) -> block_layout { self.pack_layout(items, 0) }
 
 pub fn case_block_layout(self: shapes, form: block_form, fields: list[param@compiler/source]) -> block_layout {
-  self.packed_layout(fields.param_types@compiler/source(), form.tag_bytes())
+  self.pack_layout(fields.param_types@compiler/source(), form.tag_bytes())
 }
 test case_block_layout_places_fields_after_the_number_if_there_is_one {
   let fields = [t_i64@compiler/source(), t_bool@compiler/source()].fields_of_types();
@@ -163,7 +163,7 @@ test case_block_layout_places_fields_after_the_number_if_there_is_one {
 pub record made_block { form: block_form, number: i64, layout: block_layout }
 
 pub fn case_block(self: shapes, cases: list[case_decl@compiler/source], numbered: numbering, case_index: i64) -> made_block {
-  let c = numbered.cases.numbered_case_at(case_index);
+  let c = numbered.cases.number_case_at(case_index);
   let form = numbered.form_of(case_index);
   let fields = cases.fields_of_case(case_index);
   match c.kind {
@@ -177,8 +177,8 @@ pub fn case_block(self: shapes, cases: list[case_decl@compiler/source], numbered
 }
 test case_block_gives_a_packed_case_its_number_and_no_block {
   let shapes = kind_shapes(3);
-  let cases = [case_of("a", [t_i64@compiler/source()]), case_of("b", [kind_named("kind")]), case_of("c", [])];
-  let numbered = shapes.numbered_cases(cases).alone();
+  let cases = [case_of("a", [t_i64@compiler/source()]), case_of("b", [find_kind("kind")]), case_of("c", [])];
+  let numbered = shapes.number_cases(cases).alone();
   let packed = shapes.case_block(cases, numbered, 1);
   let after = shapes.case_block(cases, numbered, 2);
   let first = shapes.case_block(cases, numbered, 0);
@@ -243,17 +243,17 @@ pub fn loose_places(self: shapes, t: ty@compiler/source) -> list[field_place] {
   }
 }
 test loose_places_holds_the_fields_of_an_all_scalar_record {
-  shapes_with_record("r", scalar_types(2).fields_of_types()).loose_places(record_named("r")) == [word_place(0), word_place(1)]
+  shapes_with_record("r", scalar_types(2).fields_of_types()).loose_places(find_record("r")) == [word_place(0), word_place(1)]
 }
 test loose_places_refuses_a_record_with_a_pointer_field {
   let fields = [t_i64@compiler/source(), t_bytes@compiler/source()].fields_of_types();
-  shapes_with_record("r", fields).loose_places(record_named("r")) == []
+  shapes_with_record("r", fields).loose_places(find_record("r")) == []
 }
 test loose_places_takes_records_of_at_most_loose_words_most_fields {
   shapes_with_record("r", scalar_types(loose_words_most).fields_of_types())
-      .loose_places(record_named("r")).len() == loose_words_most
+      .loose_places(find_record("r")).len() == loose_words_most
     and shapes_with_record("r", scalar_types(loose_words_most + 1).fields_of_types())
-      .loose_places(record_named("r")) == []
+      .loose_places(find_record("r")) == []
 }
 test loose_places_holds_the_items_of_an_all_scalar_tuple {
   no_shapes().loose_places(t_tuple@compiler/source(items: scalar_types(2))).len() == 2
@@ -269,7 +269,7 @@ fn fields_of_types(self: list[ty@compiler/source]) -> list[param@compiler/source
   self.map(|t| plain_param@compiler/source("f", t))
 }
 
-fn record_named(name: string) -> ty@compiler/source { t_record@compiler/source(name: name, args: []) }
+fn find_record(name: string) -> ty@compiler/source { t_record@compiler/source(name: name, args: []) }
 
 fn shapes_with_record(name: string, fields: list[param@compiler/source]) -> shapes {
   [record_decl@compiler/source(at: pos@compiler/source(file: "a.qdx", line: 1, col: 1), name: name,

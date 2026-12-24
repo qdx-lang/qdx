@@ -90,7 +90,7 @@ fn rval_at(self: list[rval], index: i64) -> rval {
   }
 }
 
-fn packed_value(self: rval) -> option[i64] {
+fn pack_value(self: rval) -> option[i64] {
   match self {
     rv_bool(value) => some(value: if value { 1 } else { 0 }),
     rv_block(tagged, tag, fields) => if tagged and fields == [] { some(value: tag) } else { none() },
@@ -98,13 +98,13 @@ fn packed_value(self: rval) -> option[i64] {
   }
 }
 
-fn packed_sum(shifts: list[i64], fields: list[rval], sum: i64) -> rval {
+fn sum_packed(shifts: list[i64], fields: list[rval], sum: i64) -> rval {
   match shifts {
     nil() => rv_int(value: sum),
     cons(shift, later) => match fields {
       nil() => rv_unknown(),
-      cons(field, rest) => match field.packed_value() {
-        some(value) => packed_sum(later, rest, sum + (value << shift)),
+      cons(field, rest) => match field.pack_value() {
+        some(value) => sum_packed(later, rest, sum + (value << shift)),
         none() => rv_unknown()
       }
     }
@@ -117,7 +117,7 @@ fn number_of_case(self: list[case_numbering@compiler/check/builtins], index: i64
     cons(head, tail) =>
       if index != 0 { tail.number_of_case(index - 1, fields) }
       else if head.nested { rv_unknown() }
-      else { packed_sum(head.shifts, fields, head.first) }
+      else { sum_packed(head.shifts, fields, head.first) }
   }
 }
 test number_of_case_adds_each_packed_field_at_its_shift {
@@ -448,12 +448,12 @@ fn pe_eval_exprs(self: pe_ctx, env: ordered_map@std/collections/ordered_map[stri
   }
 }
 
-fn pe_eval_placed(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string, rval], fields: list[placed@compiler/check/checked]) -> pe_placed_res {
+fn place_pe_eval(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string, rval], fields: list[placed@compiler/check/checked]) -> pe_placed_res {
   match fields {
     nil() => pe_placed_res(fields: [], vals: []),
     cons(head, tail) => {
       let one = self.pe_eval(env, head.value);
-      let rest = self.pe_eval_placed(env, tail);
+      let rest = self.place_pe_eval(env, tail);
       pe_placed_res(
         fields: cons(head: placed@compiler/check/checked(slot: head.slot, value: one.expr), tail: rest.fields),
         vals: cons(head: one.val, tail: rest.vals))
@@ -510,7 +510,7 @@ fn pe_eval_block(self: pe_ctx, env: ordered_map@std/collections/ordered_map[stri
   self.pe_eval_stmts(env, b.stmts, [], b.result)
 }
 
-fn called_value(self: pe_ctx, callee: func@compiler/check/checked, vals: list[rval]) -> rval {
+fn call_value(self: pe_ctx, callee: func@compiler/check/checked, vals: list[rval]) -> rval {
   let inside = { let mut updated = self; updated.assigned = callee.body.block_unknown_names([]); updated.in_call = true; updated };
   let env = pe_bind_params(callee.params, vals, empty_ordered_map@std/collections/ordered_map());
   if self.in_call {
@@ -542,14 +542,14 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
     k_var(name) => pe_res(expr: e, val: match env.value_of(name) {
       some(v) => v,
       none() => rv_unknown()
-    }).folded_when(true),
+    }).fold_when(true),
     k_neg(kind, operand) => {
       let o = self.pe_eval(env, operand);
       let v = match o.val {
         rv_int(n) => rv_int(value: pe_int_mask(kind, 0 - n)),
         rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(..) | rv_ptr(..) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_neg(kind: kind, operand: o.expr)), val: v).folded_when(o.expr.is_literal())
+      pe_res(expr: expr(at: e.at, kind: k_neg(kind: kind, operand: o.expr)), val: v).fold_when(o.expr.is_literal())
     },
     k_not(operand) => {
       let o = self.pe_eval(env, operand);
@@ -557,7 +557,7 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
         rv_bool(b) => rv_bool(value: not b),
         rv_unknown() | rv_int(_) | rv_bytes(_) | rv_block(..) | rv_ptr(..) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_not(operand: o.expr)), val: v).folded_when(o.expr.is_literal())
+      pe_res(expr: expr(at: e.at, kind: k_not(operand: o.expr)), val: v).fold_when(o.expr.is_literal())
     },
     k_cast(from, to, operand) => {
       let o = self.pe_eval(env, operand);
@@ -565,7 +565,7 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
         rv_int(n) => rv_int(value: pe_int_mask(to, n)),
         rv_unknown() | rv_bool(_) | rv_bytes(_) | rv_block(..) | rv_ptr(..) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)), val: v).folded_when(o.expr.is_literal())
+      pe_res(expr: expr(at: e.at, kind: k_cast(from: from, to: to, operand: o.expr)), val: v).fold_when(o.expr.is_literal())
     },
     k_binary(op, kind, shift_signed, left, right) => {
       let l = self.pe_eval(env, left);
@@ -588,10 +588,10 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
       }
       else {
         let r = self.pe_eval(env, right);
-        let joined = if op == arith_append@compiler/check/checked() { joined_at(e.at, l.expr, r.expr) }
+        let joined = if op == arith_append@compiler/check/checked() { join_at(e.at, l.expr, r.expr) }
           else { expr(at: e.at, kind: k_binary(op: op, kind: kind, shift_signed: shift_signed, left: l.expr, right: r.expr)) };
         pe_res(expr: joined, val: pe_eval_binary(op, kind, shift_signed, l.val, r.val))
-          .folded_when(l.expr.is_literal() and r.expr.is_literal())
+          .fold_when(l.expr.is_literal() and r.expr.is_literal())
       }
     },
     k_compare(op, compared, left, right) => {
@@ -599,7 +599,7 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
       let r = self.pe_eval(env, right);
       pe_res(expr: expr(at: e.at, kind: k_compare(op: op, compared: compared, left: l.expr, right: r.expr)),
         val: if compared.is_float_type() { rv_unknown() } else { pe_eval_compare(op, compared, l.val, r.val) })
-        .folded_when(l.expr.is_literal() and r.expr.is_literal())
+        .fold_when(l.expr.is_literal() and r.expr.is_literal())
     },
     k_if(cond, then_block, else_block, made) => {
       let c = self.pe_eval(env, cond);
@@ -637,7 +637,7 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
       }
     },
     k_make(of, case_index, fields) => {
-      let f = self.pe_eval_placed(env, fields);
+      let f = self.place_pe_eval(env, fields);
       let v = rv_block(tagged: of.is_union_type(), tag: case_index, fields: pe_ordered_vals(f.fields, f.vals, 0, f.fields.len()));
       pe_res(expr: expr(at: e.at, kind: k_make(of: of, case_index: case_index, fields: f.fields)), val: v)
     },
@@ -647,7 +647,7 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
         rv_block(_, _, fields) => fields.rval_at(index),
         rv_unknown() | rv_int(_) | rv_bool(_) | rv_bytes(_) | rv_ptr(..) => rv_unknown()
       };
-      pe_res(expr: expr(at: e.at, kind: k_get(target: t.expr, index: index, of: of)), val: v).folded_when(t.expr.can_be_dropped())
+      pe_res(expr: expr(at: e.at, kind: k_get(target: t.expr, index: index, of: of)), val: v).fold_when(t.expr.can_be_dropped())
     },
     k_block(body, made) => {
       let b = self.pe_eval_block(env, body);
@@ -675,18 +675,18 @@ fn pe_eval_now(self: pe_ctx, env: ordered_map@std/collections/ordered_map[string
         and which != m_raw@compiler/check/builtins(op: ro_copy@compiler/check/builtins());
       pe_res(expr: expr(at: e.at, kind: k_builtin(which: which, args: a.exprs)),
         val: if a.vals.all_rvals_known() { pe_eval_builtin(which, a.vals) } else { rv_unknown() })
-        .folded_when(pure and a.exprs.all(|arg| arg.can_be_dropped()))
+        .fold_when(pure and a.exprs.all(|arg| arg.can_be_dropped()))
     },
     k_call(name, type_args, args) => {
       let a = self.pe_eval_exprs(env, args);
       let called_val = if self.in_call or a.vals.all_rvals_known() {
         match self.funcs.value_of(name.instance_label@compiler/source(type_args)) {
-          some(callee) => self.called_value(callee, a.vals),
+          some(callee) => self.call_value(callee, a.vals),
           none() => rv_unknown()
         }
       } else { rv_unknown() };
       pe_res(expr: expr(at: e.at, kind: k_call(name: name, type_args: type_args, args: a.exprs)), val: called_val)
-        .folded_when(a.exprs.all(|arg| arg.can_be_dropped()))
+        .fold_when(a.exprs.all(|arg| arg.can_be_dropped()))
     },
     k_shape(name, types, args) =>
       if name == refuse_shape@compiler/check/builtins {
@@ -735,7 +735,7 @@ fn pe_eval_ambient_binds(self: pe_ctx, env: ordered_map@std/collections/ordered_
   }
 }
 
-fn pe_funcs_checked(self: pe_ctx, funcs: list[func@compiler/check/checked]) -> list[func@compiler/check/checked] {
+fn check_pe_funcs(self: pe_ctx, funcs: list[func@compiler/check/checked]) -> list[func@compiler/check/checked] {
   match funcs {
     nil() => [],
     cons(head, tail) => {
@@ -743,7 +743,7 @@ fn pe_funcs_checked(self: pe_ctx, funcs: list[func@compiler/check/checked]) -> l
         let inside = { let mut updated = self; updated.assigned = head.body.block_unknown_names([]); updated.label = head.name; updated };
         { let mut updated = head; updated.body = inside.pe_eval_block(empty_ordered_map@std/collections/ordered_map(), head.body).body; updated }
       } else { head };
-      cons(head: checked, tail: self.pe_funcs_checked(tail))
+      cons(head: checked, tail: self.check_pe_funcs(tail))
     }
   }
 }
@@ -752,6 +752,6 @@ pub fn check_refusals(self: list[func@compiler/check/checked]) -> list[func@comp
   if not self.any_func_has_refuse() { self }
   else {
     let ctx = evaluating(self.pe_func_table(empty_map()));
-    with mut gave_up = false, mut calls_left = most_calls_followed { ctx.pe_funcs_checked(self) }
+    with mut gave_up = false, mut calls_left = most_calls_followed { ctx.check_pe_funcs(self) }
   }
 }

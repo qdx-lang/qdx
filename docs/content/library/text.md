@@ -23,24 +23,24 @@ In `std/text/string/`, for the type [`string`]({{< relref "/language/types#text"
 | `s.index_of(part: string, from: i64)` | `option[i64]` | The first position of `part` at or after `from`, or `none()`. | Up to the length of `s` times the length of `part`. |
 | `s.split(separator: string)` | `list[string]` | The pieces of `s` between separators, one more than there are separators. Stops if `separator` is empty. | As `index_of`, and a copy of each piece. |
 | `s.lines()` | `list[string]` | `s` split at each line end. A line end at the very end adds no empty item. | A copy of each line. |
-| `s.trimmed()` | `string` | `s` without ASCII white space at its ends, which is the space and the five characters from `\t` to `\x0d`. | Copies the rest. |
-| `s.replaced(old: string, new: string)` | `string` | `s` with every `old` changed to `new`, from left to right. Stops if `old` is empty. | As `split`, and a copy. |
+| `s.trim()` | `string` | `s` without ASCII white space at its ends, which is the space and the five characters from `\t` to `\x0d`. | Copies the rest. |
+| `s.replace(old: string, new: string)` | `string` | `s` with every `old` changed to `new`, from left to right. Stops if `old` is empty. | As `split`, and a copy. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of its ASCII letters changed. Every other character stays as it is. | Copies `s`. |
 | `b.to_string()` | `result[string, utf8_error]` | The bytes `b` as a string, or `invalid_utf8(at: i64)` with the first position that belongs to no character. | Reads `b`, 32 bytes at a time while they are ASCII, and copies nothing. |
 
-`s.quoted()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `join`, on the [collections page]({{< relref "/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/library/bytes#integers" >}}), go between text and numbers.
+`s.quote()`, in `std/fmt/`, is `s` as a string literal. It leaves characters beyond ASCII as they are and writes a control character as `\u{...}`. `join`, on the [collections page]({{< relref "/library/collections" >}}), makes one string of a list of them, and `parse` and `to_text`, on the [bytes page]({{< relref "/library/bytes#integers" >}}), go between text and numbers.
 
 ```qdx
 fn main() -> i64 {
   let line = "  name=Zoë;  age=31 ";
-  let parts = line.trimmed().split(";");
+  let parts = line.trim().split(";");
   let raw: bytes = "Zo\xc3";
   let wrong = raw.to_string();
   print("split: {}", parts);
   print("contains: {}", line.contains("Zoë"));
   print("lines: {}", "one\ntwo\n".lines());
   print("index_of: {}", line.index_of("=", 7));
-  print("replaced: {}", line.trimmed().replaced("=", ": "));
+  print("replaced: {}", line.trim().replace("=", ": "));
   print("ascii_upper: {}", line.slice(7, 11).ascii_upper());
   print("chars: {}", line.slice(7, 11).chars());
   print("to_string: {}", wrong);

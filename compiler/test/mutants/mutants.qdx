@@ -28,7 +28,7 @@ fn binary_mutant_desc(op: arith_op@compiler/check/checked) -> option[string] {
   }
 }
 
-fn mutated_binary_op(op: arith_op@compiler/check/checked) -> arith_op@compiler/check/checked {
+fn mutate_binary_op(op: arith_op@compiler/check/checked) -> arith_op@compiler/check/checked {
   match op {
     arith_add() => arith_sub@compiler/check/checked(),
     arith_sub() => arith_add@compiler/check/checked(),
@@ -55,7 +55,7 @@ fn compare_mutant_descs(op: compare_op@compiler/check/checked) -> list[string] {
   }
 }
 
-fn mutated_compare_op(op: compare_op@compiler/check/checked, variant: i64) -> compare_op@compiler/check/checked {
+fn mutate_compare_op(op: compare_op@compiler/check/checked, variant: i64) -> compare_op@compiler/check/checked {
   match op {
     cmp_eq() => cmp_ne@compiler/check/checked(),
     cmp_ne() => cmp_eq@compiler/check/checked(),
@@ -87,7 +87,7 @@ fn with_site_descs(self: collected_mutants, at: pos@compiler/source, descs: list
   }
 }
 
-fn var_compared_to_zero(left: expr@compiler/check/checked, right: expr@compiler/check/checked) -> option[string] {
+fn compare_var_to_zero(left: expr@compiler/check/checked, right: expr@compiler/check/checked) -> option[string] {
   match left.kind {
     k_var(name) => match right.kind {
       k_int(v) => if v == 0 { some(value: name) } else { none() },
@@ -168,7 +168,7 @@ fn nonzero_from_true(cond: expr@compiler/check/checked, nonzero: list[string]) -
         | m_simd(_) => nonzero
     },
     k_compare(op, _, left, right) => match op {
-      cmp_ne() => match var_compared_to_zero(left, right) {
+      cmp_ne() => match compare_var_to_zero(left, right) {
         none() => nonzero,
         some(name) => nonzero.with_nonzero(name)
       },
@@ -191,7 +191,7 @@ fn nonzero_from_false(cond: expr@compiler/check/checked, nonzero: list[string]) 
   match cond.kind {
     k_not(inner) => nonzero_from_true(inner, nonzero),
     k_compare(op, _, left, right) => match op {
-      cmp_eq() => match var_compared_to_zero(left, right) {
+      cmp_eq() => match compare_var_to_zero(left, right) {
         none() => nonzero,
         some(name) => nonzero.with_nonzero(name)
       },
@@ -254,7 +254,7 @@ fn collect_in(self: expr@compiler/check/checked, nonzero: list[string], acc: col
       right.collect_in(right_nz, left.collect_in(nonzero, here))
     },
     k_compare(op, _, left, right) => {
-      let skip_boundary = is_ordering_op(op) and match var_compared_to_zero(left, right) {
+      let skip_boundary = is_ordering_op(op) and match compare_var_to_zero(left, right) {
         none() => false,
         some(name) => nonzero.contains(name)
       };
@@ -314,14 +314,14 @@ fn shadowed_nonzero(self: list[stmt@compiler/check/checked], nonzero: list[strin
 
 fn has_site(at: pos@compiler/source, count: i64) -> bool { at.line != 0 and count > 0 }
 
-fn applied(self, cur: i64, target: i64, variant: i64) -> part[self, i64] derived {
+fn apply(self, cur: i64, target: i64, variant: i64) -> part[self, i64] derived {
   self.map_fields_with(cur, |state, field| {
-    if type_holds[field.type, expr@compiler/check/checked]() { field.value.applied(state, target, variant) }
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.apply(state, target, variant) }
     else { part(value: field.value, state: state) }
   })
 }
 
-fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i64) -> part[expr@compiler/check/checked, i64] {
+fn apply(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i64) -> part[expr@compiler/check/checked, i64] {
   match self.kind {
     k_int(_) | k_bytes(_) | k_var(_) => part(value: self, state: cur),
     k_bool(value) =>
@@ -333,7 +333,7 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
       let step = if has_site(self.at, 1) { cur + 1 } else { cur };
       if has_site(self.at, 1) and cur == target { part(value: operand, state: step) }
       else {
-        let o = operand.applied(step, target, variant);
+        let o = operand.apply(step, target, variant);
         part(value: { let mut updated = self; updated.kind = k_neg@compiler/check/checked(kind: kind, operand: o.value); updated }, state: o.state)
       }
     },
@@ -341,16 +341,16 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
       let step = if has_site(self.at, 1) { cur + 1 } else { cur };
       if has_site(self.at, 1) and cur == target { part(value: operand, state: step) }
       else {
-        let o = operand.applied(step, target, variant);
+        let o = operand.apply(step, target, variant);
         part(value: { let mut updated = self; updated.kind = k_not@compiler/check/checked(operand: o.value); updated }, state: o.state)
       }
     },
     k_binary(op, kind, shift_signed, left, right) => {
       let mutatable = match binary_mutant_desc(op) { none() => false, some(_) => self.at.line != 0 };
       let step = if mutatable { cur + 1 } else { cur };
-      let new_op = if mutatable and cur == target { mutated_binary_op(op) } else { op };
-      let l = left.applied(step, target, variant);
-      let r = right.applied(l.state, target, variant);
+      let new_op = if mutatable and cur == target { mutate_binary_op(op) } else { op };
+      let l = left.apply(step, target, variant);
+      let r = right.apply(l.state, target, variant);
       part(value: {
         let mut updated = self;
         updated.kind = k_binary@compiler/check/checked(op: new_op, kind: kind, shift_signed: shift_signed, left: l.value, right: r.value);
@@ -360,9 +360,9 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
     k_compare(op, compared, left, right) => {
       let mutatable = self.at.line != 0;
       let step = if mutatable { cur + 1 } else { cur };
-      let new_op = if mutatable and cur == target { mutated_compare_op(op, variant) } else { op };
-      let l = left.applied(step, target, variant);
-      let r = right.applied(l.state, target, variant);
+      let new_op = if mutatable and cur == target { mutate_compare_op(op, variant) } else { op };
+      let l = left.apply(step, target, variant);
+      let r = right.apply(l.state, target, variant);
       part(value: {
         let mut updated = self;
         updated.kind = k_compare@compiler/check/checked(op: new_op, compared: compared, left: l.value, right: r.value);
@@ -380,9 +380,9 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
           updated
         }, state: step)
       } else {
-        let c = cond.applied(step, target, variant);
-        let tb = then_block.applied(c.state, target, variant);
-        let eb = else_block.applied(tb.state, target, variant);
+        let c = cond.apply(step, target, variant);
+        let tb = then_block.apply(c.state, target, variant);
+        let eb = else_block.apply(tb.state, target, variant);
         part(value: {
           let mut updated = self;
           updated.kind = k_if@compiler/check/checked(cond: c.value, then_block: tb.value, else_block: eb.value, made: made);
@@ -395,7 +395,7 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
         vo_with_capacity(_) => part(value: self, state: cur),
         vo_empty() | vo_at(_) | vo_at_unchecked(_) | vo_with_at(_) | vo_pushed(_) | vo_truncated(_) | vo_with_at_in_place(_) | vo_pushed_in_place(_)
           | vo_truncated_in_place(_) | vo_truncated_unchecked(_) => {
-            let as_ = args.applied(cur, target, variant);
+            let as_ = args.apply(cur, target, variant);
             part(value: { let mut updated = self; updated.kind = k_builtin@compiler/check/checked(which: which, args: as_.value); updated }, state: as_.state)
           }
       },
@@ -404,12 +404,12 @@ fn applied(self: expr@compiler/check/checked, cur: i64, target: i64, variant: i6
         | m_rotate_left(_) | m_load_le(_) | m_swap_bytes(_) | m_mul_high(_) | m_leading_zeros(_) | m_overflows(..) | m_compared_int(_) | m_compared_bytes() | m_function_hash()
         | m_fn_case_index() | m_case_number(_) | m_function_count(_) | m_function_at(..) | m_function_hash_at(..) | m_closure(_) | m_fn_case_of(_)
         | m_simd(_) => {
-          let as_ = args.applied(cur, target, variant);
+          let as_ = args.apply(cur, target, variant);
           part(value: { let mut updated = self; updated.kind = k_builtin@compiler/check/checked(which: which, args: as_.value); updated }, state: as_.state)
         }
     },
     k_ambient(_) | k_with(..) | k_set(..) | k_mut_arg(..) => part(value: self, state: cur),
-    others => derived self.applied(cur, target, variant)
+    others => derived self.apply(cur, target, variant)
   }
 }
 
@@ -428,7 +428,7 @@ fn apply_mutant_to_funcs(self: list[func@compiler/check/checked], target_name: s
     nil() => [],
     cons(head, tail) => {
       let updated = if head.is_target_func(target_name) {
-        let mut updated = head; updated.body = head.body.applied(0, spec.site, spec.variant).value; updated
+        let mut updated = head; updated.body = head.body.apply(0, spec.site, spec.variant).value; updated
       } else { head };
       cons(head: updated, tail: tail.apply_mutant_to_funcs(target_name, spec))
     }
@@ -550,8 +550,8 @@ record mutant_tally {
 fn tce_image_hash(checked: program@compiler/check/checked, all_test_fns: map[string, bool],
   subject_keep: map[string, bool], base_hashes: function_hashes@compiler/check/hash) -> bytes {
   region {
-    let pruned = { let mut updated = checked; updated.funcs = checked.funcs.pruned_test_funcs@compiler/test/run(all_test_fns, subject_keep); updated };
-    emitted_from_checked@compiler/link(pruned, base_hashes, host_target@compiler/target(), false, false,
+    let pruned = { let mut updated = checked; updated.funcs = checked.funcs.prune_test_funcs@compiler/test/run(all_test_fns, subject_keep); updated };
+    emit_from_checked@compiler/link(pruned, base_hashes, host_target@compiler/target(), false, false,
       none(), none()).executable.blake3@std/crypto/blake3()
   }
 }
@@ -577,7 +577,7 @@ fn eval_mutants(checked: program@compiler/check/checked, base_hashes: function_h
             nil() => mutant_eval(status: ms_survived(), passed_keys: [], killed_keys: []),
             cons(..) => {
               let keep_fns = cc.to_run.pending_fn_names_set@compiler/test/run(empty_map());
-              let pruned = { let mut updated = mutated; updated.funcs = mutated.funcs.pruned_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
+              let pruned = { let mut updated = mutated; updated.funcs = mutated.funcs.prune_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
               let tests_image = image_from@compiler/test/run(pruned, hashes, host_target@compiler/target(), "");
               let res = run_mutant_tests(tests_image, base, cc.to_run, []);
               tests_image.close();
@@ -670,7 +670,7 @@ pub fn run_mutants_command(program: string, fn_name: string, no_cache: bool) -> 
         nil() => run_tally@compiler/test/run(passed: base_part.cached, failed: 0, passed_keys: []),
         cons(..) => {
           let keep_fns = base_part.missed.pending_fn_names_set@compiler/test/run(empty_map());
-          let pruned = { let mut updated = stage.checked; updated.funcs = stage.checked.funcs.pruned_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
+          let pruned = { let mut updated = stage.checked; updated.funcs = stage.checked.funcs.prune_test_funcs@compiler/test/run(all_test_fns, keep_fns); updated };
           let tests_image = image_from@compiler/test/run(pruned, stage.hashes, host_target@compiler/target(), "");
           let ran = ran_tests@compiler/test/run(tests_image, base, base_part.missed,
             run_tally@compiler/test/run(passed: base_part.cached, failed: 0, passed_keys: []));
@@ -702,7 +702,7 @@ record workspace_mutant_tally { killed: i64, survived: i64, errors: i64 }
 
 fn is_mutants_line(self: string) -> bool { self.ends_with(" survived") and self.contains(" killed, ") }
 
-fn counted_mutants(self: string, so_far: workspace_mutant_tally) -> workspace_mutant_tally {
+fn count_mutants(self: string, so_far: workspace_mutant_tally) -> workspace_mutant_tally {
   let killed_part = self.split_at_space@compiler/test/run().before;
   let survived_part = self.slice(self.index_after@compiler/test/run(" killed, ", 0), self.len()).split_at_space@compiler/test/run().before;
   workspace_mutant_tally(
@@ -737,7 +737,7 @@ fn ran_mutants_directory(runner: image@std/os/exec, directory: string, no_cache:
         let last = printed.counts_line_of@compiler/test/run();
         if last.is_mutants_line() {
           print_part("{}", printed.without_counts_line@compiler/test/run());
-          last.counted_mutants(so_far)
+          last.count_mutants(so_far)
         } else {
           print("FAIL {}\n  {}", directory, read_file@std/os(written_path).unwrap().readable@compiler/report().first_line_of@compiler/test/run());
           workspace_mutant_tally(killed: so_far.killed, survived: so_far.survived, errors: so_far.errors + 1)

@@ -65,7 +65,7 @@ fn candidates_of(self: list[map_entry[string, i64]], table: map[string, ir_func@
   }
 }
 
-fn forwarded_to(self: ir_func@compiler/ir/tree) -> option[string] {
+fn forward_to(self: ir_func@compiler/ir/tree) -> option[string] {
   if not self.only_forwards() { none() } else {
     match self.body.result.kind {
       v_call(name, type_args, _) => some(value: name.call_label@compiler/ir/tree(type_args)),
@@ -80,7 +80,7 @@ fn with_calls_through(self: ordered_map@std/collections/ordered_map[string, i64]
   label: string, more: i64, passed: list[string]) -> ordered_map@std/collections/ordered_map[string, i64] {
   let target = match table.value_of(label) {
     none() => none(),
-    some(f) => f.forwarded_to()
+    some(f) => f.forward_to()
   };
   match target {
     none() => self,
@@ -98,44 +98,44 @@ fn counting_calls_through_wrappers(self: ordered_map@std/collections/ordered_map
     if entry.value < 2 { counts } else { counts.with_calls_through(table, entry.key, entry.value - 1, [entry.key]) })
 }
 
-fn inlined_call(self: inlining, active: list[string], v: value@compiler/ir/tree, f: ir_func@compiler/ir/tree, args: list[atom@compiler/ir/tree]) -> value@compiler/ir/tree {
+fn inline_call(self: inlining, active: list[string], v: value@compiler/ir/tree, f: ir_func@compiler/ir/tree, args: list[atom@compiler/ir/tree]) -> value@compiler/ir/tree {
   let suffix = inlined_mark ++ fresh_inline_id().to_text();
   let bindings = f.params.param_bindings@compiler/ir/tree(args, suffix, [], empty_ordered_map@std/collections/ordered_map(), f.body.names_bound@compiler/ir/tree([]));
-  let body = f.body.renamed@compiler/ir/tree(bindings.renames, suffix, false);
-  let inner = body.inlined(self, cons(head: f.name, tail: active));
+  let body = f.body.rename@compiler/ir/tree(bindings.renames, suffix, false);
+  let inner = body.inline(self, cons(head: f.name, tail: active));
   value@compiler/ir/tree(at: v.at, kind: v_block@compiler/ir/tree(body: term@compiler/ir/tree(steps: bindings.steps ++ inner.steps, result: inner.result)))
 }
 
-fn inlined(self, ctx: inlining, active: list[string]) -> self using (inline_next) derived {
+fn inline(self, ctx: inlining, active: list[string]) -> self using (inline_next) derived {
   let rebuilt = self.map_fields_with(active, |state, field| {
-    part(value: if type_holds[field.type, value@compiler/ir/tree]() { field.value.inlined(ctx, state) } else { field.value }, state: state)
+    part(value: if type_holds[field.type, value@compiler/ir/tree]() { field.value.inline(ctx, state) } else { field.value }, state: state)
   });
   rebuilt.value
 }
 
-fn inlined(self: value@compiler/ir/tree, ctx: inlining, active: list[string]) -> value@compiler/ir/tree {
+fn inline(self: value@compiler/ir/tree, ctx: inlining, active: list[string]) -> value@compiler/ir/tree {
   match self.kind {
     v_call(name, type_args, args) => match ctx.inlinable(name.call_label@compiler/ir/tree(type_args), active) {
-      some(f) => ctx.inlined_call(active, self, f, args),
+      some(f) => ctx.inline_call(active, self, f, args),
       none() => self
     },
-    others => derived self.inlined(ctx, active)
+    others => derived self.inline(ctx, active)
   }
 }
 
-fn inlined_func(self: inlining, reached: ordered_map@std/collections/ordered_map[string, bool], f: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
+fn inline_func(self: inlining, reached: ordered_map@std/collections/ordered_map[string, bool], f: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
   let kept = self.fn_refs.contains(f.name) or match self.inlinable(f.name, []) {
     none() => true,
     some(_) => false
   };
   if not reached.contains(f.name) or not kept { f }
-  else { let mut updated = f; updated.body = with mut inline_next = 0 { f.body.inlined(self, [f.name]) }; updated }
+  else { let mut updated = f; updated.body = with mut inline_next = 0 { f.body.inline(self, [f.name]) }; updated }
 }
 
-fn inlined_funcs(self: inlining, reached: ordered_map@std/collections/ordered_map[string, bool], funcs: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
+fn inline_funcs(self: inlining, reached: ordered_map@std/collections/ordered_map[string, bool], funcs: list[ir_func@compiler/ir/tree]) -> list[ir_func@compiler/ir/tree] {
   match funcs {
     nil() => [],
-    cons(head, tail) => cons(head: self.inlined_func(reached, head), tail: self.inlined_funcs(reached, tail))
+    cons(head, tail) => cons(head: self.inline_func(reached, head), tail: self.inline_funcs(reached, tail))
   }
 }
 
@@ -148,25 +148,25 @@ fn labels_set(self: list[string], acc: ordered_map@std/collections/ordered_map[s
 
 fn inline_once(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
   let table = self.program_funcs().funcs_by_label@compiler/ir/tree(empty_map());
-  let found_reached = self.reached@compiler/ir/reach(table, true);
+  let found_reached = self.reach@compiler/ir/reach(table, true);
   let context = inlining(
     candidates: found_reached.counts.counting_calls_through_wrappers(table).entries().candidates_of(table, self.program_root(), empty_map()),
     fn_refs: self.program_funcs().fn_refs_in_funcs@compiler/ir/tree([]).labels_set(empty_ordered_map@std/collections/ordered_map()));
-  self.with_program_funcs(context.inlined_funcs(found_reached.seen, self.program_funcs()))
+  self.with_program_funcs(context.inline_funcs(found_reached.seen, self.program_funcs()))
 }
 
-pub fn with_single_calls_inlined(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+pub fn inline_single_calls(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
   let once = region { self.inline_once() };
   region { once.inline_once() }
 }
 
-test with_single_calls_inlined_copies_a_branching_function_called_once {
-  let opt = program_calling_pick([1]).with_single_calls_inlined().without_unreached@compiler/ir/reach();
+test inline_single_calls_copies_a_branching_function_called_once {
+  let opt = program_calling_pick([1]).inline_single_calls().without_unreached@compiler/ir/reach();
   opt.program_funcs().map(|f| f.name) == ["main"]
 }
 
-test with_single_calls_inlined_keeps_a_branching_function_called_twice {
-  let opt = program_calling_pick([1, 0]).with_single_calls_inlined().without_unreached@compiler/ir/reach();
+test inline_single_calls_keeps_a_branching_function_called_twice {
+  let opt = program_calling_pick([1, 0]).inline_single_calls().without_unreached@compiler/ir/reach();
   opt.program_funcs().map(|f| f.name) == ["main", "pick"]
 }
 

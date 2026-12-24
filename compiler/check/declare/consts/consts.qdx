@@ -1,27 +1,27 @@
-fn checked_embed_path(dir: string, path: string) -> result[string, string] {
+fn check_embed_path(dir: string, path: string) -> result[string, string] {
   if path.len() == 0 or path.byte_at(0) == '/' or ("/" ++ path ++ "/").contains("/../") {
     err(error: "embed path must stay inside the directory of its file, but is '" ++ path ++ "'")
   } else {
     ok(value: dir ++ path)
   }
 }
-test checked_embed_path_rejects_empty_absolute_and_parent_paths {
-  checked_embed_path("app/", "data.txt") == ok(value: "app/data.txt")
-    and checked_embed_path("app/", "") == err(error: "embed path must stay inside the directory of its file, but is ''")
-    and checked_embed_path("app/", "/etc/passwd")
+test check_embed_path_rejects_empty_absolute_and_parent_paths {
+  check_embed_path("app/", "data.txt") == ok(value: "app/data.txt")
+    and check_embed_path("app/", "") == err(error: "embed path must stay inside the directory of its file, but is ''")
+    and check_embed_path("app/", "/etc/passwd")
       == err(error: "embed path must stay inside the directory of its file, but is '/etc/passwd'")
-    and checked_embed_path("app/", "../secret")
+    and check_embed_path("app/", "../secret")
       == err(error: "embed path must stay inside the directory of its file, but is '../secret'")
 }
 
-fn validated_embed_path(at: pos@compiler/source, dir: string, path: string) -> string {
-  match checked_embed_path(dir, path) {
+fn validate_embed_path(at: pos@compiler/source, dir: string, path: string) -> string {
+  match check_embed_path(dir, path) {
     ok(full) => full,
     err(msg) => fail@compiler/report(at, msg)
   }
 }
-test validated_embed_path_returns_valid_path {
-  validated_embed_path(pos@compiler/source(file: "a.qdx", line: 1, col: 1), "app/", "x.txt") == "app/x.txt"
+test validate_embed_path_returns_valid_path {
+  validate_embed_path(pos@compiler/source(file: "a.qdx", line: 1, col: 1), "app/", "x.txt") == "app/x.txt"
 }
 
 fn embed_read_outcome(path: string, loaded: result[bytes, io_error@std/os]) -> result[bytes, string] {
@@ -56,40 +56,40 @@ test embed_content_or_fail_returns_loaded_bytes {
 }
 
 pub fn embedded_file(at: pos@compiler/source, path: string) -> bytes using (bundled_root@compiler/workspace, io) {
-  embed_content_or_fail(at, path, read_file@std/os(validated_embed_path(at, at.file.source_directory(), path)))
+  embed_content_or_fail(at, path, read_file@std/os(validate_embed_path(at, at.file.source_directory(), path)))
 }
 
 pub fn source_directory(self: string) -> string using (bundled_root@compiler/workspace, io) {
   self.module_of@compiler/source().directory_of@compiler/workspace() ++ "/"
 }
 
-fn folded_constants(self: map[string, const_decl@compiler/source], remaining: list[const_decl@compiler/source],
+fn fold_constants(self: map[string, const_decl@compiler/source], remaining: list[const_decl@compiler/source],
   folded: map[string, const_value@compiler/check/context], load_embed: fn(pos@compiler/source, string) -> bytes) -> map[string, const_value@compiler/check/context] {
   match remaining {
     nil() => folded,
-    cons(head, tail) => self.folded_constants(tail,
+    cons(head, tail) => self.fold_constants(tail,
       folded.with_first_entry(head.name, self.const_value_of(head, [], load_embed)), load_embed)
   }
 }
 
-fn resolved_funcs(self: map[string, const_value@compiler/check/context], funcs: list[func@compiler/source]) -> list[func@compiler/source] {
+fn resolve_funcs(self: map[string, const_value@compiler/check/context], funcs: list[func@compiler/source]) -> list[func@compiler/source] {
   match funcs {
     nil() => [],
     cons(head, tail) => cons(
-      head: head.with_body(head.body.resolved@compiler/check/context(self, head.params.param_names@compiler/source())),
-      tail: self.resolved_funcs(tail))
+      head: head.with_body(head.body.resolve_consts@compiler/check/context(self, head.params.param_names@compiler/source())),
+      tail: self.resolve_funcs(tail))
   }
 }
 
-fn evaluated_note_kind(self: map[string, const_decl@compiler/source], n: note_decl@compiler/source,
+fn evaluate_note_kind(self: map[string, const_decl@compiler/source], n: note_decl@compiler/source,
   load_embed: fn(pos@compiler/source, string) -> bytes) -> note_kind@compiler/source {
   match n.kind {
     nk_expr(value) => {
       let synth = const_decl@compiler/source(at: n.at, name: "note '" ++ n.name ++ "'", value: value);
       let closed = self.closed_const_expr(synth, value, [], load_embed);
       no_context().check_expr(empty_map(), closed);
-      match synth.evaluated(closed) {
-        cv_bytes(text) => nk_text(value: checked_text@compiler/report(n.at, text)),
+      match synth.evaluate(closed) {
+        cv_bytes(text) => nk_text(value: check_text@compiler/report(n.at, text)),
         cv_bool(b) => nk_bool(value: b),
         cv_int(v, hex, text) => match v.exact_to_canonical(ik_i64@compiler/source(), hex) {
           some(num) => nk_int(value: num),
@@ -103,55 +103,55 @@ fn evaluated_note_kind(self: map[string, const_decl@compiler/source], n: note_de
   }
 }
 
-fn notes_evaluated(self, table: map[string, const_decl@compiler/source], load_embed: fn(pos@compiler/source, string) -> bytes)
+fn evaluate_notes(self, table: map[string, const_decl@compiler/source], load_embed: fn(pos@compiler/source, string) -> bytes)
   -> self derived {
   let rebuilt = self.map_fields_with(table, |state, field| {
-    part(value: if type_holds[field.type, note_decl@compiler/source]() { field.value.notes_evaluated(state, load_embed) }
+    part(value: if type_holds[field.type, note_decl@compiler/source]() { field.value.evaluate_notes(state, load_embed) }
       else { field.value }, state: state)
   });
   rebuilt.value
 }
 
-fn notes_evaluated(self: note_decl@compiler/source, table: map[string, const_decl@compiler/source],
+fn evaluate_notes(self: note_decl@compiler/source, table: map[string, const_decl@compiler/source],
   load_embed: fn(pos@compiler/source, string) -> bytes) -> note_decl@compiler/source {
-  let mut updated = self; updated.kind = table.evaluated_note_kind(self, load_embed); updated
+  let mut updated = self; updated.kind = table.evaluate_note_kind(self, load_embed); updated
 }
 
-pub fn with_constants_resolved(self: program@compiler/source, load_embed: fn(pos@compiler/source, string) -> bytes) -> program@compiler/source {
+pub fn resolve_constants(self: program@compiler/source, load_embed: fn(pos@compiler/source, string) -> bytes) -> program@compiler/source {
   let table = self.consts.const_table(empty_map());
   let noted = {
     let mut updated = self;
-    updated.records = self.records.notes_evaluated(table, load_embed);
-    updated.unions = self.unions.notes_evaluated(table, load_embed);
-    updated.main_notes = self.main_notes.notes_evaluated(table, load_embed);
+    updated.records = self.records.evaluate_notes(table, load_embed);
+    updated.unions = self.unions.evaluate_notes(table, load_embed);
+    updated.main_notes = self.main_notes.evaluate_notes(table, load_embed);
     updated
   };
   match noted.consts {
     nil() => noted,
     cons(..) => {
-      let values = table.folded_constants(noted.consts, empty_map(), load_embed);
-      noted.with_funcs(values.resolved_funcs(noted.funcs))
-        .with_traits(values.resolved_traits(noted.traits))
+      let values = table.fold_constants(noted.consts, empty_map(), load_embed);
+      noted.with_funcs(values.resolve_funcs(noted.funcs))
+        .with_traits(values.resolve_traits(noted.traits))
     }
   }
 }
 
-fn resolved_traits(self: map[string, const_value@compiler/check/context], traits: list[trait_decl@compiler/source]) -> list[trait_decl@compiler/source] {
+fn resolve_traits(self: map[string, const_value@compiler/check/context], traits: list[trait_decl@compiler/source]) -> list[trait_decl@compiler/source] {
   match traits {
     nil() => [],
-    cons(head, tail) => cons(head: head.with_trait_funcs(self.resolved_trait_funcs(head.funcs)),
-      tail: self.resolved_traits(tail))
+    cons(head, tail) => cons(head: head.with_trait_funcs(self.resolve_trait_funcs(head.funcs)),
+      tail: self.resolve_traits(tail))
   }
 }
 
-fn resolved_trait_funcs(self: map[string, const_value@compiler/check/context], funcs: list[trait_func@compiler/source])
+fn resolve_trait_funcs(self: map[string, const_value@compiler/check/context], funcs: list[trait_func@compiler/source])
   -> list[trait_func@compiler/source] {
   match funcs {
     nil() => [],
     cons(head, tail) => cons(
-      head: head.with_derived_block(head.derived_block().resolved@compiler/check/context(self, head.params.param_names@compiler/source()),
-        head.derived_part()),
-      tail: self.resolved_trait_funcs(tail))
+      head: head.derive_with_block(head.derive_block().resolve_consts@compiler/check/context(self, head.params.param_names@compiler/source()),
+        head.derive_part()),
+      tail: self.resolve_trait_funcs(tail))
   }
 }
 
@@ -173,7 +173,7 @@ pub fn closed_const_expr(self: map[string, const_decl@compiler/source], c: const
     e_int(..) | e_float(..) | e_bool(_) | e_bytes(_) | e_char(..) => e,
     e_var(name) => match self.value_of(name) {
       none() => e,
-      some(found) => located@compiler/check/context(e.at, self.const_value_of(found, visiting, load_embed))
+      some(found) => locate@compiler/check/context(e.at, self.const_value_of(found, visiting, load_embed))
     },
     e_neg(operand) => expr(at: e.at, kind: e_neg(operand: self.closed_const_expr(c, operand, visiting, load_embed))),
     e_complement(operand) =>
@@ -183,9 +183,9 @@ pub fn closed_const_expr(self: map[string, const_decl@compiler/source], c: const
       left: self.closed_const_expr(c, left, visiting, load_embed),
       right: self.closed_const_expr(c, right, visiting, load_embed))),
     e_call(name, type_args, args, dotted, _) =>
-      if name == embed_function@compiler/check/func/infer and dotted { plain_called_with_a_dot@compiler/check/func/infer(e.at, name) }
+      if name == embed_function@compiler/check/func/infer and dotted { call_plain_with_a_dot@compiler/check/func/infer(e.at, name) }
       else if name == embed_function@compiler/check/func/infer and type_args.len() == 0 {
-        c.embedded(e, self.closed_const_args(c, args, visiting, load_embed), load_embed)
+        c.embed_bytes(e, self.closed_const_args(c, args, visiting, load_embed), load_embed)
       } else { c.not_constant_part(e.at) },
     e_if(..) | e_make(..) | e_update(..) | e_field(..) | e_match(..)
       | e_block(_) | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..)
@@ -205,7 +205,7 @@ fn closed_const_args(self: map[string, const_decl@compiler/source], c: const_dec
 
 const embed_path_error = "embed takes one constant string path made of literals and constants"
 
-fn embedded(self: const_decl@compiler/source, e: expr@compiler/source, args: list[expr@compiler/source],
+fn embed_bytes(self: const_decl@compiler/source, e: expr@compiler/source, args: list[expr@compiler/source],
   load_embed: fn(pos@compiler/source, string) -> bytes) -> expr@compiler/source {
   match args {
     nil() => fail@compiler/report(e.at, embed_path_error),
@@ -213,7 +213,7 @@ fn embedded(self: const_decl@compiler/source, e: expr@compiler/source, args: lis
       if tail.len() != 0 or no_context().check_expr(empty_map(), head) != undecided_text@compiler/source() {
         fail@compiler/report(e.at, embed_path_error)
       } else {
-        let path = checked_text@compiler/report(head.at, self.evaluated(head).bytes_of());
+        let path = check_text@compiler/report(head.at, self.evaluate(head).bytes_of());
         expr(at: e.at, kind: e_bytes(text: load_embed(e.at, path)))
       }
   }
@@ -233,7 +233,7 @@ pub fn const_value_of(self: map[string, const_decl@compiler/source], c: const_de
   } else {
     let closed = self.closed_const_expr(c, c.value, cons(head: c.name, tail: visiting), load_embed);
     no_context().check_expr(empty_map(), closed);
-    c.evaluated(closed)
+    c.evaluate(closed)
   }
 }
 
@@ -327,14 +327,14 @@ fn float_of(self: const_value@compiler/check/context) -> option[written_float@co
 }
 
 fn f64_bits(self: const_decl@compiler/source, at: pos@compiler/source, value: written_float@compiler/source) -> exact_int@compiler/source {
-  match value.calculated_as(f64_format@compiler/source()) {
+  match value.calculate_as(f64_format@compiler/source()) {
     fv_value(bits) => bits,
     fv_too_large() => fail@compiler/report(at, "constant '" ++ self.name ++ "' is too large for f64"),
     fv_divided_by_zero() => fail@compiler/report(at, "constant '" ++ self.name ++ "' divides by zero")
   }
 }
 
-fn float_calculated(self: const_decl@compiler/source, at: pos@compiler/source, step: float_step@compiler/source,
+fn calculate_float(self: const_decl@compiler/source, at: pos@compiler/source, step: float_step@compiler/source,
   a: written_float@compiler/source, b: written_float@compiler/source) -> const_value@compiler/check/context {
   let value = wf_calculated@compiler/source(step: step, left: a, right: b);
   self.f64_bits(at, value);
@@ -344,12 +344,12 @@ fn float_calculated(self: const_decl@compiler/source, at: pos@compiler/source, s
 fn float_binary_value(self: const_decl@compiler/source, at: pos@compiler/source, op: binop@compiler/source,
   a: written_float@compiler/source, b: written_float@compiler/source) -> const_value@compiler/check/context {
   match op {
-    op_add() => self.float_calculated(at, fs_add@compiler/source(), a, b),
-    op_sub() => self.float_calculated(at, fs_sub@compiler/source(), a, b),
-    op_mul() => self.float_calculated(at, fs_mul@compiler/source(), a, b),
-    op_div() => self.float_calculated(at, fs_div@compiler/source(), a, b),
+    op_add() => self.calculate_float(at, fs_add@compiler/source(), a, b),
+    op_sub() => self.calculate_float(at, fs_sub@compiler/source(), a, b),
+    op_mul() => self.calculate_float(at, fs_mul@compiler/source(), a, b),
+    op_div() => self.calculate_float(at, fs_div@compiler/source(), a, b),
     op_compare(kind) => {
-      let order = bits_compared@compiler/source(self.f64_bits(at, a), self.f64_bits(at, b), f64_format@compiler/source());
+      let order = compare_bits@compiler/source(self.f64_bits(at, a), self.f64_bits(at, b), f64_format@compiler/source());
       cv_bool(value: match kind {
         c_eq() => order == 0,
         c_ne() => order != 0,
@@ -364,7 +364,7 @@ fn float_binary_value(self: const_decl@compiler/source, at: pos@compiler/source,
   }
 }
 
-fn negated(self: const_value@compiler/check/context) -> const_value@compiler/check/context {
+fn negate(self: const_value@compiler/check/context) -> const_value@compiler/check/context {
   match self {
     cv_float(value, shown) => cv_float(value: wf_negated@compiler/source(of: value), shown: shown),
     cv_int(..) | cv_bool(_) | cv_bytes(_) | cv_char(..) => exact_int_val(self.int_of().exact_neg())
@@ -402,8 +402,8 @@ fn compares(self: binop@compiler/source) -> bool {
 
 fn binary_value(self: const_decl@compiler/source, op: binop@compiler/source, left: expr@compiler/source,
   right: expr@compiler/source) -> const_value@compiler/check/context {
-  let a = self.evaluated(left);
-  let b = self.evaluated(right);
+  let a = self.evaluate(left);
+  let b = self.evaluate(right);
   match a.float_of() {
     some(value) => self.float_binary_value(right.at, op, value, b.float_of().unwrap()),
     none() =>
@@ -445,7 +445,7 @@ fn exact_binary_value(self: const_decl@compiler/source, at: pos@compiler/source,
   }
 }
 
-pub fn evaluated(self: const_decl@compiler/source, e: expr@compiler/source) -> const_value@compiler/check/context {
+pub fn evaluate(self: const_decl@compiler/source, e: expr@compiler/source) -> const_value@compiler/check/context {
   match e.kind {
     e_int(value, hex, text) => cv_int(value: value, hex: hex, text: text),
     e_float(value, shown) => cv_float(value: value, shown: shown),
@@ -453,9 +453,9 @@ pub fn evaluated(self: const_decl@compiler/source, e: expr@compiler/source) -> c
     e_bytes(text) => cv_bytes(text: text),
     e_char(value, written) => cv_char(value: value, written: written),
     e_var(name) => panic("a checked constant kept a name"),
-    e_neg(operand) => self.evaluated(operand).as_number(operand.at).negated(),
-    e_complement(operand) => exact_int_val(self.evaluated(operand).as_number(operand.at).int_of().exact_bit_not()),
-    e_not(operand) => cv_bool(value: not self.evaluated(operand).bool_of()),
+    e_neg(operand) => self.evaluate(operand).as_number(operand.at).negate(),
+    e_complement(operand) => exact_int_val(self.evaluate(operand).as_number(operand.at).int_of().exact_bit_not()),
+    e_not(operand) => cv_bool(value: not self.evaluate(operand).bool_of()),
     e_binary(op, left, right) => self.binary_value(op, left, right),
     e_if(..) | e_call(..) | e_make(..) | e_update(..)
       | e_field(..) | e_match(..) | e_block(_) | e_region(_) | e_list(..)
@@ -464,7 +464,7 @@ pub fn evaluated(self: const_decl@compiler/source, e: expr@compiler/source) -> c
   }
 }
 
-test evaluated_folds_constant_expressions {
+test evaluate_folds_constant_expressions {
   let src = "const a = -(2 + 3 * 4 - 1)\nconst b = (20 / 3) + (20 % 3)\nconst c = (((~0) & 15) | 16) ^ 1\nconst d = (1 << 4) + (32 >> 2) + (16 >>> 1)\nconst e = not false and (1 < 2) and (2 <= 2) and (3 > 2) and (3 >= 3) and (\"a\" ++ \"b\" == \"ab\") and (\"a\" != \"b\")\n";
   let parsed = [tokenize@compiler/lex("app/c.qdx", src)].parse_module@compiler/parse("app", linux_os@compiler/source);
   let table = parsed.consts.const_table(empty_map());
@@ -477,11 +477,11 @@ test evaluated_folds_constant_expressions {
   let te = no_context().check_expr(empty_map(), ce.value);
   ta == t_int(kind: ik_i64@compiler/source())
     and te == t_bool()
-    and ca.evaluated(ca.value).int_of() == (-13).exact_from_int@compiler/source()
-    and cb.evaluated(cb.value).int_of() == 8.exact_from_int@compiler/source()
-    and cc.evaluated(cc.value).int_of() == 30.exact_from_int@compiler/source()
-    and cd.evaluated(cd.value).int_of() == 32.exact_from_int@compiler/source()
-    and ce.evaluated(ce.value) == cv_bool(value: true)
+    and ca.evaluate(ca.value).int_of() == (-13).exact_from_int@compiler/source()
+    and cb.evaluate(cb.value).int_of() == 8.exact_from_int@compiler/source()
+    and cc.evaluate(cc.value).int_of() == 30.exact_from_int@compiler/source()
+    and cd.evaluate(cd.value).int_of() == 32.exact_from_int@compiler/source()
+    and ce.evaluate(ce.value) == cv_bool(value: true)
 }
 
 fn embed_paths_in_expr(self: map[string, const_decl@compiler/source], c: const_decl@compiler/source,
@@ -500,7 +500,7 @@ fn embed_paths_in_expr(self: map[string, const_decl@compiler/source], c: const_d
           cons(head, tail) => match tail {
             nil() => {
               let closed = self.closed_const_expr(c, head, [c.name], load_embed);
-              let path = checked_text@compiler/report(head.at, c.evaluated(closed).bytes_of());
+              let path = check_text@compiler/report(head.at, c.evaluate(closed).bytes_of());
               let full = dir_of(e.at.file) ++ path;
               if acc.contains(full) { acc } else { cons(head: full, tail: acc) }
             },
@@ -541,7 +541,7 @@ test collect_embed_paths_resolves_an_embed_through_a_constant {
 
 pub fn check_expr(self: context@compiler/check/context, env: map[string, ty@compiler/source], e: expr@compiler/source)
   -> ty@compiler/source {
-  let res = self.typed_expr@compiler/check/func/infer(empty_ordered_map@std/collections/ordered_map(), e, none(), empty_solver@compiler/check/context());
+  let res = self.type_expr@compiler/check/func/infer(empty_ordered_map@std/collections/ordered_map(), e, none(), empty_solver@compiler/check/context());
   let solved = res.state.solve_all@compiler/check/func();
   if solved.errors != [] { fail_all@compiler/report(solved.errors.reverse()) }
   else { solved.concrete_ty(res.type) }

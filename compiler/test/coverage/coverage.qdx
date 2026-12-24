@@ -14,7 +14,7 @@ fn cov_os_op(which: machine_op@compiler/check/builtins) -> option[string] {
       ro_kernel_call() => some(value: "raw_kernel_call"),
       ro_args() => some(value: "raw_args"),
       ro_pages() => some(value: "raw_pages"),
-      ro_pages_freed() => some(value: "raw_pages_freed"),
+      ro_pages_freed() => some(value: "raw_free_pages"),
       ro_number_of() => some(value: "raw_number_of"),
       ro_pointer_at() => some(value: "raw_pointer_at"),
       ro_store_pointer() => some(value: "raw_store_pointer"),
@@ -42,15 +42,15 @@ fn cov_with_os(self: cov_scan, which: machine_op@compiler/check/builtins) -> cov
   }
 }
 
-fn scanned(self, s: cov_scan) -> cov_scan derived {
+fn scan(self, s: cov_scan) -> cov_scan derived {
   self.fold_fields(s, |found, field| {
-    if type_holds[field.type, expr@compiler/check/checked]() { field.value.scanned(found) } else { found }
+    if type_holds[field.type, expr@compiler/check/checked]() { field.value.scan(found) } else { found }
   })
 }
 
-fn scanned(self: expr@compiler/check/checked, s: cov_scan) -> cov_scan {
+fn scan(self: expr@compiler/check/checked, s: cov_scan) -> cov_scan {
   match self.kind {
-    k_neg(_, operand) | k_not(operand) => operand.scanned({ let mut updated = s; updated.has_logic = true; updated }),
+    k_neg(_, operand) | k_not(operand) => operand.scan({ let mut updated = s; updated.has_logic = true; updated }),
     k_binary(op, _, _, left, right) => {
       let logic = match op {
         arith_append() => s.has_logic,
@@ -58,16 +58,16 @@ fn scanned(self: expr@compiler/check/checked, s: cov_scan) -> cov_scan {
           | arith_or() | arith_bit_and() | arith_bit_or() | arith_bit_xor()
           | arith_shift_left() | arith_shift_right() | arith_shift_right_zero() => true
       };
-      right.scanned(left.scanned({ let mut updated = s; updated.has_logic = logic; updated }))
+      right.scan(left.scan({ let mut updated = s; updated.has_logic = logic; updated }))
     },
-    k_compare(_, _, left, right) => right.scanned(left.scanned({ let mut updated = s; updated.has_logic = true; updated })),
-    k_if(cond, then_block, else_block, _) => else_block.scanned(then_block.scanned(cond.scanned({ let mut updated = s; updated.has_logic = true; updated }))),
-    k_call(name, type_args, args) => args.scanned(s.cov_with_callee(name.instance_label@compiler/source(type_args))),
-    k_fn(name, type_args, _, captures) => captures.scanned(s.cov_with_callee(name.instance_label@compiler/source(type_args))),
-    k_builtin(which, args) => args.scanned(s.cov_with_os(which)),
-    k_switch(scrutinee, arms, _, _) => arms.scanned(scrutinee.scanned({ let mut updated = s; updated.has_logic = true; updated })),
+    k_compare(_, _, left, right) => right.scan(left.scan({ let mut updated = s; updated.has_logic = true; updated })),
+    k_if(cond, then_block, else_block, _) => else_block.scan(then_block.scan(cond.scan({ let mut updated = s; updated.has_logic = true; updated }))),
+    k_call(name, type_args, args) => args.scan(s.cov_with_callee(name.instance_label@compiler/source(type_args))),
+    k_fn(name, type_args, _, captures) => captures.scan(s.cov_with_callee(name.instance_label@compiler/source(type_args))),
+    k_builtin(which, args) => args.scan(s.cov_with_os(which)),
+    k_switch(scrutinee, arms, _, _) => arms.scan(scrutinee.scan({ let mut updated = s; updated.has_logic = true; updated })),
     k_ambient(_) | k_with(..) | k_set(..) | k_mut_arg(..) => s,
-    others => derived self.scanned(s)
+    others => derived self.scan(s)
   }
 }
 
@@ -75,21 +75,21 @@ fn cov_scans_of(self: list[func@compiler/check/checked], acc: map[string, cov_sc
   match self {
     nil() => acc,
     cons(head, tail) =>
-      tail.cov_scans_of(acc.with_entry(head.name, head.body.scanned(empty_cov_scan())))
+      tail.cov_scans_of(acc.with_entry(head.name, head.body.scan(empty_cov_scan())))
   }
 }
 
-fn cov_os_reached(scans: map[string, cov_scan], pending: list[string], seen: map[string, bool]) -> option[string] {
+fn reach_cov_os(scans: map[string, cov_scan], pending: list[string], seen: map[string, bool]) -> option[string] {
   match pending {
     nil() => none(),
     cons(head, tail) =>
-      if seen.contains(head) { cov_os_reached(scans, tail, seen) } else {
+      if seen.contains(head) { reach_cov_os(scans, tail, seen) } else {
         let next_seen = seen.with_entry(head, true);
         match scans.value_of(head) {
-          none() => cov_os_reached(scans, tail, next_seen),
+          none() => reach_cov_os(scans, tail, next_seen),
           some(s) => match s.direct_os {
             some(op) => some(value: op),
-            none() => cov_os_reached(scans, s.callees ++ tail, next_seen)
+            none() => reach_cov_os(scans, s.callees ++ tail, next_seen)
           }
         }
       }
@@ -101,7 +101,7 @@ record os_hit { op: string, via: string }
 fn cov_os_via(scans: map[string, cov_scan], callees: list[string]) -> option[os_hit] {
   match callees {
     nil() => none(),
-    cons(head, tail) => match cov_os_reached(scans, [head], empty_map()) {
+    cons(head, tail) => match reach_cov_os(scans, [head], empty_map()) {
       some(op) => some(value: os_hit(op: op, via: head.bare_name@compiler/source())),
       none() => cov_os_via(scans, tail)
     }
@@ -200,7 +200,7 @@ fn cov_analyze_funcs(
 
 pub fn run_coverage_command(program: string, filter: string) -> i64 using (bundled_root@compiler/workspace, io) {
   region {
-    let loaded = named_program_at@compiler/check(program, "run_tests@std/test",
+    let loaded = find_program_at@compiler/check(program, "run_tests@std/test",
       host_target@compiler/target().os());
     let source = loaded.source;
     let named = loaded.named;

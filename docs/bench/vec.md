@@ -37,5 +37,5 @@ Recorded at `7adc22c`. Re-run `qdx bench` to refresh.
 
 ## Notes
 
-- Static uniqueness (`compiler/ir/unique`) lowers `vec_pushed` in `push_loop` to amortized O(1) in-place growth (2× doubling) and `sum_vec` to `0 B` heap.
+- Static uniqueness (`compiler/ir/unique`) lowers `vec_push` in `push_loop` to amortized O(1) in-place growth (2× doubling) and `sum_vec` to `0 B` heap.
 - Run larger sizes on demand with `bootstrap/qdx bench benches/vec --size 1000000 --time --pin-cpu <core>`.

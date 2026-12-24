@@ -18,7 +18,7 @@ fn main() -> i64 {
   print("{}", zoe.best);
   print("{}", zoe.to_json@std/encoding/json());
   print("{}", zoe.past.to_indented_json@std/encoding/json());
-  print("{}", read@std/encoding/json[player](text.replaced("\"y\":2", "\"y\":true")));
+  print("{}", read@std/encoding/json[player](text.replace("\"y\":2", "\"y\":true")));
   0
 }
 ```

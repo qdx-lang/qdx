@@ -7,7 +7,7 @@ record join_facts {
   addressed: ordered_map@std/collections/ordered_map[string, bool]
 }
 
-fn joined_pieces(self: value@compiler/ir/tree) -> option[(atom@compiler/ir/tree, atom@compiler/ir/tree)] {
+fn join_pieces(self: value@compiler/ir/tree) -> option[(atom@compiler/ir/tree, atom@compiler/ir/tree)] {
   match self.kind {
     v_binary(op, _, _, left, right) => if op == arith_append@compiler/check/checked() { some(value: (left, right)) } else { none() },
     v_atom(_) | v_neg(..) | v_not(_) | v_cast(..) | v_short(..) | v_compare(..) | v_if(..)
@@ -16,7 +16,7 @@ fn joined_pieces(self: value@compiler/ir/tree) -> option[(atom@compiler/ir/tree,
   }
 }
 
-fn joins_bytes(self: value@compiler/ir/tree) -> bool { self.joined_pieces() != none() }
+fn joins_bytes(self: value@compiler/ir/tree) -> bool { self.join_pieces() != none() }
 
 fn join_count(self, count: i64) -> i64 derived {
   self.fold_fields(count, |n, field| { if type_holds[field.type, value@compiler/ir/tree]() { field.value.join_count(n) } else { n } })
@@ -43,17 +43,17 @@ fn writes_memory(self: value@compiler/ir/tree) -> bool {
   }
 }
 
-fn addressed_names(self, names: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] derived {
+fn address_names(self, names: ordered_map@std/collections/ordered_map[string, bool]) -> ordered_map@std/collections/ordered_map[string, bool] derived {
   self.fold_fields(names, |found, field| {
-    if type_holds[field.type, value@compiler/ir/tree]() { field.value.addressed_names(found) } else { found }
+    if type_holds[field.type, value@compiler/ir/tree]() { field.value.address_names(found) } else { found }
   })
 }
 
-fn addressed_names(self: value@compiler/ir/tree, names: ordered_map@std/collections/ordered_map[string, bool])
+fn address_names(self: value@compiler/ir/tree, names: ordered_map@std/collections/ordered_map[string, bool])
   -> ordered_map@std/collections/ordered_map[string, bool] {
   match self.kind {
     v_builtin(which, args) => if which == m_raw@compiler/check/builtins(op: ro_addr@compiler/check/builtins()) { args.names_read@compiler/ir/tree(names) } else { names },
-    others => derived self.addressed_names(names)
+    others => derived self.address_names(names)
   }
 }
 
@@ -92,18 +92,18 @@ fn fresh_join_suffix() -> string {
   join_mark ++ n.to_text()
 }
 
-fn with_joins_spliced(self, pieces: ordered_map@std/collections/ordered_map[string, bool]) -> self using (joins_next) derived {
-  self.map_fields(|field| if type_holds[field.type, term@compiler/ir/tree]() { field.value.with_joins_spliced(pieces) } else { field.value })
+fn splice_joins(self, pieces: ordered_map@std/collections/ordered_map[string, bool]) -> self using (joins_next) derived {
+  self.map_fields(|field| if type_holds[field.type, term@compiler/ir/tree]() { field.value.splice_joins(pieces) } else { field.value })
 }
 
-fn with_joins_spliced(self: term@compiler/ir/tree, pieces: ordered_map@std/collections/ordered_map[string, bool])
+fn splice_joins(self: term@compiler/ir/tree, pieces: ordered_map@std/collections/ordered_map[string, bool])
   -> term@compiler/ir/tree using (joins_next) {
-  let inner = self.steps.join_steps_spliced(pieces, [], self.result).ending_in_its_last_join();
+  let inner = self.steps.splice_join_steps(pieces, [], self.result).ending_in_its_last_join();
   let whole = match inner.result.block_body() {
-    some(body) => if body.result.joins_bytes() { inner.with_result_spliced(body, fresh_join_suffix()) } else { inner },
+    some(body) => if body.result.joins_bytes() { inner.splice_result(body, fresh_join_suffix()) } else { inner },
     none() => inner
   };
-  whole.steps.hidden_joins_renamed([], whole.result)
+  whole.steps.rename_hidden_joins([], whole.result)
 }
 
 fn binds(self: list[step@compiler/ir/tree], name: string) -> bool {
@@ -114,7 +114,7 @@ fn binds(self: list[step@compiler/ir/tree], name: string) -> bool {
   })
 }
 
-fn hidden_joins_renamed(self: list[step@compiler/ir/tree], done: list[step@compiler/ir/tree], result: value@compiler/ir/tree)
+fn rename_hidden_joins(self: list[step@compiler/ir/tree], done: list[step@compiler/ir/tree], result: value@compiler/ir/tree)
   -> term@compiler/ir/tree using (joins_next) {
   match self {
     nil() => term@compiler/ir/tree(steps: done.reverse(), result: result),
@@ -123,16 +123,16 @@ fn hidden_joins_renamed(self: list[step@compiler/ir/tree], done: list[step@compi
         if bound.joins_bytes() and tail.binds(name) {
           let fresh = name ++ fresh_join_suffix();
           let renames: ordered_map@std/collections/ordered_map[string, string] = empty_ordered_map@std/collections/ordered_map();
-          let later = term@compiler/ir/tree(steps: tail, result: result).renamed@compiler/ir/tree(renames.with_entry(name, fresh), "", false);
-          later.steps.hidden_joins_renamed(cons(head: st_let@compiler/ir/tree(name: fresh, made: made, value: bound), tail: done), later.result)
-        } else { tail.hidden_joins_renamed(cons(head: head, tail: done), result) },
-      st_run(_) | st_fields(..) => tail.hidden_joins_renamed(cons(head: head, tail: done), result)
+          let later = term@compiler/ir/tree(steps: tail, result: result).rename@compiler/ir/tree(renames.with_entry(name, fresh), "", false);
+          later.steps.rename_hidden_joins(cons(head: st_let@compiler/ir/tree(name: fresh, made: made, value: bound), tail: done), later.result)
+        } else { tail.rename_hidden_joins(cons(head: head, tail: done), result) },
+      st_run(_) | st_fields(..) => tail.rename_hidden_joins(cons(head: head, tail: done), result)
     }
   }
 }
 
 fn ending_in_its_last_join(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
-  match self.result.copied_atom() {
+  match self.result.copy_atom() {
     none() => self,
     some(read) => match self.steps.reverse() {
       nil() => self,
@@ -145,23 +145,23 @@ fn ending_in_its_last_join(self: term@compiler/ir/tree) -> term@compiler/ir/tree
   }
 }
 
-fn join_steps_spliced(self: list[step@compiler/ir/tree], pieces: ordered_map@std/collections/ordered_map[string, bool],
+fn splice_join_steps(self: list[step@compiler/ir/tree], pieces: ordered_map@std/collections/ordered_map[string, bool],
   done: list[step@compiler/ir/tree], result: value@compiler/ir/tree) -> term@compiler/ir/tree {
   match self {
-    nil() => term@compiler/ir/tree(steps: done.reverse(), result: result.with_joins_spliced(pieces)),
+    nil() => term@compiler/ir/tree(steps: done.reverse(), result: result.splice_joins(pieces)),
     cons(head, tail) => {
-      let now = head.with_joins_spliced(pieces);
+      let now = head.splice_joins(pieces);
       let kept = cons(head: now, tail: done);
       let next = match now {
         st_let(name, made, bound) => match bound.block_body() {
           some(body) =>
-            if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(name) { body.spliced_let(name, made, fresh_join_suffix(), done) }
+            if body.result.joins_bytes() and pieces.is_set@compiler/ir/tree(name) { body.splice_let(name, made, fresh_join_suffix(), done) }
             else { kept },
           none() => kept
         },
         st_run(_) | st_fields(..) => kept
       };
-      tail.join_steps_spliced(pieces, next, result)
+      tail.splice_join_steps(pieces, next, result)
     }
   }
 }
@@ -186,7 +186,7 @@ fn joined_later(self: list[step@compiler/ir/tree], result: value@compiler/ir/tre
 
 fn waits_for_its_join(self: value@compiler/ir/tree, name: string, later: list[step@compiler/ir/tree], result: value@compiler/ir/tree,
   facts: join_facts) -> bool {
-  match self.joined_pieces() {
+  match self.join_pieces() {
     none() => false,
     some(pieces) => pieces.0.holds_still(facts) and pieces.1.holds_still(facts) and facts.once.is_set@compiler/ir/tree(name)
       and facts.reads.value_of(name) == some(value: 1) and later.joined_later(result, name)
@@ -217,18 +217,18 @@ fn join_steps_waiting(self: list[step@compiler/ir/tree], facts: join_facts, done
   }
 }
 
-fn with_joins_fused(self: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
+fn fuse_joins(self: ir_func@compiler/ir/tree) -> ir_func@compiler/ir/tree {
   if self.body.join_count(0) < 2 or self.body.writes_memory() { self }
   else {
     let spliced = with mut joins_next = 0 {
-      let mut updated = self; updated.body = self.body.with_joins_spliced(self.body.piece_names(empty_ordered_map@std/collections/ordered_map())); updated
+      let mut updated = self; updated.body = self.body.splice_joins(self.body.piece_names(empty_ordered_map@std/collections/ordered_map())); updated
     };
     let facts = join_facts(once: spliced.names_bound_once(), reads: spliced.body.read_counts(empty_ordered_map@std/collections/ordered_map()),
-      addressed: spliced.body.addressed_names(empty_ordered_map@std/collections/ordered_map()));
+      addressed: spliced.body.address_names(empty_ordered_map@std/collections/ordered_map()));
     { let mut updated = spliced; updated.body = spliced.body.with_joins_waiting(facts); updated }
   }
 }
 
-pub fn with_chains_joined_once(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
-  self.with_program_layout(self.program_funcs().map(|f| f.with_joins_fused()), self.program_fields())
+pub fn join_chains_once(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_layout(self.program_funcs().map(|f| f.fuse_joins()), self.program_fields())
 }

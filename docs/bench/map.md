@@ -42,5 +42,5 @@ Recorded at `9d80a4c`. Re-run `qdx bench` to refresh.
 ## Notes
 
 - Compares the default hash `map[i64, i64]` (`std/collections/map`) against the persistent AVL tree `ordered_map[i64, i64]` (`std/collections/ordered_map`).
-- At 10,000 entries, `hash_insert` runs ~5× fewer instructions and uses ~3.4× less heap than `ordered_insert`.
+- At 10,000 entries, `hash_insert` runs ~5× fewer instructions and uses ~3.4× less heap than `insert_in_order`.
 - `hash_remove` starts from `hm.with_entry(n, 0)` so the loop receives a uniquely owned map and updates its buckets and slots in place.

@@ -16,7 +16,7 @@ Today, four tensions show up as the library grows beyond a handful of files:
 
 2. **The current prelude mechanism has structural quirks.**
    - `compiler/source/names.qdx` hardcodes `prelude_module = "std"`.
-   - `compiler/resolve/resolve.qdx` only sets `prelude_missed = true` in `value_resolved`, not `name_resolved` — so bare **types** and **traits** in `std/` cannot trigger prelude loading at all.
+   - `compiler/resolve/resolve.qdx` only sets `prelude_missed = true` in `value_resolved`, not `resolve_name` — so bare **types** and **traits** in `std/` cannot trigger prelude loading at all.
    - `compiler/check/check.qdx` (`named_for`) uses a speculative two-pass retry: if any bare value name misses on pass 1 (for example `print`), it discards the entire parse and name-resolution pass, loads all of `std/` root, and re-parses and re-resolves the whole program from scratch.
 
 3. **Traits and concrete algorithms have no clean non-crypto home.**
@@ -88,17 +88,17 @@ How it works in the compiler:
   - A program using `map` loads `std/collections/map` (and transitively `std/hash/...`, `core/hashed`, `core/compare`, `core/vec`) without loading `std/os/sys/fs`.
   - No `prelude_missed` ambient and no second parse/resolve pass in `compiler/check/check.qdx`.
 - **Primitive `impl` invariant:** primitive trait `impl`s (for integers, `bool`, `bytes`) live in the **trait's own module** (which QDX already does in `core/compare`, `core/hashed`, `core/shown`, `core/encoded`). That guarantees that whenever a module requires `hashed` or `equatable`, transitive loading automatically brings in all primitive `impl`s with no special-case "always load `core`" rule.
-- **Compiler-internal hooks (6 verified touchpoints):** the compiler only references 6 `core` names internally — `part` (`compiler/check/check.qdx`), `panic` & `appended` (`compiler/check/declare/entry.qdx`), `function` (`compiler/check/context/symbols.qdx`), `?` → `result`/`option` (`compiler/check/context/try.qdx`), operator/method lookup (`compiler/check/context/homes.qdx`, `compiler/check/func/infer/expressions.qdx`), and diagnostic name stripping (`compiler/source/names.qdx`). Each points to its specific `core/...` submodule rather than flat `"core"`.
-- **Resolution (`compiler/resolve`):** `bare_resolved` checks in order:
+- **Compiler-internal hooks (6 verified touchpoints):** the compiler only references 6 `core` names internally — `part` (`compiler/check/check.qdx`), `panic` & `append` (`compiler/check/declare/entry.qdx`), `function` (`compiler/check/context/symbols.qdx`), `?` → `result`/`option` (`compiler/check/context/try.qdx`), operator/method lookup (`compiler/check/context/homes.qdx`, `compiler/check/func/infer/expressions.qdx`), and diagnostic name stripping (`compiler/source/names.qdx`). Each points to its specific `core/...` submodule rather than flat `"core"`.
+- **Resolution (`compiler/resolve`):** `resolve_bare` checks in order:
   1. Current directory (`own`)
   2. Compiler builtins
-  3. Curated prelude (`prelude_module_of(name)`) — applied uniformly to **both** values (`value_resolved`) and types/traits (`name_resolved`).
+  3. Curated prelude (`prelude_module_of(name)`) — applied uniformly to **both** values (`value_resolved`) and types/traits (`resolve_name`).
 - **Local shadowing (accepted trade-off):** a local declaration in a program's directory still wins over any prelude name. Because token scanning happens before scoping, shadowing a prelude name (e.g. a local `let map = ...` or `fn print()`) will conservatively load that prelude module, and dead-code elimination drops it afterward. That is sound and much cheaper than a two-pass re-parse.
 - **No duplicate prelude names:** because the prelude is an explicit `name -> module` map, duplicate bare names are structurally impossible.
 
 ### 3. Hashing
 
-- `core/hashed` keeps `hasher` (`mixed`, `mixed_bytes`) and `hashed` (`hash[H: hasher]`) with zero algorithm choice.
+- `core/hashed` keeps `hasher` (`mix`, `mix_bytes`) and `hashed` (`hash[H: hasher]`) with zero algorithm choice.
 - `std/hash/` provides a fast, deterministic 64-bit non-cryptographic hasher implementing `hasher`, plus a one-shot helper (e.g. `hash64[T: hashed](value: T) -> u64` or `i64`):
   - **Deterministic (unseeded):** same keys always produce the same hash and bucket layout, preserving reproducible builds and deterministic benchmarks.
   - **Fast on `bytes` and integers:** processes 64-bit chunks / multiply-xor-rotate mixing rather than byte-by-byte crypto rounds.
@@ -179,9 +179,9 @@ Checking the rest of the library for the same "specialized/slow type owning a ba
 
 | Item | Current location | Target location & visibility |
 | --- | --- | --- |
-| `reported`, `difference`, `outcome`, `report_file`, `claim_differs`, `claim_untrue`, `stop_missed` | `core/report.qdx` (bare) | Move out of `core/` into **`std/test/`** (not bare; loaded only when compiling `test` blocks). |
+| `reported`, `difference`, `outcome`, `report_file`, `claim_differs`, `claim_untrue`, `no_stop` | `core/report.qdx` (bare) | Move out of `core/` into **`std/test/`** (not bare; loaded only when compiling `test` blocks). |
 | `simd`, `u32x8_from`, `i32x8_from`, `u64x4_from`, `i64x4_from` | `core/simd.qdx` (bare) | Move to **`core/simd/`** (not bare; called as `@core/simd`, matching `core/machine`). |
-| `note`, `note_value`, `has_note`, `note_of`, ..., `case_named` | `core/note.qdx`, `core/cases.qdx` (bare) | Merge into **`core/reflect/`** (not bare; called as `@core/reflect`, matching `docs/design/reflection.md`). |
+| `note`, `note_value`, `has_note`, `note_of`, ..., `find_case` | `core/note.qdx`, `core/cases.qdx` (bare) | Merge into **`core/reflect/`** (not bare; called as `@core/reflect`, matching `docs/design/reflection.md`). |
 | `print`, `print_error`, `put` | `std/output.qdx` (all bare) | Move into **`std/io/`** and delete flat `std/output.qdx`. Keep `print` and `print_error` bare in the prelude; `put` is explicit `put@std/io(...)`. |
 
 ## Open questions for review

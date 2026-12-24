@@ -201,7 +201,7 @@ A library function that cannot do what it was asked calls `panic`. These message
 | `unwrap on none` | `option.unwrap` |
 | `error: ...` | `main` returning `result[i64, E]` with `err`, showing the error |
 | `write failed` | `print` when writing to standard output fails |
-| `sliced: range is outside the vec` | `vec.sliced`, when `start` or `end` is outside `0..len` |
+| `slice: range is outside the vec` | `vec.slice`, when `start` or `end` is outside `0..len` |
 
 ```qdx
 fn main() -> i64 { "12a".parse().unwrap() }

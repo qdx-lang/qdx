@@ -46,9 +46,9 @@ None of these passes preclude a future C ABI: `extern "C"` / `#[repr(C)]` / `usi
    - For an unsigned number, a power of two is a shift, and its remainder an `and`. A signed one adds the divisor less one to a negative number first, since `/` rounds towards zero. Any other divisor is a multiplication by a reciprocal worked out while compiling and a shift, after Granlund and Montgomery (PLDI 1994).
    - *Target:* no `div` for a written divisor, with the same result for every value of each integer type.
 5. **`P10k`, small functions that branch, called from several places.**
-   - Inlining copies a function with several callers only when it neither branches nor calls. Clear code is made of small helpers that do branch, such as `moved_left` in `std/math/generic/number/f128.qdx`, so an `f128` addition makes 35 calls. That breaks Requirement 1.
+   - Inlining copies a function with several callers only when it neither branches nor calls. Clear code is made of small helpers that do branch, such as `move_left` in `std/math/generic/number/f128.qdx`, so an `f128` addition makes 35 calls. That breaks Requirement 1.
    - Copying every body under a size was measured on 30 November 2026 and was slower (`docs/content/internals/numbers.md`), so size alone is not the rule.
-   - Not designed yet. One rule to measure first is to copy a function where the numbers written in a call decide its branches, as `moved_left(58)` decides all three of its own, since only the arm that runs is left in the copy. It is best measured after step 3 of `O1`, which changes what a call that passes a record costs.
+   - Not designed yet. One rule to measure first is to copy a function where the numbers written in a call decide its branches, as `move_left(58)` decides all three of its own, since only the arm that runs is left in the copy. It is best measured after step 3 of `O1`, which changes what a call that passes a record costs.
    - *Target:* `f128` operations within reach of gcc's software `__float128`, listed in `floats.md`, with the library unchanged.
 
 ### Stage 2, qdx-specific passes beyond what C and Rust can do

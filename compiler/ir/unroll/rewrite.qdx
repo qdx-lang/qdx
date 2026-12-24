@@ -102,10 +102,10 @@ fn literal_atom(self: fixed, at: pos@compiler/source) -> option[atom@compiler/ir
 
 record got_parts { steps: list[step@compiler/ir/tree], placed: list[placed_atom@compiler/ir/tree] }
 
-fn prepended_reversed(self: list[step@compiler/ir/tree], onto: list[step@compiler/ir/tree]) -> list[step@compiler/ir/tree] {
+fn prepend_reverse(self: list[step@compiler/ir/tree], onto: list[step@compiler/ir/tree]) -> list[step@compiler/ir/tree] {
   match self {
     nil() => onto,
-    cons(head, tail) => tail.prepended_reversed(cons(head: head, tail: onto))
+    cons(head, tail) => tail.prepend_reverse(cons(head: head, tail: onto))
   }
 }
 
@@ -117,14 +117,14 @@ fn parts_made(self: list[placed_fixed], name: string, at: pos@compiler/source, d
         got_parts(steps: done.steps, placed: cons(head: placed_atom@compiler/ir/tree(slot: head.slot, place: head.place, value: a), tail: done.placed))),
       none() => {
         let part = name ++ part_mark ++ head.slot.to_text();
-        tail.parts_made(name, at, got_parts(steps: head.value.materialized(part, at).prepended_reversed(done.steps),
+        tail.parts_made(name, at, got_parts(steps: head.value.materialize(part, at).prepend_reverse(done.steps),
           placed: cons(head: placed_atom@compiler/ir/tree(slot: head.slot, place: head.place, value: atom@compiler/ir/tree(at: at, kind: a_var@compiler/ir/tree(name: part))), tail: done.placed)))
       }
     }
   }
 }
 
-fn materialized(self: fixed, name: string, at: pos@compiler/source) -> list[step@compiler/ir/tree] {
+fn materialize(self: fixed, name: string, at: pos@compiler/source) -> list[step@compiler/ir/tree] {
   match self {
     f_case(form, case_index, fields) => {
       let parts = fields.parts_made(name, at, got_parts(steps: [], placed: []));
@@ -137,11 +137,11 @@ fn materialized(self: fixed, name: string, at: pos@compiler/source) -> list[step
   }
 }
 
-fn binders_fixed(self: list[string], fields: list[placed_fixed], slot: i64, sc: scope) -> scope {
+fn fix_binders(self: list[string], fields: list[placed_fixed], slot: i64, sc: scope) -> scope {
   match self {
     nil() => sc,
-    cons(head, tail) => tail.binders_fixed(fields, slot + 1,
-      if head == ignored_field@compiler/source { sc } else { sc.with_fixed(head, fields.field_in_slot(slot)) })
+    cons(head, tail) => tail.fix_binders(fields, slot + 1,
+      if head == ignored_field@compiler/source { sc } else { sc.with_fact(head, fields.field_in_slot(slot)) })
   }
 }
 
@@ -153,7 +153,7 @@ fn binders_made(self: list[string], fields: list[placed_fixed], slot: i64, read:
       let rest = tail.binders_made(fields, slot + 1, read, at);
       if head == ignored_field@compiler/source or not read.contains(head) { rest } else {
         match fields.field_in_slot(slot) {
-          some(value) => value.materialized(head, at) ++ rest,
+          some(value) => value.materialize(head, at) ++ rest,
           none() => panic("a fixed case has fewer fields than its arm binds")
         }
       }
@@ -161,11 +161,11 @@ fn binders_made(self: list[string], fields: list[placed_fixed], slot: i64, read:
   }
 }
 
-fn spliced(self: got_simple) -> got_simple_value {
+fn splice(self: got_simple) -> got_simple_value {
   got_simple_value(scope: self.scope, before: self.steps, value: self.result)
 }
 
-fn wrapped(self: value@compiler/ir/tree, sc: scope, kind: value_kind@compiler/ir/tree) -> got_simple_value {
+fn wrap(self: value@compiler/ir/tree, sc: scope, kind: value_kind@compiler/ir/tree) -> got_simple_value {
   got_simple_value(scope: sc, before: [], value: value@compiler/ir/tree(at: self.at, kind: kind))
 }
 
@@ -175,13 +175,13 @@ fn kept_value(self: value@compiler/ir/tree, sc: scope) -> got_simple_value {
 
 fn chosen_arm(self: unrolling, sc: scope, active: list[active_unroll], matched: matched_arm,
   fields: list[placed_fixed]) -> got_simple_value {
-  let body = self.simplified_term(matched.binders.binders_fixed(fields, 0, sc), active, true, matched.body);
+  let body = self.simplify_term(matched.binders.fix_binders(fields, 0, sc), active, true, matched.body);
   let read = term@compiler/ir/tree(steps: body.steps, result: body.result).names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map());
   got_simple_value(scope: body.scope,
     before: matched.binders.binders_made(fields, 0, read, matched.body.result.at) ++ body.steps, value: body.result)
 }
 
-fn unfolded_call(self: unrolling, sc: scope, active: list[active_unroll], v: value@compiler/ir/tree, label: string,
+fn unfold_call(self: unrolling, sc: scope, active: list[active_unroll], v: value@compiler/ir/tree, label: string,
   args: list[atom@compiler/ir/tree]) -> got_simple_value {
   let chosen: option[i64] = match self.shrinking.value_of(label) {
     some(index) => match args.atom_at(index) {
@@ -202,25 +202,25 @@ fn unfolded_call(self: unrolling, sc: scope, active: list[active_unroll], v: val
       some(f) => {
         let suffix = unroll_mark ++ fresh_unroll_id().to_text();
         let bindings = f.params.param_bindings@compiler/ir/tree(args, suffix, [], empty_ordered_map@std/collections/ordered_map(), []);
-        let body = f.body.renamed@compiler/ir/tree(bindings.renames, suffix, true);
+        let body = f.body.rename@compiler/ir/tree(bindings.renames, suffix, true);
         let copy = term@compiler/ir/tree(steps: bindings.steps ++ body.steps, result: body.result);
-        let inner = scope(env: sc.env, escaped: copy.escaped(sc.escaped),
+        let inner = scope(env: sc.env, escaped: copy.escape(sc.escaped),
           rebound: copy.bound_twice(binds_seen(seen: empty_ordered_map@std/collections/ordered_map(), twice: sc.rebound)).twice);
         unroll_unfolded = true;
-        self.simplified_term(inner, cons(head: active_unroll(label: label, size: size), tail: active), true,
-          copy).spliced()
+        self.simplify_term(inner, cons(head: active_unroll(label: label, size: size), tail: active), true,
+          copy).splice()
       }
     }
   }
 }
 
-fn simplified_arms(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool,
+fn simplify_arms(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool,
   arms: list[ir_arm@compiler/ir/tree], done: list[ir_arm@compiler/ir/tree]) -> list[ir_arm@compiler/ir/tree] {
   match arms {
     nil() => done.reverse(),
     cons(head, tail) => {
-      let body = self.simplified_term(sc.shadowed_by(head.bound_names()), active, in_copy, head.body);
-      self.simplified_arms(sc, active, in_copy, tail,
+      let body = self.simplify_term(sc.shadow_by(head.bound_names()), active, in_copy, head.body);
+      self.simplify_arms(sc, active, in_copy, tail,
         cons(head: ir_arm@compiler/ir/tree(cases: head.cases,
           body: term@compiler/ir/tree(steps: body.steps, result: body.result)), tail: done))
     }
@@ -229,11 +229,11 @@ fn simplified_arms(self: unrolling, sc: scope, active: list[active_unroll], in_c
 
 fn switch_kept(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
   scrutinee: atom@compiler/ir/tree, arms: list[ir_arm@compiler/ir/tree]) -> got_simple_value {
-  let a = self.simplified_arms(sc, active, in_copy, arms, []);
-  v.wrapped(sc, v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: a))
+  let a = self.simplify_arms(sc, active, in_copy, arms, []);
+  v.wrap(sc, v_switch@compiler/ir/tree(scrutinee: scrutinee, arms: a))
 }
 
-fn simplified_switch(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
+fn simplify_switch(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
   scrutinee: atom@compiler/ir/tree, arms: list[ir_arm@compiler/ir/tree]) -> got_simple_value {
   let given: option[fixed] = if in_copy { scrutinee.fixed_atom(sc.env) } else { none() };
   match given {
@@ -249,11 +249,11 @@ fn simplified_switch(self: unrolling, sc: scope, active: list[active_unroll], in
   }
 }
 
-fn simplified_if(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
+fn simplify_if(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
   cond: atom@compiler/ir/tree, then_term: term@compiler/ir/tree, else_term: term@compiler/ir/tree) -> got_simple_value {
   match cond.kind {
     a_bool(truth) => if in_copy {
-      self.simplified_term(sc, active, true, if truth { then_term } else { else_term }).spliced()
+      self.simplify_term(sc, active, true, if truth { then_term } else { else_term }).splice()
     } else { self.if_kept(sc, active, in_copy, v, cond, then_term, else_term) },
     a_int(_) | a_bytes(_) | a_fn(_) | a_var(_) =>
       self.if_kept(sc, active, in_copy, v, cond, then_term, else_term)
@@ -262,30 +262,30 @@ fn simplified_if(self: unrolling, sc: scope, active: list[active_unroll], in_cop
 
 fn if_kept(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, v: value@compiler/ir/tree,
   cond: atom@compiler/ir/tree, then_term: term@compiler/ir/tree, else_term: term@compiler/ir/tree) -> got_simple_value {
-  let t = self.simplified_term(sc, active, in_copy, then_term);
-  let e = self.simplified_term(sc, active, in_copy, else_term);
-  v.wrapped(sc, v_if@compiler/ir/tree(cond: cond, then_term: term@compiler/ir/tree(steps: t.steps, result: t.result),
+  let t = self.simplify_term(sc, active, in_copy, then_term);
+  let e = self.simplify_term(sc, active, in_copy, else_term);
+  v.wrap(sc, v_if@compiler/ir/tree(cond: cond, then_term: term@compiler/ir/tree(steps: t.steps, result: t.result),
     else_term: term@compiler/ir/tree(steps: e.steps, result: e.result)))
 }
 
-fn simplified_value(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, original: value@compiler/ir/tree)
+fn simplify_value(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, original: value@compiler/ir/tree)
   -> got_simple_value {
   let v = if in_copy { original.with_scalars(sc.env) } else { original };
   match v.kind {
-    v_call(name, type_args, args) => self.unfolded_call(sc, active, v, name.call_label@compiler/ir/tree(type_args), args),
-    v_switch(scrutinee, arms) => self.simplified_switch(sc, active, in_copy, v, scrutinee, arms),
-    v_if(cond, then_term, else_term) => self.simplified_if(sc, active, in_copy, v, cond, then_term, else_term),
+    v_call(name, type_args, args) => self.unfold_call(sc, active, v, name.call_label@compiler/ir/tree(type_args), args),
+    v_switch(scrutinee, arms) => self.simplify_switch(sc, active, in_copy, v, scrutinee, arms),
+    v_if(cond, then_term, else_term) => self.simplify_if(sc, active, in_copy, v, cond, then_term, else_term),
     v_block(body) => {
-      let b = self.simplified_term(sc, active, in_copy, body);
-      v.wrapped(sc, v_block@compiler/ir/tree(body: term@compiler/ir/tree(steps: b.steps, result: b.result)))
+      let b = self.simplify_term(sc, active, in_copy, body);
+      v.wrap(sc, v_block@compiler/ir/tree(body: term@compiler/ir/tree(steps: b.steps, result: b.result)))
     },
     v_region(body, kept, loose) => {
-      let b = self.simplified_term(sc, active, in_copy, body);
-      v.wrapped(sc, v_region@compiler/ir/tree(body: term@compiler/ir/tree(steps: b.steps, result: b.result), kept: kept, loose: loose))
+      let b = self.simplify_term(sc, active, in_copy, body);
+      v.wrap(sc, v_region@compiler/ir/tree(body: term@compiler/ir/tree(steps: b.steps, result: b.result), kept: kept, loose: loose))
     },
     v_short(op, left, right) => {
-      let r = self.simplified_term(sc, active, in_copy, right);
-      v.wrapped(sc, v_short@compiler/ir/tree(op: op, left: left, right: term@compiler/ir/tree(steps: r.steps, result: r.result)))
+      let r = self.simplify_term(sc, active, in_copy, right);
+      v.wrap(sc, v_short@compiler/ir/tree(op: op, left: left, right: term@compiler/ir/tree(steps: r.steps, result: r.result)))
     },
     v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_compare(..)
       | v_call_indirect(..) | v_builtin(..) | v_make(..) | v_get(..) =>
@@ -293,28 +293,28 @@ fn simplified_value(self: unrolling, sc: scope, active: list[active_unroll], in_
   }
 }
 
-fn simplified_steps(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool,
+fn simplify_steps(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool,
   steps: list[step@compiler/ir/tree], done: list[step@compiler/ir/tree], result: value@compiler/ir/tree) -> got_simple {
   match steps {
     nil() => {
-      let r = self.simplified_value(sc, active, in_copy, result);
+      let r = self.simplify_value(sc, active, in_copy, result);
       got_simple(scope: r.scope, steps: (r.before.reverse() ++ done).reverse(), result: r.value)
     },
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
-        let r = self.simplified_value(sc, active, in_copy, bound);
-        self.simplified_steps(r.scope.bound_in(name, r.value), active, in_copy, tail,
+        let r = self.simplify_value(sc, active, in_copy, bound);
+        self.simplify_steps(r.scope.bound_in(name, r.value), active, in_copy, tail,
           cons(head: st_let@compiler/ir/tree(name: name, made: made, value: r.value), tail: r.before.reverse() ++ done),
           result)
       },
       st_run(ran) => {
-        let r = self.simplified_value(sc, active, in_copy, ran);
-        self.simplified_steps(r.scope, active, in_copy, tail,
+        let r = self.simplify_value(sc, active, in_copy, ran);
+        self.simplify_steps(r.scope, active, in_copy, tail,
           cons(head: st_run@compiler/ir/tree(value: r.value), tail: r.before.reverse() ++ done), result)
       },
       st_fields(names, vectors, bound) => {
-        let r = self.simplified_value(sc, active, in_copy, bound);
-        self.simplified_steps(r.scope.shadowed_by(names), active, in_copy, tail,
+        let r = self.simplify_value(sc, active, in_copy, bound);
+        self.simplify_steps(r.scope.shadow_by(names), active, in_copy, tail,
           cons(head: st_fields@compiler/ir/tree(names: names, vectors: vectors, value: r.value), tail: r.before.reverse() ++ done),
           result)
       }
@@ -322,9 +322,9 @@ fn simplified_steps(self: unrolling, sc: scope, active: list[active_unroll], in_
   }
 }
 
-fn simplified_term(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, t: term@compiler/ir/tree)
+fn simplify_term(self: unrolling, sc: scope, active: list[active_unroll], in_copy: bool, t: term@compiler/ir/tree)
   -> got_simple {
-  self.simplified_steps(sc, active, in_copy, t.steps, [], t.result)
+  self.simplify_steps(sc, active, in_copy, t.steps, [], t.result)
 }
 
 fn fixed_arg_at(self: unrolling, sc: scope, own: string, label: string, args: list[atom@compiler/ir/tree]) -> bool {
@@ -355,11 +355,11 @@ fn fixed_call(self: term@compiler/ir/tree, u: unrolling, sc: scope, own: string)
 fn fixed_call_before(self: list[step@compiler/ir/tree], u: unrolling, sc: scope, own: string, result: value@compiler/ir/tree) -> bool {
   match self {
     nil() => result.fixed_call(u, sc, own),
-    cons(head, tail) => head.fixed_call(u, sc, own) or tail.fixed_call_before(u, sc.entered(head), own, result)
+    cons(head, tail) => head.fixed_call(u, sc, own) or tail.fixed_call_before(u, sc.enter(head), own, result)
   }
 }
 
-fn fixed_call(self: ir_arm@compiler/ir/tree, u: unrolling, sc: scope, own: string) -> bool { self.body.fixed_call(u, sc.armed(self), own) }
+fn fixed_call(self: ir_arm@compiler/ir/tree, u: unrolling, sc: scope, own: string) -> bool { self.body.fixed_call(u, sc.enter_arm(self), own) }
 
 fn fixed_call(self: value@compiler/ir/tree, u: unrolling, sc: scope, own: string) -> bool {
   match self.kind {
@@ -368,26 +368,26 @@ fn fixed_call(self: value@compiler/ir/tree, u: unrolling, sc: scope, own: string
   }
 }
 
-fn unrolled_func(self: unrolling, f: func_calls, params: ordered_map@std/collections/ordered_map[string, list[option[fixed]]]) -> option[ir_func@compiler/ir/tree] {
+fn unroll_func(self: unrolling, f: func_calls, params: ordered_map@std/collections/ordered_map[string, list[option[fixed]]]) -> option[ir_func@compiler/ir/tree] {
   if not f.could_unroll(self.shrinking, self.possible) { none() } else {
     let start = f.func.start_scope(params);
     if not f.func.body.fixed_call(self, start, f.func.name) { none() } else {
       let (body, unfolded) = with mut unroll_next = 0, mut unroll_unfolded = false {
-        let simplified = self.simplified_term(start, [active_unroll(label: f.func.name, size: 0)], false, f.func.body);
+        let simplified = self.simplify_term(start, [active_unroll(label: f.func.name, size: 0)], false, f.func.body);
         (term@compiler/ir/tree(steps: simplified.steps, result: simplified.result), unroll_unfolded)
       };
       if unfolded {
-        some(value: { let mut updated = f.func; updated.body = body.cleaned(); updated })
+        some(value: { let mut updated = f.func; updated.body = body.clean(); updated })
       } else { none() }
     }
   }
 }
 
-fn reads_counted(self, counts: ordered_map@std/collections/ordered_map[string, i64]) -> ordered_map@std/collections/ordered_map[string, i64] derived {
-  self.fold_fields(counts, |s, field| { if type_holds[field.type, atom@compiler/ir/tree]() { field.value.reads_counted(s) } else { s } })
+fn count_reads(self, counts: ordered_map@std/collections/ordered_map[string, i64]) -> ordered_map@std/collections/ordered_map[string, i64] derived {
+  self.fold_fields(counts, |s, field| { if type_holds[field.type, atom@compiler/ir/tree]() { field.value.count_reads(s) } else { s } })
 }
 
-fn reads_counted(self: atom@compiler/ir/tree, counts: ordered_map@std/collections/ordered_map[string, i64]) -> ordered_map@std/collections/ordered_map[string, i64] {
+fn count_reads(self: atom@compiler/ir/tree, counts: ordered_map@std/collections/ordered_map[string, i64]) -> ordered_map@std/collections/ordered_map[string, i64] {
   match self.var_name() {
     some(name) => counts.with_entry(name, match counts.value_of(name) {
       some(old) => old + 1,
@@ -397,12 +397,12 @@ fn reads_counted(self: atom@compiler/ir/tree, counts: ordered_map@std/collection
   }
 }
 
-fn dead_dropped(self) -> self derived {
-  self.map_fields(|field| if type_holds[field.type, term@compiler/ir/tree]() { field.value.dead_dropped() } else { field.value })
+fn drop_dead(self) -> self derived {
+  self.map_fields(|field| if type_holds[field.type, term@compiler/ir/tree]() { field.value.drop_dead() } else { field.value })
 }
 
-fn dead_dropped(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
-  let result = self.result.dead_dropped();
+fn drop_dead(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
+  let result = self.result.drop_dead();
   term@compiler/ir/tree(steps: self.steps.reverse().live_steps_kept(result.names_read@compiler/ir/tree(empty_ordered_map@std/collections/ordered_map()), []), result: result)
 }
 
@@ -411,55 +411,55 @@ fn live_steps_kept(self: list[step@compiler/ir/tree], used: ordered_map@std/coll
     nil() => kept,
     cons(head, tail) => match head {
       st_let(name, made, bound) => {
-        let inner = bound.dead_dropped();
+        let inner = bound.drop_dead();
         if inner.is_pure() and not used.contains(name) { tail.live_steps_kept(used, kept) }
         else {
           tail.live_steps_kept(inner.names_read@compiler/ir/tree(used), cons(head: st_let@compiler/ir/tree(name: name, made: made, value: inner), tail: kept))
         }
       },
       st_run(ran) => {
-        let inner = ran.dead_dropped();
+        let inner = ran.drop_dead();
         tail.live_steps_kept(inner.names_read@compiler/ir/tree(used), cons(head: st_run@compiler/ir/tree(value: inner), tail: kept))
       },
       st_fields(names, vectors, bound) => {
-        let inner = bound.dead_dropped();
+        let inner = bound.drop_dead();
         tail.live_steps_kept(inner.names_read@compiler/ir/tree(used), cons(head: st_fields@compiler/ir/tree(names: names, vectors: vectors, value: inner), tail: kept))
       }
     }
   }
 }
 
-fn shared_unmade(self, counts: ordered_map@std/collections/ordered_map[string, i64]) -> self derived {
+fn share_unmade(self, counts: ordered_map@std/collections/ordered_map[string, i64]) -> self derived {
   let rebuilt = self.map_fields_with(counts, |state, field| {
-    part(value: if type_holds[field.type, step@compiler/ir/tree]() { field.value.shared_unmade(state) } else { field.value }, state: state)
+    part(value: if type_holds[field.type, step@compiler/ir/tree]() { field.value.share_unmade(state) } else { field.value }, state: state)
   });
   rebuilt.value
 }
 
-fn shared_unmade(self: step@compiler/ir/tree, counts: ordered_map@std/collections/ordered_map[string, i64]) -> step@compiler/ir/tree {
+fn share_unmade(self: step@compiler/ir/tree, counts: ordered_map@std/collections/ordered_map[string, i64]) -> step@compiler/ir/tree {
   match self {
     st_let(name, made, bound) => st_let@compiler/ir/tree(name: name,
       made: made and match counts.value_of(name) {
         some(reads) => reads <= 1,
         none() => true
-      }, value: bound.shared_unmade(counts)),
-    others => derived self.shared_unmade(counts)
+      }, value: bound.share_unmade(counts)),
+    others => derived self.share_unmade(counts)
   }
 }
 
-fn cleaned(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
-  let live = self.dead_dropped();
-  live.shared_unmade(live.reads_counted(empty_ordered_map@std/collections/ordered_map()))
+fn clean(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
+  let live = self.drop_dead();
+  live.share_unmade(live.count_reads(empty_ordered_map@std/collections/ordered_map()))
 }
 
 record got_unrolled { funcs: list[ir_func@compiler/ir/tree], changed: bool }
 
-fn unrolled_funcs(self: unrolling, funcs: list[func_calls], params: ordered_map@std/collections/ordered_map[string, list[option[fixed]]]) -> got_unrolled {
+fn unroll_funcs(self: unrolling, funcs: list[func_calls], params: ordered_map@std/collections/ordered_map[string, list[option[fixed]]]) -> got_unrolled {
   match funcs {
     nil() => got_unrolled(funcs: [], changed: false),
     cons(head, tail) => {
-      let rest = self.unrolled_funcs(tail, params);
-      match region { self.unrolled_func(head, params) } {
+      let rest = self.unroll_funcs(tail, params);
+      match region { self.unroll_func(head, params) } {
         some(f) => got_unrolled(funcs: cons(head: f, tail: rest.funcs), changed: true),
         none() => got_unrolled(funcs: cons(head: head.func, tail: rest.funcs), changed: rest.changed)
       }

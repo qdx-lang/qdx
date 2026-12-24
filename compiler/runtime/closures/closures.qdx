@@ -30,23 +30,23 @@ pub fn fn_desc_part(name: string, entry: destination@compiler/destination, block
   }
 }
 
-pub fn pushed_from(base: i64, disp: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn push_from(base: i64, disp: i64) -> code@compiler/x86[destination@compiler/destination] {
   let rex = if base.is_extended@compiler/x86() { rex_extends_only_rm@compiler/x86.byte() } else { "" };
   let sib = if (base & register_low_bits@compiler/x86) == stack_pointer_low_bits@compiler/x86 { sib_base_only@compiler/x86.byte() } else { "" };
   (rex ++ push_rm@compiler/x86 ++ u8(rm_frame_base@compiler/x86 | push_rm_reg_bits | (base & register_low_bits@compiler/x86)).byte() ++ sib ++ disp.imm32@compiler/x86()).raw@compiler/x86()
 }
 
-pub fn shared_prefix(self: list[i64], other: list[i64]) -> i64 {
+pub fn find_common_prefix(self: list[i64], other: list[i64]) -> i64 {
   match self {
     nil() => 0,
     cons(head, tail) => match other {
       nil() => 0,
-      cons(first, later) => if head == first { 1 + tail.shared_prefix(later) } else { 0 }
+      cons(first, later) => if head == first { 1 + tail.find_common_prefix(later) } else { 0 }
     }
   }
 }
 
-pub fn shared_register_count() -> i64 { argument_registers@compiler/places().shared_prefix(indirect_argument_registers@compiler/places()) }
+pub fn count_common_registers() -> i64 { argument_registers@compiler/places().find_common_prefix(indirect_argument_registers@compiler/places()) }
 
 pub record ymm_capture { register: i64, disp: i64 }
 
@@ -54,10 +54,10 @@ pub record closure_shape { explicit: i64, total: i64, capture_disps: list[i64], 
 
 pub fn capture_disp(self: closure_shape, position: i64) -> i64 { self.capture_disps.int_at@compiler/places(position - self.explicit) }
 
-fn counted(self: list[bool], wanted: bool) -> i64 {
+fn count(self: list[bool], wanted: bool) -> i64 {
   match self {
     nil() => 0,
-    cons(head, tail) => (if head == wanted { 1 } else { 0 }) + tail.counted(wanted)
+    cons(head, tail) => (if head == wanted { 1 } else { 0 }) + tail.count(wanted)
   }
 }
 
@@ -86,21 +86,21 @@ fn vector_captures(flags: list[bool], layout: block_layout@compiler/check/checke
 }
 
 pub fn closure_shape_of(explicit_ymm: list[bool], capture_ymm: list[bool], layout: block_layout@compiler/check/checked) -> closure_shape {
-  let explicit = explicit_ymm.counted(false);
-  closure_shape(explicit: explicit, total: explicit + capture_ymm.counted(false),
+  let explicit = explicit_ymm.count(false);
+  closure_shape(explicit: explicit, total: explicit + capture_ymm.count(false),
     capture_disps: word_capture_disps(capture_ymm, layout, 0),
-    ymm_captures: vector_captures(capture_ymm, layout, 0, explicit_ymm.counted(true)))
+    ymm_captures: vector_captures(capture_ymm, layout, 0, explicit_ymm.count(true)))
 }
 
-fn vector_captures_loaded(self: list[ymm_capture]) -> code@compiler/x86[destination@compiler/destination] {
+fn load_vector_captures(self: list[ymm_capture]) -> code@compiler/x86[destination@compiler/destination] {
   match self {
     nil() => c_empty(),
     cons(head, tail) => vmovdqu_load_mem@compiler/x86[destination@compiler/destination](head.register, register_rax@compiler/x86, head.disp)
-      .seq(tail.vector_captures_loaded())
+      .seq(tail.load_vector_captures())
   }
 }
 
-pub fn word_count(self: list[bool]) -> i64 { self.counted(false) }
+pub fn word_count(self: list[bool]) -> i64 { self.count(false) }
 
 pub fn register_at(self: list[i64], position: i64) -> i64 {
   match self {
@@ -110,45 +110,45 @@ pub fn register_at(self: list[i64], position: i64) -> i64 {
 }
 
 pub fn captures_into_low(self: closure_shape, position: i64) -> code@compiler/x86[destination@compiler/destination] {
-  if position >= self.total or position >= shared_register_count() { c_empty() }
+  if position >= self.total or position >= count_common_registers() { c_empty() }
   else if position < self.explicit { self.captures_into_low(position + 1) }
   else {
-    loaded@compiler/x86(argument_registers@compiler/places().register_at(position), register_rax@compiler/x86, self.capture_disp(position))
+    load@compiler/x86(argument_registers@compiler/places().register_at(position), register_rax@compiler/x86, self.capture_disp(position))
       .seq(self.captures_into_low(position + 1))
   }
 }
 
-pub fn pushed_source(self: closure_shape, position: i64) -> code@compiler/x86[destination@compiler/destination] {
-  if position >= self.explicit { pushed_from(register_rax@compiler/x86, self.capture_disp(position)) }
+pub fn push_source(self: closure_shape, position: i64) -> code@compiler/x86[destination@compiler/destination] {
+  if position >= self.explicit { push_from(register_rax@compiler/x86, self.capture_disp(position)) }
   else if position < indirect_register_count@compiler/places() { push_register@compiler/x86(indirect_argument_registers@compiler/places().register_at(position)) }
   else { push_from_rbp@compiler/x86(word * (saved_words_above_frame_base@compiler/places + self.explicit - 1 - position)) }
 }
 
-pub fn sources_pushed(self: closure_shape, from: i64, to: i64) -> code@compiler/x86[destination@compiler/destination] {
-  if from >= to { c_empty() } else { self.pushed_source(from).seq(self.sources_pushed(from + 1, to)) }
+pub fn push_sources(self: closure_shape, from: i64, to: i64) -> code@compiler/x86[destination@compiler/destination] {
+  if from >= to { c_empty() } else { self.push_source(from).seq(self.push_sources(from + 1, to)) }
 }
 
-pub fn registers_popped(from: i64, to: i64) -> code@compiler/x86[destination@compiler/destination] {
-  if to <= from { c_empty() } else { pop_register@compiler/x86(argument_registers@compiler/places().register_at(to - 1)).seq(registers_popped(from, to - 1)) }
+pub fn pop_registers(from: i64, to: i64) -> code@compiler/x86[destination@compiler/destination] {
+  if to <= from { c_empty() } else { pop_register@compiler/x86(argument_registers@compiler/places().register_at(to - 1)).seq(pop_registers(from, to - 1)) }
 }
 
 pub fn closure_entry_code(name: string, shape: closure_shape) -> code@compiler/x86[destination@compiler/destination] {
   let in_registers = shape.total.smaller@compiler/places(register_count@compiler/places());
-  let moved_high = shape.sources_pushed(shared_register_count(), in_registers)
-    .seq(registers_popped(shared_register_count(), in_registers));
-  let vectors = shape.ymm_captures.vector_captures_loaded();
+  let moved_high = shape.push_sources(count_common_registers(), in_registers)
+    .seq(pop_registers(count_common_registers(), in_registers));
+  let vectors = shape.ymm_captures.load_vector_captures();
   if shape.total <= register_count@compiler/places() and shape.explicit <= indirect_register_count@compiler/places() {
     vectors.seq4(shape.captures_into_low(0), moved_high, c_branch(condition: jump_opcode@compiler/x86, to: to_function(name: name)))
   } else {
-    vectors.seq(prologue@compiler/places()).seq7(shape.captures_into_low(0), shape.sources_pushed(register_count@compiler/places(), shape.total), moved_high,
+    vectors.seq(prologue@compiler/places()).seq7(shape.captures_into_low(0), shape.push_sources(register_count@compiler/places(), shape.total), moved_high,
       c_call(to: to_function(name: name)), mov_rsp_rbp@compiler/x86(), pop_rbp@compiler/x86())
       .seq(ret_removing_words@compiler/places((shape.explicit - indirect_register_count@compiler/places()).larger@compiler/places(0)))
   }
 }
 
-pub fn shifted_bridge_slots(k: i64, shift: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn shift_bridge_slots(k: i64, shift: i64) -> code@compiler/x86[destination@compiler/destination] {
   if k < 0 { c_empty() } else {
-    push_from_rbp@compiler/x86(word * k).seq3(pop_to_rbp@compiler/x86(word * (k + shift)), shifted_bridge_slots(k - 1, shift))
+    push_from_rbp@compiler/x86(word * k).seq3(pop_to_rbp@compiler/x86(word * (k + shift)), shift_bridge_slots(k - 1, shift))
   }
 }
 
@@ -165,7 +165,7 @@ pub fn indirect_bridge_code(name: string, count: i64) -> code@compiler/x86[desti
       mov_registers@compiler/x86(register_rcx@compiler/x86, register_rbx@compiler/x86),
       mov_registers@compiler/x86(register_r11@compiler/x86, register_r12@compiler/x86),
       mov_register_from_frame@compiler/x86(register_rbx@compiler/x86, word * 2),
-      shifted_bridge_slots(1, 1),
+      shift_bridge_slots(1, 1),
       add_rsp_imm8@compiler/x86(word).seq3(pop_rbp@compiler/x86(), jump))
   } else {
     prologue@compiler/places().seq7(
@@ -174,7 +174,7 @@ pub fn indirect_bridge_code(name: string, count: i64) -> code@compiler/x86[desti
       mov_registers@compiler/x86(register_r11@compiler/x86, register_r12@compiler/x86),
       mov_register_from_frame@compiler/x86(register_rbx@compiler/x86, word * (count - 8))
         .seq(mov_register_from_frame@compiler/x86(register_r12@compiler/x86, word * (count - 9))),
-      shifted_bridge_slots(count - 10, 2),
+      shift_bridge_slots(count - 10, 2),
       add_rsp_imm8@compiler/x86(2 * word).seq3(pop_rbp@compiler/x86(), jump))
   }
 }

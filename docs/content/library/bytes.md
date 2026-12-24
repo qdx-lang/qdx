@@ -129,8 +129,8 @@ The mathematical functions, from `exp` to `atanh` below, are for `f16`, `bf16`, 
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `a.plus(b)`, `a.minus(b)`, `a.times(b)`, `a.divided_by(b)` | `f128` | `a + b`, `a - b`, `a * b` and `a / b`. | About 900 to 1,000 instructions for the first three and 1,400 for a division. |
-| `x.square_root()`, `x.negated()` | `f128` | The square root of `x`, which stops below zero, and `-x`. | About 1,000 instructions, and two. |
+| `a.plus(b)`, `a.minus(b)`, `a.times(b)`, `a.divide_by(b)` | `f128` | `a + b`, `a - b`, `a * b` and `a / b`. | About 900 to 1,000 instructions for the first three and 1,400 for a division. |
+| `x.square_root()`, `x.negate()` | `f128` | The square root of `x`, which stops below zero, and `-x`. | About 1,000 instructions, and two. |
 | `a.size_against(b)` | `i64` | -1, 0 or 1 as `a` is below, equal to or above `b`. | About 230 instructions. |
 | `f128_of(value: T)`, `f128_to[T](value: f128)` | `f128`, `T` | The conversions that `f128(x)` and `T(x)` call, for any number type `T`. | As the operations. |
 | `quad_from_bits(bits: natural)` | `option[f128]` | The `f128` with those 128 bits, or `none()` for an infinity or a NaN. | A comparison. |
@@ -179,5 +179,5 @@ Arbitrary-precision whole numbers (`natural`) in `std/math/generic/natural/`, an
 | `n.word_at(index: i64)` | `u64` | The 64 bits from bit `64 * index` up, so `word_at(0)` is `low_word()`. |
 | `n.plus(other)`, `n.minus(smaller)`, `n.size_against(other)` | `natural`, `natural`, `i64` | Addition, subtraction (`n >= smaller`), and three-way comparison. |
 | `n.times(factor)`, `n.times_plus(factor, plus)`, `n.times_power_of_ten(power)`, `n.times_power_of_two(power)` | `natural` | Scaling by a `u64` or by powers of 10 or 2. |
-| `n.product(other)`, `n.divided_by(divisor: u64)`, `n.without_low_bits(count: i64)` | `natural` | The product of two naturals, the whole part of a quotient, and the value without its lowest `count` bits. |
+| `n.product(other)`, `n.divide_by(divisor: u64)`, `n.without_low_bits(count: i64)` | `natural` | The product of two naturals, the whole part of a quotient, and the value without its lowest `count` bits. |
 | `x.layout()`, `l.exponent_past_largest()`, `l.smallest_unit()`, `l.infinity_bits()` | `float_layout`, `i64`, `i64`, `natural` | Precision, exponent range and infinity bit pattern for `f16`, `bf16`, `f32`, `f64` and `f128`. |

@@ -70,15 +70,15 @@ Positions count bytes, as in Go and Rust, so `len` and `slice` need no walk thro
 
 ### Working with text
 
-`starts_at`, `ends_with`, `contains`, `lines`, `quoted` and `parse` move to `string`, and `join` serves a list of either type. These are new:
+`starts_at`, `ends_with`, `contains`, `lines`, `quote` and `parse` move to `string`, and `join` serves a list of either type. These are new:
 
 | Function | Result | Meaning |
 | --- | --- | --- |
 | `s.starts_with(start)` | `bool` | Whether `s` starts with `start`. |
 | `s.index_of(part, from)` | `option[i64]` | The first position of `part` at or after `from`. |
 | `s.split(separator)` | `list[string]` | The pieces between separators. |
-| `s.trimmed()` | `string` | `s` without ASCII white space at its ends. |
-| `s.replaced(old, new)` | `string` | `s` with every `old` changed to `new`. |
+| `s.trim()` | `string` | `s` without ASCII white space at its ends. |
+| `s.replace(old, new)` | `string` | `s` with every `old` changed to `new`. |
 | `s.ascii_lower()`, `s.ascii_upper()` | `string` | `s` with the case of ASCII letters changed. |
 
 A match of one valid string inside another always starts and ends between characters, so these need no checks of their own.

@@ -13,7 +13,7 @@ fn main() -> i64 { 1 + true }
 right operand must be an integer type but is bool
 ```
 
-An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison the machine makes takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `appended`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'appended', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
+An operator was given the wrong type, on its left or right side. Arithmetic takes two integers or two floats of one type (or two SIMD vectors of one type for `+`, `-`, and 16-/32-bit `*`), so `1.5 + 1` is refused and written `1.5 + 1.0`. An operator floats do not have, as in `1.5 % 1.0`, says `values of type 'f64' do not support '%'`. A comparison the machine makes takes two values of one type, and its right side must have the type of its left. `and` and `or` take `bool`. `++` takes two `bytes` or two `string`s, and on any other type it calls that type's `append`, as two lists or `vec`s of one type have. With a left side that has neither, it says `left operand of '++' must be a string, bytes or a type with 'append', but is ...`. Where one of `string` and `bytes` is needed and the other is given, the message ends with the conversion to write.
 
 ## operand of 'not' or '-' must be ...
 
@@ -319,14 +319,14 @@ Otherwise `s.area` and `s.area()` would both be written for one `square` and mea
 ## ... is found by the type of the value before the dot, so it takes no address
 
 ```qdx
-fn main() -> i64 { sha256_start@std/crypto/sha256().finished@std/crypto/sha256().len() }
+fn main() -> i64 { sha256_start@std/crypto/sha256().finish@std/crypto/sha256().len() }
 ```
 
 ```error
-'finished' is found by the type of the value before the dot, so it takes no address, as in value.finished()
+'finish' is found by the type of the value before the dot, so it takes no address, as in value.finish()
 ```
 
-A dot call looks first in the directory that declares the type of its value, and `digest` is declared in `std/crypto/sha256`, so `finished` is already found there. Write `sha256_start@std/crypto/sha256().finished()`. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
+A dot call looks first in the directory that declares the type of its value, and `digest` is declared in `std/crypto/sha256`, so `finish` is already found there. Write `sha256_start@std/crypto/sha256().finish()`. See [calls with `self`]({{< relref "/language/functions#calls-with-self" >}}).
 
 ## the value before ... takes its type from this call
 

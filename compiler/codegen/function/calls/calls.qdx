@@ -40,11 +40,11 @@ pub fn target_of(self: list[i64], index: i64) -> spot {
   else { at_slot(disp: self.int_at@compiler/places(index)) }
 }
 
-pub fn planned_tail(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], disps: list[i64], args: list[atom@compiler/ir/tree], index: i64) -> tail_moves {
+pub fn plan_tail(self: ordered_map@std/collections/ordered_map[string, place@compiler/places], disps: list[i64], args: list[atom@compiler/ir/tree], index: i64) -> tail_moves {
   match args {
     nil() => tail_moves(moves: [], fixed: [], direct: true),
     cons(head, later) => {
-      let rest = self.planned_tail(disps, later, index + 1);
+      let rest = self.plan_tail(disps, later, index + 1);
       let target = disps.target_of(index);
       match self.spot_of(head) {
         some(source) => if source == target { rest }
@@ -57,7 +57,7 @@ pub fn planned_tail(self: ordered_map@std/collections/ordered_map[string, place@
   }
 }
 
-pub fn spot_moved(target: spot, source: spot) -> code@compiler/x86[destination@compiler/destination] {
+pub fn move_spot(target: spot, source: spot) -> code@compiler/x86[destination@compiler/destination] {
   match target {
     at_register(t) => match source {
       at_register(s) => mov_registers@compiler/x86(t, s),
@@ -70,13 +70,13 @@ pub fn spot_moved(target: spot, source: spot) -> code@compiler/x86[destination@c
   }
 }
 
-pub fn slot_stored(depth: i64, number: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn store_slot(depth: i64, number: i64) -> code@compiler/x86[destination@compiler/destination] {
   mov_frame_from_register@compiler/x86(local_disp@compiler/places(depth), number).seq(c_frame_slot(index: depth))
 }
 
-pub fn spot_stored(self: spot, depth: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn store_spot(self: spot, depth: i64) -> code@compiler/x86[destination@compiler/destination] {
   match self {
-    at_register(number) => slot_stored(depth, number),
+    at_register(number) => store_slot(depth, number),
     at_slot(disp) => push_frame@compiler/x86(disp).seq3(pop_frame@compiler/x86(local_disp@compiler/places(depth)), c_frame_slot(index: depth))
   }
 }
@@ -181,7 +181,7 @@ pub fn free_fixed_targets(self: list[fixed_move], moves: list[spot_move]) -> lis
 pub fn spot_moves_in_order(self: list[spot_move]) -> code@compiler/x86[destination@compiler/destination] {
   match self {
     nil() => c_empty(),
-    cons(head, tail) => spot_moved(head.target, head.source).seq(tail.spot_moves_in_order())
+    cons(head, tail) => move_spot(head.target, head.source).seq(tail.spot_moves_in_order())
   }
 }
 
@@ -236,7 +236,7 @@ pub fn spot_moves_done(self: list[spot_move], depth: i64, scratch: list[i64]) ->
           cons(first, _) => {
             let blocked = rest.cheapest_to_save(rest, first).target;
             let saved = at_slot(disp: local_disp@compiler/places(depth));
-            blocked.spot_stored(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
+            blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, scratch))
           },
           nil() => self.spot_moves_in_turn(depth, scratch)
         }
@@ -250,15 +250,15 @@ pub fn spot_moves_in_turn(self: list[spot_move], depth: i64, scratch: list[i64])
   match self {
     nil() => c_empty(),
     cons(first, _) => match self.unread_target(self) {
-      some(free) => spot_moved(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
+      some(free) => move_spot(free.target, free.source).seq(self.without_spot_move(free).spot_moves_done(depth, scratch)),
       none() => {
         let blocked = self.cheapest_to_save(self, first).target;
         match scratch {
-          cons(spare, others) => spot_moved(at_register(number: spare), blocked)
+          cons(spare, others) => move_spot(at_register(number: spare), blocked)
             .seq(self.read_from(blocked, at_register(number: spare)).spot_moves_done(depth, others)),
           nil() => {
             let saved = at_slot(disp: local_disp@compiler/places(depth));
-            blocked.spot_stored(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
+            blocked.store_spot(depth).seq(self.read_from(blocked, saved).spot_moves_done(depth + 1, []))
           }
         }
       }
@@ -276,7 +276,7 @@ pub fn fixed_done(self: list[fixed_move], env: ordered_map@std/collections/order
   match self {
     nil() => c_empty(),
     cons(head, tail) => match head.target {
-      at_register(number) => env.loaded_into@compiler/places(number, head.source),
+      at_register(number) => env.load_into@compiler/places(number, head.source),
       at_slot(disp) => mov_frame_imm32@compiler/x86(disp, match head.source.kind {
         a_int(value) => value,
         a_bool(value) => value.bool_value@compiler/places(),
@@ -292,19 +292,19 @@ pub fn indirect_entry_into_rcx() -> code@compiler/x86[destination@compiler/desti
   mov_rcx_from_rax@compiler/x86().seq4(add_rcx_rax@compiler/x86(), add_rcx_from_rcx_plus8@compiler/x86(descriptor_entry@compiler/places), add_rcx_imm8@compiler/x86(descriptor_entry@compiler/places))
 }
 
-pub fn frame_handed_over_bytes(own_bytes: i64, passed_bytes: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn frame_handover_bytes(own_bytes: i64, passed_bytes: i64) -> code@compiler/x86[destination@compiler/destination] {
   if own_bytes == 0 and passed_bytes == 0 { mov_rsp_rbp@compiler/x86().seq(pop_rbp@compiler/x86()) } else {
     let return_offset = word + own_bytes - passed_bytes;
     let adjusted_top = if return_offset == 0 { c_empty@compiler/x86() } else { add_top_imm32@compiler/x86(return_offset) };
-    push_from_rbp@compiler/x86(word).seq3(push_from_rbp@compiler/x86(0), stack_args_moved(own_bytes, passed_bytes, passed_bytes - word))
+    push_from_rbp@compiler/x86(word).seq3(push_from_rbp@compiler/x86(0), move_stack_args(own_bytes, passed_bytes, passed_bytes - word))
       .seq6(push_from_rsp@compiler/x86(word), pop_to_rbp@compiler/x86(return_offset), xchg_rbp_top@compiler/x86(), adjusted_top, mov_rsp_top@compiler/x86())
   }
 }
 
-pub fn stack_args_moved(own_bytes: i64, passed_bytes: i64, offset: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn move_stack_args(own_bytes: i64, passed_bytes: i64, offset: i64) -> code@compiler/x86[destination@compiler/destination] {
   if offset < 0 { c_empty() } else {
     let saved_bytes = word * saved_words_above_frame_base@compiler/places;
     push_from_rsp@compiler/x86(saved_bytes + offset)
-      .seq3(pop_to_rbp@compiler/x86(saved_bytes + own_bytes - passed_bytes + offset), stack_args_moved(own_bytes, passed_bytes, offset - word))
+      .seq3(pop_to_rbp@compiler/x86(saved_bytes + own_bytes - passed_bytes + offset), move_stack_args(own_bytes, passed_bytes, offset - word))
   }
 }

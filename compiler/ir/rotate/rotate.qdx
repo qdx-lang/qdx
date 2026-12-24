@@ -37,10 +37,10 @@ fn has_region(self: value@compiler/ir/tree) -> bool {
 record loop_shape { cond: atom@compiler/ir/tree, exit: term@compiler/ir/tree, body: term@compiler/ir/tree, args: list[atom@compiler/ir/tree],
   loops_when_true: bool }
 
-fn unwrapped(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
+fn unwrap(self: term@compiler/ir/tree) -> term@compiler/ir/tree {
   if self.steps != [] { self } else {
     match self.result.kind {
-      v_block(inner) => inner.unwrapped(),
+      v_block(inner) => inner.unwrap(),
       v_atom(_) | v_neg(..) | v_not(_) | v_binary(..) | v_cast(..) | v_short(..)
         | v_compare(..) | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
         | v_make(..) | v_get(..) | v_region(..) | v_switch(..) => self
@@ -117,12 +117,12 @@ fn atoms_of(self: list[string], at: pos@compiler/source) -> list[atom@compiler/i
 
 record passing { renames: ordered_map@std/collections/ordered_map[string, string], steps: list[step@compiler/ir/tree], made_args: ordered_map@std/collections/ordered_map[string, bool] }
 
-fn passed(self: list[string], args: list[atom@compiler/ir/tree], done: passing) -> passing {
+fn pass(self: list[string], args: list[atom@compiler/ir/tree], done: passing) -> passing {
   match self {
     nil() => done,
     cons(param, later) => match args {
       nil() => done,
-      cons(arg, rest) => later.passed(rest, match arg.kind {
+      cons(arg, rest) => later.pass(rest, match arg.kind {
         a_var(name) => {
           let mut updated = done;
           updated.renames = done.renames.with_entry(param, name);
@@ -156,7 +156,7 @@ fn branching(self: loop_shape, at: pos@compiler/source, exit: term@compiler/ir/t
     else { v_if@compiler/ir/tree(cond: self.cond, then_term: exit, else_term: looping) })
 }
 
-fn rotated(self: ir_func@compiler/ir/tree, shape: loop_shape, ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
+fn rotate(self: ir_func@compiler/ir/tree, shape: loop_shape, ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
   let at = self.body.result.at;
   let loop_name = self.name ++ "$loop";
   let header = self.body.steps;
@@ -165,35 +165,35 @@ fn rotated(self: ir_func@compiler/ir/tree, shape: loop_shape, ret_ymm: ordered_m
   let into_loop = term@compiler/ir/tree(steps: [], result: value@compiler/ir/tree(at: at,
     kind: v_call@compiler/ir/tree(name: loop_name, type_args: [], args: (self.params ++ carried).atoms_of(at))));
   let entry = { let mut updated = self; updated.body = term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop)); updated };
-  let passing_args = self.params.passed(shape.args, passing(renames: empty_ordered_map@std/collections/ordered_map(), steps: [], made_args: empty_ordered_map@std/collections/ordered_map()));
+  let passing_args = self.params.pass(shape.args, passing(renames: empty_ordered_map@std/collections/ordered_map(), steps: [], made_args: empty_ordered_map@std/collections/ordered_map()));
   let bottom = term@compiler/ir/tree(steps: header, result: shape.branching(at, shape.exit, into_loop))
-    .renamed@compiler/ir/tree(passing_args.renames, header_suffix, true);
+    .rename@compiler/ir/tree(passing_args.renames, header_suffix, true);
   let looped = ir_func@compiler/ir/tree(name: loop_name, params: self.params ++ carried, param_ymm: self.param_ymm ++ carried.map(|name| vectors.contains(name)),
     ret_ymm: self.ret_ymm, ret_places: self.ret_places,
     body: term@compiler/ir/tree(steps: shape.body.steps.unmade(passing_args.made_args) ++ passing_args.steps ++ bottom.steps, result: bottom.result));
   [entry, looped]
 }
 
-fn rotated_funcs(self: list[ir_func@compiler/ir/tree], fields: ordered_map@std/collections/ordered_map[string, i64], ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
+fn rotate_funcs(self: list[ir_func@compiler/ir/tree], fields: ordered_map@std/collections/ordered_map[string, i64], ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
   match self {
     nil() => [],
-    cons(head, tail) => head.rotated_or_kept(fields, ret_ymm) ++ tail.rotated_funcs(fields, ret_ymm)
+    cons(head, tail) => head.rotate_or_kept(fields, ret_ymm) ++ tail.rotate_funcs(fields, ret_ymm)
   }
 }
 
-fn rotated_or_kept(self: ir_func@compiler/ir/tree, fields: ordered_map@std/collections/ordered_map[string, i64], ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
-  let candidate = { let mut updated = self; updated.body = self.body.unwrapped(); updated };
+fn rotate_or_kept(self: ir_func@compiler/ir/tree, fields: ordered_map@std/collections/ordered_map[string, i64], ret_ymm: ordered_map@std/collections/ordered_map[string, bool]) -> list[ir_func@compiler/ir/tree] {
+  let candidate = { let mut updated = self; updated.body = self.body.unwrap(); updated };
   let header = candidate.body.steps;
   if fields.contains(self.name) or not header.all_flat@compiler/ir/tree() or self.body.has_region() { [self] } else {
     match candidate.shape_of() {
       none() => [self],
       some(shape) => if (self.params ++ header.names_bound@compiler/ir/tree([])).all_once(self.names_bound_once()) {
-        candidate.rotated(shape, ret_ymm)
+        candidate.rotate(shape, ret_ymm)
       } else { [self] }
     }
   }
 }
 
-pub fn with_loops_rotated(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
-  self.with_program_funcs(self.program_funcs().rotated_funcs(self.program_fields(), self.program_funcs().vector_returns@compiler/ir/tree()))
+pub fn rotate_loops(self: ir_program@compiler/ir/tree) -> ir_program@compiler/ir/tree {
+  self.with_program_funcs(self.program_funcs().rotate_funcs(self.program_fields(), self.program_funcs().vector_returns@compiler/ir/tree()))
 }

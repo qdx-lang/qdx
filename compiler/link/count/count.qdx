@@ -8,17 +8,17 @@ pub fn add_rcx_slot(slot: i64) -> bytes { "\x49\x01\x4D" ++ slot.imm8@compiler/x
 
 pub fn sub_rcx_slot(slot: i64) -> bytes { "\x49\x29\x4D" ++ slot.imm8@compiler/x86() }
 
-pub fn counted_by_one() -> bytes { flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ flags_restored }
+pub fn count_by_one() -> bytes { flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ flags_restored }
 
-pub fn counted_with_class(slot: i64) -> bytes {
+pub fn count_with_class(slot: i64) -> bytes {
   flags_saved ++ inc_slot(count_slot@compiler/runtime/profile) ++ inc_slot(slot) ++ flags_restored
 }
 
-pub fn counted_by_rcx() -> bytes {
+pub fn count_by_rcx() -> bytes {
   flags_saved ++ add_rcx_slot(count_slot@compiler/runtime/profile) ++ add_rcx_slot(rep_slot@compiler/runtime/profile) ++ flags_restored
 }
 
-pub fn uncounted_by_rcx() -> bytes {
+pub fn uncount_by_rcx() -> bytes {
   flags_saved ++ sub_rcx_slot(count_slot@compiler/runtime/profile) ++ sub_rcx_slot(rep_slot@compiler/runtime/profile) ++ flags_restored
 }
 
@@ -84,21 +84,21 @@ pub fn before_leaf(self: code@compiler/x86[destination@compiler/destination]) ->
       if data.len() == 0 { "" }
       else {
         let cls = raw_class_slot(data);
-        if cls == 0 { counted_by_one() } else { counted_with_class(cls) }
+        if cls == 0 { count_by_one() } else { count_with_class(cls) }
       },
-    c_repeat(_) => counted_by_rcx(),
+    c_repeat(_) => count_by_rcx(),
     c_seq(..) => panic("a sequence is not a leaf"),
-    c_call(_) => counted_with_class(call_slot@compiler/runtime/profile),
+    c_call(_) => count_with_class(call_slot@compiler/runtime/profile),
     c_relative(prefix, _) =>
-      if is_table_entry@compiler/x86(prefix) { "" } else { counted_with_class(branch_slot@compiler/runtime/profile) },
-    c_branch(..) | c_jump_to_body_start(_) => counted_with_class(branch_slot@compiler/runtime/profile),
-    c_rip(..) | c_site(..) | c_watched(..) => counted_by_one()
+      if is_table_entry@compiler/x86(prefix) { "" } else { count_with_class(branch_slot@compiler/runtime/profile) },
+    c_branch(..) | c_jump_to_body_start(_) => count_with_class(branch_slot@compiler/runtime/profile),
+    c_rip(..) | c_site(..) | c_watched(..) => count_by_one()
   }
 }
 
 pub fn after_leaf(self: code@compiler/x86[destination@compiler/destination]) -> bytes {
   match self {
-    c_repeat(_) => uncounted_by_rcx(),
+    c_repeat(_) => uncount_by_rcx(),
     c_seq(..) => panic("a sequence is not a leaf"),
     c_empty() | c_raw(_) | c_data(_) | c_watched(..) | c_call(_) | c_branch(..) | c_rip(..)
       | c_rel64(_) | c_relative(..) | c_site(..) | c_jump_to_body_start(_)
@@ -108,19 +108,19 @@ pub fn after_leaf(self: code@compiler/x86[destination@compiler/destination]) -> 
 
 pub record walked { old: i64, new: i64, starts: map[i64, i64] }
 
-pub fn leaf_walked(self: code@compiler/x86[destination@compiler/destination], w: walked) -> walked {
+pub fn walk_leaf(self: code@compiler/x86[destination@compiler/destination], w: walked) -> walked {
   if self.size() == 0 { w } else {
     walked(old: w.old + self.size(), new: w.new + self.before_leaf().len() + self.size() + self.after_leaf().len(),
       starts: w.starts.with_entry(w.old, w.new))
   }
 }
 
-pub fn walked_over(self: code@compiler/x86[destination@compiler/destination], w: walked) -> walked {
+pub fn walk_over(self: code@compiler/x86[destination@compiler/destination], w: walked) -> walked {
   match self {
-    c_seq(_, first, second) => second.walked_over(first.walked_over(w)),
+    c_seq(_, first, second) => second.walk_over(first.walk_over(w)),
     c_empty() | c_raw(_) | c_data(_) | c_repeat(_) | c_watched(..) | c_call(_) | c_branch(..)
       | c_rip(..) | c_rel64(_) | c_relative(..) | c_site(..) | c_jump_to_body_start(_)
-      | c_frame_slot(_) => self.leaf_walked(w)
+      | c_frame_slot(_) => self.walk_leaf(w)
   }
 }
 
@@ -131,41 +131,41 @@ pub fn new_start(self: map[i64, i64], old: i64) -> i64 {
   }
 }
 
-pub fn moved_jump(self: map[i64, i64], old: i64, before_len: i64, prefix: bytes, old_target: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn move_jump(self: map[i64, i64], old: i64, before_len: i64, prefix: bytes, old_target: i64) -> code@compiler/x86[destination@compiler/destination] {
   let jump_end = self.new_start(old) + before_len + prefix.len() + imm32_size@compiler/x86;
   c_relative(prefix: prefix, distance: self.new_start(old_target) - jump_end)
 }
 
-pub fn counted_leaf(self: code@compiler/x86[destination@compiler/destination], at: code@compiler/x86[destination@compiler/destination]) -> code@compiler/x86[destination@compiler/destination] {
+pub fn count_leaf(self: code@compiler/x86[destination@compiler/destination], at: code@compiler/x86[destination@compiler/destination]) -> code@compiler/x86[destination@compiler/destination] {
   self.before_leaf().raw@compiler/x86().seq3(at, self.after_leaf().raw@compiler/x86())
 }
 
-pub fn counted_code(self: code@compiler/x86[destination@compiler/destination], starts: map[i64, i64], old: i64, entry: i64) -> code@compiler/x86[destination@compiler/destination] {
+pub fn count_code(self: code@compiler/x86[destination@compiler/destination], starts: map[i64, i64], old: i64, entry: i64) -> code@compiler/x86[destination@compiler/destination] {
   match self {
-    c_seq(_, first, second) => first.counted_code(starts, old, entry)
-      .seq(second.counted_code(starts, old + first.size(), entry)),
+    c_seq(_, first, second) => first.count_code(starts, old, entry)
+      .seq(second.count_code(starts, old + first.size(), entry)),
     c_relative(prefix, distance) =>
-      self.counted_leaf(starts.moved_jump(old, self.before_leaf().len(), prefix, old + self.size() + distance)),
-    c_jump_to_body_start(opcode) => self.counted_leaf(starts.moved_jump(old, self.before_leaf().len(), opcode, entry)),
+      self.count_leaf(starts.move_jump(old, self.before_leaf().len(), prefix, old + self.size() + distance)),
+    c_jump_to_body_start(opcode) => self.count_leaf(starts.move_jump(old, self.before_leaf().len(), opcode, entry)),
     c_empty() | c_data(_) | c_rel64(_) | c_frame_slot(_) => self,
     c_raw(_) | c_repeat(_) | c_watched(..) | c_call(_) | c_branch(..) | c_rip(..)
-      | c_site(..) => self.counted_leaf(self)
+      | c_site(..) => self.count_leaf(self)
   }
 }
 
-pub fn counted_body(self: code@compiler/x86[destination@compiler/destination]) -> code@compiler/x86[destination@compiler/destination] {
-  let w = self.walked_over(walked(old: 0, new: 0, starts: empty_map()));
-  self.counted_code(w.starts.with_entry(w.old, w.new), 0, self.body_entry@compiler/places())
+pub fn count_body(self: code@compiler/x86[destination@compiler/destination]) -> code@compiler/x86[destination@compiler/destination] {
+  let w = self.walk_over(walked(old: 0, new: 0, starts: empty_map()));
+  self.count_code(w.starts.with_entry(w.old, w.new), 0, self.body_entry@compiler/places())
 }
 
-pub fn counted_parts(self: list[code_part@compiler/destination]) -> list[code_part@compiler/destination] {
+pub fn count_parts(self: list[code_part@compiler/destination]) -> list[code_part@compiler/destination] {
   match self {
     nil() => [],
     cons(head, tail) =>
-      cons(head: code_part(to: head.to, body: head.body.counted_body()), tail: tail.counted_parts())
+      cons(head: code_part(to: head.to, body: head.body.count_body()), tail: tail.count_parts())
   }
 }
 
-pub fn counted_if(counting: bool, parts: list[code_part@compiler/destination]) -> list[code_part@compiler/destination] {
-  if counting { parts.counted_parts() } else { parts }
+pub fn count_if(counting: bool, parts: list[code_part@compiler/destination]) -> list[code_part@compiler/destination] {
+  if counting { parts.count_parts() } else { parts }
 }

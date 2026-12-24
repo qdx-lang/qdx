@@ -25,7 +25,7 @@ fn expected_fixed_int(st: solver@compiler/check/context, expected: option[itype@
   }
 }
 
-fn typed_literal(self: context@compiler/check/context, at: pos@compiler/source, value: exact_int@compiler/source,
+fn type_literal(self: context@compiler/check/context, at: pos@compiler/source, value: exact_int@compiler/source,
   hex: bool, text: string, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match expected_fixed_int(st, expected) {
     some(kind) => {
@@ -40,7 +40,7 @@ fn typed_literal(self: context@compiler/check/context, at: pos@compiler/source, 
   }
 }
 
-fn typed_float_literal(at: pos@compiler/source, value: written_float@compiler/source, shown: string,
+fn type_float_literal(at: pos@compiler/source, value: written_float@compiler/source, shown: string,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let wanted: option[itype@compiler/check/context] = match expected {
     some(raw) => if st.resolve(raw).is_fixed_float@compiler/check/func/unify() { some(value: st.resolve(raw)) } else { none() },
@@ -108,9 +108,9 @@ fn literal_kind(self: expr@compiler/source) -> option[var_kind@compiler/check/co
   }
 }
 
-fn typed_receiver(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], head: expr@compiler/source,
+fn type_receiver(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], head: expr@compiler/source,
   name: string, st: solver@compiler/check/context) -> typed@compiler/check/context {
-  self.typed_expr(env, head, self.literal_receiver(head.literal_kind(), name).map(|t| t.to_itype()), st)
+  self.type_expr(env, head, self.literal_receiver(head.literal_kind(), name).map(|t| t.to_itype()), st)
 }
 
 fn by_machine(self: solver@compiler/check/context, t: itype@compiler/check/context) -> bool {
@@ -136,10 +136,10 @@ fn known_ty(self: solver@compiler/check/context, raw: itype@compiler/check/conte
   }
 }
 
-fn typed_operator(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_operator(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   op: operator_trait@compiler/source, sym: string, refused: string, args: list[expr@compiler/source], first: typed@compiler/check/context,
   expected: option[itype@compiler/check/context]) -> typed@compiler/check/context {
-  let trait = self.operator_named(op.trait);
+  let trait = self.find_operator(op.trait);
   let own = first.state.resolve(first.type);
   let at = match args {
     nil() => e.at,
@@ -156,30 +156,30 @@ fn typed_operator(self: context@compiler/check/context, env: ordered_map@std/col
   };
   match args {
     cons(_, rest) => match rest {
-      cons(right, _) => self.typed_operator_call(env, e, op, sym, at, right, first),
-      nil() => self.typed_call(env, e, self.operator_named(op.function), [], args, true, expected, some(value: first), first.state)
+      cons(right, _) => self.type_operator_call(env, e, op, sym, at, right, first),
+      nil() => self.type_call(env, e, self.find_operator(op.function), [], args, true, expected, some(value: first), first.state)
     },
     nil() => panic("an operator has no operand")
   }
 }
 
-fn typed_operator_call(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_operator_call(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   op: operator_trait@compiler/source, sym: string, left_at: pos@compiler/source, right: expr@compiler/source,
   first: typed@compiler/check/context) -> typed@compiler/check/context {
-  let function = self.operator_named(op.function);
-  let trait_name = self.operator_named(op.trait);
-  match self.trait_decl_named@compiler/check/derive(trait_name) {
+  let function = self.find_operator(op.function);
+  let trait_name = self.find_operator(op.trait);
+  match self.find_trait_decl@compiler/check/derive(trait_name) {
     none() => panic("an operator's trait is missing from std/ops"),
     some(trait) => match self.find_signature(function) {
       none() => panic("an operator's function is missing from std/ops"),
       some(sig) => {
         let own = first.state.resolve(first.type);
-        let offered = self.impls_offered(trait_name, own);
+        let offered = self.offer_impls(trait_name, own);
         let hint: option[itype@compiler/check/context] = match offered {
           cons(only, others) => if others != [] { none() } else { only.right_side(trait) },
           nil() => none()
         };
-        let r = self.typed_expr(env, right, hint, first.state);
+        let r = self.type_expr(env, right, hint, first.state);
         let fitting = offered.filter(|o| r.state.right_fits(r.type, o, trait));
         let left_shown = first.state.itype_name@compiler/check/func/unify(own);
         let right_shown = r.state.itype_name@compiler/check/func/unify(r.type);
@@ -192,15 +192,15 @@ fn typed_operator_call(self: context@compiler/check/context, env: ordered_map@st
                 ++ "' with " ++ fitting.map(|o| trait.params.input_args@compiler/source(o.args).map(|t| t.type_name()).join(", ")).join(" and ")
                 ++ " alike, so give it a type")
             } else {
-              let args = only.args.map(|a| a.substituted_itype(only.bindings));
+              let args = only.args.map(|a| a.substitute_to_itype(only.bindings));
               let next = match trait.params.input_args@compiler/source(args) {
                 cons(input, _) => r.state.unify_assign@compiler/check/func/unify(right.at, "right side of '" ++ sym ++ "'", input, r.type),
                 nil() => r.state
               };
-              let bindings = trait.params.map(|p| p.name).zipped_itypes(args,
+              let bindings = trait.params.map(|p| p.name).zip_itypes(args,
                 empty_ordered_map@std/collections/ordered_map().with_entry(self_param@compiler/source, own));
-              typed@compiler/check/context(type: next.resolve(sig.ret.substituted_itype(bindings)), state: next,
-                value: e.p_rebuilt(pe_call(ctx: self, name: function, shown: function.unlabelled@compiler/source(), sig: sig,
+              typed@compiler/check/context(type: next.resolve(sig.ret.substitute_to_itype(bindings)), state: next,
+                value: e.p_rebuilt(pe_call(ctx: self, name: function, shown: function.unlabell@compiler/source(), sig: sig,
                   type_args: itype_args_for(sig.type_params, bindings), args: [first.value, r.value])))
             }
         }
@@ -209,16 +209,16 @@ fn typed_operator_call(self: context@compiler/check/context, env: ordered_map@st
   }
 }
 
-fn used_with(sym: string) -> string { "use '" ++ sym ++ "'" }
+fn use_with(sym: string) -> string { "use '" ++ sym ++ "'" }
 
-fn typed_unary_op(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_unary_op(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   operand: expr@compiler/source, sym: string, is_complement: bool,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
-  let o = self.typed_expr(env, operand, expected, st);
+  let o = self.type_expr(env, operand, expected, st);
   let rt = o.state.resolve(o.type);
   if not o.state.by_machine(rt) and not (is_complement and rt == iv_fixed(t: t_bool())) {
     let op = if is_complement { bit_not_trait@compiler/source() } else { negation_trait@compiler/source() };
-    self.typed_operator(env, e, op, sym, used_with(sym), [operand], o, expected)
+    self.type_operator(env, e, op, sym, use_with(sym), [operand], o, expected)
   } else if is_complement and rt == iv_fixed(t: t_bool()) {
     fail@compiler/report(operand.at, "'~' works on integers, not bool. For truth values write 'not'")
   } else if is_complement and match rt {
@@ -241,11 +241,11 @@ fn typed_unary_op(self: context@compiler/check/context, env: ordered_map@std/col
   }
 }
 
-pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+pub fn type_expr(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match e.kind {
-    e_int(value, hex, text) => self.typed_literal(e.at, value, hex, text, expected, st),
-    e_float(value, shown) => typed_float_literal(e.at, value, shown, expected, st),
+    e_int(value, hex, text) => self.type_literal(e.at, value, hex, text, expected, st),
+    e_float(value, shown) => type_float_literal(e.at, value, shown, expected, st),
     e_bool(value) => typed@compiler/check/context(type: iv_fixed(t: t_bool()), value: e.p_rebuilt(pe_bool(value: value)), state: st),
     e_bytes(text) => {
       let got = st.literal_type(e.at, vk_text(), expected);
@@ -259,47 +259,47 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
       ++ "' is written only as the argument of a call whose parameter is '&mut'"),
     e_var(name) => match env.value_of(name) {
       some(value) => typed@compiler/check/context(type: st.resolve(value), value: e.p_rebuilt(pe_var(name: self.written_local(name))), state: st),
-      none() => match self.ambient_named(name) {
+      none() => match self.find_ambient(name) {
         some(decl) => typed@compiler/check/context(type: decl.type.to_itype(), value: e.p_rebuilt(pe_ambient(name: decl.name)), state: st),
-        none() => self.typed_fn_value(e, name, [], expected, st)
+        none() => self.type_fn_value(e, name, [], expected, st)
       }
     },
     e_fn_ref(name, type_args) => match env.value_of(name) {
       some(_) => fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
         ++ "' is a local value and takes no type arguments"),
-      none() => self.typed_fn_value(e, name, type_args, expected, st)
+      none() => self.type_fn_value(e, name, type_args, expected, st)
     },
     e_neg(operand) => match operand.kind {
       e_int(value, hex, text) =>
         if not hex and not value.neg {
           let neg_val = value.exact_neg();
           let neg_text = if text.len() > 0 { "-" ++ text } else { neg_val.exact_to_text() };
-          self.typed_literal(e.at, neg_val, false, neg_text, expected, st)
+          self.type_literal(e.at, neg_val, false, neg_text, expected, st)
         } else {
-          self.typed_unary_op(env, e, operand, "-", false, expected, st)
+          self.type_unary_op(env, e, operand, "-", false, expected, st)
         },
-      e_float(value, shown) => typed_float_literal(e.at, wf_negated@compiler/source(of: value), shown, expected, st),
+      e_float(value, shown) => type_float_literal(e.at, wf_negated@compiler/source(of: value), shown, expected, st),
       e_bool(_) | e_bytes(_) | e_char(..) | e_var(_) | e_fn_ref(..) | e_neg(_) | e_complement(_) | e_not(_)
         | e_binary(..) | e_if(..) | e_call(..) | e_call_expr(..) | e_closure(..)
         | e_make(..) | e_update(..) | e_field(..) | e_match(..) | e_block(_)
         | e_region(_) | e_list(..) | e_tuple(_) | e_tuple_index(..)
-        | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => self.typed_unary_op(env, e, operand, "-", false, expected, st)
+        | e_try(..) | e_with(..) | e_assign(..) | e_mut(_) => self.type_unary_op(env, e, operand, "-", false, expected, st)
     },
-    e_complement(operand) => self.typed_unary_op(env, e, operand, "~", true, expected, st),
+    e_complement(operand) => self.type_unary_op(env, e, operand, "~", true, expected, st),
     e_not(operand) => {
       let bool_t = iv_fixed@compiler/check/context(t: t_bool());
-      let o = self.typed_expr(env, operand, bool_t.i_expecting(), st);
+      let o = self.type_expr(env, operand, bool_t.i_expecting(), st);
       let next = o.state.unify_assign@compiler/check/func/unify(operand.at, "operand of 'not'", bool_t, o.type);
       typed@compiler/check/context(type: bool_t, value: e.p_rebuilt(pe_not(operand: o.value)), state: next)
     },
     e_binary(op, left, right) => match op {
-      op_append(appended) => self.typed_append(env, e, appended, left, right, expected, st),
-      op_compare(kind) => self.typed_compare(env, e, kind, left, right, st),
+      op_append(appended) => self.type_append(env, e, appended, left, right, expected, st),
+      op_compare(kind) => self.type_compare(env, e, kind, left, right, st),
       op_add() | op_sub() | op_mul() | op_div() | op_mod() | op_and() | op_or()
         | op_bit_and() | op_bit_or() | op_bit_xor() | op_shift_left()
-        | op_shift_right() | op_shift_right_zero() => self.typed_binary(env, e, op, left, right, expected, st)
+        | op_shift_right() | op_shift_right_zero() => self.type_binary(env, e, op, left, right, expected, st)
     },
-    e_if(cond, then_block, else_block) => self.typed_if(env, e, cond, then_block, else_block, expected, st),
+    e_if(cond, then_block, else_block) => self.type_if(env, e, cond, then_block, else_block, expected, st),
     e_call(name, type_args, args, dotted, lookup) => match lookup {
       by_name() =>
         if not dotted {
@@ -313,7 +313,7 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
                   typed@compiler/check/context(type: st.resolve(local_ty), value: e.p_rebuilt(pe_var(name: name)), state: st),
                   args, st)
               },
-            none() => match self.ambient_named(name) {
+            none() => match self.find_ambient(name) {
               some(decl) =>
                 if type_args.len() != 0 {
                   fail@compiler/report(e.at, "'" ++ name.bare_name@compiler/source()
@@ -324,28 +324,28 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
                     args, st)
                 },
               none() =>
-                if self.is_shape_call(name) { self.typed_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st) }
-                else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st) }
+                if self.is_shape_call(name) { self.type_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st) }
+                else { self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st) }
             }
           }
         } else if self.is_shape_call(name) {
-          self.typed_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st)
+          self.type_shape_call(env, e, name.bare_name@compiler/source(), type_args, args, dotted, st)
         } else {
-          self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st)
+          self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st)
         },
-      by_type() => self.typed_call_by_type(env, e, name, type_args, args, expected, st),
+      by_type() => self.type_call_by_type(env, e, name, type_args, args, expected, st),
       by_address() =>
-        if dotted { self.typed_addressed_dot_call(env, e, name, type_args, args, expected, st) }
-        else { self.typed_call(env, e, self.named_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st) }
+        if dotted { self.type_addressed_dot_call(env, e, name, type_args, args, expected, st) }
+        else { self.type_call(env, e, self.name_as_expected(name, expected, st), type_args, args, dotted, expected, none(), st) }
     },
     e_call_expr(callee, args) => {
-      let c = self.typed_expr(env, callee, none(), st);
+      let c = self.type_expr(env, callee, none(), st);
       self.finish_indirect_call(env, e, c, args, c.state)
     },
-    e_closure(params, body, captures) => self.typed_closure(env, e, params, body, captures, expected, st),
+    e_closure(params, body, captures) => self.type_closure(env, e, params, body, captures, expected, st),
     e_make(name, type_args, inits) =>
-      self.typed_make(env, e, self.named_as_expected(name, expected, st), type_args, inits, expected, st),
-    e_update(base, inits) => self.typed_update(env, e, base, inits, expected, st),
+      self.type_make(env, e, self.name_as_expected(name, expected, st), type_args, inits, expected, st),
+    e_update(base, inits) => self.type_update(env, e, base, inits, expected, st),
     e_field(target, name) => match env.field_marker(target) {
       some(mark) => {
         let ft = self.field_member_type(e.at, target.field_var_name@compiler/check/context(), mark, name).to_itype();
@@ -353,30 +353,30 @@ pub fn typed_expr(self: context@compiler/check/context, env: ordered_map@std/col
         typed@compiler/check/context(type: ft, value: e.p_rebuilt(pe_int(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: dummy_t)), state: st)
       },
       none() => {
-        let t = self.typed_expr(env, target, none(), st);
+        let t = self.type_expr(env, target, none(), st);
         self.finish_field(e.at, target, t, name)
       }
     },
-    e_match(scrutinee, arms) => self.typed_match(env, e, scrutinee, arms, expected, st),
+    e_match(scrutinee, arms) => self.type_match(env, e, scrutinee, arms, expected, st),
     e_block(body) => {
-      let b = self.typed_block_of(env, body, expected, st);
+      let b = self.type_block_of(env, body, expected, st);
       typed@compiler/check/context(type: b.type, value: e.p_rebuilt(pe_block(body: b.value, made: b.type)), state: b.state)
     },
     e_region(body) => {
-      let b = self.typed_block_of(env, body, expected, st);
+      let b = self.type_block_of(env, body, expected, st);
       typed@compiler/check/context(type: b.type, value: e.p_rebuilt(pe_region(body: b.value, kept: b.type)), state: b.state)
     },
-    e_list(items, empty, item) => self.typed_list(env, e, items, empty, item, expected, st),
-    e_tuple(items) => self.typed_tuple(env, e, items, expected, st),
+    e_list(items, empty, item) => self.type_list(env, e, items, empty, item, expected, st),
+    e_tuple(items) => self.type_tuple(env, e, items, expected, st),
     e_tuple_index(target, index) => {
-      let t = self.typed_expr(env, target, none(), st);
+      let t = self.type_expr(env, target, none(), st);
       self.finish_tuple_index(e.at, t, index, t.state)
     },
-    e_try(operand, names) => self.typed_try(env, e, operand, names, expected, st),
-    e_with(bindings, body) => self.typed_with(env, e, bindings, body, expected, st),
+    e_try(operand, names) => self.type_try(env, e, operand, names, expected, st),
+    e_with(bindings, body) => self.type_with(env, e, bindings, body, expected, st),
     e_assign(name, path, value) => match path {
-      nil() => self.typed_assign(env, e, name, value, st),
-      cons(..) => self.typed_assign(env, e, name, e.rebuilt_along(expr@compiler/source(at: e.at, kind: e_var(name: name)), path, value), st)
+      nil() => self.type_assign(env, e, name, value, st),
+      cons(..) => self.type_assign(env, e, name, e.rebuilt_along(expr@compiler/source(at: e.at, kind: e_var(name: name)), path, value), st)
     }
   }
 }
@@ -391,51 +391,51 @@ fn rebuilt_along(self: expr@compiler/source, base: expr@compiler/source, path: l
   }
 }
 
-fn typed_assign(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source, name: string,
+fn type_assign(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source, name: string,
   value: expr@compiler/source, st: solver@compiler/check/context) -> typed@compiler/check/context {
   match env.value_of(name) {
     some(local_ty) =>
       if self.is_mutable_local(name) {
         let target_ty = st.resolve(local_ty);
         let written = self.written_local(name);
-        let v = self.typed_expr(env, value, some(value: target_ty), st);
+        let v = self.type_expr(env, value, some(value: target_ty), st);
         let next = v.state.unify_assign@compiler/check/func/unify(value.at, "assigned value for '" ++ name ++ "'", target_ty, v.type);
         typed@compiler/check/context(type: iv_tuple(items: []),
           value: e.p_rebuilt(pe_set(name: written, is_ambient: false, value: v.value)),
           state: { let mut updated = next; updated.assigned = cons(head: assigned_local@compiler/check/context(name: written, type: target_ty), tail: next.assigned); updated })
       } else {
-        st.error_typed(e.at, "cannot assign to immutable binding '" ++ name.bare_name@compiler/source()
+        st.type_error(e.at, "cannot assign to immutable binding '" ++ name.bare_name@compiler/source()
           ++ "'. Declare it with 'let mut'")
       },
-    none() => match self.ambient_named(name) {
+    none() => match self.find_ambient(name) {
       some(decl) =>
         if decl.is_mut {
           let target_ty = decl.type.to_itype();
-          let v = self.typed_expr(env, value, some(value: target_ty), st);
+          let v = self.type_expr(env, value, some(value: target_ty), st);
           let next = v.state.unify_assign@compiler/check/func/unify(value.at,
             "assigned value for ambient '" ++ decl.name.bare_name@compiler/source() ++ "'", target_ty, v.type);
           typed@compiler/check/context(type: iv_tuple(items: []),
             value: e.p_rebuilt(pe_set(name: decl.name, is_ambient: true, value: v.value)), state: next)
         } else {
-          st.error_typed(e.at, "cannot assign to read-only ambient '" ++ decl.name.bare_name@compiler/source()
+          st.type_error(e.at, "cannot assign to read-only ambient '" ++ decl.name.bare_name@compiler/source()
             ++ "'. Declare it with 'ambient mut'")
         },
       none() =>
-        st.error_typed(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'")
+        st.type_error(e.at, "unknown variable or ambient '" ++ name.bare_name@compiler/source() ++ "'")
     }
   }
 }
 
 pub record with_binds_typed { binds: list[p_ambient_bind@compiler/check/context], state: solver@compiler/check/context }
 
-fn typed_ambient_binds(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], bindings: list[ambient_bind@compiler/source], st: solver@compiler/check/context)
+fn type_ambient_binds(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], bindings: list[ambient_bind@compiler/source], st: solver@compiler/check/context)
   -> with_binds_typed {
   match bindings {
     nil() => with_binds_typed(binds: [], state: st),
-    cons(head, tail) => match self.ambient_named(head.name) {
+    cons(head, tail) => match self.find_ambient(head.name) {
       none() => {
         let next_st = st.with_error@compiler/check/func/unify(head.at, "'" ++ head.name.bare_name@compiler/source() ++ "' is not an ambient");
-        self.typed_ambient_binds(env, tail, next_st)
+        self.type_ambient_binds(env, tail, next_st)
       },
       some(decl) => {
         let st_mut = if decl.type == t_tuple@compiler/source(items: []) {
@@ -447,10 +447,10 @@ fn typed_ambient_binds(self: context@compiler/check/context, env: ordered_map@st
           st.with_error@compiler/check/func/unify(head.at, "read-only ambient '" ++ decl.name.bare_name@compiler/source() ++ "' takes 'with', not 'with mut'")
         } else { st };
         let exp_t = decl.type.to_itype();
-        let val = self.typed_expr(env, head.value, some(value: exp_t), st_mut);
+        let val = self.type_expr(env, head.value, some(value: exp_t), st_mut);
         let unified = val.state.unify_assign@compiler/check/func/unify(head.value.at,
           "value for ambient '" ++ decl.name.bare_name@compiler/source() ++ "'", exp_t, val.type);
-        let rest = self.typed_ambient_binds(env, tail, unified);
+        let rest = self.type_ambient_binds(env, tail, unified);
         with_binds_typed(binds: cons(head: p_ambient_bind@compiler/check/context(name: decl.name, value: val.value), tail: rest.binds),
           state: rest.state)
       }
@@ -458,11 +458,11 @@ fn typed_ambient_binds(self: context@compiler/check/context, env: ordered_map@st
   }
 }
 
-fn typed_with(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_with(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   bindings: list[ambient_bind@compiler/source], body: block@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
-  let bound = self.typed_ambient_binds(env, bindings, st);
-  let b = self.typed_block_of(env, body, expected, bound.state);
+  let bound = self.type_ambient_binds(env, bindings, st);
+  let b = self.type_block_of(env, body, expected, bound.state);
   typed@compiler/check/context(type: b.type, value: e.p_rebuilt(pe_with(bindings: bound.binds, body: b.value)), state: b.state)
 }
 
@@ -475,7 +475,7 @@ fn itype_at(self: list[itype@compiler/check/context], index: i64) -> itype@compi
   }
 }
 
-fn typed_tuple_items(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], items: list[expr@compiler/source],
+fn type_tuple_items(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], items: list[expr@compiler/source],
   expected_items: list[itype@compiler/check/context], slot: i64, st: solver@compiler/check/context) -> tuple_typed {
   match items {
     nil() => tuple_typed(types: [], fields: [], state: st),
@@ -488,8 +488,8 @@ fn typed_tuple_items(self: context@compiler/check/context, env: ordered_map@std/
         nil() => [],
         cons(_, et) => et
       };
-      let one = self.typed_expr(env, head, exp, st);
-      let rest = self.typed_tuple_items(env, tail, rest_exp, slot + 1, one.state);
+      let one = self.type_expr(env, head, exp, st);
+      let rest = self.type_tuple_items(env, tail, rest_exp, slot + 1, one.state);
       tuple_typed(
         types: cons(head: one.type, tail: rest.types),
         fields: cons(head: p_placed@compiler/check/context(slot: slot, value: one.value), tail: rest.fields),
@@ -498,7 +498,7 @@ fn typed_tuple_items(self: context@compiler/check/context, env: ordered_map@std/
   }
 }
 
-fn typed_tuple(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_tuple(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   items: list[expr@compiler/source], expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match items {
     nil() => typed@compiler/check/context(
@@ -513,7 +513,7 @@ fn typed_tuple(self: context@compiler/check/context, env: ordered_map@std/collec
           iv_var(_) | iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_fixed(_) => []
         }
       };
-      let got = self.typed_tuple_items(env, items, exp_items, 0, st);
+      let got = self.type_tuple_items(env, items, exp_items, 0, st);
       typed@compiler/check/context(
         type: iv_tuple(items: got.types),
         value: e.p_rebuilt(pe_make(of: iv_tuple(items: got.types), case_index: 0, fields: got.fields)),
@@ -537,41 +537,41 @@ fn finish_tuple_index(self: context@compiler/check/context, at: pos@compiler/sou
         typed@compiler/check/context(type: st.resolve(items.itype_at(index)),
           value: p_expr@compiler/check/context(at: at, kind: pe_get(target: target.value, index: index, of: rt)), state: st)
       } else {
-        st.error_typed(at, "tuple '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' has " ++ items.len().to_text()
+        st.type_error(at, "tuple '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' has " ++ items.len().to_text()
           ++ " element(s), so it has no element ." ++ index.to_text())
       },
     iv_record(..) | iv_union(..) | iv_fn(..) | iv_poly_fn(..) | iv_vec(_) | iv_fixed(_) =>
       if rt.is_never_itype@compiler/check/func/unify() {
         typed@compiler/check/context(type: iv_fixed(t: t_never()), value: target.value, state: st)
       } else {
-        st.error_typed(at, "cannot index element ." ++ index.to_text() ++ " on non-tuple type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'")
+        st.type_error(at, "cannot index element ." ++ index.to_text() ++ " on non-tuple type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "'")
       }
   }
 }
 
-fn named_as_expected(self: context@compiler/check/context, name: string, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> string {
-  match self.declared_named(name) {
+fn name_as_expected(self: context@compiler/check/context, name: string, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> string {
+  match self.find_declaration(name) {
     some(_) => match self.constructor(name) {
-      some(_) => if self.declared_home(name) == self.module { self.named_in_type(name, expected, st) } else { name },
+      some(_) => if self.find_home(name) == self.module { self.name_in_type(name, expected, st) } else { name },
       none() => name
     },
-    none() => self.named_in_type(name, expected, st)
+    none() => self.name_in_type(name, expected, st)
   }
 }
 
-fn named_in_type(self: context@compiler/check/context, name: string, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> string {
+fn name_in_type(self: context@compiler/check/context, name: string, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> string {
   match expected {
     none() => name,
     some(raw) => match st.resolve(raw) {
       iv_record(record_name, _) =>
         if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
       iv_union(union_name, _) =>
-        self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
+        self.find_union(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
       iv_fixed(t) => match t {
         t_record(record_name, _) =>
           if record_name.bare_name@compiler/source() == name.bare_name@compiler/source() { record_name } else { name },
         t_union(union_name, _) =>
-          self.union_named(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
+          self.find_union(union_name).cases.case_identity(name.bare_name@compiler/source(), name),
         t_int(_) | t_float(_) | t_bool() | t_bytes() | t_string() | t_char() | t_never() | t_pointer() | t_param(_)
           | t_fn(..) | t_poly_fn(..) | t_vec(_) | t_simd(_) | t_tuple(_) => name
       },
@@ -596,14 +596,14 @@ fn expected_item(self: list_names, expected: option[itype@compiler/check/context
     some(raw) => {
       let value = st.resolve(raw);
       if value.itype_base_name() == self.item.type.base_name@compiler/check/context() {
-        self.head.substituted_itype(self.item.params.bindings_of_itype(value.itype_args_of())).i_expecting()
+        self.head.substitute_to_itype(self.item.params.bindings_of_itype(value.itype_args_of())).i_expecting()
       } else { none() }
     }
   }
 }
 
 fn list_of(self: list_names, item: itype@compiler/check/context) -> itype@compiler/check/context {
-  self.item.type.substituted_itype(empty_ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]().with_entry(self.head_param_name(), item))
+  self.item.type.substitute_to_itype(empty_ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]().with_entry(self.head_param_name(), item))
 }
 
 fn head_param_name(self: list_names) -> string {
@@ -614,7 +614,7 @@ fn head_param_name(self: list_names) -> string {
   }
 }
 
-fn typed_list(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_list(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   items: list[expr@compiler/source], empty: string, item_case: string,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let item_made = self.make_target(e.at, item_case);
@@ -626,33 +626,33 @@ fn typed_list(self: context@compiler/check/context, env: ordered_map@std/collect
       none() => {
         let fv = st.fresh_var@compiler/check/func/unify(vk_general(), o_empty_list(at: e.at));
         let item = iv_var@compiler/check/context(id: fv.id);
-        names.typed_listed(e, item, [], fv.state)
+        names.type_listed(e, item, [], fv.state)
       },
-      some(item) => names.typed_listed(e, item, [], st)
+      some(item) => names.type_listed(e, item, [], st)
     },
     cons(head, tail) => {
-      let first = self.typed_expr(env, head, wanted, st);
+      let first = self.type_expr(env, head, wanted, st);
       match wanted {
         some(item) => {
           let next1 = first.state.unify_assign@compiler/check/func/unify(head.at, "item 1 of the list", item, first.type);
-          let rest = self.typed_items(env, tail, item, 2, next1);
-          names.typed_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
+          let rest = self.type_items(env, tail, item, 2, next1);
+          names.type_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
         },
         none() =>
           if first.state.resolve(first.type).is_never_itype@compiler/check/func/unify() {
             match tail {
-              nil() => names.typed_listed(e, first.type, [first.value], first.state),
+              nil() => names.type_listed(e, first.type, [first.value], first.state),
               cons(..) => {
                 let fv = first.state.fresh_var@compiler/check/func/unify(vk_general(), o_empty_list(at: e.at));
                 let item = iv_var@compiler/check/context(id: fv.id);
-                let rest = self.typed_items(env, tail, item, 2, fv.state);
-                names.typed_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
+                let rest = self.type_items(env, tail, item, 2, fv.state);
+                names.type_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
               }
             }
           } else {
             let item = first.type;
-            let rest = self.typed_items(env, tail, item, 2, first.state);
-            names.typed_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
+            let rest = self.type_items(env, tail, item, 2, first.state);
+            names.type_listed(e, item, cons(head: first.value, tail: rest.value), rest.state)
           }
       }
     }
@@ -661,33 +661,33 @@ fn typed_list(self: context@compiler/check/context, env: ordered_map@std/collect
 
 pub record checked_exprs { value: list[p_expr@compiler/check/context], state: solver@compiler/check/context }
 
-fn typed_items(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], items: list[expr@compiler/source],
+fn type_items(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], items: list[expr@compiler/source],
   item: itype@compiler/check/context, number: i64, st: solver@compiler/check/context) -> checked_exprs {
   match items {
     nil() => checked_exprs(value: [], state: st),
     cons(head, tail) => {
-      let checked = self.typed_expr(env, head, st.resolve(item).i_expecting(), st);
+      let checked = self.type_expr(env, head, st.resolve(item).i_expecting(), st);
       let next1 = checked.state.unify_assign@compiler/check/func/unify(head.at, "item " ++ number.to_text() ++ " of the list", item, checked.type);
-      let rest = self.typed_items(env, tail, item, number + 1, next1);
+      let rest = self.type_items(env, tail, item, number + 1, next1);
       checked_exprs(value: cons(head: checked.value, tail: rest.value), state: rest.state)
     }
   }
 }
 
-fn listed(self: list_names, e: expr@compiler/source, of: itype@compiler/check/context, items: list[p_expr@compiler/check/context]) -> p_expr@compiler/check/context {
+fn list(self: list_names, e: expr@compiler/source, of: itype@compiler/check/context, items: list[p_expr@compiler/check/context]) -> p_expr@compiler/check/context {
   match items {
     nil() => e.p_rebuilt(pe_make(of: of, case_index: self.empty.case_index, fields: [])),
     cons(head, tail) => e.p_rebuilt(pe_make(of: of, case_index: self.item.case_index, fields: [
       p_placed@compiler/check/context(slot: self.item.list_field(e.at, "head").index, value: head),
-      p_placed@compiler/check/context(slot: self.item.list_field(e.at, "tail").index, value: self.listed(e, of, tail))
+      p_placed@compiler/check/context(slot: self.item.list_field(e.at, "tail").index, value: self.list(e, of, tail))
     ]))
   }
 }
 
-fn typed_listed(self: list_names, e: expr@compiler/source, item: itype@compiler/check/context, items: list[p_expr@compiler/check/context],
+fn type_listed(self: list_names, e: expr@compiler/source, item: itype@compiler/check/context, items: list[p_expr@compiler/check/context],
   st: solver@compiler/check/context) -> typed@compiler/check/context {
   let of = self.list_of(item);
-  typed@compiler/check/context(type: of, value: self.listed(e, of, items), state: st)
+  typed@compiler/check/context(type: of, value: self.list(e, of, items), state: st)
 }
 
 fn list_field(self: made@compiler/check/context, at: pos@compiler/source, name: string) -> found_field {
@@ -698,20 +698,20 @@ fn list_field(self: made@compiler/check/context, at: pos@compiler/source, name: 
   }
 }
 
-fn typed_if(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_if(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   cond: expr@compiler/source, then_block: block@compiler/source, else_block: block@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let bool_t = iv_fixed@compiler/check/context(t: t_bool());
-  let c = self.typed_expr(env, cond, bool_t.i_expecting(), st);
+  let c = self.type_expr(env, cond, bool_t.i_expecting(), st);
   let next1 = c.state.unify_assign@compiler/check/func/unify(cond.at, "condition of 'if'", bool_t, c.type);
-  let then_typed = self.typed_block_of(env, then_block, expected, next1);
+  let then_typed = self.type_block_of(env, then_block, expected, next1);
   let else_expected: option[itype@compiler/check/context] = match expected {
     some(_) => expected,
     none() =>
       if then_typed.state.resolve(then_typed.type).is_never_itype@compiler/check/func/unify() { none() }
       else { some(value: then_typed.state.resolve(then_typed.type)) }
   };
-  let else_typed = self.typed_block_of(env, else_block, else_expected, then_typed.state);
+  let else_typed = self.type_block_of(env, else_block, else_expected, then_typed.state);
   let (made, next2) = if else_typed.state.resolve(then_typed.type).is_never_itype@compiler/check/func/unify() {
     (else_typed.type, else_typed.state)
   } else {
@@ -748,16 +748,16 @@ fn is_bit_bool_hint(self: binop@compiler/source) -> option[string] {
   }
 }
 
-fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_binary(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   op: binop@compiler/source, left: expr@compiler/source, right: expr@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   match op {
     op_and() | op_or() => {
       let bool_t = iv_fixed@compiler/check/context(t: t_bool());
       let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
-      let l = self.typed_expr(env, left, bool_t.i_expecting(), st);
+      let l = self.type_expr(env, left, bool_t.i_expecting(), st);
       let next1 = l.state.unify_assign@compiler/check/func/unify(left.at, "left operand", bool_t, l.type);
-      let r = self.typed_expr(env, right, bool_t.i_expecting(), next1);
+      let r = self.type_expr(env, right, bool_t.i_expecting(), next1);
       let next2 = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", bool_t, r.type);
       typed@compiler/check/context(type: bool_t, value: e.p_rebuilt(pe_binary(op: op.arith_op(), of: i64_t, right_of: i64_t,
         left: l.value, right: r.value)), state: next2)
@@ -767,18 +767,18 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
       | op_bit_and() | op_bit_or() | op_bit_xor()
       | op_shift_left() | op_shift_right() | op_shift_right_zero() => {
       let shift = op.is_shift();
-      let l = self.typed_expr(env, left, expected, st);
+      let l = self.type_expr(env, left, expected, st);
       let lr = l.state.resolve(l.type);
       let bool_hinted = lr == iv_fixed(t: t_bool()) and op.is_bit_bool_hint() != none();
-      match op.called_trait() {
+      match op.call_trait() {
         none() => panic("an arithmetic operator has no trait in std/ops"),
         some(trait) => if not l.state.by_machine(lr) and not bool_hinted {
-          self.typed_operator(env, e, trait, op.op_symbol(), used_with(op.op_symbol()), [left, right], l, expected)
+          self.type_operator(env, e, trait, op.op_symbol(), use_with(op.op_symbol()), [left, right], l, expected)
         } else {
           let bit_hint = op.is_bit_bool_hint();
           let bool_handled = match bit_hint {
             some(truth_word) => if lr == iv_fixed(t: t_bool()) {
-              let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
+              let r = self.type_expr(env, right, lr.i_expecting(), l.state);
               if r.state.resolve(r.type) == iv_fixed(t: t_bool()) {
                 fail@compiler/report(left.at, "'" ++ op.op_symbol()
                   ++ "' works on integers, not bool. For truth values write '" ++ truth_word ++ "'")
@@ -814,12 +814,12 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
                       ++ "' do not support '" ++ op.op_symbol() ++ "'")
                   } else if shift {
                     let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
-                    let r = self.typed_expr(env, right, i64_t.i_expecting(), l.state);
+                    let r = self.type_expr(env, right, i64_t.i_expecting(), l.state);
                     let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", i64_t, r.type);
                     typed@compiler/check/context(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
                       of: lr, right_of: i64_t, left: l.value, right: r.value)), state: next)
                   } else {
-                    let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
+                    let r = self.type_expr(env, right, lr.i_expecting(), l.state);
                     let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", lr, r.type);
                     typed@compiler/check/context(type: lr, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
                       of: lr, right_of: lr, left: l.value, right: r.value)), state: next)
@@ -830,7 +830,7 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
                     fail@compiler/report(left.at, "values of type '" ++ l.state.itype_name@compiler/check/func/unify(lr)
                       ++ "' do not support '" ++ op.op_symbol() ++ "'")
                   } else {
-                    let r = self.typed_expr(env, right, lr.i_expecting(), l.state);
+                    let r = self.type_expr(env, right, lr.i_expecting(), l.state);
                     let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", lr, r.type);
                     let of = next.resolve(lr);
                     typed@compiler/check/context(type: of, value: e.p_rebuilt(pe_binary(op: op.arith_op(),
@@ -842,7 +842,7 @@ fn typed_binary(self: context@compiler/check/context, env: ordered_map@std/colle
                   let left_bad = next1.errors.len() != l.state.errors.len();
                   let right_exp: option[itype@compiler/check/context] = if shift or left_bad or next1.resolve(l.type).is_never_itype@compiler/check/func/unify() { none() }
                     else { next1.resolve(l.type).i_expecting() };
-                  let r = self.typed_expr(env, right, right_exp, next1);
+                  let r = self.type_expr(env, right, right_exp, next1);
                   let next2 = if r.state.is_undecided_number(l.type) { r.state.require_number(right.at, "right operand", r.type) }
                     else { r.state.require_int(right.at, "right operand", r.type) };
                   let right_bad = next2.errors.len() != r.state.errors.len();
@@ -899,12 +899,12 @@ fn compared_by_trait(self: itype@compiler/check/context) -> bool {
   }
 }
 
-fn typed_trait_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_trait_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   kind: comparison@compiler/source, left: expr@compiler/source, right: expr@compiler/source, l: typed@compiler/check/context) -> typed@compiler/check/context {
-  let call = self.typed_operator(env, e, kind.comparison_trait(), op_compare@compiler/source(kind: kind).op_symbol(), "be " ++ kind.comparison_words@compiler/check/context(), [left, right], l, none());
+  let call = self.type_operator(env, e, kind.comparison_trait(), op_compare@compiler/source(kind: kind).op_symbol(), "be " ++ kind.comparison_words@compiler/check/context(), [left, right], l, none());
   let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
   let zero = e.p_rebuilt(pe_int(value: 0.exact_from_int@compiler/source(), hex: false, text: "0", of: i64_t));
-  let value = match call.compared_alike() {
+  let value = match call.compare_alike() {
     some(sides) => e.p_rebuilt(pe_compare(ctx: self, kind: kind, left_at: left.at, right_at: right.at,
       compared: sides.compared, left: sides.left, right: sides.right)),
     none() => match kind {
@@ -957,12 +957,12 @@ fn same_types(self: solver@compiler/check/context, a: list[itype@compiler/check/
 
 record compared_sides { compared: itype@compiler/check/context, left: p_expr@compiler/check/context, right: p_expr@compiler/check/context }
 
-fn compared_alike(self: typed@compiler/check/context) -> option[compared_sides] {
+fn compare_alike(self: typed@compiler/check/context) -> option[compared_sides] {
   match self.value.kind {
     pe_call(_, _, _, sig, type_args, args) => match sig.self_trait_choice() {
       none() => none(),
       some(choice) => {
-        let bound = sig.type_params.zipped_itypes(type_args, empty_ordered_map@std/collections/ordered_map());
+        let bound = sig.type_params.zip_itypes(type_args, empty_ordered_map@std/collections/ordered_map());
         let own = bound.value_of(self_param@compiler/source);
         let other = match choice.args {
           nil() => none(),
@@ -995,21 +995,21 @@ fn compared_alike(self: typed@compiler/check/context) -> option[compared_sides] 
   }
 }
 
-fn typed_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
+fn type_compare(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source,
   kind: comparison@compiler/source, left: expr@compiler/source,
   right: expr@compiler/source, st: solver@compiler/check/context) -> typed@compiler/check/context {
-  let l = self.typed_expr(env, left, none(), st);
+  let l = self.type_expr(env, left, none(), st);
   let lt = l.state.resolve(l.type);
-  if lt.compared_by_trait() { self.typed_trait_compare(env, e, kind, left, right, l) }
-  else { self.typed_machine_compare(e, kind, left, right, l, env) }
+  if lt.compared_by_trait() { self.type_trait_compare(env, e, kind, left, right, l) }
+  else { self.type_machine_compare(e, kind, left, right, l, env) }
 }
 
-fn typed_machine_compare(self: context@compiler/check/context, e: expr@compiler/source, kind: comparison@compiler/source,
+fn type_machine_compare(self: context@compiler/check/context, e: expr@compiler/source, kind: comparison@compiler/source,
   left: expr@compiler/source, right: expr@compiler/source, l: typed@compiler/check/context,
   env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]) -> typed@compiler/check/context {
   let lt = l.state.resolve(l.type);
   let right_exp: option[itype@compiler/check/context] = if lt.is_never_itype@compiler/check/func/unify() { none() } else { lt.i_expecting() };
-  let r = self.typed_expr(env, right, right_exp, l.state);
+  let r = self.type_expr(env, right, right_exp, l.state);
   let lt_now = r.state.resolve(l.type);
   let rt_now = r.state.resolve(r.type);
   let early_base = if lt_now.is_never_itype@compiler/check/func/unify() { rt_now } else { lt_now };
@@ -1041,9 +1041,9 @@ fn finish_append(self: context@compiler/check/context, env: ordered_map@std/coll
   left_ast: expr@compiler/source, l: typed@compiler/check/context, right_ast: expr@compiler/source, r: typed@compiler/check/context, st: solver@compiler/check/context) -> typed@compiler/check/context {
   let lt = st.resolve(l.type);
   if st.is_text_itype@compiler/check/func/unify(lt) or lt.is_never_itype@compiler/check/func/unify() {
-    let text_t = lt.joined_text_type();
+    let text_t = lt.join_text_type();
     let next = st.unify_assign@compiler/check/func/unify(right_ast.at, "right operand", text_t, r.type);
-    e.typed_join(text_t, l, r, next)
+    e.type_join(text_t, l, r, next)
   } else if is_int_var(st, lt) { cannot_append(left_ast.at, appended, lt, st) }
   else {
     match lt.head_ast_ty() {
@@ -1058,7 +1058,7 @@ fn finish_append(self: context@compiler/check/context, env: ordered_map@std/coll
       some(head_ty) => match self.first_visible(self.dot_candidates(head_ty, appended)) {
         some(chosen) => {
           self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
-          self.typed_binary_method_call(e, chosen, [left_ast, right_ast], l, r, st)
+          self.type_binary_method_call(e, chosen, [left_ast, right_ast], l, r, st)
         },
         none() => cannot_append(left_ast.at, appended, lt, st)
       }
@@ -1066,11 +1066,11 @@ fn finish_append(self: context@compiler/check/context, env: ordered_map@std/coll
   }
 }
 
-fn joined_text_type(self: itype@compiler/check/context) -> itype@compiler/check/context {
+fn join_text_type(self: itype@compiler/check/context) -> itype@compiler/check/context {
   if self.is_never_itype@compiler/check/func/unify() { iv_fixed(t: undecided_text@compiler/source()) } else { self }
 }
 
-fn typed_join(self: expr@compiler/source, text_t: itype@compiler/check/context, l: typed@compiler/check/context, r: typed@compiler/check/context,
+fn type_join(self: expr@compiler/source, text_t: itype@compiler/check/context, l: typed@compiler/check/context, r: typed@compiler/check/context,
   st: solver@compiler/check/context) -> typed@compiler/check/context {
   let i64_t = iv_fixed@compiler/check/context(t: t_i64@compiler/source());
   typed@compiler/check/context(type: st.resolve(text_t), value: self.p_rebuilt(pe_binary(op: arith_append@compiler/check/checked(),
@@ -1082,27 +1082,27 @@ fn cannot_append(at: pos@compiler/source, appended: string, left: itype@compiler
     ++ appended.bare_name@compiler/source() ++ "', but is " ++ st.itype_name@compiler/check/func/unify(left))
 }
 
-fn typed_append(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source, appended: string,
+fn type_append(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], e: expr@compiler/source, appended: string,
   left: expr@compiler/source, right: expr@compiler/source, expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
-  let l = self.typed_expr(env, left, expected, st);
+  let l = self.type_expr(env, left, expected, st);
   let lt = l.state.resolve(l.type);
   if l.state.is_text_itype@compiler/check/func/unify(lt) or lt.is_never_itype@compiler/check/func/unify() {
-    let text_t = lt.joined_text_type();
-    let r = self.typed_expr(env, right, text_t.i_expecting(), l.state);
+    let text_t = lt.join_text_type();
+    let r = self.type_expr(env, right, text_t.i_expecting(), l.state);
     let next = r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", text_t, r.type);
-    e.typed_join(text_t, l, r, next)
+    e.type_join(text_t, l, r, next)
   } else if is_int_var(l.state, lt) { cannot_append(left.at, appended, lt, l.state) }
   else {
     match lt.head_ast_ty() {
       some(head_ty) => match self.first_visible(self.dot_candidates(head_ty, appended)) {
         some(chosen) => {
           self.check_operator_layers(e.at, chosen, self.home_candidates(head_ty, appended.bare_name@compiler/source()));
-          self.typed_call(env, e, chosen, [], [left, right], true, expected, some(value: l), l.state)
+          self.type_call(env, e, chosen, [], [left, right], true, expected, some(value: l), l.state)
         },
         none() => cannot_append(left.at, appended, lt, l.state)
       },
       none() => {
-        let r = self.typed_expr(env, right, expected, l.state);
+        let r = self.type_expr(env, right, expected, l.state);
         let rt = r.state.resolve(r.type);
         let next = if rt.is_never_itype@compiler/check/func/unify() { r.state }
           else { r.state.unify_assign@compiler/check/func/unify(right.at, "right operand", l.type, r.type) };
@@ -1112,10 +1112,10 @@ fn typed_append(self: context@compiler/check/context, env: ordered_map@std/colle
   }
 }
 
-pub fn typed_block_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], b: block@compiler/source,
+pub fn type_block_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], b: block@compiler/source,
   expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed_block {
-  let stmts = self.typed_stmts_of(env, b.stmts, st);
-  let result = ({ let mut updated = self; updated.mut_locals = stmts.mut_locals; updated }).typed_expr(stmts.env, b.result, expected, stmts.state);
+  let stmts = self.type_stmts_of(env, b.stmts, st);
+  let result = ({ let mut updated = self; updated.mut_locals = stmts.mut_locals; updated }).type_expr(stmts.env, b.result, expected, stmts.state);
   typed_block(type: result.type, value: p_block@compiler/check/context(stmts: stmts.value, result: result.value), state: result.state)
 }
 
@@ -1222,7 +1222,7 @@ fn bind_let_pattern(self: context@compiler/check/context, at: pos@compiler/sourc
   }
 }
 
-fn typed_stmts_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], stmts: list[stmt@compiler/source], st: solver@compiler/check/context)
+fn type_stmts_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], stmts: list[stmt@compiler/source], st: solver@compiler/check/context)
   -> typed_stmts {
   match stmts {
     nil() => typed_stmts(env: env, mut_locals: self.mut_locals, value: [], state: st),
@@ -1235,30 +1235,30 @@ fn typed_stmts_of(self: context@compiler/check/context, env: ordered_map@std/col
           some(_) => ann,
           none() => some(value: shape.type)
         };
-        let v = self.typed_expr(env, value, exp, shape.state);
+        let v = self.type_expr(env, value, exp, shape.state);
         let st1 = v.state.check_annotation(value.at, "tuple binding", ann, v.type);
         let st2 = st1.unify_assign@compiler/check/func/unify(value.at, "tuple binding", shape.type, v.type);
         let bound = self.bind_let_pattern(at, pat, shape.type, v.value, env, st2);
-        let rest = ({ let mut updated = self; updated.mut_locals = bound.mut_locals; updated }).typed_stmts_of(bound.env, tail, bound.state);
+        let rest = ({ let mut updated = self; updated.mut_locals = bound.mut_locals; updated }).type_stmts_of(bound.env, tail, bound.state);
         typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: bound.value ++ rest.value, state: rest.state)
       },
       s_let(..) | s_let_mut(..) | s_expr(_) | s_block(_) => {
-        let first = self.typed_stmt_of(env, head, st);
-        let rest = ({ let mut updated = self; updated.mut_locals = first.mut_locals; updated }).typed_stmts_of(first.env, tail, first.state);
+        let first = self.type_stmt_of(env, head, st);
+        let rest = ({ let mut updated = self; updated.mut_locals = first.mut_locals; updated }).type_stmts_of(first.env, tail, first.state);
         typed_stmts(env: rest.env, mut_locals: rest.mut_locals, value: cons(head: first.value, tail: rest.value), state: rest.state)
       }
     }
   }
 }
 
-fn typed_stmt_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], s: stmt@compiler/source, st: solver@compiler/check/context)
+fn type_stmt_of(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], s: stmt@compiler/source, st: solver@compiler/check/context)
   -> typed_stmt {
   match s {
     s_let(at, name, annotation, value) => {
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
       let ann = annotation.option_to_itype();
-      let v = self.typed_expr(env, value, ann, st_ann);
+      let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {
         some(t) => t,
@@ -1271,7 +1271,7 @@ fn typed_stmt_of(self: context@compiler/check/context, env: ordered_map@std/coll
       not_ignored_name@compiler/check/context(at, name);
       let st_ann = self.check_annotation_written(at, annotation, st);
       let ann = annotation.option_to_itype();
-      let v = self.typed_expr(env, value, ann, st_ann);
+      let v = self.type_expr(env, value, ann, st_ann);
       let next = v.state.check_annotation(value.at, name, ann, v.type);
       let bound = match ann {
         some(t) => t,
@@ -1284,12 +1284,12 @@ fn typed_stmt_of(self: context@compiler/check/context, env: ordered_map@std/coll
     },
     s_let_tuple(..) => panic("s_let_tuple reached typed_stmt_of"),
     s_expr(value) => {
-      let v = self.typed_expr(env, value, none(), st);
+      let v = self.type_expr(env, value, none(), st);
       typed_stmt(env: env, mut_locals: self.mut_locals, value: ps_run(value: v.value), state: v.state)
     },
     s_block(value) => {
       let nothing = iv_tuple@compiler/check/context(items: []);
-      let v = self.typed_expr(env, value, some(value: nothing), st);
+      let v = self.type_expr(env, value, some(value: nothing), st);
       let next = v.state.unify_assign@compiler/check/func/unify(value.at, "a statement ending in a block with no ';'", nothing, v.type);
       typed_stmt(env: env, mut_locals: self.mut_locals, value: ps_run(value: v.value), state: next)
     }
@@ -1314,16 +1314,16 @@ fn check_annotation_written(self: context@compiler/check/context, at: pos@compil
 
 pub const embed_function = "embed"
 
-fn listed_type(self: map[string, symbol@compiler/check/context], candidates: list[string]) -> string {
+fn list_type(self: map[string, symbol@compiler/check/context], candidates: list[string]) -> string {
   match candidates {
     nil() => "",
     cons(head, tail) => match self.value_of(head) {
-      none() => self.listed_type(tail),
+      none() => self.list_type(tail),
       some(s) => match s.declared {
         d_case(owner, _, _) => owner.name,
         d_builtin_type() | d_builtin_function(_) | d_record(_)
           | d_union(_) | d_constant() | d_ambient(_) | d_function(_) | d_test() | d_trait(_)
-          | d_family(..) => self.listed_type(tail)
+          | d_family(..) => self.list_type(tail)
       }
     }
   }

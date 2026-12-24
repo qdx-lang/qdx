@@ -66,7 +66,7 @@ pub fn binary_uses_rcx(self: live, p: pending@compiler/codegen/function/operator
       self.combined_uses_rcx(true, left, right),
     arith_sub() => self.combined_uses_rcx(false, left, right),
     arith_bit_and() =>
-      if p.complemented(left) != none() or p.complemented(right) != none() { true }
+      if p.complement(left) != none() or p.complement(right) != none() { true }
       else if kind.int_bits() == wide_width@compiler/codegen/function/operators
         and (right.written_int@compiler/codegen/function/operators() == some(value: low_half_mask@compiler/codegen/function/operators) or left.written_int@compiler/codegen/function/operators() == some(value: low_half_mask@compiler/codegen/function/operators)) {
         false
@@ -99,7 +99,7 @@ pub fn reads_of(self: ordered_map@std/collections/ordered_map[string, list[point
   }
 }
 
-pub fn used_at(self: live, a: atom@compiler/ir/tree, at: i64) -> live {
+pub fn use_at(self: live, a: atom@compiler/ir/tree, at: i64) -> live {
   match a.atom_name@compiler/places() {
     some(name) => if name == self.in_rax { self } else {
       let mut updated = self;
@@ -123,18 +123,18 @@ pub fn in_arm(self: live, outer: list[arm_mark], switch: i64, arm: i64) -> live 
   self.within(cons(head: arm_mark(switch: switch, arm: arm), tail: outer))
 }
 
-pub fn all_used_at(self: live, atoms: list[atom@compiler/ir/tree], at: i64) -> live {
+pub fn use_all_at(self: live, atoms: list[atom@compiler/ir/tree], at: i64) -> live {
   match atoms {
     nil() => self,
-    cons(head, tail) => self.used_at(head, at).all_used_at(tail, at)
+    cons(head, tail) => self.use_at(head, at).use_all_at(tail, at)
   }
 }
 
-pub fn clobbered_at(self: live, at: i64) -> live {
+pub fn clobber_at(self: live, at: i64) -> live {
   self.with_clobbers({ let mut updated = self.clobbers; updated.all = cons(head: point(at: at, arms: self.arms), tail: self.clobbers.all); updated })
 }
 
-pub fn advanced(self: live) -> live {
+pub fn advance(self: live) -> live {
   let mut updated = self; updated.next = self.next + 1; updated
 }
 
@@ -187,24 +187,24 @@ pub fn needs_rdx(self: machine_op@compiler/check/builtins) -> bool {
     }
 }
 
-pub fn fields_defined(self: live, names: list[string]) -> live {
+pub fn define_fields(self: live, names: list[string]) -> live {
   match names {
     nil() => self,
-    cons(head, tail) => self.defining(head, true, self.next).fields_defined(tail)
+    cons(head, tail) => self.defining(head, true, self.next).define_fields(tail)
   }
 }
 
-pub fn binders_defined(self: live, binders: list[string]) -> live {
+pub fn define_binders(self: live, binders: list[string]) -> live {
   match binders {
     nil() => self,
-    cons(head, tail) => self.defining(head, true, self.next).binders_defined(tail)
+    cons(head, tail) => self.defining(head, true, self.next).define_binders(tail)
   }
 }
 
 pub fn live_arms(self: live, arms: list[ir_arm@compiler/ir/tree], outer: list[arm_mark], switch: i64, index: i64) -> live {
   match arms {
     nil() => self.within(outer),
-    cons(head, tail) => self.in_arm(outer, switch, index).binders_defined(head.bound_names()).live_term(head.body)
+    cons(head, tail) => self.in_arm(outer, switch, index).define_binders(head.bound_names()).live_term(head.body)
       .live_arms(tail, outer, switch, index + 1)
   }
 }
@@ -218,78 +218,78 @@ pub fn live_condition(self: live, p: pending@compiler/codegen/function/operators
     }
   };
   match named {
-    none() => self.used_at(cond, at),
+    none() => self.use_at(cond, at),
     some(v) => match v.kind {
       v_compare(_, kind, left, right) => {
-        let read = self.used_at(left, at).used_at(right, at);
-        if kind.is_held_as_bytes() { read.scratch_at(true, false, at).clobbered_at(at) }
+        let read = self.use_at(left, at).use_at(right, at);
+        if kind.is_held_as_bytes() { read.scratch_at(true, false, at).clobber_at(at) }
         else { read.scratch_at(self.combined_uses_rcx(false, left, right), false, at) }
       },
       v_short(_, left, right) => self.live_condition(p, left, at).live_term(right),
       v_atom(_) | v_neg(..) | v_not(_) | v_cast(..) | v_binary(..) | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
         | v_make(..) | v_block(_) | v_get(..) | v_region(..)
-        | v_switch(..) => self.used_at(cond, at)
+        | v_switch(..) => self.use_at(cond, at)
     }
   }
 }
 
 pub fn live_value(self: live, p: pending@compiler/codegen/function/operators, v: value@compiler/ir/tree) -> live {
   let at = self.next;
-  let s = self.advanced();
+  let s = self.advance();
   match v.kind {
-    v_atom(a) => s.used_at(a, at),
+    v_atom(a) => s.use_at(a, at),
     v_binary(op, kind, _, left, right) => if op == arith_append@compiler/check/checked() {
-      s.all_used_at(p.pieces_of(left, p.pieces_of(right, [])), at).partly_lost_at(allocation_clobbers(), true, at)
+      s.use_all_at(p.pieces_of(left, p.pieces_of(right, [])), at).partly_lost_at(allocation_clobbers(), true, at)
     } else {
       let masked_sum: option[value@compiler/ir/tree] = if p.widths.sums.is_empty() { none() } else {
-        match v.masked_operand@compiler/codegen/function/operators() {
+        match v.mask_operand@compiler/codegen/function/operators() {
           some(operand) => p.sum_of(operand),
           none() => none()
         }
       };
       match masked_sum {
         some(sum) => match sum.kind {
-          v_binary(inner, inner_kind, _, a, b) => s.used_at(p.and_operand(a), at).used_at(p.and_operand(b), at)
+          v_binary(inner, inner_kind, _, a, b) => s.use_at(p.and_operand(a), at).use_at(p.and_operand(b), at)
             .scratch_at(s.binary_uses_rcx(p, inner, inner_kind, a, b), false, at),
           v_atom(_) | v_neg(..) | v_not(_) | v_cast(..) | v_short(..) | v_compare(..)
             | v_if(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
             | v_make(..) | v_block(_) | v_get(..)
             | v_region(..) | v_switch(..) => panic("a deferred sum is not an operation")
         },
-        none() => s.used_at(p.add_operand(left), at).used_at(p.add_operand(right), at)
+        none() => s.use_at(p.add_operand(left), at).use_at(p.add_operand(right), at)
           .scratch_at(s.binary_uses_rcx(p, op, kind, left, right), op.divides(), at)
       }
     },
     v_short(_, left, right) => s.live_condition(p, left, at).live_term(right),
     v_compare(_, compared, left, right) => {
-      let read = s.used_at(left, at).used_at(right, at);
-      if compared.is_held_as_bytes() { read.scratch_at(true, false, at).clobbered_at(at) }
+      let read = s.use_at(left, at).use_at(right, at);
+      if compared.is_held_as_bytes() { read.scratch_at(true, false, at).clobber_at(at) }
       else { read.scratch_at(s.combined_uses_rcx(false, left, right), false, at) }
     },
     v_if(cond, then_term, else_term) =>
       s.live_condition(p, cond, at).in_arm(s.arms, at, 0).live_term(then_term).in_arm(s.arms, at, 1).live_term(else_term)
         .within(s.arms),
-    v_call(_, _, args) => s.all_used_at(args, at).clobbered_at(at),
-    v_call_indirect(callee, args, _) => s.used_at(callee, at).all_used_at(args, at).clobbered_at(at),
+    v_call(_, _, args) => s.use_all_at(args, at).clobber_at(at),
+    v_call_indirect(callee, args, _) => s.use_at(callee, at).use_all_at(args, at).clobber_at(at),
     v_builtin(which, args) => if which.keeps_registers() {
-      s.all_used_at(args, at).scratch_at(which.needs_rcx(args), which.needs_rdx(), at)
-    } else if which.grows_in_place() { s.all_used_at(args, at).partly_lost_at(growth_clobbers(), false, at) }
-    else { s.all_used_at(args, at).clobbered_at(at) },
+      s.use_all_at(args, at).scratch_at(which.needs_rcx(args), which.needs_rdx(), at)
+    } else if which.grows_in_place() { s.use_all_at(args, at).partly_lost_at(growth_clobbers(), false, at) }
+    else { s.use_all_at(args, at).clobber_at(at) },
     v_make(form, case_index, fields) =>
       if not form.has_block() {
-        s.all_used_at(fields.placed_atoms@compiler/places(), at).scratch_at(fields.packs_in_rcx@compiler/places(), false, at)
+        s.use_all_at(fields.place_atoms@compiler/places(), at).scratch_at(fields.packs_in_rcx@compiler/places(), false, at)
       }
       else if (fields == [] and not form.is_case()) or (not s.blocks_const_make and const_make_bytes@compiler/places(form, case_index, fields) != none()) { s }
-      else { s.all_used_at(fields.placed_atoms@compiler/places(), at).partly_lost_at(allocation_clobbers(), true, at) },
+      else { s.use_all_at(fields.place_atoms@compiler/places(), at).partly_lost_at(allocation_clobbers(), true, at) },
     v_block(body) => s.live_term(body),
-    v_get(target, _, _) => s.used_at(target, at),
+    v_get(target, _, _) => s.use_at(target, at),
     v_region(body, _, _) => {
       let inside = s.live_term(body);
-      inside.clobbered_at(inside.next).advanced()
+      inside.clobber_at(inside.next).advance()
     },
-    v_switch(scrutinee, arms) => s.used_at(scrutinee, at)
+    v_switch(scrutinee, arms) => s.use_at(scrutinee, at)
       .scratch_at(arms.match_takes_rcx@compiler/codegen/function/operators(), false, at).live_arms(arms, s.arms, at, 0),
-    v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => s.used_at(operand, at)
+    v_neg(_, operand) | v_not(operand) | v_cast(_, _, operand) => s.use_at(operand, at)
   }
 }
 
@@ -297,7 +297,7 @@ pub fn live_steps(self: live, p: pending@compiler/codegen/function/operators, st
   match steps {
     nil() => self.live_value(p, result),
     cons(head, later) => match head {
-      st_let(name, made, bound) => match p.deferred(name, made, bound) {
+      st_let(name, made, bound) => match p.defer(name, made, bound) {
         some(waiting) => self.live_steps(waiting, later, result),
         none() => if made and not self.read_anywhere.contains(name) { self.defining(name, made, self.next).live_steps(p, later, result) } else {
           let after = self.live_value(p, bound);
@@ -311,17 +311,17 @@ pub fn live_steps(self: live, p: pending@compiler/codegen/function/operators, st
         let lost = match bound.kind {
           v_if(..) | v_switch(..) | v_block(_) =>
             after.both_partly_lost_at(return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| not is_vector).len()),
-              ymm_return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| is_vector).len()), true, after.next).advanced(),
+              ymm_return_registers@compiler/places().first_registers@compiler/places(vectors.filter(|is_vector| is_vector).len()), true, after.next).advance(),
           v_atom(_) | v_neg(..) | v_not(_) | v_cast(..) | v_binary(..) | v_short(..)
             | v_compare(..) | v_call(..) | v_call_indirect(..) | v_builtin(..)
             | v_make(..) | v_get(..) | v_region(..) => after
         };
-        lost.fields_defined(names).live_steps(p, later, result)
+        lost.define_fields(names).live_steps(p, later, result)
       }
     }
   }
 }
 
 pub fn live_term(self: live, t: term@compiler/ir/tree) -> live {
-  self.live_steps(t.noted_term@compiler/codegen/function/operators(), t.steps, t.result)
+  self.live_steps(t.note_term@compiler/codegen/function/operators(), t.steps, t.result)
 }

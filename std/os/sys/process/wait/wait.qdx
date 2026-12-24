@@ -47,15 +47,15 @@ target os {
       1.signal_bit() == 1 and 2.signal_bit() == 2 and 15.signal_bit() == 16384
     }
 
-    fn watched_signals() -> bytes {
+    fn watch_signals() -> bytes {
       (signal_interrupt@std/os/syscall/linux.signal_bit() | signal_terminate@std/os/syscall/linux.signal_bit()).to_le_bytes()
     }
-    test watched_signals_encodes_interrupt_and_terminate_bits {
-      watched_signals().u64_le_at(0)
+    test watch_signals_encodes_interrupt_and_terminate_bits {
+      watch_signals().u64_le_at(0)
         == u64(signal_interrupt@std/os/syscall/linux.signal_bit() | signal_terminate@std/os/syscall/linux.signal_bit())
     }
 
-    fn signal_mask_changed(how: i64, mask: bytes) -> i64 {
+    fn change_signal_mask(how: i64, mask: bytes) -> i64 {
       raw_kernel_call@std/os/syscall/linux(sys_rt_sigprocmask@std/os/syscall/linux, how, raw_number_of(raw_addr(mask)), 0, signal_set_size, 0, 0)
     }
 
@@ -82,12 +82,12 @@ target os {
       raw_poke(at.offset(poll_events_offset), events)
     }
 
-    fn returned_events(self: bytes, index: i64) -> i64 {
+    fn return_events(self: bytes, index: i64) -> i64 {
       raw_peek(raw_addr(self).offset(index * poll_entry_size + poll_returned_offset))
     }
 
     fn became_readable(self: bytes, index: i64) -> bool {
-      self.returned_events(index) != 0
+      self.return_events(index) != 0
     }
     test became_readable_checks_returned_events_slot {
       let entries = poll_entries(3, 4);
@@ -195,7 +195,7 @@ target os {
       }
     }
 
-    pub fn wait_watched(self: child@std/os/sys/process/types, timeout_ms: option[i64])
+    pub fn wait_and_watch(self: child@std/os/sys/process/types, timeout_ms: option[i64])
       -> result[watch_end@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
       let pid = self.id;
       let process = kernel_call@std/os/syscall/linux(sys_pidfd_open@std/os/syscall/linux, pid, 0, 0);
@@ -207,12 +207,12 @@ target os {
           ok(value: watch_completed@std/os/sys/process/types(status: self.wait_exit()?))
         }
       } else {
-        let mask = watched_signals();
-        signal_mask_changed(signal_block@std/os/syscall/linux, mask);
+        let mask = watch_signals();
+        change_signal_mask(signal_block@std/os/syscall/linux, mask);
         let signals = raw_kernel_call@std/os/syscall/linux(sys_signalfd4@std/os/syscall/linux, -1, raw_number_of(raw_addr(mask)), signal_set_size, 0, 0, 0);
         if signals < 0 {
           close_fd(process);
-          signal_mask_changed(signal_unblock@std/os/syscall/linux, mask);
+          change_signal_mask(signal_unblock@std/os/syscall/linux, mask);
           err(error: failure_of@std/os/sys/fs(signals))
         } else {
           let entries = poll_entries(process, signals);
@@ -222,13 +222,13 @@ target os {
             kill_and_reap(pid);
             close_fd(process);
             close_fd(signals);
-            signal_mask_changed(signal_unblock@std/os/syscall/linux, mask);
+            change_signal_mask(signal_unblock@std/os/syscall/linux, mask);
             err(error: failure_of@std/os/sys/fs(polled))
           } else if polled == 0 {
             kill_and_reap(pid);
             close_fd(process);
             close_fd(signals);
-            signal_mask_changed(signal_unblock@std/os/syscall/linux, mask);
+            change_signal_mask(signal_unblock@std/os/syscall/linux, mask);
             ok(value: watch_timed_out@std/os/sys/process/types())
           } else {
             let stopped_early = entries.became_readable(1);
@@ -236,7 +236,7 @@ target os {
             let status = self.wait_exit();
             close_fd(process);
             close_fd(signals);
-            signal_mask_changed(signal_unblock@std/os/syscall/linux, mask);
+            change_signal_mask(signal_unblock@std/os/syscall/linux, mask);
             if stopped_early { ok(value: watch_interrupted@std/os/sys/process/types()) }
             else { ok(value: watch_completed@std/os/sys/process/types(status: status?)) }
           }
@@ -369,7 +369,7 @@ target os {
           err(error: failure_of@std/os/sys/fs(polled))
         } else {
           let in_res = if in_open {
-            let rev = entries.returned_events(0);
+            let rev = entries.return_events(0);
             if (rev & (poll_error@std/os/syscall/linux | poll_hangup@std/os/syscall/linux)) != 0 {
               close_fd(in_fd);
               (false, offset)
@@ -432,7 +432,7 @@ target os {
 
     const error_invalid_parameter_win = 87
 
-    fn closed(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/syscall/windows(handle)) } }
+    fn close(handle: i64) -> i64 using (io) { if handle == 0 { 0 } else { i64(NtClose@std/os/syscall/windows(handle)) } }
 
     fn information_of(handle: i64, class: i64, size: i64) -> result[pointer, os_failure@std/os/sys/fs] using (io) {
       let information = raw_addr(raw_alloc(size));
@@ -441,7 +441,7 @@ target os {
       ok(value: information)
     }
 
-    fn ended_within(self: child@std/os/sys/process/types, timeout: pointer) -> result[bool, os_failure@std/os/sys/fs] using (io) {
+    fn end_within(self: child@std/os/sys/process/types, timeout: pointer) -> result[bool, os_failure@std/os/sys/fs] using (io) {
       let status = NtWaitForSingleObject@std/os/syscall/windows(self.handle, u8(0), timeout);
       if status == u32(status_timeout@std/os/syscall/windows) { ok(value: false) }
       else {
@@ -450,16 +450,16 @@ target os {
       }
     }
 
-    fn status_once_ended(self: child@std/os/sys/process/types) -> result[i64, os_failure@std/os/sys/fs] using (io) {
-      self.ended_within(no_pointer())?;
+    fn end_status_once(self: child@std/os/sys/process/types) -> result[i64, os_failure@std/os/sys/fs] using (io) {
+      self.end_within(no_pointer())?;
       let information = information_of(self.handle, process_basic_information@std/os/syscall/windows,
         basic_information_size@std/os/syscall/windows)?;
       ok(value: i64(u32(raw_word(information.offset(basic_exit_status_at@std/os/syscall/windows)))))
     }
 
     pub fn wait_exit(self: child@std/os/sys/process/types) -> result[exit_status@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
-      let status = self.status_once_ended();
-      closed(self.handle);
+      let status = self.end_status_once();
+      close(self.handle);
       match status {
         ok(code) => ok(value: exited@std/os/sys/process/types(code: code)),
         err(e) => err(error: e)
@@ -469,7 +469,7 @@ target os {
     pub fn try_wait_exit(self: child@std/os/sys/process/types) -> result[option[exit_status@std/os/sys/process/types], os_failure@std/os/sys/fs] using (io) {
       let zero_timeout = raw_addr(raw_alloc(word_size@std/arch));
       raw_store(zero_timeout, 0);
-      if self.ended_within(zero_timeout)? {
+      if self.end_within(zero_timeout)? {
         ok(value: some(value: self.wait_exit()?))
       } else { ok(value: none()) }
     }
@@ -499,7 +499,7 @@ target os {
           let idx = i64(r);
           let handle = raw_word(raw_addr(handles).offset(idx * word_size@std/arch));
           let info = information_of(handle, process_basic_information@std/os/syscall/windows, basic_information_size@std/os/syscall/windows);
-          closed(handle);
+          close(handle);
           match info {
             err(e) => err(error: e),
             ok(p) => ok(value: (idx, exited@std/os/sys/process/types(code: i64(u32(raw_word(p.offset(basic_exit_status_at@std/os/syscall/windows)))))))
@@ -508,8 +508,8 @@ target os {
       }
     }
 
-    fn usage_once_ended(self: child@std/os/sys/process/types) -> result[child_usage@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
-      let status = self.status_once_ended()?;
+    fn end_usage_once(self: child@std/os/sys/process/types) -> result[child_usage@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
+      let status = self.end_status_once()?;
       let times = information_of(self.handle, process_times@std/os/syscall/windows, times_size@std/os/syscall/windows)?;
       let counters = information_of(self.handle, process_vm_counters@std/os/syscall/windows, vm_counters_size@std/os/syscall/windows)?;
       ok(value: usage_of_windows(status, raw_word(times.offset(times_kernel_at@std/os/syscall/windows)),
@@ -519,8 +519,8 @@ target os {
     }
 
     pub fn wait_usage(self: child@std/os/sys/process/types) -> result[child_usage@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
-      let usage = self.usage_once_ended();
-      closed(self.handle);
+      let usage = self.end_usage_once();
+      close(self.handle);
       usage
     }
 
@@ -535,7 +535,7 @@ target os {
     fn kill_and_close(self: child@std/os/sys/process/types) -> i64 using (io) {
       NtTerminateProcess@std/os/syscall/windows(self.handle, u32(killed_status));
       NtWaitForSingleObject@std/os/syscall/windows(self.handle, u8(0), no_pointer());
-      closed(self.handle)
+      close(self.handle)
     }
 
     fn timeout_of(timeout_ms: option[i64]) -> pointer {
@@ -549,9 +549,9 @@ target os {
       }
     }
 
-    pub fn wait_watched(self: child@std/os/sys/process/types, timeout_ms: option[i64])
+    pub fn wait_and_watch(self: child@std/os/sys/process/types, timeout_ms: option[i64])
       -> result[watch_end@std/os/sys/process/types, os_failure@std/os/sys/fs] using (io) {
-      match self.ended_within(timeout_of(timeout_ms)) {
+      match self.end_within(timeout_of(timeout_ms)) {
         err(e) => {
           self.kill_and_close();
           err(error: e)

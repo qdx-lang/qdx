@@ -15,8 +15,8 @@ Provided by the compiler. No file is needed. Positions count from zero. A built-
 | `vec_with_capacity[T](cap: i64)` | `vec[T]` | An empty dynamic array with space reserved for `cap` items. Stops if `cap` is negative, or more than memory can hold. | One allocation. |
 | `v.vec_at(index: i64)` | `T` | The item of `v` at `index`. Stops if `index` is outside `v`. | One load and one bounds check. |
 | `v.vec_with_at(index: i64, value: T)` | `vec[T]` | A `vec` with `value` at `index`. Stops if `index` is outside `v`. | |
-| `v.vec_pushed(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
-| `v.vec_truncated(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
+| `v.vec_push(value: T)` | `vec[T]` | A `vec` with `value` appended at the end. | |
+| `v.vec_truncate(new_len: i64)` | `vec[T]` | A `vec` shortened to `new_len` items. Stops if `new_len` is outside `0..len`. | |
 | `heap_size()` | `i64` | The number of bytes the program's values take on the heap now. 0 when `main` starts. | |
 | `opaque[T](value: T)` | `T` | `value` unchanged. The compiler assumes nothing about what comes out, so it cannot work the result out while compiling, call a function value it hides directly, or remove the work that made `value`. `std/test/bench` uses it to keep a measured body from being optimized away. | A push and a pop, or one vector move. |
 | `value.byte()` | `bytes` | One byte holding the `u8` `value`. | |
@@ -70,7 +70,7 @@ fn main() -> i64 { i64(last_byte("abc")) }
 
 ## Dynamic arrays
 
-In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_pushed` and `vec_truncated`. `vec[T]` implements `equality`, `ordering`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `appended`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
+In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) indexing, built on `empty_vec`, `vec_with_capacity`, `len`, `vec_at`, `vec_with_at`, `vec_push` and `vec_truncate`. `vec[T]` implements `equality`, `ordering`, `hashed`, `shown`, `encoded`, `decoded` and `reported` when `T` does, and supports `++` through `append`. Its items lie side by side at the size of their type, so a `u8` or a `bool` takes one byte, a `u32` or a `char` four and an `i64` eight. A union whose cases have no fields takes one byte too, when it has at most 256 of them. Any other record, union value, `string` or `bytes` takes eight for its address.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
@@ -82,10 +82,10 @@ In `std/collections/vec/`. `vec[T]` is an immutable contiguous array with O(1) i
 | `v.pop()` | `vec_pop[T]` | `vec_empty()` when empty, or `vec_item(value, rest)` with the last item and the shortened `vec`. | |
 | `v.last()` | `option[T]` | `some` with the last item, or `none()` when empty. | |
 | `v.is_empty()` | `bool` | Whether `v.len() == 0`. | |
-| `v.cleared()` | `vec[T]` | An empty `vec` (`v.truncate(0)`). | |
+| `v.clear()` | `vec[T]` | An empty `vec` (`v.truncate(0)`). | |
 | `v.without_last()` | `vec[T]` | `v` without its last item. Stops when empty. | |
-| `v.sliced(start: i64, end: i64)` | `vec[T]` | A new `vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
-| `v.appended(back: vec[T])` | `vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
+| `v.slice(start: i64, end: i64)` | `vec[T]` | A new `vec` with items from `start` up to `end`. Stops if outside `v`. | Copies the range. |
+| `v.append(back: vec[T])` | `vec[T]` | `v` followed by `back` (also written `v ++ back`). | |
 | `items.to_vec()`, `v.to_list()` | `vec[T]`, `list[T]` | Convert between `list[T]` and `vec[T]`. | Linear. |
 | `v.reverse()` | `vec[T]` | The items of `v` in reverse order. | |
 | `v.contains(item: T)` | `bool` | Whether `item` appears in `v`, for `T: equality`. | |

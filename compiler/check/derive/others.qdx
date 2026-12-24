@@ -38,7 +38,7 @@ fn binder_params(self: list[param@compiler/source], binders: list[string], types
     nil() => [],
     cons(head, tail) => match binders {
       nil() => [],
-      cons(name, rest) => cons(head: { let mut updated = head; updated.name = name; updated.type = head.type.substituted(types); updated.notes = []; updated },
+      cons(name, rest) => cons(head: { let mut updated = head; updated.name = name; updated.type = head.type.substitute(types); updated.notes = []; updated },
         tail: tail.binder_params(rest, types))
     }
   }
@@ -46,14 +46,14 @@ fn binder_params(self: list[param@compiler/source], binders: list[string], types
 
 fn known_func(self: others_site, ctx: context@compiler/check/context, name: string, decl: shape_decl@compiler/check/context, types: map[string, ty@compiler/source],
   case: case_decl@compiler/source, front: list[param@compiler/source], field: option[known_field]) -> func@compiler/source {
-  let binders = case.fields.binders_named(known_mark, 0);
+  let binders = case.fields.name_binders(known_mark, 0);
   let known = match field {
     some(_) => none(),
     none() => some(value: known_case(case: case, binders: binders))
   };
   let sw = swap(ctx: ctx, decl: decl, types: types, fields: empty_map(), reflect: true, others: none(),
-    part: self.func.derived_part(), refuse_at: case.at, probing: false, known: known, known_field: field);
-  let params = self.func.params.fields_substituted@compiler/source(types);
+    part: self.func.derive_part(), refuse_at: case.at, probing: false, known: known, known_field: field);
+  let params = self.func.params.substitute_fields@compiler/source(types);
   let own = match params {
     cons(head, _) => head,
     nil() => panic("a derived function has no self")
@@ -62,8 +62,8 @@ fn known_func(self: others_site, ctx: context@compiler/check/context, name: stri
     let mut updated = self.written;
     updated.name = name;
     updated.params = cons(head: own, tail: front ++ case.fields.binder_params(binders, types) ++ params.after_self());
-    updated.ret = self.func.ret.substituted(types);
-    updated.body = sw.expanded_block(self.func.derived_block());
+    updated.ret = self.func.ret.substitute(types);
+    updated.body = sw.expand_block(self.func.derive_block());
     updated.test = none();
     updated
   }
@@ -81,9 +81,9 @@ fn known_funcs(self: others_site, ctx: context@compiler/check/context, m: others
           cases.filter(|c| not m.written.contains(c.name.bare_name@compiler/source())).fold([], |made, c| {
             let outer = self.known_name(name, c);
             let inner = outer ++ field_case_mark;
-            let held = { let mut updated = plain_param@compiler/source(known_field_mark, decl.decl_type().substituted(types)); updated.at = m.at; updated };
+            let held = { let mut updated = plain_param@compiler/source(known_field_mark, decl.decl_type().substitute(types)); updated.at = m.at; updated };
             let kf = known_field(name: name, func: self.func.name.bare_name@compiler/source(), callee: inner,
-              binders: c.fields.binders_named(known_mark, 0));
+              binders: c.fields.name_binders(known_mark, 0));
             made ++ [self.known_func(ctx, outer, self.decl, self.types, c, [held], some(value: kf)),
               self.known_func(ctx, inner, decl, types, c, [], none())]
           })
@@ -104,25 +104,25 @@ fn written_name_of(self: list[impl_func@compiler/source], name: string) -> strin
 fn func_with_others(self: context@compiler/check/context, f: func@compiler/source, impls: list[impl_decl@compiler/source], done: others_done)
   -> others_done {
   match impls.impl_holding(f.name) {
-    none() => others_refused(f.at, "only a function in an impl has one"),
-    some(i) => match self.trait_decl_named(i.trait) {
-      none() => others_refused(f.at, "'" ++ i.trait ++ "' is not a trait"),
+    none() => refuse_others(f.at, "only a function in an impl has one"),
+    some(i) => match self.find_trait_decl(i.trait) {
+      none() => refuse_others(f.at, "'" ++ i.trait ++ "' is not a trait"),
       some(t) =>
         if not t.is_derived_trait() {
-          others_refused(f.at, "'" ++ i.trait ++ "' has a function without a derived body")
+          refuse_others(f.at, "'" ++ i.trait ++ "' has a function without a derived body")
         } else if i.trait_args != t.params.default_args@compiler/source(i.for_type) {
-          others_refused(f.at, "the derived function of '" ++ i.trait.bare_name@compiler/source()
+          refuse_others(f.at, "the derived function of '" ++ i.trait.bare_name@compiler/source()
             ++ "' serves only its default arguments, which this impl does not have")
         } else {
-          match self.shape_decl_named(i.for_type.base_name@compiler/check/context()) {
-            none() => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
+          match self.find_shape_decl(i.for_type.base_name@compiler/check/context()) {
+            none() => refuse_others(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
             some(decl) => match decl {
-              sd_tuple(_) | sd_fn(..) => others_refused(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
+              sd_tuple(_) | sd_fn(..) => refuse_others(f.at, "'" ++ i.for_type.type_name() ++ "' is not a union or a record"),
               sd_record(_) | sd_union(_) => match self.whole_blocker(t, decl) {
-                some(reason) => others_refused(f.at, "it cannot be made: " ++ reason),
+                some(reason) => refuse_others(f.at, "it cannot be made: " ++ reason),
                 none() => {
                   let written = i.funcs.written_name_of(f.name);
-                  let trait_func = match t.funcs.trait_func_named@compiler/check/context(written) {
+                  let trait_func = match t.funcs.find_trait_func@compiler/check/context(written) {
                     none() => panic("an impl function names no trait function"),
                     some(tf) => tf
                   };
@@ -138,11 +138,11 @@ fn func_with_others(self: context@compiler/check/context, f: func@compiler/sourc
                     known_field: none());
                   let key = t.name.impl_key@compiler/check/context(i.for_type);
                   let derived = if done.seen.contains(key) { done.extra }
-                    else { self.derived_funcs(t, decl, t.funcs, decl.decl_needs(t), derived_suffix).funcs ++ done.extra };
+                    else { self.derive_funcs(t, decl, t.funcs, decl.decl_needs(t), derived_suffix).funcs ++ done.extra };
                   let known = f.body.others_matches([]).fold([], |made, m| made ++ site.known_funcs(self, m));
                   let fresh = known.fold([], |kept, k|
                     if done.seen.contains(k.name) or kept.any(|o| o.name == k.name) { kept } else { kept ++ [k] });
-                  others_done(funcs: cons(head: f.with_body(sw.expanded_block(f.body)), tail: done.funcs),
+                  others_done(funcs: cons(head: f.with_body(sw.expand_block(f.body)), tail: done.funcs),
                     extra: fresh ++ derived, seen: cons(head: key, tail: fresh.map(|k| k.name) ++ done.seen))
                 }
               }

@@ -6,7 +6,7 @@ record scheduling {
 
 record priority { fresh: bool, late: bool, continues: bool, height: i64, kills: i64, rank: i64 }
 
-fn distinct(self: list[string]) -> list[string] { self.marked(empty_ordered_map@std/collections/ordered_map()).entries().map(|entry| entry.key) }
+fn distinct(self: list[string]) -> list[string] { self.mark(empty_ordered_map@std/collections/ordered_map()).entries().map(|entry| entry.key) }
 
 fn reads_of(self: scheduling, name: string) -> list[string] {
   match self.reads.value_of(name) {
@@ -71,7 +71,7 @@ fn without_name(self: list[string], name: string) -> list[string] {
 
 record segment { waiting: ordered_map@std/collections/ordered_map[string, i64], ready: list[string] }
 
-fn released(self: segment, readers: list[string]) -> segment {
+fn release(self: segment, readers: list[string]) -> segment {
   match readers {
     nil() => self,
     cons(head, tail) => (match self.waiting.value_of(head) {
@@ -79,7 +79,7 @@ fn released(self: segment, readers: list[string]) -> segment {
         segment(waiting: self.waiting.with_entry(head, 0), ready: cons(head: head, tail: self.ready))
       } else { let mut updated = self; updated.waiting = self.waiting.with_entry(head, count - 1); updated },
       none() => self
-    }).released(tail)
+    }).release(tail)
   }
 }
 
@@ -90,7 +90,7 @@ fn made_name(self: step@compiler/ir/tree) -> string {
   }
 }
 
-fn with_placed(self: scheduling, name: string) -> scheduling {
+fn with_place(self: scheduling, name: string) -> scheduling {
   match self.steps.value_of(name) {
     some(s) => {
       let mut updated = self;
@@ -109,7 +109,7 @@ fn run_placed(self: scheduling, seg: segment, heights: ordered_map@std/collectio
     nil() => self,
     cons(first, rest) => {
       let best = self.best_of(rest, heights, choice(name: first, key: self.priority_of(first, heights)));
-      self.with_placed(best).run_placed(segment(waiting: seg.waiting, ready: seg.ready.without_name(best)).released(self.readers_of(best)), heights)
+      self.with_place(best).run_placed(segment(waiting: seg.waiting, ready: seg.ready.without_name(best)).release(self.readers_of(best)), heights)
     }
   }
 }
@@ -137,13 +137,13 @@ fn segment_counts(self: list[string], s: scheduling, members: ordered_map@std/co
   }
 }
 
-fn segment_placed(self: scheduling, reversed_members: list[string]) -> scheduling {
+fn place_segment(self: scheduling, reversed_members: list[string]) -> scheduling {
   match reversed_members {
     nil() => self,
-    cons(only, rest) => if rest == [] { self.with_placed(only) } else {
+    cons(only, rest) => if rest == [] { self.with_place(only) } else {
       let heights = reversed_members.segment_heights(self, empty_ordered_map@std/collections/ordered_map());
       let members = reversed_members.reverse();
-      self.run_placed(members.segment_counts(self, members.marked(empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map(), []), heights)
+      self.run_placed(members.segment_counts(self, members.mark(empty_ordered_map@std/collections/ordered_map()), empty_ordered_map@std/collections/ordered_map(), []), heights)
     }
   }
 }
@@ -154,34 +154,34 @@ fn fixed_placed(self: scheduling, s: staged) -> scheduling {
     let mut updated = self;
     updated.placed = cons(head: s, tail: self.placed);
     updated.placed_fixed = self.placed_fixed + 1;
-    updated.done = names.marked(self.done);
+    updated.done = names.mark(self.done);
     updated.fresh = s.step.made_name();
     updated.last = "";
     updated
   }
 }
 
-fn scheduled_name(self: staged, sched: scheduling) -> option[string] {
+fn schedule_name(self: staged, sched: scheduling) -> option[string] {
   match self.step {
     st_let(name, _, _) => if sched.steps.contains(name) { some(value: name) } else { none() },
     st_run(_) | st_fields(..) => none()
   }
 }
 
-fn walked(self: list[staged], s: scheduling, members: list[string]) -> scheduling {
+fn walk(self: list[staged], s: scheduling, members: list[string]) -> scheduling {
   match self {
-    nil() => s.segment_placed(members),
-    cons(head, tail) => match head.scheduled_name(s) {
-      some(name) => tail.walked(s, cons(head: name, tail: members)),
-      none() => tail.walked(s.segment_placed(members).fixed_placed(head), [])
+    nil() => s.place_segment(members),
+    cons(head, tail) => match head.schedule_name(s) {
+      some(name) => tail.walk(s, cons(head: name, tail: members)),
+      none() => tail.walk(s.place_segment(members).fixed_placed(head), [])
     }
   }
 }
 
-fn indexed(self: list[staged], once: ordered_map@std/collections/ordered_map[string, bool], index: i64, s: scheduling) -> scheduling {
+fn index_steps(self: list[staged], once: ordered_map@std/collections/ordered_map[string, bool], index: i64, s: scheduling) -> scheduling {
   match self {
     nil() => s,
-    cons(head, tail) => tail.indexed(once, index + 1, match head.movable_name(once) {
+    cons(head, tail) => tail.index_steps(once, index + 1, match head.movable_name(once) {
       some(name) => {
         let reads = head.reads.distinct();
         {
@@ -198,11 +198,11 @@ fn indexed(self: list[staged], once: ordered_map@std/collections/ordered_map[str
   }
 }
 
-pub fn pressure_scheduled(self: list[staged], result_reads: list[string], once: ordered_map@std/collections/ordered_map[string, bool], passed_back: ordered_map@std/collections/ordered_map[string, string])
+pub fn schedule_pressure(self: list[staged], result_reads: list[string], once: ordered_map@std/collections/ordered_map[string, bool], passed_back: ordered_map@std/collections/ordered_map[string, string])
   -> list[staged] {
   let empty = scheduling(steps: empty_ordered_map@std/collections/ordered_map(), reads: empty_ordered_map@std/collections/ordered_map(), rank: empty_ordered_map@std/collections/ordered_map(), readers: empty_ordered_map@std/collections/ordered_map(), last_fixed_reader: empty_ordered_map@std/collections/ordered_map(),
     fixed_seen: 0, placed_fixed: 0, placed: [], done: empty_ordered_map@std/collections/ordered_map(), fresh: "", last: "", passed_back: passed_back);
-  let known = self.indexed(once, 0, empty);
+  let known = self.index_steps(once, 0, empty);
   let start = { let mut updated = known; updated.last_fixed_reader = known.last_fixed_reader.with_last_reader(result_reads, known.fixed_seen); updated };
-  self.walked(start, []).placed.reverse()
+  self.walk(start, []).placed.reverse()
 }

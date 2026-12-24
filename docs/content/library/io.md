@@ -182,11 +182,11 @@ The rest is in `std/os/exec/`. Every name here takes the address `@std/os/exec`.
 | `cmd.run()` | `result[wait_outcome@std/os/exec, io_error@std/os]` | Starts `cmd` and waits for it, watching for interrupts and any `timeout_ms` (`completed(status)`, `timed_out()` or `interrupted()`). |
 | `cmd.output()` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with piped `stdout` and `stderr`, reading both concurrently without deadlocking, and returns `command_output(status, stdout, stderr)`. |
 | `cmd.output_with_input(data: bytes)` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with piped `stdin`, `stdout` and `stderr`, feeding `data` while draining both outputs concurrently without deadlocking. |
-| `cmd.combined_output()` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with `stderr` merged into `stdout`, returning all combined output in `stdout` and `""` in `stderr`. |
+| `cmd.combine_output()` | `result[command_output@std/os/exec, io_error@std/os]` | Runs `cmd` with `stderr` merged into `stdout`, returning all combined output in `stdout` and `""` in `stderr`. |
 | `cmd.measure()` | `result[program_usage@std/os/exec, io_error@std/os]` | Runs `cmd` and returns its exit status, CPU times, peak memory and fault counts. |
 | `child.id()` | `i64` | The child process id. |
 | `child.wait()` | `result[exit_status@std/os/exec, io_error@std/os]` | Waits for `child` to finish and returns `exited(code)` or `signaled(signal)`. |
-| `child.wait_watched()` | `result[wait_outcome@std/os/exec, io_error@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
+| `child.wait_and_watch()` | `result[wait_outcome@std/os/exec, io_error@std/os]` | Waits for `child` while honoring its `timeout_ms` and interrupt signals. |
 | `child.try_wait()` | `result[option[exit_status@std/os/exec], io_error@std/os]` | Checks without blocking whether `child` has finished. |
 | `wait_any@std/os/exec(children: list[child@std/os/exec])` | `result[(i64, exit_status@std/os/exec), io_error@std/os]` | Blocks until any child in `children` finishes and returns its list index and `exit_status`. |
 | `child.kill()` | `result[(), io_error@std/os]` | Force-kills `child` (`SIGKILL` on Linux, `NtTerminateProcess` on Windows). |
@@ -244,12 +244,12 @@ pub union cli_outcome { cli_help(text: string), cli_error(text: string) }
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `parsed_command@std/cli[T](program_name: string)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
-| `command_parsed@std/cli[T](program_name: string, arguments: list[string])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
+| `parse_command@std/cli[T](program_name: string)` | `T` | Parses `arg(1)` onward into `T`. Prints `--help` and exits with 0, or prints an error and exits with 2. |
+| `try_parse_command@std/cli[T](program_name: string, arguments: list[string])` | `result[T, cli_outcome@std/cli]` | Pure parser for tests and tools. Returns the parsed command or `cli_help` / `cli_error`. |
 | `help_text@std/cli[T](program_name: string)` | `string` | The compact `--help` overview for `T` (or the full help of a single-command record). |
 | `help_all_text@std/cli[T](program_name: string)` | `string` | The full `--help-all` reference listing every subcommand and option of `T`. |
 | `name.cli_spelling@std/cli()` | `string` | Converts underscores in `name` to hyphens. |
 | `usage_line@std/cli[T](program_name: string, command: string)` | `string` | The `usage:` line of the command named `command`, or of the one command a record declares. |
-| `refused_command_line@std/cli[T](program_name: string, command: string, problem: string, fix: string)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |
+| `refuse_command_line@std/cli[T](program_name: string, command: string, problem: string, fix: string)` | `never` | Writes `error: ` and `problem`, then `fix`, then the command's usage line to standard error, and exits with 2, for a mistake found after parsing. |
 
-`status_bad_command_line@std/cli` is 2, the status `parsed_command` exits with on a bad command line, for a program that finds a mistake in a value after parsing.
+`status_bad_command_line@std/cli` is 2, the status `parse_command` exits with on a bad command line, for a program that finds a mistake in a value after parsing.

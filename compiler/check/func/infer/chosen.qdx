@@ -54,7 +54,7 @@ record offered_args { args: list[ty@compiler/source], bindings: ordered_map@std/
 fn right_side(self: offered_args, trait: trait_decl@compiler/source) -> option[itype@compiler/check/context] {
   match trait.params.input_args@compiler/source(self.args) {
     nil() => none(),
-    cons(first, _) => some(value: first.substituted_itype(self.bindings))
+    cons(first, _) => some(value: first.substitute_to_itype(self.bindings))
   }
 }
 
@@ -73,7 +73,7 @@ fn side_fits(self: solver@compiler/check/context, wanted: itype@compiler/check/c
 }
 
 fn offered_fits(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], offered: offered_args, trait: trait_decl@compiler/source) -> bool {
-  self.sides_fit(wanted, trait.params.input_args@compiler/source(offered.args).map(|a| a.substituted_itype(offered.bindings)))
+  self.sides_fit(wanted, trait.params.input_args@compiler/source(offered.args).map(|a| a.substitute_to_itype(offered.bindings)))
 }
 
 fn sides_fit(self: solver@compiler/check/context, wanted: list[itype@compiler/check/context], sides: list[itype@compiler/check/context]) -> bool {
@@ -94,12 +94,12 @@ fn no_impl_takes(self: solver@compiler/check/context, at: pos@compiler/source, s
   fail@compiler/report(at, "'" ++ self.itype_name@compiler/check/func/unify(own) ++ "' has no impl of '" ++ trait ++ "' with " ++ taken)
 }
 
-fn impls_offered(self: context@compiler/check/context, trait: string, own: itype@compiler/check/context) -> list[offered_args] {
+fn offer_impls(self: context@compiler/check/context, trait: string, own: itype@compiler/check/context) -> list[offered_args] {
   match own.itype_shape() {
     none() => [],
     some(shape) =>
       if shape.is_type_param@compiler/check/context() { self.impls_written(trait, own) }
-      else { self.impls_written(trait, own) ++ self.derived_offer(trait, shape, own) }
+      else { self.impls_written(trait, own) ++ self.derive_offer(trait, shape, own) }
   }
 }
 
@@ -109,22 +109,22 @@ fn impls_written(self: context@compiler/check/context, trait: string, own: itype
     some(shape) =>
       if shape.is_type_param@compiler/check/context() {
         self.constraints.filter(|c| c.param == shape.type_name() and c.trait == trait)
-          .map(|c| self.args_filled(trait, shape, c.args))
+          .map(|c| self.fill_args(trait, shape, c.args))
           .fold([], |kept, args| if kept.contains(args) { kept } else { kept ++ [args] })
           .map(|args| offered_args(args: args, bindings: empty_ordered_map@std/collections/ordered_map()))
       } else {
         self.impls.entries().map(|entry| entry.value)
           .filter(|i| i.trait == trait and i.for_type.without_type_args() == shape)
           .map(|i| offered_args(args: i.trait_args,
-            bindings: i.for_type.params_in_order().zipped_itypes(own.itype_args(), empty_ordered_map@std/collections/ordered_map())))
+            bindings: i.for_type.params_in_order().zip_itypes(own.itype_args(), empty_ordered_map@std/collections/ordered_map())))
       }
   }
 }
 
-fn derived_offer(self: context@compiler/check/context, trait: string, shape: ty@compiler/source, own: itype@compiler/check/context) -> list[offered_args] {
-  match self.derived_impl_of@compiler/check/derive(trait, shape) {
+fn derive_offer(self: context@compiler/check/context, trait: string, shape: ty@compiler/source, own: itype@compiler/check/context) -> list[offered_args] {
+  match self.derive_impl_of@compiler/check/derive(trait, shape) {
     none() => [],
-    some(made) => match self.trait_decl_named@compiler/check/derive(trait) {
+    some(made) => match self.find_trait_decl@compiler/check/derive(trait) {
       none() => [],
       some(t) =>
         if self.impl_for(trait, shape, t.params.input_args@compiler/source(made.trait_args)) != none() { [] }
@@ -136,13 +136,13 @@ fn derived_offer(self: context@compiler/check/context, trait: string, shape: ty@
   }
 }
 
-fn zipped_itypes(self: list[string], args: list[itype@compiler/check/context],
+fn zip_itypes(self: list[string], args: list[itype@compiler/check/context],
   done: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context]) -> ordered_map@std/collections/ordered_map[string, itype@compiler/check/context] {
   match self {
     nil() => done,
     cons(head, tail) => match args {
       nil() => done,
-      cons(first, later) => tail.zipped_itypes(later, done.with_entry(head, first))
+      cons(first, later) => tail.zip_itypes(later, done.with_entry(head, first))
     }
   }
 }
@@ -151,12 +151,12 @@ fn params_bound(self: list[string], bindings: ordered_map@std/collections/ordere
   self.map(|p| bindings.value_of(p).unwrap_or(iv_fixed@compiler/check/context(t: t_never@compiler/source())))
 }
 
-fn unified_args(self: solver@compiler/check/context, at: pos@compiler/source, wanted: list[itype@compiler/check/context], given: list[itype@compiler/check/context]) -> solver@compiler/check/context {
+fn unify_args(self: solver@compiler/check/context, at: pos@compiler/source, wanted: list[itype@compiler/check/context], given: list[itype@compiler/check/context]) -> solver@compiler/check/context {
   match wanted {
     nil() => self,
     cons(head, tail) => match given {
       nil() => self,
-      cons(first, later) => self.unify_assign@compiler/check/func/unify(at, "type argument of the trait", head, first).unified_args(at, tail, later)
+      cons(first, later) => self.unify_assign@compiler/check/func/unify(at, "type argument of the trait", head, first).unify_args(at, tail, later)
     }
   }
 }
@@ -165,13 +165,13 @@ fn outputs_chosen(self: context@compiler/check/context, at: pos@compiler/source,
   bindings: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context], st: solver@compiler/check/context) -> solver@compiler/check/context {
   match sig.self_trait_choice() {
     none() => st,
-    some(choice) => match self.trait_decl_named@compiler/check/derive(choice.trait) {
+    some(choice) => match self.find_trait_decl@compiler/check/derive(choice.trait) {
       none() => st,
       some(trait) => {
         let names = trait.params.map(|p| p.name);
         let own = st.resolve(bindings.value_of(self_param@compiler/source).unwrap_or(iv_fixed@compiler/check/context(t: t_never@compiler/source())));
         let wanted_inputs = trait.params.input_args@compiler/source(names.params_bound(bindings));
-        let offered = self.impls_offered(trait.name, own);
+        let offered = self.offer_impls(trait.name, own);
         let fitting = offered.filter(|o| st.offered_fits(wanted_inputs, o, trait));
         let trait_shown = trait.name.bare_name@compiler/source();
         match fitting {
@@ -182,7 +182,7 @@ fn outputs_chosen(self: context@compiler/check/context, at: pos@compiler/source,
               fail@compiler/report(at, "'" ++ shown ++ "' fits the impls of '" ++ trait_shown ++ "' for " ++ choices.join(" and ")
                 ++ " alike, so give the argument a type")
             } else {
-              st.unified_args(at, names.params_bound(bindings), only.args.map(|a| a.substituted_itype(only.bindings)))
+              st.unify_args(at, names.params_bound(bindings), only.args.map(|a| a.substitute_to_itype(only.bindings)))
             }
         }
       }

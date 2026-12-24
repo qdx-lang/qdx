@@ -27,8 +27,8 @@ In `std/hash/`, the trait `hasher` names what a hash state does, without choosin
 
 ```text
 pub trait hasher {
-  fn mixed(self, value: i64) -> self
-  fn mixed_bytes(self, data: bytes) -> self
+  fn mix(self, value: i64) -> self
+  fn mix_bytes(self, data: bytes) -> self
 }
 
 pub trait hashed {
@@ -38,15 +38,15 @@ pub trait hashed {
 
 Every integer and float type, `bool`, `bytes`, `string` and `char` have `hashed`, and a record or union derives it by taking its case index and then each field in order, so two values hash alike only when they are equal.
 
-In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mixed()` and `.mixed_bytes()` come from `hasher`.
+In `std/crypto/sha256/sha256.qdx`, SHA-256 provides one-shot hashing and a `digest@std/crypto/sha256` state with an `impl hasher`. Because `digest` is declared in `std/crypto/sha256`, `.finished()` is found by its type and takes no address, and `.mix()` and `.mix_bytes()` come from `hasher`.
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `data.sha256@std/crypto/sha256()` | `bytes` | The 32-byte SHA-256 digest of the bytes `data`, as FIPS 180-4 defines it. | Proportional to the length of `data`. |
 | `sha256_start@std/crypto/sha256()` | `digest@std/crypto/sha256` | A SHA-256 hash state that has taken nothing yet. | |
-| `d.mixed(value: i64)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
-| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
-| `d.finished()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
+| `d.mix(value: i64)` | `digest@std/crypto/sha256` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mix_bytes(data: bytes)` | `digest@std/crypto/sha256` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
+| `d.finish()` | `bytes` | The 32-byte SHA-256 of everything `d` took. | |
 
 A digest is compared with a published one as hexadecimal text:
 
@@ -64,10 +64,10 @@ Any `hashed` value feeds into a chosen algorithm the same way:
 
 ```qdx
 fn main() -> i64 {
-  let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finished();
-  let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finished();
-  if a != b and some(value: "a").hash(sha256_start@std/crypto/sha256()).finished()
-      == some(value: "a").hash(sha256_start@std/crypto/sha256()).finished() { 0 } else { 1 }
+  let a = [1, 2].hash(sha256_start@std/crypto/sha256()).finish();
+  let b = [2, 1].hash(sha256_start@std/crypto/sha256()).finish();
+  if a != b and some(value: "a").hash(sha256_start@std/crypto/sha256()).finish()
+      == some(value: "a").hash(sha256_start@std/crypto/sha256()).finish() { 0 } else { 1 }
 }
 ```
 
@@ -81,10 +81,10 @@ In `std/crypto/blake3/blake3.qdx`, BLAKE3 provides the same one-shot and `hasher
 | --- | --- | --- | --- |
 | `data.blake3@std/crypto/blake3()` | `bytes` | The 32-byte BLAKE3 digest of the bytes `data`. | Proportional to the length of `data`. |
 | `blake3_start@std/crypto/blake3()` | `digest@std/crypto/blake3` | A BLAKE3 hash state that has taken nothing yet. | |
-| `d.mixed(value: i64)` | `digest@std/crypto/blake3` | `d` after taking the 8 bytes of `value`, lowest first. | |
-| `d.mixed_bytes(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
-| `d.fed(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the raw bytes of `data` without a length prefix. | Proportional to the length of `data`. |
-| `d.finished()` | `bytes` | The 32-byte BLAKE3 of everything `d` took. | |
+| `d.mix(value: i64)` | `digest@std/crypto/blake3` | `d` after taking the 8 bytes of `value`, lowest first. | |
+| `d.mix_bytes(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the length of `data` as an `i64`, then `data`. | Proportional to the length of `data`. |
+| `d.feed(data: bytes)` | `digest@std/crypto/blake3` | `d` after taking the raw bytes of `data` without a length prefix. | Proportional to the length of `data`. |
+| `d.finish()` | `bytes` | The 32-byte BLAKE3 of everything `d` took. | |
 
 ```qdx
 fn main() -> i64 {
@@ -102,9 +102,9 @@ In `std/hash/hash.qdx`, `fast_hasher@std/hash/fast` provides a fast, determinist
 | --- | --- | --- | --- |
 | `hash64@std/hash/fast(value: T)` | `u64` | The 64-bit deterministic hash of any `T: hashed`. | Proportional to the size of `value`. |
 | `fast_hasher_start@std/hash/fast()` | `fast_hasher@std/hash/fast` | A 64-bit hash state that has taken nothing yet. | |
-| `h.mixed(value: i64)` | `fast_hasher@std/hash/fast` | `h` after mixing `value`. | |
-| `h.mixed_bytes(data: bytes)` | `fast_hasher@std/hash/fast` | `h` after mixing the length and 64-bit chunks of `data`. | Proportional to the length of `data`. |
-| `h.finished()` | `u64` | The finalized 64-bit hash of everything `h` took. | |
+| `h.mix(value: i64)` | `fast_hasher@std/hash/fast` | `h` after mixing `value`. | |
+| `h.mix_bytes(data: bytes)` | `fast_hasher@std/hash/fast` | `h` after mixing the length and 64-bit chunks of `data`. | Proportional to the length of `data`. |
+| `h.finish()` | `u64` | The finalized 64-bit hash of everything `h` took. | |
 
 ## Showing
 
@@ -170,8 +170,8 @@ pub trait decoded {
 
 | Function | Result | Meaning |
 | --- | --- | --- |
-| `value.encoded_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
-| `data.decoded_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
+| `value.encode_value()` | `bytes` | `value.encode("")`, for any `T: encoded`. |
+| `data.decode_value[T]()` | `result[T, decode_error]` | The value `data` encodes, for any `T: decoded`, or the `decode_error` that stopped it. |
 
 A `decode_error` is `unexpected_end()` when the bytes run out, as they do for a list, `vec` or map whose length says it has more items than follow, `invalid_bool(byte: u8)` for a `bool` byte other than 0 or 1, `invalid_float(bits: u64)` for the bits of an infinity or a NaN, `invalid_text(at: i64)` for the position in the input where a `string` stops being valid UTF-8 or a `char` has the number of no character, and `unknown_case(type_name: bytes, index: i64)` for a case index the type does not have. `negative_length(length: i64)` comes from a length below zero, `trailing_bytes(count: i64)` from bytes left after the value, and `unknown_function(hash: bytes)` from a [function value]({{< relref "/library/traits#function-values" >}}) whose code the program does not hold.
 
@@ -180,7 +180,7 @@ union move { step(dx: i64, dy: i64), wait() }
 
 fn main() -> i64 {
   let moves = [step(dx: 1, dy: -1), wait()];
-  if moves.encoded_value().decoded_value[list[move]]() == ok(value: moves) { 0 } else { 1 }
+  if moves.encode_value().decode_value[list[move]]() == ok(value: moves) { 0 } else { 1 }
 }
 ```
 
@@ -204,8 +204,8 @@ In `std/function/`. The record `function` stands for every function type in an `
 fn double(n: i64) -> i64 { n * 2 }
 
 fn main() -> i64 {
-  let saved = double.encoded_value();
-  match saved.decoded_value[fn(i64) -> i64]() {
+  let saved = double.encode_value();
+  match saved.decode_value[fn(i64) -> i64]() {
     ok(f) => f(21),
     err(_) => 0
   }

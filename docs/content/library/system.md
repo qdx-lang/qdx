@@ -21,8 +21,8 @@ The standard library uses them only to talk to the kernel, passing a buffer or a
 | `raw_kernel_call@std/os/syscall/linux(number: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64)` | `i64` | Makes a Linux system call with six arguments and returns the kernel's answer. A negative answer is an error code. Uses `io`. |
 | `raw_args@std/os/syscall/linux()` | `pointer` | The address of the argument count the kernel left on the stack. The argument pointers follow it. Uses `io`. |
 | `raw_pages(count: i64)` | `pointer` | The address of `count` new pages of zeros outside the heap, or `no_pointer()` when the OS gives no memory. |
-| `raw_pages_freed(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
-| `raw_counted(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `std/runtime` such as `counted_instructions_word`, as it stands when it is read. |
+| `raw_free_pages(at: pointer, count: i64)` | `i64` | Gives back the `count` pages `raw_pages` gave at `at`. Returns 0. |
+| `raw_count(word: i64)` | `i64` | One of the counts `--count-instructions` keeps, named by a word of `std/runtime` such as `counted_instructions_word`, as it stands when it is read. |
 | `raw_offset(at: pointer, by: i64)` | `pointer` | The address `by` bytes after `at`, or before it for a negative `by`. |
 | `at.offset(by: i64)` | `pointer` | `raw_offset(at, by)`, written as a method in `std/ptr/`. |
 | `raw_store_pointer(at: pointer, value: pointer)` | `pointer` | Writes `value` as 64 bits at `at`, for the structures the kernel reads, such as an argument list. Returns `value`. It is reached only through an `extern qdx` block that names a capability, and `std/ptr/` declares it under `io`. |
@@ -56,7 +56,7 @@ Two more make text without checking it, for code that has already shown it to be
 
 A `pointer` is an address whose number pure code cannot read, since the OS places memory somewhere new on every run. Two pointers compare with `==` and `!=`, and nothing orders, adds or hashes one, so a result that depends on where memory lies can only come through `raw_number_of`, or through `raw_store_pointer` and a read of what it wrote, and both need a capability. A pointer shows, and a test reports it, by where it lies in a way that is the same on every run, as `heap+416` for a place in the heap, `page+16` for any other place by its position within its page, or `no_pointer()`. Two pointers into different pages at the same position show the same, so a failing test can print the same text for both sides. In machine code a pointer is one word.
 
-Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_pages_freed`. To see how much of the heap is in use, call `heap_size()`.
+Memory on the heap is given back only by a [region]({{< relref "/language/regions" >}}), and pages from `raw_pages` only by `raw_free_pages`. To see how much of the heap is in use, call `heap_size()`.
 
 This is how the library makes one byte:
 
@@ -103,19 +103,19 @@ On Linux the arguments are read from the stack the kernel left, through `raw_arg
 | `f.file_size()` | `result[i64, os_failure]` | The size of an open file, leaving it to be read from the start. |
 | `f.names_in()` | `result[list[bytes], os_failure]` | The names in an open directory, without `.` and `..`, in no order. |
 | `entry_at(path: bytes)` | `result[entry_info, os_failure]` | What is at `path`, following links. |
-| `renamed(from: bytes, to: bytes)` | `result[(), os_failure]` | Moves an entry, replacing one at `to`. |
-| `file_removed(path: bytes)` | `result[(), os_failure]` | Removes a file. |
-| `directory_removed(path: bytes)` | `result[(), os_failure]` | Removes an empty directory. |
+| `rename(from: bytes, to: bytes)` | `result[(), os_failure]` | Moves an entry, replacing one at `to`. |
+| `remove_file(path: bytes)` | `result[(), os_failure]` | Removes a file. |
+| `remove_directory(path: bytes)` | `result[(), os_failure]` | Removes an empty directory. |
 | `directory_made(path: bytes)` | `result[(), os_failure]` | Makes a directory. |
 | `standard_input()`, `standard_output()`, `standard_error()` | `file` | The program's standard streams. On Windows each reads its handle from the process parameters and uses `io`. |
 | `failure_of(kernel_result: i64)` | `os_failure` | On Linux only: the failure a negative Linux error number stands for. |
-| `bytes_from_zero_terminated(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
+| `bytes_until_zero(from: pointer)` | `bytes` | On Linux only: a copy of the bytes at `from` up to the first zero byte, as Linux leaves names and arguments. |
 | `failure_of_status(status: u32)` | `os_failure` | The failure a Windows status stands for. |
 | `done_by_windows(status: u32)` | `result[(), os_failure]` | Nothing for `status_success@std/os/syscall/windows`, and otherwise the failure the status stands for. |
 
 `std/os/sys/process` starts other programs and waits for them. Every name here takes the address `@std/os/sys/process`. A child that cannot start gives a `spawn_failure`, which holds the `os_failure` and the `child_step` it happened in, one of `program_step()`, `input_step()`, `output_step()`, `error_step()` and `directory_step()`, and `std/os/exec` names the path of that step. `status_of_signal_base` is 128, and on Linux a child that a signal ended has 128 plus the signal's number as its status. Windows has no signals, and a child's status there is its whole 32-bit exit code, so one that crashed has the status of its exception, such as 3221225477 for an access violation. A `child` and a `watched` child are records of each OS's own, a process id on Linux and a process handle on Windows. An `image` is an executable to run, whose fields each OS's branch keeps to itself. On Linux it holds an open file, and on Windows a path and whether `image_of` made the file.
 
-On Windows, `CreateProcessW` starts every program, given its path and a command line that quotes each argument so `arguments_in_command_line@std/os/sys/arguments` splits it back as it was. The parent opens the files for the child's streams and hands them on as inheritable copies, or copies of its own streams where a path is empty. `image_of` writes the executable to a new file in the directory named by `TEMP`, and closing the image removes it. `exec_image` starts the program, waits for it and ends this one with its status, since Windows cannot replace a running program. Windows sends Ctrl+C to every program on the console, so the child ends with this program, and `wait_watched` never gives `watch_interrupted()` there.
+On Windows, `CreateProcessW` starts every program, given its path and a command line that quotes each argument so `arguments_in_command_line@std/os/sys/arguments` splits it back as it was. The parent opens the files for the child's streams and hands them on as inheritable copies, or copies of its own streams where a path is empty. `image_of` writes the executable to a new file in the directory named by `TEMP`, and closing the image removes it. `exec_image` starts the program, waits for it and ends this one with its status, since Windows cannot replace a running program. Windows sends Ctrl+C to every program on the console, so the child ends with this program, and `wait_and_watch` never gives `watch_interrupted()` there.
 
 | Function | Result | Meaning |
 | --- | --- | --- |
@@ -126,7 +126,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `c.try_wait_exit()` | `result[option[exit_status], os_failure@std/os/sys/fs]` | Checks without blocking whether a child has exited. |
 | `wait_any_exit(children: list[child])` | `result[(i64, exit_status), os_failure@std/os/sys/fs]` | Waits until any child in `children` exits and returns its index and status. |
 | `c.wait_usage()` | `result[child_usage, os_failure@std/os/sys/fs]` | Waits for a child and gives its status, processor time and minor page faults. |
-| `c.wait_watched(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/os/sys/fs]` | Waits for a child, giving `watch_completed(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
+| `c.wait_and_watch(timeout_ms: option[i64])` | `result[watch_end, os_failure@std/os/sys/fs]` | Waits for a child, giving `watch_completed(status)`, or killing it and giving `watch_timed_out()` after the time or `watch_interrupted()` when this program is interrupted. |
 | `c.kill_child()` | `result[(), os_failure@std/os/sys/fs]` | Sends `SIGKILL` (or `NtTerminateProcess`) to `c`. |
 | `c.terminate_child()` | `result[(), os_failure@std/os/sys/fs]` | Sends `SIGTERM` (or `NtTerminateProcess`) to `c`. |
 | `read_both_pipes(out: file, err: file)` | `result[(bytes, bytes), os_failure@std/os/sys/fs]` | Drains both pipes concurrently (via `poll` on Linux) and closes them. |
@@ -134,7 +134,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `image_of(code: bytes)` | `result[image, os_failure@std/os/sys/fs]` | An image of the executable in `code`, held in memory on Linux and in a new file in `TEMP` on Windows. |
 | `image_at(path: bytes)` | `result[image, os_failure@std/os/sys/fs]` | An image of the executable at `path`. |
 | `own_image()` | `result[image, os_failure@std/os/sys/fs]` | An image of this program's own executable. |
-| `i.image_closed()` | `result[(), os_failure@std/os/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
+| `i.close_image()` | `result[(), os_failure@std/os/sys/fs]` | Lets go of an image, closing its file on Linux and removing the file `image_of` made on Windows. |
 | `own_path()` | `result[bytes, os_failure@std/os/sys/fs]` | The path of this program's own executable. |
 | `own_id()` | `i64` | This program's process id. |
 | `current_directory()` | `result[bytes, os_failure@std/os/sys/fs]` | This program's current working directory. |
@@ -144,7 +144,7 @@ On Windows, `CreateProcessW` starts every program, given its path and a command 
 | `environment_variables()` | `list[env_entry]` | Every environment variable in this program's environment. |
 | `exec_image(program: image, arguments: list[bytes])` | `os_failure@std/os/sys/fs` | Replaces this program with the executable in `program`, returning only when that fails. On Windows it runs the program and ends this one with its status. |
 | `available_cpus()` | `i64` | The number of CPU cores available to this process (`sched_getaffinity` on Linux, `GetSystemInfo` on Windows). |
-| `pinned_to_cpu(cpu: i64)` | `result[(), os_failure@std/os/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
+| `pin_to_cpu(cpu: i64)` | `result[(), os_failure@std/os/sys/fs]` | Keeps this program on one processor from now on, as `qdx bench --pin-cpu` does. |
 
 `std/os/sys/clock` reads time. Its one function, `monotonic_nanoseconds@std/os/sys/clock()`, gives nanoseconds from a fixed point in the past that never jumps, which suits measuring how long something takes. It uses `io`.
 
@@ -171,7 +171,7 @@ fn main() -> i64 { word_bits@std/arch }
 ```
 
 - **Sizes:** `word_size`, `bits_per_byte`, `word_bits`, `page_size`, `byte_values` and `cache_line_size`, the bytes the processor's caches move as one line.
-- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--count-instructions` that the code generator writes and `raw_counted` reads.
+- **Counted instructions:** `counted_instructions_word`, `counted_push_pops_word`, `counted_memory_word`, `counted_branches_word`, `counted_calls_word`, `counted_divisions_word` and `counted_repeats_word`, which name the counts of `--count-instructions` that the code generator writes and `raw_count` reads.
 
 ## Linux
 

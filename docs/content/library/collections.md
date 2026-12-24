@@ -10,7 +10,7 @@ In `std/collections/list/`. Declares the type `list[T]`, with its cases `nil` an
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
 | `items.len()` | `i64` | The number of items. | Grows with the length. |
-| `items.appended(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
+| `items.append(back: list[T])` | `list[T]` | The items followed by those of `back`, which `items ++ back` stands for. | Copies `items` and shares `back`, so it grows with the length of `items`. |
 | `items.reverse()` | `list[T]` | The items in opposite order, for any item type `T`. | |
 | `items.sort()` | `list[T]` | The items stably ordered by `<`, for any item type `T` with [ordering]({{< relref "/language/generics#type-parameters" >}}). | Grows as $n \log n$. |
 | `items.sort_by(key: fn(T) -> K)` | `list[T]` | The items stably ordered by `key`, for any key type `K` with [ordering]({{< relref "/language/generics#type-parameters" >}}). | Grows as $n \log n$. |
@@ -88,7 +88,7 @@ pub record note { name: string, value: note_value }
 
 | Function | Result | Meaning | Cost |
 | --- | --- | --- | --- |
-| `case_named[T](name: string)` | `option[i64]` | The number of the case of `T` called `name`, counted from 0, or `none()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
+| `find_case[T](name: string)` | `option[i64]` | The number of the case of `T` called `name`, counted from 0, or `none()` when `T` has none. A type that is not a union has one case, named after the type. | Grows with the number of cases. |
 | `notes.has_note(name: string)` | `bool` | Whether `notes` (`list[note]`) contains a note named `name`. | Grows with the length. |
 | `notes.note_of(name: string)` | `option[note_value]` | `some` with the first value for `name`, or `none()`. | Grows with the length. |
 | `notes.note_text_of(name: string)` | `option[string]` | `some` with the text value of the first `note_text` named `name`, or `none()`. | Grows with the length. |

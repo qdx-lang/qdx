@@ -51,13 +51,13 @@ fn tuple_items_of(self: itype@compiler/check/context) -> option[list[itype@compi
 fn iunion_at(self: context@compiler/check/context, at: pos@compiler/source, st: solver@compiler/check/context, rt: itype@compiler/check/context) -> imatched {
   match rt {
     iv_union(name, args) => {
-      let decl = self.union_named(name);
+      let decl = self.find_union(name);
       self.check_representation_visible(at, "cases", name, decl.at, decl.hidden);
       imatched(name: st.itype_name@compiler/check/func/unify(rt), cases: self.cases_of_itype(name, args))
     },
     iv_fixed(t) => match t {
       t_union(name, args) => {
-        let decl = self.union_named(name);
+        let decl = self.find_union(name);
         self.check_representation_visible(at, "cases", name, decl.at, decl.hidden);
         imatched(name: t.type_name(), cases: self.cases_of_itype(name, args.all_to_itype()))
       },
@@ -132,7 +132,7 @@ fn check_tpat(self: context@compiler/check/context, p: pattern@compiler/source, 
       },
     pk_case(case_name, args, ignores_all) => {
       let m = self.iunion_at(p.at, st, rt);
-      let found = m.name.arm_icase_named(p.at, m.cases, case_name);
+      let found = m.name.find_arm_icase(p.at, m.cases, case_name);
       if ignores_all {
         if found.fields == [] {
           fail@compiler/report(p.at, "'" ++ case_name ++ "' has no fields, so write '" ++ case_name ++ "()' instead of '"
@@ -211,7 +211,7 @@ fn rows_from_arm(pats: list[tpat], raw_pats: list[pattern@compiler/source], arm_
   }
 }
 
-fn typed_nested_arms(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
+fn type_nested_arms(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
   scrut_ty: itype@compiler/check/context, arms: list[arm@compiler/source], arm_idx: i64,
   has_res: bool, result: itype@compiler/check/context, expected: option[itype@compiler/check/context],
   st: solver@compiler/check/context) -> typed_nested_arms_res {
@@ -226,7 +226,7 @@ fn typed_nested_arms(self: context@compiler/check/context, env: ordered_map@std/
           if not has_res or checked.state.resolve(result).is_never_itype@compiler/check/func/unify() { none() }
           else { some(value: checked.state.resolve(result)) }
       };
-      let body = self.with_locals_shadowed(checked.bindings.names).typed_expr(arm_env, head.body, arm_expected, checked.state);
+      let body = self.shadow_locals(checked.bindings.names).type_expr(arm_env, head.body, arm_expected, checked.state);
       let next_state = if not has_res or body.state.resolve(result).is_never_itype@compiler/check/func/unify() { body.state } else {
         body.state.unify_assign@compiler/check/func/unify(head.body.at, "'" ++ head.arm_label() ++ "' arm", result, body.type)
       };
@@ -234,7 +234,7 @@ fn typed_nested_arms(self: context@compiler/check/context, env: ordered_map@std/
         next_state.resolve(result)
       };
       let my_rows = rows_from_arm(checked.pats, head.patterns, arm_idx);
-      let rest = self.typed_nested_arms(env, scrut_ty, tail, arm_idx + 1, true, next_res, expected, next_state);
+      let rest = self.type_nested_arms(env, scrut_ty, tail, arm_idx + 1, true, next_res, expected, next_state);
       typed_nested_arms_res(rows: my_rows ++ rest.rows, bodies: cons(head: body.value, tail: rest.bodies),
         result: rest.result, state: rest.state)
     }
@@ -927,7 +927,7 @@ fn finish_nested_match(self: context@compiler/check/context, env: ordered_map@st
   e: expr@compiler/source, scrutinee: expr@compiler/source, s: typed@compiler/check/context, rt: itype@compiler/check/context,
   arms: list[arm@compiler/source], expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let dummy = iv_fixed@compiler/check/context(t: t_never@compiler/source());
-  let typed_arms = self.typed_nested_arms(env, rt, arms, 0, false, dummy, expected, st);
+  let typed_arms = self.type_nested_arms(env, rt, arms, 0, false, dummy, expected, st);
   let made = typed_arms.state.resolve(typed_arms.result);
   check_redundancy([], typed_arms.rows);
   let matrix = typed_arms.rows.map(|r| [r.pat]);
@@ -959,7 +959,7 @@ fn type_tuple_scrutinees(self: context@compiler/check/context, env: ordered_map@
   match items {
     nil() => tuple_items_typed(values: [], types: [], state: st),
     cons(head, tail) => {
-      let one = self.typed_expr(env, head, none(), st);
+      let one = self.type_expr(env, head, none(), st);
       let rest = self.type_tuple_scrutinees(env, tail, one.state);
       tuple_items_typed(values: cons(head: one.value, tail: rest.values),
         types: cons(head: one.type, tail: rest.types), state: rest.state)
@@ -1003,13 +1003,13 @@ fn unwrap_tuple_rows(rows: list[checked_row], arity: i64) -> list[dt_row] {
   rows.map(|r| dt_row(pats: [r.pat], arm_idx: r.arm_idx, binds: []))
 }
 
-fn typed_tuple_match(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
+fn type_tuple_match(self: context@compiler/check/context, env: ordered_map@std/collections/ordered_map[string, itype@compiler/check/context],
   e: expr@compiler/source, scrutinee: expr@compiler/source, items: list[expr@compiler/source],
   arms: list[arm@compiler/source], expected: option[itype@compiler/check/context], st: solver@compiler/check/context) -> typed@compiler/check/context {
   let ts = self.type_tuple_scrutinees(env, items, st);
   let rt = iv_tuple@compiler/check/context(items: ts.types);
   let dummy = iv_fixed@compiler/check/context(t: t_never@compiler/source());
-  let typed_arms = self.typed_nested_arms(env, rt, arms, 0, false, dummy, expected, ts.state);
+  let typed_arms = self.type_nested_arms(env, rt, arms, 0, false, dummy, expected, ts.state);
   let made = typed_arms.state.resolve(typed_arms.result);
   check_redundancy([], typed_arms.rows);
   let matrix = typed_arms.rows.map(|r| [r.pat]);
