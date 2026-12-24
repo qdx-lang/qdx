@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Step 1 is built, and so is step 2 apart from the list of what a `const fn` may use. Macros are checked and do not run yet. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 and 2 are built, so macros are checked and do not run yet. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
