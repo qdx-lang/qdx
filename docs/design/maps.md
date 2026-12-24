@@ -62,8 +62,9 @@ The differences in time are within the noise. Moving the rules of `ir/known` had
 ### 4. Dense tables (`vec[T]`)
 
 - **Complexity:** $O(1)$ direct indexing, with no hashing. A `vec` is copied whole in the same two cases as a flat map.
-- **Best for:** Integer keys from 0 up with few gaps, such as the IDs of inference variables.
-- **Compiler targets:** `vars` and `holes` in `check/context/solver.qdx`, and `obj_cases` and the inner maps of `params`, `fields` and `captures` in `check/mono/flow/flow.qdx`.
+- **Best for:** Integer keys from 0 up with few gaps, in a table with one owner.
+- **Not for inference variables.** `vars` and `holes` in `check/context/solver.qdx` were on `map` and were copied on nearly every change, so checking a list of 4,000 numbers took 450 MB. They are on `ordered_map` since 24 December 2026, and the compiler builds itself in the same time.
+- **Compiler targets:** `obj_cases` and the inner maps of `params`, `fields` and `captures` in `check/mono/flow/flow.qdx`.
 - **Bitsets** are left out until a table needs one. The candidate was `objs` in `flow.qdx`, but every flow value has its own small set of IDs taken from the whole program, so one bitset for each value could be larger than the set it replaces.
 
 ### 5. Ordered map (`std/collections/ordered_map`)
@@ -76,7 +77,7 @@ The differences in time are within the noise. Moving the rules of `ir/known` had
 1. **The trie, on one table.** Add `std/collections/persistent_map` with tests and a benchmark against `ordered_map` at 8, 64, 1,000 and 10,000 entries, then move `env` in `check/func/infer`. Go on only if the compiler's own build gets faster with no more memory.
 2. **The trie, for the rest** of its list, one module at a time, each with the same check.
 3. **Small maps without buckets** inside `map`.
-4. **Dense tables** in `check/context/solver.qdx` and `check/mono/flow/flow.qdx`.
+4. **Dense tables** in `check/mono/flow/flow.qdx`.
 5. **Sets,** once the structures below them have settled.
 
 Every step is measured with `time compare` on the compiler building itself and building `tasks`, and dropped when it does not pay.

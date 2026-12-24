@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 3 are built, and macros run. The evaluator runs every number type, vectors and `vec`. In `std`, the functions of `std/math` such as `sin` and `ln` are not `const fn` yet. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 3 are built, and macros run. The evaluator runs every number type, vectors, `vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
