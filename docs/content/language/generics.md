@@ -264,7 +264,7 @@ Circle(centre: Point(x: 1, y: 2), radius: 3)
 
 Inside a derived body (or in any function on a concrete record, union, tuple or function type), these five reflection methods walk and rebuild a value's fields:
 
-- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as a `string`, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes-and-refusals" >}}) as a `List[Note]`.
+- **`value.fold_fields(start, |state, field| body)`** runs `body` once for each field of `value`, in declaration order, with `state` holding the result so far, and gives the last result. For a union it goes through the fields of the case the value holds. In the body, `field.value` is the field, `field.name` its name as a `string`, `field.index` its position from 0 and `field.notes` its [notes]({{< relref "/language/generics#notes" >}}) as a `List[Note]`.
 - **`left.fold_fields_with(right, start, |state, field| body, || Other)`** goes through two values side by side as `field.left` and `field.right`, and runs `other` when they hold different cases of a union.
 - **`value.map_fields(|field| body)`** makes a value of the same case as `value`, with `field.value` giving each old field and `body` giving each new field.
 - **`value.map_fields_with(start, |state, field| body)`** does the same while threading `state` through each field; `body` returns a `Part(value: ..., state: ...)` and the call returns a `Part[T, S]` with the rebuilt value and final state.
@@ -298,7 +298,7 @@ fn main() -> i64 { Point(x: 1, y: 2, z: 3).total() }
 
 The shape functions inspect a type and work in any function, not only a derived body. `value.case_index()`, `value.case_name()` and `value.case_notes()` return the case a value holds and its notes. `value.case_number()` returns the number the value is stored as, which costs nothing. It differs from `case_index` once a union packs a case into its number, since such a case takes one number for each value its fields can hold. Those bits ignore a field type's own `equals`, so hash, compare, sort and encode by `case_index`, which costs the same single read for a union with no packed case. `case_count[T]()` counts the cases of `T`, `case_name_at[T](index)` returns the name of the case at `index` (or `""` past the last), and `case_notes_at[T](index)` returns its notes (or `[]` past the last). `type_name[T]()` returns the type's name without its directory, and `type_notes[T]()` returns the notes attached to `T`. `type_holds[A, B]()` is `true` when a value of `A` can contain a value of `B`, either because `A` is `B` or because one of its fields can reach `B` through any field type, generic type argument or opaque type's fields. A function type holds nothing, since a closure's captured values are not fields. A non-union type has one case named after the type, so a record gives 0, its own name and its own notes. In a generic function each call is evaluated for the concrete type it is copied for. On an `opaque` type every shape function except `type_name` and `type_notes` is refused, since the cases are hidden. `find_case[T](name)` in `std/reflect` finds a case by name as a `Option[i64]`, built on `case_count` and `case_name_at`.
 
-### Notes and refusals
+### Notes
 
 A `record`, a `union`, a union case or a field can carry notes written in `#[...]` before it (and before `pub` on a public type). Each entry is a flag (`#[positional]`) or a name and a constant `string`, `i64` or `bool` expression (`#[short = "o", default = "build/out"]`). Several `#[...]` groups may be stacked. Notes have no effect by themselves. Instead, reflection reads them as `List[Note]` (`std/reflect/`) through `field.notes`, `type_notes[T]()`, `case_notes_at[T](index)` and `value.case_notes()`.
 
@@ -311,7 +311,7 @@ fn main() -> i64 { 0 }
 
 The name is printable ASCII without `"` or `\`, and the version is one to four numbers between dots, each at most 65,535. On Linux both go into the executable as the package metadata of UAPI.8 ("Package Metadata for Executable Files"), which `systemd-coredump`, `systemd-analyze inspect-elf` and `readelf --notes` show. On Windows they go in as the same metadata, and as the version information that a file's Properties in Explorer shows. The metadata is JSON with the keys `name`, `version` and `architecture`. In an ELF file it is a note owned by `FDO` of type `0xcafe1a7e`, in a loaded section with a `PT_NOTE` program header of its own, so a core dump keeps it too, and in a PE file it is the JSON alone, ending in a zero byte, in a section named `.pkgnote`.
 
-Inside a `derived` body or an `impl`, `refuse(message)` (type `never`) refuses the type at compile time with `message` when it is reachable after constant evaluation of the unrolled body, pointing at the field, case or declaration being expanded. Dead branches eliminated at compile time cost nothing at run time.
+A [macro]({{< relref "/language/macros" >}}) can read the notes of a type and fail the build at a field whose notes are wrong.
 
 ```qdx
 #[about = "Server settings"]
@@ -320,29 +320,23 @@ record Settings {
   port: i64
 }
 
-trait Documented {
-  fn check_docs(self) -> bool derived {
-    self.fold_fields(true, |ok, field| {
-      if not field.notes.has_note("help") {
-        refuse("field '" ++ field.name ++ "' needs a 'help' note")
-      } else { ok }
-    })
-  }
+const fn count_documented[T]() -> i64 {
+  cases_of[T]().fold(0, |done, c| c.fields.fold(done, |count, f| {
+    if not f.notes.has_note("help") { fail_at(f.at, "field '" ++ f.name ++ "' needs a 'help' note") };
+    count + 1
+  }))
 }
 
-impl Documented for i64 { fn check_docs(self: i64) -> bool { true } }
-
-fn main() -> i64 {
-  let s = Settings(port: 8080);
-  if s.check_docs() { type_notes[Settings]().len() } else { 0 }
-}
+fn main() -> i64 { $(count_documented[Settings]()) + type_notes[Settings]().len() }
 ```
 
 ```status
-1
+2
 ```
 
-The body is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs Equal`, which lets it use `field.left == field.right`.
+### Rules of derived functions
+
+The body of a derived function is checked once, where the trait is written. All a field is known to have is the trait being derived, so `field.value.show()` is allowed and `field.value + 1` is not. A body that needs more of the fields says so, as in `derived needs Equal`, which lets it use `field.left == field.right`.
 
 - **When a type has the trait.** It has its own `impl`, or it is a record or union whose field types all have the needs and have the trait wherever the body, unrolled for the type, calls a trait function on the field. A field the body only passes along, or leaves out with a branch that is known once the body is unrolled, needs nothing. Otherwise a use of the trait for it is refused with the field that lacks it.
 - **Bodies that look at no field.** A derived body without `fold_fields`, `fold_fields_with`, `map_fields`, `map_fields_with`, `build_case` or a shape function needs only what it names in `needs`, so it works for every record and union that has those traits, an opaque type included, and runs on the value itself.

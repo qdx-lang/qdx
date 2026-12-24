@@ -1,0 +1,338 @@
+fn with_kind(self: Expr@compiler/check/checked, kind: ExprKind@compiler/check/checked) -> Expr@compiler/check/checked {
+  let mut updated = self; updated.kind = kind; updated
+}
+
+fn constant_value(which: MachineOp@compiler/check/builtins, args: List[Expr@compiler/check/checked]) -> Option[Value] {
+  match which {
+    MFloat(op) => match op {
+      FoConstant(_, bits) => Some(value: VInt(value: bits)),
+      FoFromWords() => Some(value: VBlock(tagged: false, tag: 0, fields: args.literal_values()?)),
+      FoAdd(_) | FoSub(_) | FoMul(_) | FoDiv(_) | FoMin(_) | FoMax(_) | FoNeg(_) | FoSqrt(_) | FoAbs(_) | FoRounded(..) | FoToBits(_)
+        | FoFromBits(_) | FoCompare(..) | FoToInt(..) | FoFromInt(..) | FoResized(..) | FoUnstopped(..) | FoMulAdd(_) | FoWord(_) => None()
+    },
+    MHalt() | MStop() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MNoPointer() | MByteAt()
+      | MByteAtUnchecked() | MSlice() | MExpect() | MComparedInt(_) | MComparedBytes() | MRotateRight(_) | MRotateLeft(_) | MLeadingZeros(_)
+      | MOverflows(..) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_)
+      | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MRaw(_) | MVec(_) | MSimd(_) | MOpaque(_) => None()
+  }
+}
+
+fn literal_value(self: Expr@compiler/check/checked) -> Option[Value] {
+  match self.kind {
+    KInt(value) => Some(value: VInt(value: value)),
+    KBool(value) => Some(value: VBool(value: value)),
+    KBytes(text) => Some(value: VBytes(text: text)),
+    KBuiltin(which, args) => constant_value(which, args),
+    KMake(of, case_index, fields) => {
+      let values = fields.map(|f| f.value).literal_values()?;
+      Some(value: VBlock(tagged: of.is_union_type(), tag: case_index, fields: in_slot_order(fields, values, 0)))
+    },
+    KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..)
+      | KCallPoly(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_)
+      | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => None()
+  }
+}
+
+fn literal_values(self: List[Expr@compiler/check/checked]) -> Option[List[Value]] {
+  match self {
+    Nil() => Some(value: []),
+    Cons(head, tail) => {
+      let first = head.literal_value()?;
+      Some(value: Cons(head: first, tail: tail.literal_values()?))
+    }
+  }
+}
+
+fn is_single_literal(self: Expr@compiler/check/checked) -> bool {
+  match self.kind {
+    KMake(_, _, fields) => fields.len() == 0,
+    KInt(_) | KBool(_) | KBytes(_) | KBuiltin(..) => self.literal_value() != None(),
+    KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..)
+      | KCallPoly(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..) | KByType(..) | KTry(..) | KAmbient(_)
+      | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => false
+  }
+}
+
+fn is_plain(self: Value) -> bool {
+  match self {
+    VInt(_) | VBool(_) | VBytes(_) => true,
+    VBlock(..) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => false
+  }
+}
+
+fn can_write_out(self: Value) -> bool {
+  match self {
+    VBlock(_, _, fields) => fields.all(|f| f.is_plain()),
+    VInt(_) | VBool(_) | VBytes(_) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => self.is_plain()
+  }
+}
+test can_write_out_leaves_a_value_with_values_inside_for_run_time {
+  let one: Value = VInt(value: 1);
+  let pair: Value = VBlock(tagged: false, tag: 0, fields: [one, one]);
+  one.can_write_out() and pair.can_write_out() and not VBlock(tagged: false, tag: 0, fields: [pair]).can_write_out()
+    and not VPointer(base: "a", offset: 0).can_write_out()
+}
+
+fn block_expr(at: Pos@compiler/source, body: Block@compiler/check/checked, made: Ty@compiler/source) -> Expr@compiler/check/checked {
+  if body.stmts == [] { body.result } else { Expr@compiler/check/checked(at: at, kind: KBlock(body: body, made: made)) }
+}
+
+fn bytes_written(self: Expr@compiler/check/checked) -> Option[bytes] {
+  match self.literal_value() {
+    Some(value) => value.as_bytes(),
+    None() => None()
+  }
+}
+
+fn last_joined(self: Expr@compiler/check/checked) -> Option[(Expr@compiler/check/checked, bytes)] {
+  match self.kind {
+    KBinary(op, _, _, left, right) =>
+      if op == ArithAppend@compiler/check/checked() { right.bytes_written().map(|text| (left, text)) } else { None() },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KCast(..)
+      | KCompare(..) | KIf(..) | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..)
+      | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..)
+      | KShape(..) | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => None()
+  }
+}
+
+fn join_at(at: Pos@compiler/source, left: Expr@compiler/check/checked, right: Expr@compiler/check/checked)
+  -> Expr@compiler/check/checked {
+  let plain = Expr@compiler/check/checked(at: at, kind: KBinary(op: ArithAppend@compiler/check/checked(),
+    kind: IkI64@compiler/source(), shift_signed: false, left: left, right: right));
+  match right.bytes_written() {
+    None() => if left.bytes_written() == Some(value: "") { right } else { plain },
+    Some(text) =>
+      if text == "" { left }
+      else {
+        match left.last_joined() {
+          None() => plain,
+          Some(split) => join_at(at, split.0, Expr@compiler/check/checked(at: right.at, kind: KBytes(text: split.1 ++ text)))
+        }
+      }
+  }
+}
+test join_at_makes_one_literal_of_neighbours_and_drops_empty_ones {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let name = Expr@compiler/check/checked(at: at, kind: KVar(name: "name"));
+  let text: fn(bytes) -> Expr@compiler/check/checked = |written| Expr@compiler/check/checked(at: at, kind: KBytes(text: written));
+  join_at(at, join_at(at, name, text(" is")), text(" here")) == join_at(at, name, text(" is here"))
+    and join_at(at, text(""), name) == name and join_at(at, name, text("")) == name
+}
+
+fn assigned_names(self, names: List[string]) -> List[string] derived {
+  self.fold_fields(names, |found, field| {
+    if type_holds[field.type, Expr@compiler/check/checked]() { field.value.assigned_names(found) } else { found }
+  })
+}
+
+fn assigned_names(self: Expr@compiler/check/checked, names: List[string]) -> List[string] {
+  match self.kind {
+    KSet(name, is_ambient, value) => value.assigned_names(if is_ambient { names } else { Cons(head: name, tail: names) }),
+    KMutArg(name, is_ambient, _) => if is_ambient { names } else { Cons(head: name, tail: names) },
+    others => derived self.assigned_names(names)
+  }
+}
+
+record Folding {
+  run: Running, known: Map[string, Expr@compiler/check/checked], assigned: List[string], compiler_only: Map[string, bool], in_macro: bool
+}
+
+fn forget_names(self: Folding, names: List[string]) -> Folding {
+  let mut updated = self; updated.known = names.fold(self.known, |known, name| known.without(name)); updated
+}
+
+fn learn_name(self: Folding, name: string, value: Expr@compiler/check/checked) -> Folding {
+  let mut updated = self; updated.known = self.known.with_entry(name, value); updated
+}
+
+const most_calls_followed = 100000
+
+ambient mut gave_up: bool
+
+ambient mut calls_left: i64
+
+fn work_out(self: Folding, e: Expr@compiler/check/checked) -> Option[Value] {
+  with mut gave_up = false, mut calls_left = most_calls_followed, mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = None(),
+    mut given_back = [], mut ambients_bound = empty_ordered_map@std/collections/ordered_map(), saved_call = None(), call_depth = 0, next_saved_depth = 1 {
+    let found = self.run.evaluate(empty_ordered_map@std/collections/ordered_map(), e);
+    if gave_up or not found.can_write_out() { None() } else { Some(value: found) }
+  }
+}
+
+fn work_out_plain(self: Folding, e: Expr@compiler/check/checked, operands: List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
+  match operands.literal_values() {
+    None() => e,
+    Some(_) => match self.work_out(e) {
+      None() => e,
+      Some(value) => match value {
+        VInt(number) => e.with_kind(KInt(value: number)),
+        VBool(holds) => e.with_kind(KBool(value: holds)),
+        VBytes(text) => e.with_kind(KBytes(text: text)),
+        VBlock(..) | VVec(_) | VPointer(..) | VCode(_) | VFunction(..) => e
+      }
+    }
+  }
+}
+
+fn work_out_call(self: Folding, e: Expr@compiler/check/checked, label: string, args: List[Expr@compiler/check/checked]) -> Expr@compiler/check/checked {
+  match self.run.funcs.value_of(label) {
+    None() => e,
+    Some(callee) =>
+      if self.compiler_only.contains(label) or callee.ret == TNever() or args.literal_values() == None() { e }
+      else {
+        match self.work_out(e) {
+          None() => e,
+          Some(value) => self.run.put_in(e.at, value, callee.concrete_ret())
+        }
+      }
+  }
+}
+
+fn folds_plainly(which: MachineOp@compiler/check/builtins) -> bool {
+  match which {
+    MLen() | MByteAt() | MByteAtUnchecked() | MSlice() | MByte() | MComparedInt(_) | MComparedBytes() | MRotateRight(_) | MRotateLeft(_)
+      | MLeadingZeros(_) | MOverflows(..) | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) => true,
+    MHalt() | MStop() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MNoPointer() | MExpect() | MFunctionHash() | MFnCaseIndex()
+      | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MRaw(_) | MVec(_)
+      | MSimd(_) | MOpaque(_) | MFloat(_) => false
+  }
+}
+
+record KnownMake { tag: i64, fields: List[Placed@compiler/check/checked] }
+
+fn find_make(self: Folding, e: Expr@compiler/check/checked) -> Option[KnownMake] {
+  let written = match e.kind {
+    KVar(name) => self.known.value_of(name).unwrap_or(e),
+    KInt(_) | KBool(_) | KBytes(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..) | KCall(..)
+      | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KMake(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..)
+      | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => e
+  };
+  match written.kind {
+    KMake(_, case_index, fields) => written.literal_value().map(|_| KnownMake(tag: case_index, fields: fields)),
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KNeg(..) | KNot(_) | KBinary(..) | KCast(..) | KCompare(..) | KIf(..)
+      | KCall(..) | KCallIndirect(..) | KCallPoly(..) | KBuiltin(..) | KBlock(..) | KGet(..) | KRegion(..) | KSwitch(..) | KShape(..)
+      | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => None()
+  }
+}
+
+fn in_slot(self: List[Placed@compiler/check/checked], slot: i64) -> Expr@compiler/check/checked {
+  self.first_where(|f| f.slot == slot).unwrap().value
+}
+
+fn bind_slots(names: List[string], fields: List[Placed@compiler/check/checked], slot: i64) -> List[Stmt@compiler/check/checked] {
+  match names {
+    Nil() => [],
+    Cons(name, later) => {
+      let rest = bind_slots(later, fields, slot + 1);
+      if name == ignored_field@compiler/source { rest } else { Cons(head: SBind@compiler/check/checked(name: name, value: fields.in_slot(slot)), tail: rest) }
+    }
+  }
+}
+
+fn fold_in(self, w: Folding) -> self using (copied, names_written, types_written, closures_written) derived {
+  self.map_fields(|field| if type_holds[field.type, Expr@compiler/check/checked]() { field.value.fold_in(w) } else { field.value })
+}
+
+fn fold_in(self: Expr@compiler/check/checked, w: Folding) -> Expr@compiler/check/checked {
+  match self.kind {
+    KVar(name) => match w.known.value_of(name) {
+      Some(found) => if found.is_single_literal() { self.with_kind(found.kind) } else { self },
+      None() => self
+    },
+    KPut(value, made) => self.with_kind(KPut(value: value.fold_in({ let mut updated = w; updated.in_macro = true; updated }), made: made)),
+    KIf(cond, then_block, else_block, made) => {
+      let holds = cond.fold_in(w);
+      match if w.in_macro { None() } else { holds.literal_value() } {
+        Some(value) => block_expr(self.at, (if value == VBool(value: true) { then_block } else { else_block }).fold_in(w), made),
+        None() => self.with_kind(KIf(cond: holds, then_block: then_block.fold_in(w), else_block: else_block.fold_in(w), made: made))
+      }
+    },
+    KSwitch(scrutinee, arms, of, made) => {
+      let held = scrutinee.fold_in(w);
+      match if w.in_macro { None() } else { w.find_make(held) } {
+        Some(found) => {
+          let taken = arms.arm_for_case(found.tag).unwrap();
+          block_expr(self.at, Block@compiler/check/checked(stmts: bind_slots(taken.binders, found.fields, 0), result: taken.body).fold_in(w), made)
+        },
+        None() => self.with_kind(KSwitch(scrutinee: held, arms: arms.fold_in(w), of: of, made: made))
+      }
+    },
+    KNeg(kind, operand) => self.with_kind(KNeg(kind: kind, operand: operand.fold_in(w))).simplify(w),
+    KNot(operand) => self.with_kind(KNot(operand: operand.fold_in(w))).simplify(w),
+    KCast(from, to, operand) => self.with_kind(KCast(from: from, to: to, operand: operand.fold_in(w))).simplify(w),
+    KCompare(op, compared, left, right) =>
+      self.with_kind(KCompare(op: op, compared: compared, left: left.fold_in(w), right: right.fold_in(w))).simplify(w),
+    KBinary(op, kind, shift_signed, left, right) =>
+      self.with_kind(KBinary(op: op, kind: kind, shift_signed: shift_signed, left: left.fold_in(w), right: right.fold_in(w))).simplify(w),
+    KBuiltin(which, args) => self.with_kind(KBuiltin(which: which, args: args.fold_in(w))).simplify(w),
+    KCall(name, type_args, args) => self.with_kind(KCall(name: name, type_args: type_args, args: args.fold_in(w))).simplify(w),
+    KGet(target, index, of) => self.with_kind(KGet(target: target.fold_in(w), index: index, of: of)).simplify(w),
+    KShape(name, types, args) => self.with_kind(KShape(name: name, types: types, args: args.fold_in(w))).simplify(w),
+    KBlock(body, made) => self.with_kind(KBlock(body: body.fold_in(w), made: made)).simplify(w),
+    KRegion(body, kept) => self.with_kind(KRegion(body: body.fold_in(w), kept: kept)).simplify(w),
+    others => derived self.fold_in(w)
+  }
+}
+
+fn simplify(self: Expr@compiler/check/checked, w: Folding) -> Expr@compiler/check/checked {
+  if w.in_macro { self } else { self.simplify_now(w) }
+}
+
+fn simplify_now(self: Expr@compiler/check/checked, w: Folding) -> Expr@compiler/check/checked {
+  match self.kind {
+    KNeg(_, operand) | KNot(operand) | KCast(_, _, operand) => w.work_out_plain(self, [operand]),
+    KCompare(_, _, left, right) => w.work_out_plain(self, [left, right]),
+    KBinary(op, _, _, left, right) =>
+      if op == ArithAppend@compiler/check/checked() { w.work_out_plain(join_at(self.at, left, right), [left, right]) }
+      else if op == ArithAnd@compiler/check/checked() and left.literal_value() == Some(value: VBool(value: true)) { right }
+      else if op == ArithOr@compiler/check/checked() and left.literal_value() == Some(value: VBool(value: false)) { right }
+      else if (op == ArithAnd@compiler/check/checked() or op == ArithOr@compiler/check/checked()) and left.literal_value() != None() { left }
+      else { w.work_out_plain(self, [left, right]) },
+    KBuiltin(which, args) => if folds_plainly(which) { w.work_out_plain(self, args) } else { self },
+    KCall(name, type_args, args) => w.work_out_call(self, name.instance_label@compiler/source(type_args), args),
+    KGet(target, index, _) => w.find_make(target).map(|found| found.fields.in_slot(index)).unwrap_or(self),
+    KShape(name, _, args) =>
+      if name != case_index_shape@compiler/check/builtins { self }
+      else {
+        match args {
+          Nil() => self,
+          Cons(value, _) => w.find_make(value).map(|found| self.with_kind(KInt(value: found.tag))).unwrap_or(self)
+        }
+      },
+    KBlock(body, made) => block_expr(self.at, body, made),
+    KRegion(body, _) => if body.stmts == [] and body.result.is_single_literal() { body.result } else { self },
+    KInt(_) | KBool(_) | KBytes(_) | KVar(_) | KFn(..) | KIf(..) | KCallIndirect(..) | KCallPoly(..) | KMake(..) | KSwitch(..)
+      | KByType(..) | KTry(..) | KAmbient(_) | KWith(..) | KSet(..) | KMutArg(..) | KCode(..) | KPut(..) => self
+  }
+}
+
+fn fold_in(self: Arm@compiler/check/checked, w: Folding) -> Arm@compiler/check/checked {
+  let bound = self.cases.fold([], |names, c| c.binders ++ names);
+  let mut updated = self; updated.body = self.body.fold_in(w.forget_names(bound)); updated
+}
+
+fn fold_in(self: Block@compiler/check/checked, w: Folding) -> Block@compiler/check/checked {
+  match self.stmts {
+    Nil() => { let mut updated = self; updated.result = self.result.fold_in(w); updated },
+    Cons(head, tail) => {
+      let rest = { let mut updated = self; updated.stmts = tail; updated };
+      let keep: fn(Stmt@compiler/check/checked, Block@compiler/check/checked) -> Block@compiler/check/checked = |first, more| {
+        let mut updated = more; updated.stmts = Cons(head: first, tail: more.stmts); updated
+      };
+      match head {
+        SBind(name, value) => {
+          let bound = value.fold_in(w);
+          let written = SBind@compiler/check/checked(name: name, value: bound);
+          if w.in_macro or w.assigned.contains(name) or bound.literal_value() == None() { keep(written, rest.fold_in(w.forget_names([name]))) }
+          else if bound.is_single_literal() { rest.fold_in(w.learn_name(name, bound)) }
+          else { keep(written, rest.fold_in(w.learn_name(name, bound))) }
+        },
+        SRun(value) => {
+          let ran = value.fold_in(w);
+          let more = rest.fold_in(w);
+          if ran.literal_value() != None() { more } else { keep(SRun@compiler/check/checked(value: ran), more) }
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # Code that writes code (`K2`)
 
-Status: approved, 24 December 2026. Steps 1 to 5 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. Nothing in `std` uses `refuse` any more. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
+Status: approved, 24 December 2026. Steps 1 to 5 are built, so macros run and go through the fields and cases of a type, and templates, JSON and command lines are made with them. Of step 6, `refuse` and its evaluator are gone, and copies for `const` parameters are worked out by the evaluator for macros. Constants, notes and `embed` are left. The evaluator runs every number type, vectors, `Vec` and the functions of `std/math`. It replaces `const-fn.md` (`K1`) and keeps its `const fn`.
 
 ## Problem
 
@@ -185,7 +185,7 @@ The compiler checks the finished function once more, whatever the macro did. If 
 - **`panic`** in the compiler is an error at the call that ran the macro.
 - **`fail_at(place, message)`** is the same at another place, such as `f.at` for a field with a bad note.
 
-Both name the macro and the call. A `$` in a derived body stands in a library, whose place tells the program's writer nothing, so the call is then the nearest one outside the library, found by going up through the callers. `std/fmt` cannot use `panic` in the macro behind `panic`, so it uses `raw_stop`, which `panic` is made of.
+Both name the macro and the call. A `$` in a derived body stands in a library, whose place tells the program's writer nothing, so the call is then the nearest one outside the library, found by going up through the callers. A derived or generic function of the program itself has the same trouble, since its `$` stands for every type, so the call is then the nearest one in a function written for no type. `std/fmt` cannot use `panic` in the macro behind `panic`, so it uses `raw_stop`, which `panic` is made of.
 
 ### Macros that never end
 

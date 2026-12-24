@@ -161,7 +161,7 @@ fn main() -> i64 { scaled(6, 7) }
 42
 ```
 
-Each value gets its own copy of the function, with everything that depends only on it worked out, so the copy for 1 above has no test and no multiplication. A [refusal]({{< relref "/language/generics#notes-and-refusals" >}}) in a derived body can depend on a `const` parameter too, and is reported at the call that gave the value. A call whose arguments are all known is worked out when compiling unless it reads or changes something outside itself, and is left for run time when it takes too long.
+Each value gets its own copy of the function, with everything that depends only on it worked out, so the copy for 1 above has no test and no multiplication. A [macro]({{< relref "/language/macros#refusing-a-use" >}}) can take the value of a `const` parameter, and one that fails is reported at the call that gave the value. A call whose arguments are all known is worked out when compiling, unless it reads or changes something outside itself. It is left for run time when it takes too long or would stop the program.
 
 A function with a `const` parameter can be called but is not a [function value]({{< relref "/language/functions#function-values" >}}), and an `impl` writes `const` where its trait does.
 

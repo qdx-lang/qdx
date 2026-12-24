@@ -1,5 +1,5 @@
 ---
-title: Closures, tuples, notes, ?, refuse and SIMD
+title: Closures, tuples, notes, ? and SIMD
 weight: 12
 ---
 
@@ -66,7 +66,7 @@ tuple '(i64, i64)' has 2 element(s), so it has no element .2
 
 Tuple positions count from `.0`. Indexing a non-tuple with `.0` says `cannot index element .0 on non-tuple type '...'`. Writing `Vec` without one type argument says `'Vec' takes 1 type argument, as in Vec[i64]`.
 
-## notes and 'refuse'
+## notes can only be attached to ...
 
 ```qdx
 #[flag]
@@ -79,7 +79,7 @@ fn main() -> i64 { helper() }
 notes can only be attached to main, a record, a union, a union case or a field
 ```
 
-`#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`. `refuse(message)` is only allowed inside a derived body or an `impl` (`'refuse' can only be used in a derived body or an impl`), and its message must be known at compile time (`the message of 'refuse' must be known at compile time`).
+`#[...]` cannot be empty (`a note list cannot be empty`), goes before `pub` (`notes go before 'pub', as in #[...] pub record ...`), and its integer values must fit in `i64`.
 
 ## notes on main
 

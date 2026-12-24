@@ -1,7 +1,7 @@
 record Running {
   funcs: Map[string, Func@compiler/check/checked], shapes: Shapes@compiler/check/checked, place: Pos@compiler/source,
   owner: Func@compiler/check/checked, names: OrderedMap@std/collections/ordered_map[string, string], writes_for: string, asker: string,
-  called_at: Option[Pos@compiler/source]
+  called_at: Option[Pos@compiler/source], early: bool
 }
 
 record Copies {
@@ -65,7 +65,7 @@ fn copy_func(self: Running, at: Pos@compiler/source, name: string, type_args: Li
   let label = name.instance_label@compiler/source(type_args);
   if self.find_func(label) == None() {
     copied = copied.add_grown(copied.growth.grow(self.place, Instance@compiler/check/context(at: at, name: name, args: type_args),
-      self.owner.name.drop_const_mark@compiler/check/refuse()), self.writes_for);
+      self.owner.name.drop_const_mark()), self.writes_for);
   };
   label
 }
@@ -93,12 +93,22 @@ ambient call_depth: i64
 
 ambient next_saved_depth: i64
 
-fn known(self: Running, at: Pos@compiler/source, found: Rval@compiler/check/refuse) -> Value {
+fn give_up() -> Value {
+  gave_up = true;
+  returned = Some(value: unit_value());
+  unit_value()
+}
+
+fn cannot_run(self: Running, at: Pos@compiler/source, reason: string) -> Value {
+  if self.early { give_up() } else { self.cannot_go_on(at, reason) }
+}
+
+fn known(self: Running, at: Pos@compiler/source, found: Option[Value]) -> Value {
   match returned {
     Some(_) => unit_value(),
-    None() => match value_of_rval(found) {
+    None() => match found {
       Some(value) => value,
-      None() => self.cannot_go_on(at, no_result)
+      None() => self.cannot_run(at, no_result)
     }
   }
 }
@@ -178,15 +188,13 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KBytes(text) => VBytes(text: text),
     KVar(name) => read_name(name, env),
     KNot(operand) => VBool(value: not self.evaluate(env, operand).is_true()),
-    KNeg(kind, operand) => self.known(e.at, pe_eval_binary@compiler/check/refuse(ArithSub@compiler/check/checked(), kind, false,
-      RvInt@compiler/check/refuse(value: 0), self.evaluate(env, operand).to_rval())),
-    KCast(_, to, operand) => self.known(e.at, pe_eval_binary@compiler/check/refuse(ArithAdd@compiler/check/checked(), to, false,
-      self.evaluate(env, operand).to_rval(), RvInt@compiler/check/refuse(value: 0))),
+    KNeg(kind, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: keep_width(kind, 0 - n)))),
+    KCast(_, to, operand) => self.known(e.at, self.evaluate(env, operand).as_whole().map(|n| VInt(value: keep_width(to, n)))),
     KBinary(op, kind, shift_signed, left, right) => {
       let l = self.evaluate(env, left);
       if op == ArithAnd@compiler/check/checked() { if l.is_true() { self.evaluate(env, right) } else { l } }
       else if op == ArithOr@compiler/check/checked() { if l.is_true() { l } else { self.evaluate(env, right) } }
-      else { self.known(e.at, pe_eval_binary@compiler/check/refuse(op, kind, shift_signed, l.to_rval(), self.evaluate(env, right).to_rval())) }
+      else { self.known(e.at, combine_values(op, kind, shift_signed, l, self.evaluate(env, right))) }
     },
     KCompare(op, compared, left, right) => {
       let l = self.evaluate(env, left);
@@ -195,7 +203,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         Some(_) => unit_value(),
         None() => match compared.float_kind_of() {
           Some(kind) => VBool(value: compare_floats(op.float_comparison(), kind, [l].number_at(0), [r].number_at(0))),
-          None() => self.known(e.at, pe_eval_compare@compiler/check/refuse(op, compared, l.to_rval(), r.to_rval()))
+          None() => self.known(e.at, compare_values(op, compared, l, r))
         }
       }
     },
@@ -227,19 +235,23 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
     KBlock(body, _) | KRegion(body, _) => self.evaluate_block(env, body),
     KSet(name, is_ambient, value) => {
       let assigned = self.evaluate(env, value);
-      assign_name(name, is_ambient, assigned);
-      unit_value()
+      if is_ambient and self.early and ambients_bound.value_of(name).unwrap_or(None()) == None() { give_up() }
+      else {
+        assign_name(name, is_ambient, assigned);
+        unit_value()
+      }
     },
     KBuiltin(which, args) => {
       let given = self.evaluate_all(env, args);
       match returned {
         Some(_) => unit_value(),
         None() =>
-          if which == MStop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
+          if self.early and stays_in_program(which, given) { give_up() }
+          else if which == MStop@compiler/check/builtins() { self.stop_with(given.field_at(0)) }
           else {
             match evaluate_builtin(which, given) {
               Some(result) => result,
-              None() => self.cannot_go_on(e.at, if which.runs_in_compiler() { no_result } else { "this operation does not run in the compiler" })
+              None() => self.cannot_run(e.at, if which.runs_in_compiler() { no_result } else { "this operation does not run in the compiler" })
             }
           }
       }
@@ -279,7 +291,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       }
     },
     KCode(body, made) => VCode(piece: self.write_code(env, e.at, body, made)),
-    KPut(value, _) => {
+    KPut(value, _) => if self.early { give_up() } else {
       let given = self.evaluate(env, value);
       match given {
         VCode(piece) => self.evaluate(env, piece),
@@ -297,7 +309,7 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
       result
     },
     KMutArg(name, is_ambient, _) => if is_ambient { self.read_ambient(e.at, name) } else { read_name(name, env) },
-    KCallPoly(callee, fn_type, types, args, _) => {
+    KCallPoly(callee, fn_type, types, args, _) => if self.early { give_up() } else {
       let called = self.evaluate(env, callee);
       let given = self.evaluate_all(env, args);
       let result = self.call_with_types(e.at, called, fn_type, types, given);
@@ -310,9 +322,8 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
         Some(_) => unit_value(),
         None() =>
           if name == raw_reflect_shape@compiler/check/builtins { self.reflect(e.at, types, given) }
-          else if name == refuse_shape@compiler/check/builtins { self.stop_with(given.field_at(0)) }
           else if name == case_index_shape@compiler/check/builtins { VInt(value: given.field_at(0).case_of_value()) }
-          else { panic("the shape '{}' reached a macro", name) }
+          else { self.cannot_run(e.at, "'" ++ name ++ "' does not run in the compiler") }
       }
     },
     KByType(..) => panic("a comparison by type reached a macro")
@@ -320,6 +331,19 @@ fn evaluate_now(self: Running, env: OrderedMap@std/collections/ordered_map[strin
 }
 
 const no_result = "this has no result for the values it is given"
+
+const largest_early_buffer = 1048576
+
+fn stays_in_program(which: MachineOp@compiler/check/builtins, given: List[Value]) -> bool {
+  match which {
+    MStop() | MOpaque(_) => true,
+    MRaw(op) => op == RoAlloc@compiler/check/builtins() and given.number_at(0) > largest_early_buffer,
+    MHalt() | MLen() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MNoPointer() | MByteAt() | MByteAtUnchecked()
+      | MSlice() | MExpect() | MComparedInt(_) | MComparedBytes() | MRotateRight(_) | MRotateLeft(_) | MLeadingZeros(_) | MOverflows(..)
+      | MLoadLe(_) | MSwapBytes(_) | MMulHigh(_) | MFunctionHash() | MFnCaseIndex() | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..)
+      | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MVec(_) | MSimd(_) | MFloat(_) => false
+  }
+}
 
 fn evaluate_builtin(which: MachineOp@compiler/check/builtins, given: List[Value]) -> Option[Value] {
   match which {
@@ -335,17 +359,13 @@ fn evaluate_builtin(which: MachineOp@compiler/check/builtins, given: List[Value]
     MMulHigh(width) => Some(value: VInt(value: multiply_high(width, given.number_at(0), given.number_at(1)))),
     MLen() => match given.field_at(0) {
       VVec(items) => Some(value: VInt(value: items.length)),
-      VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VPointer(..) | VCode(_) | VFunction(..) => evaluate_shared_builtin(which, given)
+      VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VPointer(..) | VCode(_) | VFunction(..) => evaluate_bytes(which, given)
     },
     MHalt() | MStop() | MHeapOffset() | MPageOffset() | MExtern(_) | MHeapSize() | MByte() | MNoPointer() | MByteAt()
       | MByteAtUnchecked() | MSlice() | MExpect() | MComparedInt(_) | MComparedBytes() | MFunctionHash() | MFnCaseIndex()
       | MCaseNumber(_) | MFunctionCount(_) | MFunctionAt(..) | MFunctionHashAt(..) | MClosure(_) | MFnCaseOf(_) | MRaw(_) =>
-      evaluate_shared_builtin(which, given)
+      evaluate_bytes(which, given)
   }
-}
-
-fn evaluate_shared_builtin(which: MachineOp@compiler/check/builtins, given: List[Value]) -> Option[Value] {
-  value_of_rval(pe_eval_builtin@compiler/check/refuse(which, given.map(|v| v.to_rval())))
 }
 
 fn assign_name(name: string, is_ambient: bool, held: Value) -> i64 {
@@ -371,7 +391,7 @@ fn give_back(args: List[Expr@compiler/check/checked], results: List[Value]) -> i
 fn read_ambient(self: Running, at: Pos@compiler/source, name: string) -> Value {
   match ambients_bound.value_of(name).unwrap_or(None()) {
     Some(value) => value,
-    None() => self.cannot_go_on(at, "the ambient '" ++ name.bare_name@compiler/source() ++ "' is not bound while this runs in the compiler")
+    None() => self.cannot_run(at, "the ambient '" ++ name.bare_name@compiler/source() ++ "' is not bound while this runs in the compiler")
   }
 }
 
@@ -415,7 +435,7 @@ fn case_of_value(self: Value) -> i64 {
 
 fn evaluate_arm(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], held: Value, arms: List[Arm@compiler/check/checked]) -> Value {
   match held {
-    VBlock(_, tag, fields) => match arms.arm_for_case@compiler/check/refuse(tag, 0) {
+    VBlock(_, tag, fields) => match arms.arm_for_case(tag) {
       Some(taken) => self.evaluate(bind_values(taken.binders, fields, env), taken.body),
       None() => panic("a macro's match has no arm for a case")
     },
@@ -430,14 +450,25 @@ fn stop_with(self: Running, message: Value) -> never {
   }
 }
 
-fn refuse_a_repeated_call(self: Running, at: Pos@compiler/source, label: string, args: List[Value]) -> i64 {
+fn repeats_a_call(label: string, args: List[Value]) -> bool {
   match saved_call {
-    None() => 0,
+    None() => false,
     Some(earlier) =>
-      if earlier.label == label and look_alike(earlier.args, args) and earlier.args == args and not args.any(|a| a.holds_pointer()) {
-        self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' calls itself with the same arguments and never ends")
-      } else { 0 }
+      earlier.label == label and look_alike(earlier.args, args) and earlier.args == args and not args.any(|a| a.holds_pointer())
   }
+}
+
+fn runs_out_of_calls(self: Running) -> bool {
+  if self.early { calls_left = calls_left - 1; };
+  self.early and calls_left < 0
+}
+
+fn not_const_problem(callee: Func@compiler/check/checked) -> string {
+  let owner = match callee.concrete_param_types() {
+    Cons(first, _) => if callee.params.contains(self_param@compiler/source) { "' for '" ++ first.type_name() } else { "" },
+    Nil() => ""
+  };
+  "'" ++ callee.name.unlabell@compiler/source() ++ owner ++ "' is not a 'const fn'"
 }
 
 fn call_function(self: Running, at: Pos@compiler/source, label: string, args: List[Value],
@@ -445,34 +476,32 @@ fn call_function(self: Running, at: Pos@compiler/source, label: string, args: Li
   match returned {
     Some(_) => unit_value(),
     None() => match self.find_func(label) {
-      None() => self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ "' works with the type of a function, which the compiler cannot run"),
-      Some(callee) => {
-        if not callee.is_const and not label.contains(closure_mark@compiler/check/context) {
-          let owner = match callee.concrete_param_types() {
-            Cons(first, _) => if callee.params.contains(self_param@compiler/source) { "' for '" ++ first.type_name() } else { "" },
-            Nil() => ""
-          };
-          self.cannot_go_on(at, "'" ++ label.unlabell@compiler/source() ++ owner ++ "' is not a 'const fn'")
-        };
-        self.refuse_a_repeated_call(at, label, args);
-        let home = label.module_of_label();
-        let inside = {
-          let mut updated = self;
-          updated.owner = callee;
-          updated.names = names;
-          updated.asker = if home == reflect_module@compiler/check/context { self.asker } else { home };
-          updated
-        };
-        let env = bind_values(callee.params, args, empty_ordered_map@std/collections/ordered_map());
-        let here = call_depth + 1;
-        if here == next_saved_depth {
-          with saved_call = Some(value: EarlierCall(label: label, args: args)), next_saved_depth = here * 2, call_depth = here {
-            inside.run_body(env, callee)
-          }
-        } else { with call_depth = here { inside.run_body(env, callee) } }
-      }
+      None() => self.cannot_run(at, "'" ++ label.unlabell@compiler/source() ++ "' works with the type of a function, which the compiler cannot run"),
+      Some(callee) =>
+        if not self.early and not callee.is_const and not label.contains(closure_mark@compiler/check/context) { self.cannot_go_on(at, not_const_problem(callee)) }
+        else if repeats_a_call(label, args) {
+          self.cannot_run(at, "'" ++ label.unlabell@compiler/source() ++ "' calls itself with the same arguments and never ends")
+        }
+        else if self.runs_out_of_calls() or (self.early and callee.ret == TNever()) { give_up() }
+        else { self.enter_function(label, callee, args, names) }
     }
   }
+}
+
+fn enter_function(self: Running, label: string, callee: Func@compiler/check/checked, args: List[Value],
+  names: OrderedMap@std/collections/ordered_map[string, string]) -> Value {
+  let home = label.module_of_label();
+  let mut inside = self;
+  inside.owner = callee;
+  inside.names = names;
+  inside.asker = if home == reflect_module@compiler/check/context { self.asker } else { home };
+  let env = bind_values(callee.params, args, empty_ordered_map@std/collections/ordered_map());
+  let here = call_depth + 1;
+  if here == next_saved_depth {
+    with saved_call = Some(value: EarlierCall(label: label, args: args)), next_saved_depth = here * 2, call_depth = here {
+      inside.run_body(env, callee)
+    }
+  } else { with call_depth = here { inside.run_body(env, callee) } }
 }
 
 fn call_value(self: Running, at: Pos@compiler/source, called: Value, given: List[Value]) -> Value {
@@ -487,7 +516,7 @@ fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_typ
   match called {
     VFunction(name, type_args, captures, names) => {
       let call = ClosureCall@compiler/check/mono(at: at, name: name, type_args: type_args, fn_type: fn_type, types: types,
-        from: self.owner.name.drop_const_mark@compiler/check/refuse());
+        from: self.owner.name.drop_const_mark());
       self.call_function(at, self.copy_closure(call, false), given ++ captures, names)
     },
     VInt(_) | VBool(_) | VBytes(_) | VBlock(..) | VVec(_) | VPointer(..) | VCode(_) => unit_value()
@@ -495,9 +524,10 @@ fn call_with_types(self: Running, at: Pos@compiler/source, called: Value, fn_typ
 }
 
 fn run_body(self: Running, env: OrderedMap@std/collections/ordered_map[string, Value], callee: Func@compiler/check/checked) -> Value {
-  with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = None() {
+  let made = with mut locals = empty_ordered_map@std/collections/ordered_map(), mut returned = None() {
     let result = self.evaluate_block(env, callee.body);
-    given_back = changed_params(callee.params, callee.modes, env);
+    given_back = if gave_up { [] } else { changed_params(callee.params, callee.modes, env) };
     returned.unwrap_or(result)
-  }
+  };
+  if gave_up { give_up() } else { made }
 }

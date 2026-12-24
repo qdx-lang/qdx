@@ -79,7 +79,7 @@ union Option[T] { None(), Some(value: T) }
 
 ## Cases and notes
 
-In `std/reflect/`, written over the [shape functions]({{< relref "/language/generics#derived-functions" >}}) and [notes]({{< relref "/language/generics#notes-and-refusals" >}}).
+In `std/reflect/`, written over the [shape functions]({{< relref "/language/generics#derived-functions" >}}) and [notes]({{< relref "/language/generics#notes" >}}).
 
 ```text
 pub union NoteValue { NoteFlag(), NoteText(value: string), NoteInt(value: i64), NoteBool(value: bool) }
