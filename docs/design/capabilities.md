@@ -61,6 +61,7 @@ extern "sqlite3" {
 ```
 
 - It is called like any function, as in `read(file, &mut buffer)`. The compiler passes the address, and the borrow keeps the value alive during the call. No call is marked `raw` or `unsafe`.
+- An `extern x86` instruction is written straight into the code with its values in registers, with no call around it, so `cycles()` costs what `rdtsc` costs.
 - The declaration is the one line to check by hand. If its types are wrong, the compiler believes it.
 - Linux takes a number, and Windows and C a name. `extern x86` takes a name from a fixed list of instructions, since the compiler cannot check free assembly.
 - Text for the OS ends in a zero byte, which a borrowed `&string` or `&bytes` may not have, so it needs a type of its own. `c_string` is a working name.

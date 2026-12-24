@@ -11,6 +11,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 | `B2` | Open | Target-independent LLVM-style typed SSA LIR (`compiler/lir/`) with pure `load`/`store`/runtime-call lowering, verifier, text printer, and low-level SSA passes; `codegen/` consumes `lir` via structured `x86_inst` | `lir.md` | `O1` | Clean home for SCCP/GVN/LICM/DCE/`cold`/`P14`, eliminates `c_raw` byte decoder for `P12` IPRA, enables future non-x86 backends |
 | `S3` | Partial | Records held inside a `vec`, the open step of compact storage, folded into step 3 of `O1` | `storage.md`, `ownership.md` | `O1` | Records side by side in memory |
 | `N1` | Partial | Mathematical functions (`f16`, `bf16`, `f32`, `f64`, `f128`, `f32x8` and `f64x4` are built, with their text and traits, and so are the exponentials, logarithms, `pow`, `cbrt`, `hypot` and the trigonometric and hyperbolic functions for every type but `f128`) | `floats.md` | none | The same functions for `f128` |
+| `N2` | Proposal | A number held as two `f64`, with about 31 digits, as a type of the library | none yet | none | More digits than `f64` at a small part of the cost of `f128` |
 | `K1` | Open | `const fn`, whose body is part of its interface, as the only functions a compile-time refusal may call, with guards checked where they are written and running out of calls reported as its own error | `const-fn.md` | none | Refusals checked one directory at a time, the checker of `O1` |
 | `O1` | Open | Ownership and deterministic freeing (written `T`/`&T`/`&mut T` modes, first-class borrows with written lifetimes, explicit `.clone()`, regions placed at compile time with no copy-out, inline per-thread freelists, plain verb names, opt-in `rc[T]`/`arc[T]`, zero GC) | `ownership.md` | `K1` for step 5 | General-purpose long-lived programs without leaks, final memory model for `B2` (`lir.md`) |
 | `O2` | Open | Owned regions (frame and request arenas as values) and a bump heap for each `P11` task | `ownership.md` (outline, own doc to come) | `O1`, `P11` for task regions | Freeing a frame's or request's memory in one reset, parallel memory without `arc` |
@@ -58,7 +59,7 @@ Every item follows the rule in `docs/content/internals/reasons.md`: the compiler
 18. **Property testing & DST (`T3`).** Seeded property tests with shrinking and deterministic simulation testing for `std` and user programs.
 19. **Parallelism & concurrency (`D1` worker stacks -> `P11` -> `C1` Phase 4 -> `C3`).** Per-worker stacks, deterministic fork-join `join(f, g)` and `ambient collect`/`reduce`. Then tasks and `channel` (`tasks.md`), whose design is a draft.
 20. **Checking each declaration once (`I1`).** Parsing once for every OS first, then the source hash, once checking for the other OSes costs more than the IR optimiser or a third OS arrives.
-21. **Proposals & deferred (`L3`, `A1`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and so do `f16` and `bf16` vectors.
+21. **Proposals & deferred (`L3`, `A1`, `N2`, `I2`, `R2`).** Revisit once concrete workloads justify them. 128-bit SIMD remains deferred, and so do `f16` and `bf16` vectors.
 
 ## Open proposals
 
@@ -69,6 +70,12 @@ Tracked in `loops.md`. No code in the repository uses `let mut`, because nothing
 ### Fixed-size value arrays (`A1`)
 
 Tracked in `arrays.md`. Builds on the multi-word value layout (`compiler/check/checked/layout.qdx`) and static uniqueness (`compiler/ir/unique`), and motivates const generics `[T; N]`.
+
+### A number held as two `f64` (`N2`)
+
+One `f64` holds the number and a second one the part that did not fit, which gives about 31 digits in the range of an `f64`. The functions of `std/math/generic/pair` already calculate this way inside `sin` and `exp`, so a public type would be a record with the same steps. Measured in qdx on 24 December 2026 on a Core i7-14650HX, a multiplication and an addition in a chain take 1.4 ns for `f64`, 5.9 ns for two of them and about 140 ns for `f128`. It waits for a program that needs more digits than `f64` and cannot pay for `f128`.
+
+`f80` was weighed for the same use and left out. It has 19 digits, only x86 has it, and its values cannot live in the registers the compiler uses, so through `extern x86` every step would load and store them. In C that took 4.4 ns, against 3.6 ns for two `f64`.
 
 ### Accumulating ambients and more capabilities (`C1`)
 
