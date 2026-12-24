@@ -20,8 +20,7 @@ Most numbers in the source are facts: instruction encodings, system call numbers
 | Share of each tail | `bench_outside_share` in `compiler/test/bench` | 40 | Derived: 1/40 is 2.5% outside each end of the interval, which makes it a 95% interval. | Never, while the interval is 95%. |
 | Fewest rounds for an interval | `compute_ratio_ci` and `compare_timed_seeds` in `compiler/test/bench` | 6 | Derived: a 95% interval needs both tails of the binomial distribution to fit within 2.5%, and with fewer than 6 rounds the smallest tail, 1/2 to the power of the rounds, is larger. | Never, while the interval is 95%. |
 | Scale of a ratio | `bench_ratio_scale` in `compiler/test/bench` | 1,000,000 | No reason recorded. | A ratio needs more digits than it shows. |
-| Rounds of colour refinement | `wl_max_rounds` in `compiler/check/hash/scc.qdx` | 64 | No reason recorded. | A group of functions that call each other needs more rounds to split. |
-| Search for a canonical order | `canonical_budget_limit` in `compiler/check/hash/scc.qdx` | 4096 | No reason recorded. | Two equal groups of functions hash differently. |
+| Rounds of colour refinement | `wl_max_rounds` in `compiler/check/hash/scc.qdx` | 64 | No reason recorded. Fewer rounds only leave more functions to start the order from, and never change which hashes are equal. | Hashing a group of functions that call each other takes long. |
 | Calls followed when compiling | `most_calls_followed` in `compiler/check/refuse` | 100,000 | No reason recorded. | Working out a `const` argument stops too early, or a build waits on one. |
 | Largest constant shift | `max_const_shift` in `compiler/check/declare/consts/consts.qdx` | 4096 | No reason recorded. | A constant needs a larger shift. |
 | Bits in a limb of an exact integer | `limb_bits` in `compiler/source/exact.qdx` | 30 | Derived: a product of two limbs takes 60 bits, so it fits in an `i64` with room for a carry. | Never, while limbs are multiplied in `i64`. |

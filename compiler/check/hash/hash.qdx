@@ -72,7 +72,7 @@ fn reachable_funcs(pending: list[string], shapes: shapes@compiler/check/checked,
       if seen.contains(head) { reachable_funcs(tail, shapes, table, seen, acc) }
       else {
         let deps: list[string] = match table.value_of(head) {
-          some(f) => f.func_deps(shapes, table),
+          some(f) => region { f.func_deps(shapes, table) },
           none() => []
         };
         reachable_funcs(deps ++ tail, shapes, table, seen.with_entry(head, true), cons(head: head, tail: acc))
@@ -97,7 +97,7 @@ fn build_func_adj(names: list[string], shapes: shapes@compiler/check/checked,
     nil() => acc,
     cons(head, tail) => {
       let deps: list[string] = match table.value_of(head) {
-        some(f) => f.func_deps(shapes, table),
+        some(f) => region { f.func_deps(shapes, table) },
         none() => []
       };
       build_func_adj(tail, shapes, table, acc.with_entry(head, deps))
@@ -256,16 +256,15 @@ fn blank_shapes() -> shapes@compiler/check/checked {
 }
 
 pub fn hash_functions(self: program@compiler/check/checked) -> function_hashes {
-  let sites = self.funcs.refs_in_funcs([]);
+  let sites = region { self.funcs.refs_in_funcs([]) };
   match sites {
     nil() => empty_function_hashes(),
     cons(..) => {
       let table = self.funcs.funcs_table(empty_map());
-      let reached = reachable_funcs(sites.site_labels().sort(), self.shapes, table, empty_ordered_map@std/collections/ordered_map(), []).sort();
-      let type_hashes = type_decl_hashes(self.shapes, root_types_of_funcs(reached, table, []));
-      let adj = build_func_adj(reached, self.shapes, table, empty_ordered_map@std/collections/ordered_map());
-      let sccs = tarjan_sccs(reached, adj);
-      let done = hash_all_sccs(sccs, self.shapes, table, type_hashes, empty_ordered_map@std/collections/ordered_map());
+      let reached = region { reachable_funcs(sites.site_labels().sort(), self.shapes, table, empty_ordered_map@std/collections/ordered_map(), []).sort() };
+      let type_hashes = region { type_decl_hashes(self.shapes, root_types_of_funcs(reached, table, [])) };
+      let sccs = region { tarjan_sccs(reached, build_func_adj(reached, self.shapes, table, empty_ordered_map@std/collections/ordered_map())) };
+      let done = region { hash_all_sccs(sccs, self.shapes, table, type_hashes, empty_ordered_map@std/collections/ordered_map()) };
       let built = build_all_tables(group_by_type(sites, empty_ordered_map@std/collections/ordered_map()).entries(), done, empty_ordered_map@std/collections/ordered_map(), empty_ordered_map@std/collections/ordered_map());
       { let mut updated = built; updated.captures = sites.captures_by_name(built.by_func, empty_ordered_map@std/collections/ordered_map()); updated }
     }
@@ -525,4 +524,26 @@ test view_and_type_changes_change_function_hash {
     and hash_of_fn(h1, "cmp_items") != hash_of_fn(h3, "cmp_items")
     and tbl.entries.len() == 1
     and tbl.entries.head_case_zero()
+}
+
+fn call_named(name: string) -> expr@compiler/check/checked { ex(k_call@compiler/check/checked(name: name, type_args: [], args: [kv("x")])) }
+
+fn number_func(name: string, result: expr@compiler/check/checked) -> func@compiler/check/checked {
+  func@compiler/check/checked(modes: [], name: name, params: ["x"], param_types: [ti64()], ret: ti64(), bindings: empty_map(), assigned_types: empty_map(),
+    body: block@compiler/check/checked(stmts: [], result: result), is_const: false)
+}
+
+fn hub_with_leaves(hub: string, leaves: list[string]) -> list[func@compiler/check/checked] {
+  let sum = leaves.fold(ki(0), |acc, leaf| ex(k_binary@compiler/check/checked(op: arith_add@compiler/check/checked(), kind: ik_i64@compiler/source(),
+    shift_signed: false, left: acc, right: call_named(leaf))));
+  cons(head: number_func(hub, sum), tail: leaves.map(|leaf| number_func(leaf, call_named(hub))))
+}
+test look_alike_functions_get_the_same_hashes_in_equal_groups {
+  let up = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"];
+  let down = ["b8", "b7", "b6", "b5", "b4", "b3", "b2", "b1"];
+  let funcs = hub_with_leaves("hub_a", up) ++ hub_with_leaves("hub_b", down);
+  let h = probe_program(blank_shapes(), funcs, funcs.map(|f| ref_fn(f.name, [ti64()], ti64()))).hash_functions();
+  let up_hashes = up.map(|name| hash_of_fn(h, name));
+  up_hashes == down.map(|name| hash_of_fn(h, name)) and hash_of_fn(h, "hub_a") == hash_of_fn(h, "hub_b")
+    and hash_of_fn(h, "a1") != hash_of_fn(h, "a2") and hash_of_fn(h, "a7") != hash_of_fn(h, "a8")
 }
