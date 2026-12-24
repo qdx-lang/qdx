@@ -42,7 +42,7 @@ Two kinds of raw functions work on floats rather than memory. They let a program
 | `raw_f32_from_bits(bits: u32)`, `raw_f64_from_bits(bits: u64)` | `f32`, `f64` | The float with those bits. |
 | `raw_f32x8_from_bits(bits: u32x8)`, `raw_f64x4_from_bits(bits: u64x4)` | `f32x8`, `f64x4` | The float vector whose lanes have those bits, with no instruction of its own. |
 | `raw_f16_from_bits(bits: u16)`, `raw_bf16_from_bits(bits: u16)` | `f16`, `bf16` | The float with those bits. The bits of a signaling NaN, a NaN whose first fraction bit is 0, stop the program as an `f16`. |
-| `raw_f128_from_words(high: u64, low: u64)` | `f128` | The `f128` whose upper 64 bits are `high` and lower 64 bits are `low`. `std/math` builds every `f128` operation on it. |
+| `raw_f128_from_words(high: u64, low: u64)` | `f128` | The `f128` whose upper 64 bits are `high` and lower 64 bits are `low`. `std/math/generic/number` builds every `f128` operation on it. |
 | `x.raw_high_word()`, `x.raw_low_word()` | `u64` | The upper or lower 64 bits of the `f128` `x`. |
 
 An infinity or a NaN breaks every rule of floats, so test the bits before anything else reads the value. `x.float_to_bits()` gives them, and the exponent in them is all ones for these values only.

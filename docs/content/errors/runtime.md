@@ -101,7 +101,7 @@ fn main() -> i64 { if side(-4.0) > 0.0 { 0 } else { 1 } }
 1:34: error: the square root of a negative number
 ```
 
-Raised by `float_sqrt` on a float below zero, or on a float vector with such a lane, which has no square root. `sqrt` in `std/math/float.qdx` is written on it, so there the position is in that file. The square root of `-0.0` is zero. Compare the value with zero first, or call `checked_sqrt`.
+Raised by `float_sqrt` on a float below zero, or on a float vector with such a lane, which has no square root. `sqrt` in `std/math/generic/number/float.qdx` is written on it, so there the position is in that file. The square root of `-0.0` is zero. Compare the value with zero first, or call `checked_sqrt`.
 
 ## the float does not fit in ...
 
