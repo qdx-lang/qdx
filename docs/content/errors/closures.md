@@ -18,6 +18,39 @@ closure needs an expected function type, as in 'let f: fn(i64) -> i64 = |x| x + 
 
 Give the `let` a function type, such as `let f: fn(i64) -> i64 = |x| x + 1;`, or pass the closure directly to a function parameter whose type is known. Calling a non-function value says `cannot call a value of type '...'`, and calling a function value with the wrong number of arguments says `function of type '...' takes ... argument(s) but was given ...`.
 
+## this closure needs ... to have ..., but ... does not say so
+
+```qdx
+fn run(f: fn[T: Show](T) -> string) -> string { f(1) }
+
+fn main() -> i64 { run(fn[F: Hash]|x| "").len() }
+```
+
+```error
+this closure needs 'F' to have 'Hash', but 'fn[T: Show](T) -> string' does not say so
+```
+
+A closure with [type parameters of its own]({{< relref "/language/functions#functions-that-work-for-every-type" >}}) can use only traits that the expected type gives. Ask for one of those, or add the trait to the type.
+
+The number of type parameters has to match as well (`this closure has 2 type parameter(s), but 'fn[T: Show](T) -> string' has 1`), and a function type without any takes a closure without any (`this closure has type parameters, but 'fn(i64) -> i64' has none`). A name in use around the closure is refused (`'F' is already a type parameter here, so the closure needs another name for its own`), and so is `explicit` (`a type parameter of a closure cannot be 'explicit', since a closure is never called by name`). A closure given to `fold_fields` or a form like it takes none (`a closure given to 'fold_fields' has no type parameters of its own`).
+
+## ... is a type parameter of this closure, so a value of that type cannot leave it
+
+```qdx
+fn apply[R](f: fn[T](T) -> R) -> i64 {
+  f(1);
+  2
+}
+
+fn main() -> i64 { apply(fn[F]|x| x) }
+```
+
+```error
+'F' is a type parameter of this closure, so a value of that type cannot leave it
+```
+
+Each call of the closure can have another type for `F`, so nothing outside it can have that type. Return something that does not depend on `F`, or write the result type with it, as in `f: fn[T](T) -> T`.
+
 ## tuple index out of range
 
 ```qdx

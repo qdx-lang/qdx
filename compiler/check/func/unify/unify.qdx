@@ -82,6 +82,15 @@ fn itype_args_text(self: Solver@compiler/check/context, args: List[Itype@compile
   }
 }
 
+fn itype_needs_texts(self: Solver@compiler/check/context, params: List[string], needs: List[TraitNeed@compiler/check/context]) -> List[string] {
+  params.map(|name| {
+    let own = IvFixed@compiler/check/context(t: TParam(name: name));
+    let traits = needs.filter(|n| n.param == name).map(|n|
+      if n.args.all(|a| self.resolve(a) == own) { n.trait } else { n.trait ++ self.itype_args_text(n.args, []) });
+    if traits == [] { name.shown_param@compiler/source() } else { name.shown_param@compiler/source() ++ ": " ++ traits.join(" + ") }
+  })
+}
+
 pub fn itype_name(self: Solver@compiler/check/context, raw: Itype@compiler/check/context) -> string {
   let t = self.resolve(raw);
   match t {
@@ -97,8 +106,8 @@ pub fn itype_name(self: Solver@compiler/check/context, raw: Itype@compiler/check
       Cons(..) => name ++ self.itype_args_text(args, [])
     },
     IvFn(params, ret, modes) => "fn(" ++ self.itype_params_text(params, modes, 0, []) ++ ") -> " ++ self.itype_name(ret),
-    IvPolyFn(tp, cs, params, ret, modes) =>
-      "fn[" ++ tp.poly_param_texts@compiler/source(cs).join(", ") ++ "]("
+    IvPolyFn(tp, needs, params, ret, modes) =>
+      "fn[" ++ self.itype_needs_texts(tp, needs).join(", ") ++ "]("
         ++ self.itype_params_text(params, modes, 0, []) ++ ") -> " ++ self.itype_name(ret),
     IvVec(elem) => "Vec[" ++ self.itype_name(elem) ++ "]",
     IvTuple(items) => match items {
@@ -116,7 +125,8 @@ fn contains_var(self: Solver@compiler/check/context, target: i64, raw: Itype@com
   match self.resolve(raw) {
     IvVar(id) => id == target,
     IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => self.any_contains_var(target, args),
-    IvFn(params, ret, _) | IvPolyFn(_, _, params, ret, _) => self.any_contains_var(target, params) or self.contains_var(target, ret),
+    IvFn(params, ret, _) => self.any_contains_var(target, params) or self.contains_var(target, ret),
+    IvPolyFn(_, needs, params, ret, _) => self.any_contains_var(target, needs.need_args@compiler/check/context() ++ params) or self.contains_var(target, ret),
     IvVec(elem) => self.contains_var(target, elem),
     IvFixed(_) => false
   }
@@ -281,6 +291,17 @@ fn first_decided(a: Option[Pos@compiler/source], b: Option[Pos@compiler/source])
   }
 }
 
+record FunctionSides { wanted: List[Itype@compiler/check/context], given: List[Itype@compiler/check/context], written: List[Itype@compiler/check/context] }
+
+fn unify_opened(self: Solver@compiler/check/context, sides: FunctionSides, own: List[string], decided: Option[Pos@compiler/source],
+  at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  match self.unify_lists(sides.wanted, sides.given, at) {
+    UOk(next) => if sides.written.any(|t| next.leaks_param(t, own)) { UMismatch(decided_at: decided) } else { UOk(state: next) },
+    UOccurs() => UOccurs(),
+    UMismatch(d) => UMismatch(decided_at: first_decided(d, decided))
+  }
+}
+
 pub fn unify_types(self: Solver@compiler/check/context, a_raw: Itype@compiler/check/context, b_raw: Itype@compiler/check/context, at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
   let ra = self.resolve_origin(a_raw, None());
   let rb = self.resolve_origin(b_raw, None());
@@ -321,17 +342,28 @@ pub fn unify_types(self: Solver@compiler/check/context, a_raw: Itype@compiler/ch
           },
         IvRecord(..) | IvUnion(..) | IvPolyFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
       },
-      IvPolyFn(tp_a, cs_a, params_a, ret_a, modes_a) => match b {
+      IvPolyFn(tp_a, needs_a, params_a, ret_a, modes_a) => match b {
         IvVar(id_b) => self.bind_var_to_concrete(id_b, a, at),
-        IvPolyFn(tp_b, cs_b, params_b, ret_b, modes_b) =>
+        IvPolyFn(tp_b, needs_b, params_b, ret_b, modes_b) =>
           if tp_a.len() != tp_b.len() or params_a.len() != params_b.len() or modes_a != modes_b
-            or not poly_constraints_match(tp_a, cs_a, tp_b, cs_b) { UMismatch(decided_at: err_decided) }
+            or needs_a.len() != needs_b.len() { UMismatch(decided_at: err_decided) }
           else {
-            let renames = poly_param_renames(tp_b, tp_a);
-            match self.unify_lists(params_a, params_b.rename_all_itypes(renames), at) {
-              UOk(next) => next.unify_types(ret_a, ret_b.rename_itype(renames), at),
+            let own = tp_a.map(|p| p.number_param@compiler/source(self.next_hole));
+            let in_a = poly_param_renames(tp_a, own);
+            let in_b = poly_param_renames(tp_b, own);
+            let opened = { let mut updated = self; updated.next_hole = self.next_hole + 1; updated };
+            let named_a = needs_a.rename_needs(in_a);
+            let named_b = needs_b.rename_needs(in_b);
+            match opened.unify_needs(named_a, named_b, at) {
+              UOk(needed) => match needed.unify_needs(named_b, named_a, at) {
+                UOk(agreed) => agreed.unify_opened(FunctionSides(wanted: params_a.rename_all_itypes(in_a) ++ [ret_a.rename_itype(in_a)],
+                  given: params_b.rename_all_itypes(in_b) ++ [ret_b.rename_itype(in_b)],
+                  written: needs_a.need_args@compiler/check/context() ++ needs_b.need_args@compiler/check/context() ++ params_a ++ params_b ++ [ret_a, ret_b]), own, err_decided, at),
+                UOccurs() => UOccurs(),
+                UMismatch(_) => UMismatch(decided_at: err_decided)
+              },
               UOccurs() => UOccurs(),
-              UMismatch(d) => UMismatch(decided_at: first_decided(d, err_decided))
+              UMismatch(_) => UMismatch(decided_at: err_decided)
             }
           },
         IvRecord(..) | IvUnion(..) | IvFn(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => UMismatch(decided_at: err_decided)
@@ -423,6 +455,13 @@ fn is_occurs(self: UnifyRes@compiler/check/context) -> bool {
   }
 }
 
+fn state_or(self: UnifyRes@compiler/check/context, other: Solver@compiler/check/context) -> Solver@compiler/check/context {
+  match self {
+    UOk(state) => state,
+    UOccurs() | UMismatch(_) => other
+  }
+}
+
 fn is_mismatch(self: UnifyRes@compiler/check/context) -> bool {
   match self {
     UMismatch(_) => true,
@@ -438,22 +477,63 @@ fn decide_mismatch(self: UnifyRes@compiler/check/context) -> Option[Pos@compiler
 }
 
 
-fn poly_constraints_match(tp_a: List[string], cs_a: List[TypeConstraint@compiler/source],
-  tp_b: List[string], cs_b: List[TypeConstraint@compiler/source]) -> bool {
-  match tp_a {
-    Nil() => true,
-    Cons(a, tail_a) => match tp_b {
-      Nil() => false,
-      Cons(b, tail_b) => {
-        let ta = cs_a.filter(|c| c.param == a).map(|c| c.trait).sort();
-        let tb = cs_b.filter(|c| c.param == b).map(|c| c.trait).sort();
-        ta == tb and poly_constraints_match(tail_a, cs_a, tail_b, cs_b)
+pub fn unify_needs(self: Solver@compiler/check/context, wanted: List[TraitNeed@compiler/check/context], given: List[TraitNeed@compiler/check/context],
+  at: Pos@compiler/source) -> UnifyRes@compiler/check/context {
+  match wanted {
+    Nil() => UOk(state: self),
+    Cons(head, tail) => match given.first_where(|n| n.param == head.param and n.trait == head.trait) {
+      None() => UMismatch(decided_at: None()),
+      Some(found) => match self.unify_lists(head.args, found.args, at) {
+        UOk(next) => next.unify_needs(tail, given, at),
+        UOccurs() => UOccurs(),
+        UMismatch(d) => UMismatch(decided_at: d)
       }
     }
   }
 }
+test unify_needs_takes_the_traits_in_any_order_and_gives_their_arguments {
+  let at = Pos@compiler/source(file: "a.qdx", line: 1, col: 1);
+  let made = empty_solver@compiler/check/context().fresh_var(VkGeneral(), OResult(at: at));
+  let need: fn(string, Itype@compiler/check/context) -> TraitNeed@compiler/check/context = |trait, arg| TraitNeed(param: "F", trait: trait, args: [arg]);
+  let whole = IvFixed@compiler/check/context(t: TBool());
+  let wanted = [need("Into", IvVar(id: made.id)), need("Show", whole)];
+  let given = [need("Show", whole), need("Into", whole)];
+  let agreed = made.state.unify_needs(wanted, given, at).state_or(made.state);
+  agreed.resolve(IvVar(id: made.id)) == whole and made.state.unify_needs([need("Hash", whole)], given, at).is_mismatch()
+}
 
-fn poly_param_renames(from: List[string], to: List[string]) -> OrderedMap@std/collections/ordered_map[string, string] {
+pub fn rename_needs(self: List[TraitNeed@compiler/check/context], renames: OrderedMap@std/collections/ordered_map[string, string]) -> List[TraitNeed@compiler/check/context] {
+  self.map(|n| TraitNeed@compiler/check/context(param: renames.value_of(n.param).unwrap_or(n.param), trait: n.trait, args: n.args.rename_all_itypes(renames)))
+}
+
+fn leaks_param(self: Solver@compiler/check/context, t: Itype@compiler/check/context, own: List[string]) -> bool {
+  match t {
+    IvVar(id) => match self.var_of(id).bound {
+      None() => false,
+      Some(inner) => own.any(|p| self.needs_type(inner, p))
+    },
+    IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args.any(|a| self.leaks_param(a, own)),
+    IvFn(params, ret, _) => self.leaks_param(ret, own) or params.any(|p| self.leaks_param(p, own)),
+    IvPolyFn(_, needs, params, ret, _) =>
+      self.leaks_param(ret, own) or (needs.need_args@compiler/check/context() ++ params).any(|p| self.leaks_param(p, own)),
+    IvVec(elem) => self.leaks_param(elem, own),
+    IvFixed(_) => false
+  }
+}
+
+pub fn needs_type(self: Solver@compiler/check/context, raw: Itype@compiler/check/context, param: string) -> bool {
+  match self.resolve(raw) {
+    IvVar(_) => false,
+    IvRecord(_, args) | IvUnion(_, args) | IvTuple(args) => args.any(|a| self.needs_type(a, param)),
+    IvFn(params, ret, _) => self.needs_type(ret, param) or params.any(|p| self.needs_type(p, param)),
+    IvPolyFn(_, needs, params, ret, _) =>
+      self.needs_type(ret, param) or (needs.need_args@compiler/check/context() ++ params).any(|p| self.needs_type(p, param)),
+    IvVec(elem) => self.needs_type(elem, param),
+    IvFixed(t) => t.holds_param(param)
+  }
+}
+
+pub fn poly_param_renames(from: List[string], to: List[string]) -> OrderedMap@std/collections/ordered_map[string, string] {
   match from {
     Nil() => empty_ordered_map@std/collections/ordered_map(),
     Cons(a, tail_a) => match to {
@@ -463,16 +543,16 @@ fn poly_param_renames(from: List[string], to: List[string]) -> OrderedMap@std/co
   }
 }
 
-fn rename_itype(self: Itype@compiler/check/context, renames: OrderedMap@std/collections/ordered_map[string, string]) -> Itype@compiler/check/context {
+pub fn rename_itype(self: Itype@compiler/check/context, renames: OrderedMap@std/collections/ordered_map[string, string]) -> Itype@compiler/check/context {
   match self {
     IvVar(_) => self,
     IvRecord(name, args) => IvRecord(name: name, args: args.rename_all_itypes(renames)),
     IvUnion(name, args) => IvUnion(name: name, args: args.rename_all_itypes(renames)),
     IvFn(params, ret, modes) => IvFn(params: params.rename_all_itypes(renames), ret: ret.rename_itype(renames), modes: modes),
-    IvPolyFn(tp, cs, params, ret, modes) => {
+    IvPolyFn(tp, needs, params, ret, modes) => {
       let inner = renames.entries().fold(empty_ordered_map@std/collections/ordered_map(), |acc, e|
         if tp.contains(e.key) { acc } else { acc.with_entry(e.key, e.value) });
-      IvPolyFn(type_params: tp, constraints: cs, params: params.rename_all_itypes(inner), ret: ret.rename_itype(inner), modes: modes)
+      IvPolyFn(type_params: tp, needs: needs.rename_needs(inner), params: params.rename_all_itypes(inner), ret: ret.rename_itype(inner), modes: modes)
     },
     IvVec(elem) => IvVec(elem: elem.rename_itype(renames)),
     IvTuple(items) => IvTuple(items: items.rename_all_itypes(renames)),
@@ -487,6 +567,6 @@ fn rename_itype(self: Itype@compiler/check/context, renames: OrderedMap@std/coll
   }
 }
 
-fn rename_all_itypes(self: List[Itype@compiler/check/context], renames: OrderedMap@std/collections/ordered_map[string, string]) -> List[Itype@compiler/check/context] {
+pub fn rename_all_itypes(self: List[Itype@compiler/check/context], renames: OrderedMap@std/collections/ordered_map[string, string]) -> List[Itype@compiler/check/context] {
   self.map(|t| t.rename_itype(renames))
 }

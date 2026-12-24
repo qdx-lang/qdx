@@ -490,133 +490,15 @@ fn type_fn_sig(self: Context@compiler/check/context, e: Expr@compiler/source, na
     state: filled.state)
 }
 
-fn closure_needs_type(at: Pos@compiler/source) -> never {
-  fail@compiler/report(at, "closure needs an expected function type, as in 'let f: fn(i64) -> i64 = |x| x + 1'")
-}
-
-fn closure_env(self: List[string], types: List[Itype@compiler/check/context], env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context] {
-  match self {
-    Nil() => env,
-    Cons(head, tail) => match types {
-      Nil() => env,
-      Cons(first, later) => tail.closure_env(later, env.with_entry(head, first))
-    }
-  }
-}
-
-fn capture_types(self: List[string], env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context]) -> List[Itype@compiler/check/context] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match env.value_of(head) {
-      None() => panic("a closure captures a name its function does not bind: {}", head),
-      Some(t) => Cons(head: t, tail: tail.capture_types(env))
-    }
-  }
-}
-
-fn p_captures(self: List[string], types: List[Itype@compiler/check/context], e: Expr@compiler/source) -> List[PCapture@compiler/check/context] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => match types {
-      Nil() => [],
-      Cons(first, later) => Cons(head: PCapture@compiler/check/context(name: head, type: first, value: e.p_rebuilt(PeVar(name: head))),
-        tail: tail.p_captures(later, e))
-    }
-  }
-}
-
-fn check_no_mut_captures(self: Context@compiler/check/context, at: Pos@compiler/source, captures: List[string]) -> i64 {
-  match captures {
-    Nil() => 0,
-    Cons(head, tail) =>
-      if self.is_mutable_local(head) {
-        fail@compiler/report(at, "a closure cannot capture mutable variable '" ++ head ++ "'")
-      } else { self.check_no_mut_captures(at, tail) }
-  }
-}
-
-fn pass_names_mut(self: List[string], modes: List[ParamMode@compiler/source], index: i64) -> List[string] {
-  match self {
-    Nil() => [],
-    Cons(head, tail) => {
-      let rest = tail.pass_names_mut(modes, index + 1);
-      if modes.mode_at@compiler/source(index) == ModeMut@compiler/source() { Cons(head: head, tail: rest) } else { rest }
-    }
-  }
-}
-
-fn type_closure(self: Context@compiler/check/context, env: OrderedMap@std/collections/ordered_map[string, Itype@compiler/check/context], e: Expr@compiler/source, params: List[string], body: Expr@compiler/source,
-  named: List[string], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
-  let captures = self.captures_here(env, named);
-  match expected {
-    None() => closure_needs_type(e.at),
-    Some(want) => match st.resolve(want) {
-      IvFn(param_types, ret, modes) =>
-        if param_types.len() != params.len() {
-          fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), but '"
-            ++ st.itype_name@compiler/check/func/unify(want) ++ "' expects " ++ param_types.len().to_text())
-        } else {
-          let inside = {
-            let mut changed = self;
-            changed.returning = None();
-            changed.mut_locals = params.pass_names_mut(modes, 0).mutable_locals@compiler/check/context();
-            changed.owner = { let mut updated = self.owner; updated.consts = []; updated };
-            changed
-          };
-          self.check_no_mut_captures(e.at, captures);
-          let held = captures.capture_types(env);
-          let typed_body = inside.type_with_fields(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())),
-            params, body, ret.i_expecting(), st);
-          let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
-          let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
-          let fn_type = IvFn@compiler/check/context(params: param_types, ret: ret, modes: modes);
-          Typed@compiler/check/context(type: fn_type,
-            value: e.p_rebuilt(PeClosure(name: name, type_args: self.owner.type_params.params_as_types@compiler/check/context(),
-              fn_type: fn_type, captures: captures.p_captures(held, e))),
-            state: {
-              let mut updated = unified;
-              updated.closures = Cons(head: ClosureFound@compiler/check/context(name: name, type_params: self.owner.type_params, params: params ++ captures,
-              param_types: param_types ++ held, modes: modes, ret: ret, body: typed_body.value, captures: held.len() > 0),
-              tail: unified.closures);
-              updated
-            })
-        },
-      IvPolyFn(tp, cs, param_types, ret, modes) =>
-        if param_types.len() != params.len() {
-          fail@compiler/report(e.at, "this closure takes " ++ params.len().to_text() ++ " parameter(s), but '"
-            ++ st.itype_name@compiler/check/func/unify(want) ++ "' expects " ++ param_types.len().to_text())
-        } else {
-          let inside = {
-            let mut changed = self.with_constraints(self.constraints ++ cs);
-            changed.returning = None();
-            changed.mut_locals = params.pass_names_mut(modes, 0).mutable_locals@compiler/check/context();
-            changed.owner = { let mut updated = self.owner; updated.type_params = self.owner.type_params ++ tp; updated.consts = []; updated };
-            changed
-          };
-          self.check_no_mut_captures(e.at, captures);
-          let held = captures.capture_types(env);
-          let typed_body = inside.type_with_fields(params.closure_env(param_types, captures.closure_env(held, empty_ordered_map@std/collections/ordered_map())),
-            params, body, ret.i_expecting(), st);
-          let unified = typed_body.state.unify_assign@compiler/check/func/unify(body.at, "result of the closure", ret, typed_body.type);
-          let name = self.owner.name ++ closure_mark@compiler/check/context ++ unified.closures.len().to_text();
-          let fn_type = IvPolyFn@compiler/check/context(type_params: tp, constraints: cs, params: param_types, ret: ret, modes: modes);
-          Typed@compiler/check/context(type: fn_type,
-            value: e.p_rebuilt(PeClosure(name: name, type_args: self.owner.type_params.params_as_types@compiler/check/context(),
-              fn_type: fn_type, captures: captures.p_captures(held, e))),
-            state: {
-              let mut updated = unified;
-              updated.closures = Cons(head: ClosureFound@compiler/check/context(name: name, type_params: self.owner.type_params ++ tp, params: params ++ captures,
-              param_types: param_types ++ held, modes: modes, ret: ret, body: typed_body.value, captures: held.len() > 0),
-              tail: unified.closures);
-              updated
-            })
-        },
-      IvVar(_) | IvRecord(..) | IvUnion(..) | IvVec(_) | IvTuple(_) | IvFixed(_) => closure_needs_type(e.at)
-    }
-  }
-}
-
 fn type_fn_value(self: Context@compiler/check/context, e: Expr@compiler/source, name: string,
+  explicit: List[Ty@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
+  match st.expects_generic(expected) {
+    Some(modes) => self.type_generic_fn_value(e, name, explicit, modes, expected, st),
+    None() => self.type_one_fn_value(e, name, explicit, expected, st)
+  }
+}
+
+fn type_one_fn_value(self: Context@compiler/check/context, e: Expr@compiler/source, name: string,
   explicit: List[Ty@compiler/source], expected: Option[Itype@compiler/check/context], st: Solver@compiler/check/context) -> Typed@compiler/check/context {
   match self.find_declaration(name) {
     Some(decl) => match decl {
@@ -694,12 +576,13 @@ fn finish_indirect_call(self: Context@compiler/check/context, env: OrderedMap@st
           value: e.p_rebuilt(PeCallIndirect(callee: callee_typed.value, args: checked.value.with_mut_args(targets, 0), ret: ret_type)),
           state: checked.state.assign_targets(targets))
       },
-    IvPolyFn(tp, cs, param_types, ret_type, modes) =>
+    IvPolyFn(tp, needs, param_types, ret_type, modes) =>
       if args.len() != param_types.len() {
         fail@compiler/report(e.at, "function of type '" ++ st.itype_name@compiler/check/func/unify(rt) ++ "' takes "
           ++ param_types.len().to_text() ++ " argument(s) but was given " ++ args.len().to_text())
       } else {
-        let kinds = tp.kinds_of_closed_params(cs, self.closed, empty_map());
+        let traits = needs.map(|n| TypeConstraint@compiler/source(param: n.param, trait: n.trait, args: []));
+        let kinds = tp.kinds_of_closed_params(traits, self.closed, empty_map());
         let filled = st.fill_unbound_params(e.at, st.itype_name@compiler/check/func/unify(rt), tp, kinds,
           empty_ordered_map@std/collections/ordered_map());
         let inst_params = param_types.map(|pt| pt.substitute_itype(filled.bindings));

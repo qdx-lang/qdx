@@ -1,6 +1,6 @@
 # Traits as parameters (`G1`)
 
-Status: proposal, 24 December 2026. Nothing here is built. If it is approved, it replaces `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`, before step 5 builds on them.
+Status: approved, 24 December 2026. Step 1 of the order of work is built. The rest replaces `f.type`, `needs` on a type parameter and the rules around them in step 4 of `macros.md`, before step 5 builds on them.
 
 ## Problem
 
@@ -227,10 +227,10 @@ On the compiler of 24 December 2026, with step 4 built.
 | Can a closure with a type parameter be stored? | Yes. Two of them, one holding a name from around it, worked in records in a list, each called with an `i64` and a `string` |
 | Does a closure with a type parameter hold names from around it? | Yes, in a program |
 | Does one run inside a macro? | Yes, for one call with two types |
-| Can a named generic function be passed as one? | No. The third part of the feature adds it |
+| Can a named generic function be passed as one? | It could not. Step 1 added it |
 | Does checking every field cost `std/fmt` anything? | No. `print` already refuses a value that lacks any of the three traits |
 
-Nothing with `trait C`, `next` or the new spelling of closures has been compiled. Stored closures are a union with a `match` today, so the tables are new as well.
+Nothing with `trait C` or `next` has been compiled. Stored closures are a union with a `match` today, so the tables are new as well.
 
 ## Costs
 
@@ -242,7 +242,7 @@ Nothing with `trait C`, `next` or the new spelling of closures has been compiled
 
 Each step ends with the whole suite, coverage and the benchmarks, and with its pages in `docs/content`.
 
-1. **Closures that write their type parameters**, and named generic functions passed as values. `language/functions.md` gets a section on functions that work for every type, which qdx has today and does not describe.
+1. **Closures that write their type parameters**, and named generic functions passed as values. `language/functions.md` has a section on functions that work for every type. (Built.)
 2. **`trait C` in functions**, tested by ordinary programs. `language/generics.md` describes it.
 3. **`trait C` in records, unions, traits and impls**, in the same section.
 4. **`std/reflect` on top of it**, and the removal of `f.type`, of `needs` on a type parameter and of their rules. `language/macros.md` is rewritten.

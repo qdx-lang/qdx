@@ -90,7 +90,7 @@ primary        = integer | float | bytes | character | "true" | "false" | refere
 assign         = reference "=" expression ;
 with-expr      = "with" [ "mut" ] reference "=" expression { "," [ "mut" ] reference "=" expression } block ;
 tuple          = "(" ")" | "(" expression "," [ expression { "," expression } ] ")" ;
-closure        = ( "|" [ name { "," name } ] "|" | "||" ) expression ;
+closure        = [ "fn" fn-type-params ] ( "|" [ name { "," name } ] "|" | "||" ) expression ;
 list           = "[" [ expression { "," expression } ] "]" ;
 call           = reference [ type-args ] "(" [ expression { "," expression } ] ")" ;
 make           = type-reference [ type-args ] "(" [ name ":" expression { "," name ":" expression } ] ")" ;

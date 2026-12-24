@@ -83,7 +83,7 @@ Rule(name: "a", apply: fn#332ae74088cee6e2) true 42
 - **Traits.** Every function type has `Equal`, `Order`, `Hash`, `Show`, `Encode`, `Decode` and `Report` from the prelude, and any trait a program derives, so a record or union holding functions keeps every trait it derives. Values are ordered by their hashes. `show` gives `fn#` and the first 16 hex digits of the hash, never a name. Encoding writes the 32-byte hash, and decoding finds the function of the program with that hash and type, or gives `UnknownFunction(hash)` when the program has none, so a saved value never loads as different code. A closure that captures values goes through them as well, after its code, as described below.
 - **Shape functions.** The functions and closures of type `F` a program takes as values are its cases, in ascending order of hash. `case_count[F]()` counts them, `f.case_index()` gives a value's place, `function_hash_at[F](index)` gives the 32-byte hash at a place, and `f.function_hash()` gives a value's own. `function_at[F](index)` gives the function at a place, and stops the program outside them or at a closure, which cannot be made without its captured values. `case_name` and `case_name_at` are refused, since a function value has no name. In a derived body, `fold_fields` walks a closure's captured values in order, with no names, and finds none in a plain function, and `build_case` makes the function at that place, or the closure there from the values its body builds.
 
-A closure writes a function where its value is used, as in `|a, b| a * 10 + b`, or `|| 7` for one with no parameters. Its parameter and result types come from the function type expected where it is written, so they are never written on the closure, and a closure with no expected type, as in `let f = |x| x + 1`, is refused with the form that gives it one. The body is an expression, so a longer one is a block, as in `|x| { let y = x * 2; y + 1 }`.
+A closure writes a function where its value is used, as in `|a, b| a * 10 + b`, or `|| 7` for one with no parameters. Its parameter and result types come from the function type expected where it is written, so they are never written on the closure, except for [type parameters of its own](#functions-that-work-for-every-type). A closure with no expected type, as in `let f = |x| x + 1`, is refused with the form that gives it one. The body is an expression, so a longer one is a block, as in `|x| { let y = x * 2; y + 1 }`.
 
 ```qdx
 fn twice[T](f: fn(T) -> T, x: T) -> T { f(f(x)) }
@@ -118,6 +118,34 @@ fn main() -> i64 {
 A closure's contents are its code and its captured values, so two closures made apart are equal when both match. `show` gives `closure#`, the first 16 hex digits of the code's hash, and the captured values in the order the body first uses them, never their names. Ordering, hashing and encoding go through the captured values after the code, and decoding rebuilds the closure from them. A trait used on a function type is required on a closure's captured values only where that closure can reach the trait's use, or for every closure of the type when the trait constructs values from outside, as `decode` does. When a captured value lacks the trait, the closure is refused where it is written, naming the captured variable, its type and the place the trait is used. That way, a closure capturing a value with no `==` or `<`, such as an opaque type that gives no view, can still be called, passed and kept even in a program that compares or shows other closures of the same type.
 
 A trait is the form for behaviour that belongs to a type, so `items.sort()` sorts by the order the item type has everywhere. A function value is the caller's choice for one call. Use a function value only when callers choose different behaviour for the same type, since a search for a function's name finds where it is passed but not what a call through a parameter reaches.
+
+## Functions that work for every type
+
+The type of a function value can have type parameters of its own, written after `fn` as they are after a function's name. The function that takes such a value can call it with values of different types.
+
+```qdx
+fn on_both(f: fn[T: Show](T) -> string) -> string { f(1) ++ " and " ++ f(true) }
+
+fn loud[T: Show](x: T) -> string { x.show() ++ "!" }
+
+fn main() -> i64 {
+  print("{}", on_both(fn[F: Show]|x| "<" ++ x.show() ++ ">"));
+  print("{}", on_both(|x| x.show()));
+  print("{}", on_both(loud));
+  0
+}
+```
+
+```output
+<1> and <true>
+1 and true
+1! and true!
+```
+
+- **A closure can write its type parameters**, as `fn[F: Show]|x| ...` does. The body can then use the name `F`, as in `let kept: List[F] = [x]`, and only the traits written there. It can ask for fewer traits than the expected type gives, and not for others. Without them, a closure has the traits of the expected type and no name for its types.
+- **A named generic function** is passed by its name. So is a function of a trait, as `show` in `on_both(show)`.
+- **The type parameter ends with the closure.** Two calls can have two different types, so no value of type `F` can leave the closure, and its name cannot be one that is in use around it.
+- **Storing one.** Such a value can be a field, an item of a list or a result, as other function values can. A call finds the function that the value holds with a `match` on it, and each type it is called with gets its own copy.
 
 ## Parameters known when compiling
 
